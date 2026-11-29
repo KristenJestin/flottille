@@ -171,8 +171,17 @@ pub fn led_lines<'a>(
             },
             Some(AgentState::Waiting) if !session.waits.is_empty() => session.waits.clone(),
             Some(AgentState::Waiting) => "waits".to_owned(),
-            Some(_) => "working".to_owned(),
-            None => "at rest".to_owned(),
+            Some(AgentState::Running) => "working".to_owned(),
+            // Whom it waits on, as its row's line says it.
+            Some(AgentState::Blocked) => match &session.blocked {
+                Some(blocked) => blocked.line(),
+                None => "blocked".to_owned(),
+            },
+            Some(AgentState::Completed) => "done".to_owned(),
+            Some(AgentState::Idle) | None => "at rest".to_owned(),
+            Some(AgentState::Denied) => "denied".to_owned(),
+            Some(AgentState::Stopped) => "stopped".to_owned(),
+            Some(AgentState::Failed) => "failed".to_owned(),
         };
         LedLine {
             key: session.id.clone(),
@@ -242,8 +251,11 @@ pub fn summaries<'a>(
                         .as_ref()
                         .and_then(|subject| subject.pull.as_ref())
                         .is_some_and(|pull| pull.mark.as_deref() == Some("failing")),
-                    // Nothing says who blocks a session yet (#1451).
-                    blocked_by: Vec::new(),
+                    blocked_by: session
+                        .blocked
+                        .as_ref()
+                        .map(|blocked| blocked.by.clone())
+                        .unwrap_or_default(),
                 })
                 .collect();
             let summary = flottille_core::leads::summary(&counted, pilot.held.len())?;

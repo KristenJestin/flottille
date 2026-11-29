@@ -1299,8 +1299,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   same: the count of the live sessions it leads; those that ask something of the user (every
   request its pilot hears, #1305: a question, a vault entry, a call held, a connection), its own
   launches of a led session held for the user's approval counted there too; those whose pull
-  request's checks ended red; those blocked by someone else, with who (once the tree's line says
-  it, #1451). It counts the sessions its Leads lists, wherever their rows sit (another machine's
+  request's checks ended red; those blocked by someone else, with who (`blocked` of the tree's
+  line, #1451). It counts the sessions its Leads lists, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
   check is the pull request its tree's line says, never one a page of this window happened to
   read. A part with a zero is not said. A pilot that leads nothing has no summary and its
@@ -1312,7 +1312,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   tag, its title, else the session's title), its workspace with the mark of its machine when it is
   another machine, and what it runs on, its pull request with its checks' mark (`no pull request
   yet`), the runs it follows, and what it waits for in the colour of its mark (`needs you: a
-  permission`, `waits for run 900`, `working`, `at rest`). A launch of the pilot's held for the
+  permission`, `waits for run 900`, `waits for Maya · review of #12` as its row says it when it is
+  blocked, `working`, `at rest`). A launch of the pilot's held for the
   user is a row (`launch held on server · 2 files`, `needs you: allow its launch`, `no session
   yet`) until it starts, when the session's row takes its place. A click on a session's row opens
   it. A session of another machine says what that machine's list says of it, its title, its
@@ -1961,7 +1962,7 @@ nothing built, in [`extensions.md`](extensions.md).
 - A pilot's summary and its Leads (#1452): a red check is a led session's pull request whose
   checks failed, as its tree's line says it; a run it follows that ends red is not counted yet
   (the window learns its end only as the following closes; #1494 has the tree's line say a
-  followed run's conclusion), and the blocked part waits for #1451. A session it leads in
+  followed run's conclusion). A session it leads in
   another project sits among that project's rows and is counted in neither. Leads shows while
   the pilot has a launch held for the user even when it leads nothing yet (the held row is the
   only one), and the summary only once it leads a session. A Leads row of a session of another
