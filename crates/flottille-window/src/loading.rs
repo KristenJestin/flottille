@@ -9,6 +9,7 @@
 //! A conversation's is its own view over the conversation: until the first page of its history
 //! has arrived it says so, never that nothing was said.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_design_system::motion::PANEL;
@@ -294,14 +295,20 @@ pub enum Start {
 /// draws the page.
 pub struct SessionStarting {
     message: SharedString,
+    pictures: Vec<Option<Arc<gpui_kit::Image>>>,
     start: Start,
     page: WeakEntity<SessionPage>,
 }
 
 impl SessionStarting {
-    pub fn new(message: &str, page: WeakEntity<SessionPage>) -> Self {
+    pub fn new(
+        message: &str,
+        pictures: Vec<Arc<gpui_kit::Image>>,
+        page: WeakEntity<SessionPage>,
+    ) -> Self {
         Self {
             message: message.to_owned().into(),
+            pictures: pictures.into_iter().map(Some).collect(),
             start: Start::Asked,
             page,
         }
@@ -339,6 +346,26 @@ impl Render for SessionStarting {
             _ => None,
         };
         let message = self.message.clone();
+        // Its pictures sit inside the bubble, above its text, as the conversation draws them.
+        let page = self.page.upgrade();
+        let thumbs = (!self.pictures.is_empty()).then(|| {
+            crate::session::thumbnails(
+                &|part| ElementId::Name(format!("session-starting-message-{part}").into()),
+                "images",
+                &self.pictures,
+                page.as_ref(),
+                (px(220.), px(132.), 1.0),
+                &p,
+                cx,
+            )
+        });
+        let text = (!message.is_empty()).then(|| {
+            div()
+                .id("session-starting-message-text")
+                .px(space::SM)
+                .py(space::XS)
+                .child(message.clone())
+        });
         let bubble = div().w_full().flex().flex_col().items_end().child(
             div()
                 .id("session-starting-message")
@@ -349,8 +376,12 @@ impl Render for SessionStarting {
                 .rounded_bl(px(14.))
                 .rounded_br(px(4.))
                 .p(space::SM)
+                .flex()
+                .flex_col()
+                .gap(space::SM)
                 .aria_label(message.clone())
-                .child(div().px(space::SM).py(space::XS).child(message))
+                .children(thumbs)
+                .children(text)
                 .test_support(),
         );
         let skeleton = div()

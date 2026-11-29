@@ -568,6 +568,47 @@ fn text_typed_while_the_session_starts_follows_it(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_first_message_of_pictures_only_shows_its_pictures(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"images": true}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    project(&user, "atlas");
+    started(&user, "atlas", "Read the code");
+    let relay = Relay::default();
+    relay.hold("agent.start");
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    let composer = shell.read_with(cx, |s, _| s.composer_of("atlas").cloned().unwrap());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 7) as u8, (y * 9) as u8, 3]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    composer.update(cx, |composer, cx| {
+        composer.attach(
+            gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner()),
+            cx,
+        )
+    });
+    until(&shell, cx, "the picture is attached", |cx| {
+        composer.read_with(cx, |c, _| c.attachments().len() == 1)
+    });
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page of the session being started", |cx| {
+        session_page(&shell, cx).is_some()
+    });
+    frames(&shell, cx, 20);
+    assert!(
+        present(cx, "session-starting-message-image-0"),
+        "its picture is in the bubble"
+    );
+    assert!(
+        !present(cx, "session-starting-message-text"),
+        "no empty line of text"
+    );
+    relay.release("agent.start");
+}
+
 /// The window's frames until `check` holds, with no frame asked to say anything of the projects.
 fn until_any(
     shell: &Entity<Shell>,

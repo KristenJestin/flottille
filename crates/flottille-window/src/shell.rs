@@ -106,6 +106,7 @@ pub struct Starting {
     pub project: String,
     pub place: Place,
     pub message: String,
+    pub pictures: Vec<Arc<gpui_kit::Image>>,
     /// The machine whose project it is (`None`: this one).
     pub machine: Option<String>,
 }
@@ -7480,12 +7481,12 @@ impl Shell {
         let status = cx.new(|_| Status::new(AgentState::Running));
         let dock = cx.new(|_| crate::ask_dock::AskDock::new());
         let (follow, layout) = (self.follow.clone(), self.layout);
-        let message = starting.message.clone();
+        let (message, pictures) = (starting.message.clone(), starting.pictures.clone());
         let page = cx.new(|cx| {
             SessionPage::starting(
                 this,
                 opened,
-                &message,
+                (&message, pictures),
                 status,
                 reply,
                 dock,

@@ -784,6 +784,7 @@ impl Composer {
             project: self.project.clone(),
             place,
             message: self.attached.message(cx).trim().to_owned(),
+            pictures: self.attached.pictures(),
             machine: self.shell.machine().map(str::to_owned),
         };
         let shell = (*self.shell).clone();

@@ -508,7 +508,7 @@ impl SessionPage {
     pub fn starting(
         shell: WeakEntity<Shell>,
         opened: Opened,
-        message: &str,
+        (message, pictures): (&str, Vec<Arc<gpui_kit::Image>>),
         status: Entity<Status>,
         reply: Entity<Reply>,
         ask_dock: Entity<crate::ask_dock::AskDock>,
@@ -521,7 +521,7 @@ impl SessionPage {
             shell, opened, status, reply, ask_dock, follow, asked, layout, cx,
         );
         let this = cx.entity().downgrade();
-        page.starting = Some(cx.new(|_| SessionStarting::new(message, this)));
+        page.starting = Some(cx.new(|_| SessionStarting::new(message, pictures, this)));
         page.arrived = true;
         page
     }
@@ -4877,7 +4877,7 @@ impl ApprovalCard {
 
 /// The pictures of a row as thumbnails, one tile each (empty while the picture is not read): a
 /// click opens them large among those read, and the border of a tile fades in on the hover.
-fn thumbnails(
+pub(crate) fn thumbnails(
     id: &dyn Fn(&str) -> ElementId,
     name: &str,
     pictures: &[Option<Arc<gpui_kit::Image>>],
