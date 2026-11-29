@@ -7,10 +7,10 @@
 pub struct Led {
     /// It asks something of the user: a question, a vault entry, a call held, a connection.
     pub needs_you: bool,
-    /// Its pull request's checks or a run it follows ended red.
+    /// Its pull request's checks ended red. A run it follows that ends red is not counted yet:
+    /// the tree's line does not say a followed run's conclusion (#1494).
     pub red: bool,
-    /// Who it waits on, by name, while it is blocked by someone else; empty otherwise. Nothing
-    /// says it yet (#1451): the part is there for when the line carries it.
+    /// Who it waits on, by name, while it is blocked by someone else; empty otherwise.
     pub blocked_by: Vec<String>,
 }
 
