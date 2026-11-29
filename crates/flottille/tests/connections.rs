@@ -5179,6 +5179,54 @@ fn the_vault_plugin_starts_after_the_binary_was_replaced() {
 }
 
 #[test]
+fn a_login_after_its_vault_folder_was_made_again_reaches_its_plugin() {
+    // agent-browser's daemon keeps the confinement it started with, which holds the vault folder
+    // by its inode, and its plugin runs as its child (#1544). The folder is removed with its
+    // connection and made again by a connection of the same name: the daemon that ran is never
+    // the one the next login reaches, as its socket was in that folder, so the plugin it runs
+    // sees the folder that holds the login's token.
+    use std::os::unix::fs::MetadataExt;
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let (_, mcp) = signed_up(&user);
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    let before = std::fs::metadata(vault_folder(&user)).unwrap().ino();
+    assert!(
+        browser_running(&user).is_some(),
+        "the browser outlives the login"
+    );
+
+    user.call("connection.remove", json!({"name": "browser"}))
+        .unwrap();
+    std::fs::remove_file(form_file(&user)).unwrap();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+
+    assert!(said.contains("shop-test"), "{said}");
+    assert_ne!(
+        std::fs::metadata(vault_folder(&user)).unwrap().ino(),
+        before,
+        "the vault folder was not made again"
+    );
+    assert_eq!(
+        form(&user).expect("the form was filled")["password"],
+        PASSWORD
+    );
+    // The second login started a browser of its own, in the new folder.
+    let browsers: Vec<Value> = logged(&user, "browser", "browser")
+        .into_iter()
+        .filter(|line| line["by"] == "login")
+        .collect();
+    assert_eq!(browsers.last().unwrap()["started"], true, "{browsers:?}");
+}
+
+#[test]
 fn without_isolation_the_login_refuses_to_fill() {
     // No pasta: the browser's network would be the runs', whose DevTools any run reaches. The
     // login refuses before it opens anything, and says what to install; the rest of the
