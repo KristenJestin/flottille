@@ -799,6 +799,52 @@ fn a_workspace_is_made_in_the_shared_folder_template() {
     assert!(folder.join("README.md").is_file(), "{}", folder.display());
 }
 
+/// Review's setting `key` as `extension.list` says it.
+fn review_setting(machine: &Machine, key: &str) -> Value {
+    let listed = call(machine, "extension.list", json!({}));
+    listed["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|extension| extension["name"] == "review")
+        .unwrap()["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == key)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_review_model_from_all_machines_is_not_set_on_a_machine() {
+    let (_hub, pc, server) = two();
+    let large = r#"{"provider":"claude","model":"fake-large"}"#;
+    share(&pc, "pc", json!({"review.spec_model": large}));
+    eventually("the server follows", || {
+        setting(&server, "spec_model")["model"] == "fake-large"
+    });
+
+    let followed = review_setting(&server, "spec_model");
+    assert_eq!(followed["set"], false, "{followed}");
+    assert_eq!(followed["source"], "all", "{followed}");
+    let unset = review_setting(&server, "bugs_model");
+    assert_eq!(unset["set"], false, "{unset}");
+    assert_eq!(unset["source"], "default", "{unset}");
+
+    call(
+        &server,
+        "extension.set",
+        json!({"name": "review", "settings":
+            {"spec_model": {"provider": "claude", "model": "fake-small"}}}),
+    );
+
+    let own = review_setting(&server, "spec_model");
+    assert_eq!(own["set"], true, "{own}");
+    assert_eq!(own["source"], "global", "{own}");
+    assert_eq!(own["value"]["model"], "fake-small", "{own}");
+}
+
 #[test]
 fn a_change_of_these_values_needs_the_device_s_signature() {
     let (_hub, pc, _server) = two();
