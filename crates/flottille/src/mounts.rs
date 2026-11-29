@@ -287,6 +287,8 @@ struct Copies {
     files: Vec<Copy>,
     /// The folders shown as they were at the start, shallowest first.
     views: Vec<View>,
+    /// The folders that would be views but hold too many entries.
+    unviewed: Vec<PathBuf>,
     /// Where the child says why they were not given.
     failed: Option<&'static AtomicI32>,
     /// A test's: the file system is not taken away, as when the kernel refuses it.
@@ -502,7 +504,11 @@ impl Plan {
 
     /// The plan, which also puts a copy of each file, with its text, over it, read-only and owned
     /// by the user in the namespace (`ssh_owned.rs`). None where a path cannot be a C string.
-    pub fn giving(mut self, copies: Vec<crate::ssh_owned::Copied>) -> Option<Plan> {
+    pub fn giving(self, copies: Vec<crate::ssh_owned::Copied>) -> Option<Plan> {
+        self.giving_owned(copies, 0)
+    }
+
+    fn giving_owned(mut self, copies: Vec<crate::ssh_owned::Copied>, _owner: u32) -> Option<Plan> {
         let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).ok();
         // Said by every command, with copies or none: a failure lasts until one gets them.
         self.copies.failed = failed();
@@ -1772,5 +1778,161 @@ mod tests {
         assert_eq!(first, "read\n");
         // The folder as the command started with it: its copy, its other files, none since.
         assert_eq!(rest, "read\n['50-a.conf', 'README']\n");
+    }
+
+    /// The user, who plays root in a test: a folder of theirs no one else can write.
+    fn me() -> u32 {
+        // SAFETY: getuid cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    /// `folder`'s mode set to `mode`.
+    fn chmod(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// What `python3 -c script args` prints, run with `plan`.
+    fn printed_with(plan: Plan, script: &str, args: &[&Path]) -> String {
+        use std::os::unix::process::CommandExt;
+        let mut plan = plan;
+        let mut command = std::process::Command::new("python3");
+        command.arg("-c").arg(script).args(args);
+        // SAFETY: as in `landlock::confine`.
+        unsafe { command.pre_exec(move || plan.enter()) };
+        let output = command.output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// Prints the file `argv[1]` and the folder it is in.
+    const READ_AND_LIST: &str = "import os, sys\n\
+         print(open(sys.argv[1]).read(), end='')\n\
+         print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n";
+
+    #[test]
+    fn a_folder_the_user_owns_unwritable_is_no_view() {
+        // Mode 0555 keeps no one from writing a folder of the user's: they chmod it back, which
+        // Landlock does not govern. Only root's, written by no one else, is shown whole.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving(copy_of(&target, "read\n"))
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+        assert_eq!(plan.copies.files.len(), 1);
+    }
+
+    #[test]
+    fn a_folder_writable_by_others_is_no_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o575);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "read\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+    }
+
+    #[test]
+    fn a_bound_subfolder_swapped_for_a_link_before_the_start_is_not_bound() {
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // Between the daemon's listing and the child's clone, a subfolder becomes a link to a
+        // folder the command must not reach: what is bound is the subfolder listed, or nothing.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let folder = root.join("x");
+        std::fs::create_dir_all(folder.join("d")).unwrap();
+        std::fs::write(folder.join("d/inner"), "listed\n").unwrap();
+        let hidden = root.join("hidden");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(hidden.join("inner"), "hidden\n").unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "real\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "copied\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+        std::fs::rename(folder.join("d"), root.join("d.old")).unwrap();
+        std::os::unix::fs::symlink(&hidden, folder.join("d")).unwrap();
+        chmod(&folder, 0o555);
+        let printed = printed_with(
+            plan,
+            "import os, sys\n\
+             print(open(sys.argv[1]).read(), end='')\n\
+             print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n\
+             print(os.path.exists(sys.argv[2]))\n",
+            &[&target, &folder.join("d/inner")],
+        );
+        chmod(&folder, 0o755);
+
+        assert_eq!(printed, "copied\n['50-a.conf']\nFalse\n");
+    }
+
+    #[test]
+    fn an_entry_removed_before_the_start_leaves_the_copies_given() {
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // A `.dpkg-new` listed, then renamed into place by the very update #1542 is about.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir_all(folder.join("d")).unwrap();
+        std::fs::write(folder.join("60-b.conf.dpkg-new"), "new\n").unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "real\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "copied\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+        std::fs::remove_file(folder.join("60-b.conf.dpkg-new")).unwrap();
+        std::fs::remove_dir(folder.join("d")).unwrap();
+        chmod(&folder, 0o555);
+        let printed = printed_with(plan, READ_AND_LIST, &[&target]);
+        chmod(&folder, 0o755);
+
+        assert_eq!(printed, "copied\n['50-a.conf']\n");
+    }
+
+    #[test]
+    fn a_folder_over_the_limit_keeps_its_copies_and_is_said() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        for n in 0..VIEW_ENTRIES_MAX {
+            std::fs::write(folder.join(format!("{n}.conf")), "").unwrap();
+        }
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "read\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+        assert_eq!(plan.copies.files.len(), 1);
+        assert_eq!(plan.copies.unviewed, vec![folder]);
     }
 }
