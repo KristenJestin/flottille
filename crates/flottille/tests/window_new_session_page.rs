@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::actions::{Command, Pick, Target};
 use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::page::Page;
 use flottille_window::session::SessionPage;
-use flottille_window::shell::Selection;
+use flottille_window::shell::{Selection, Starting};
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -84,8 +85,9 @@ fn roots(user: &User) -> Vec<String> {
 }
 
 /// Stands between the window and the daemon: the answers to what it holds wait until it lets
-/// them through, those to what it refuses are a refusal. What is held is named by its method, and
-/// a history's read (an `agent.show` with `before`) by `agent.show:before`.
+/// them through, those to what it refuses are a refusal. What is held is named by its method, a
+/// history's read (an `agent.show` with `before`) by `agent.show:before`, and one start by
+/// `agent.start:<its message>`.
 #[derive(Clone, Default)]
 struct Relay {
     held: Arc<Mutex<HashSet<String>>>,
@@ -114,7 +116,7 @@ impl Relay {
         Arc::new(move || {
             let daemon = real()?;
             let (window_side, relay_side) = UnixStream::pair()?;
-            let asked: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+            let asked: Arc<Mutex<HashMap<String, Vec<String>>>> = Arc::default();
             let (mut to_daemon, from_window) = (daemon.try_clone()?, relay_side.try_clone()?);
             let marks = asked.clone();
             std::thread::spawn(move || {
@@ -134,7 +136,13 @@ impl Relay {
                             true => "agent.show:before".to_owned(),
                             false => method.to_owned(),
                         };
-                        marks.lock().unwrap().insert(id, what);
+                        let mut names = vec![what];
+                        if let Some(message) = request["params"]["message"].as_str()
+                            && method == "agent.start"
+                        {
+                            names.push(format!("agent.start:{message}"));
+                        }
+                        marks.lock().unwrap().insert(id, names);
                     }
                     if writeln!(to_daemon, "{line}").is_err() {
                         return;
@@ -147,13 +155,17 @@ impl Relay {
                     let Ok(mut line) = line else { return };
                     let answer: Value = serde_json::from_str(&line).unwrap_or_default();
                     let what = asked.lock().unwrap().remove(&answer["id"].to_string());
-                    if let Some(what) = &what {
+                    if let Some(names) = &what {
                         let deadline = Instant::now() + Duration::from_secs(60);
-                        while relay.held.lock().unwrap().contains(what) && Instant::now() < deadline
-                        {
+                        let held = || {
+                            let held = relay.held.lock().unwrap();
+                            names.iter().any(|name| held.contains(name))
+                        };
+                        while held() && Instant::now() < deadline {
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        if let Some(why) = relay.refused.lock().unwrap().get(what) {
+                        let refused = relay.refused.lock().unwrap();
+                        if let Some(why) = names.iter().find_map(|name| refused.get(name)) {
                             line = json!({"id": answer["id"],
                                 "error": {"code": "refused", "message": why}})
                             .to_string();
@@ -1091,4 +1103,88 @@ fn the_rail_stays_as_it_was_when_the_session_starts(cx: &mut TestAppContext) {
         "the same drawer: nothing is drawn anew"
     );
     assert!(drawer.read_with(cx, |d, _| d.is_open()), "it stays open");
+}
+
+#[gpui_kit::test]
+fn two_starts_in_one_project_answered_out_of_order_each_land_on_their_page(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.hold("agent.start:Fix the login");
+    relay.refuse("agent.start:Fix the login now", Some("made-up failure"));
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+
+    // A first start in atlas, still asked; back on the project, a second one, refused at once.
+    open_project(&shell, "atlas", cx);
+    type_task("Fix the login", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the first start's page", |cx| {
+        session_page(&shell, cx).is_some()
+    });
+    frames(&shell, cx, 20);
+    let first = session_page(&shell, cx).unwrap();
+    eventually("the daemon started the first", || roots(&user).len() == 1);
+    let atlas = roots(&user).remove(0);
+
+    back(&shell, cx);
+    until(&shell, cx, "the project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("atlas".into()))
+        })
+    });
+    frames(&shell, cx, 30);
+    // The project's composer waits for its own start: the second is asked as another asker would.
+    shell.update_in(cx, |s, window, cx| {
+        let id = s.stand_in("atlas", None, cx).expect("a page of its own");
+        s.perform(Command::Start {
+            project: "atlas".into(),
+            target: Target::Main,
+            pick: Pick::default(),
+            message: "Fix the login now".into(),
+            images: Vec::new(),
+            texts: Vec::new(),
+            mode: None,
+            stand_in: Some(id.clone()),
+        });
+        let starting = Starting {
+            project: "atlas".into(),
+            place: None,
+            message: "Fix the login now".into(),
+            pictures: Vec::new(),
+            machine: None,
+            id,
+        };
+        s.starting(starting, window, cx);
+    });
+    until(&shell, cx, "the second start's page", |cx| {
+        session_page(&shell, cx).is_some_and(|page| page != first)
+    });
+    let second = session_page(&shell, cx).unwrap();
+    until(&shell, cx, "the second page says it did not start", |cx| {
+        present(cx, "session-not-started")
+    });
+    assert!(
+        first.read_with(cx, |page, cx| page.start(cx)
+            == Some(flottille_window::loading::Start::Asked)),
+        "the refusal of the second is not the first's"
+    );
+
+    // The first's answer lands on its own page, never on the refused one.
+    relay.release("agent.start:Fix the login");
+    until(&shell, cx, "the first session is its page's", |cx| {
+        first.read_with(cx, |page, _| page.id() == atlas)
+    });
+    until(&shell, cx, "the first page shows its own message", |cx| {
+        messages(&first, cx) == ["Fix the login"]
+    });
+    assert!(
+        second.read_with(cx, |page, cx| matches!(
+            page.start(cx),
+            Some(flottille_window::loading::Start::Refused(_))
+        )),
+        "the second still says it did not start"
+    );
+    assert_ne!(second.read_with(cx, |page, _| page.id().to_owned()), atlas);
 }

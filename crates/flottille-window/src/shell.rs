@@ -109,6 +109,8 @@ pub struct Starting {
     pub pictures: Vec<Arc<gpui_kit::Image>>,
     /// The machine whose project it is (`None`: this one).
     pub machine: Option<String>,
+    /// The stand-in's id, as [`Shell::stand_in`] gave it and the start carries it.
+    pub id: String,
 }
 
 /// The stand-in's id prefix: no agent of the daemon has it.
@@ -3088,30 +3090,17 @@ impl Shell {
         reply
     }
 
-    /// The page that stands in for the session of `project` the machine that answers was asked
-    /// to start, shown or not: of those still waiting, the one titled `title` when the answer
-    /// says it, or else the oldest.
-    fn standing_in(
-        &self,
-        project: &str,
-        title: Option<&str>,
-        cx: &App,
-    ) -> Option<Entity<SessionPage>> {
-        let waiting: Vec<&Entity<SessionPage>> = self
-            .standing
+    /// The page that stands in for the session whose start said `id`, shown or not, while it
+    /// still waits: answers come in any order, each finds its own page by the id it carries.
+    fn standing_in(&self, id: Option<&str>, cx: &App) -> Option<Entity<SessionPage>> {
+        let id = id?;
+        self.standing
             .iter()
-            .filter(|page| {
+            .find(|page| {
                 let read = page.read(cx);
-                read.start(cx) == Some(crate::loading::Start::Asked)
-                    && read.project() == project
-                    && read.machine() == self.answering.as_deref()
+                read.id() == id && read.start(cx) == Some(crate::loading::Start::Asked)
             })
-            .collect();
-        waiting
-            .iter()
-            .find(|page| Some(page.read(cx).title()) == title)
-            .or(waiting.first())
-            .map(|page| (*page).clone())
+            .cloned()
     }
 
     /// The agent the history shows on the session page `page`, of the row `row`.
@@ -4047,6 +4036,7 @@ impl Shell {
                 project,
                 agent,
                 title,
+                stand_in,
             } => {
                 let place = self
                     .composer_of(&project)
@@ -4080,7 +4070,7 @@ impl Shell {
                 };
                 // The page that stood in for it is the session's now, the same page (#1579),
                 // whichever machine's pages are in front: the user finds it again there.
-                let standing = self.standing_in(&project, Some(&title), cx);
+                let standing = self.standing_in(stand_in.as_deref(), cx);
                 let from_project = self.selected == Some(Selection::Project(project.clone()));
                 let mut on_it = false;
                 if standing.is_some() || (self.pages_shown() && from_project) {
@@ -4124,13 +4114,17 @@ impl Shell {
                     self.open(Selection::Session(row), window, cx);
                 }
             }
-            Outcome::NotStarted { project, why } => {
+            Outcome::NotStarted {
+                project,
+                why,
+                stand_in,
+            } => {
                 if let Some(composer) = self.composer_of(&project).cloned() {
                     composer.update(cx, |composer, cx| composer.not_started(&why, cx));
                 }
                 // The page that stood in for it says why, where the answer would have come, shown
                 // or not: the user finds it there.
-                if let Some(page) = self.standing_in(&project, None, cx) {
+                if let Some(page) = self.standing_in(stand_in.as_deref(), cx) {
                     page.update(cx, |page, cx| page.not_started(&why, cx));
                     gpui_design_system::toast(
                         gpui_design_system::Toast::failure(NOT_STARTED).detail(why),
@@ -7416,11 +7410,17 @@ impl Shell {
         }
     }
 
-    /// A session was asked from the project page's composer: its page opens now, standing in for
-    /// it with its place and its message, until the daemon answers (#1579). Asked again from the
-    /// page of a start that was refused ("Try again"), that page waits again; from anywhere else,
-    /// a page of its own opens.
-    pub fn starting(&mut self, starting: Starting, window: &mut Window, cx: &mut Context<Self>) {
+    /// A session is asked from the composer of `project` of `machine` (`None`: this one): the id
+    /// of the page that stands in for it until the daemon answers, which the start carries and
+    /// its answer says again (#1579). Asked again from the page of a start that was refused ("Try
+    /// again"), that page waits again; from its project's page, a page of its own is to open
+    /// ([`Shell::starting`]); from anywhere else, none.
+    pub fn stand_in(
+        &mut self,
+        project: &str,
+        machine: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if let Some(page) = self.session_page.clone()
             && self.standing.contains(&page)
             && self.selected == Some(Selection::Session(page.read(cx).id().to_owned()))
@@ -7428,20 +7428,34 @@ impl Shell {
                 page.read(cx).start(cx),
                 Some(crate::loading::Start::Refused(_))
             )
-            && page.read(cx).project() == starting.project
-            && page.read(cx).machine() == starting.machine.as_deref()
+            && page.read(cx).project() == project
+            && page.read(cx).machine() == machine
         {
             page.update(cx, |page, cx| page.start_asked(cx));
-            return;
+            return Some(page.read(cx).id().to_owned());
         }
         if !self.pages_shown()
-            || self.selected != Some(Selection::Project(starting.project.clone()))
-            || starting.machine != self.front
+            || self.selected != Some(Selection::Project(project.to_owned()))
+            || machine != self.front.as_deref()
+        {
+            return None;
+        }
+        self.starts_made += 1;
+        Some(format!("{STARTING}{}", self.starts_made))
+    }
+
+    /// The page of the session asked as `starting.id` opens now, standing in for it with its
+    /// place and its message, until the daemon answers (#1579): once, a page already waiting
+    /// under that id stays as it is.
+    pub fn starting(&mut self, starting: Starting, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .standing
+            .iter()
+            .any(|page| page.read(cx).id() == starting.id)
         {
             return;
         }
-        self.starts_made += 1;
-        let id = format!("{STARTING}{}", self.starts_made);
+        let id = starting.id.clone();
         let folder = match &starting.place {
             None => self
                 .pages()

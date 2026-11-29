@@ -761,6 +761,14 @@ impl Composer {
             Choice::Main => Target::Main,
             Choice::Workspace(name) => Target::Workspace(name.clone()),
         };
+        // The page that stands in for the session until the answer, which finds it by its id.
+        let machine = self.shell.machine().map(str::to_owned);
+        let (project, on) = (self.project.clone(), machine.clone());
+        let stand_in = self
+            .shell
+            .update(cx, |shell, cx| shell.stand_in(&project, on.as_deref(), cx))
+            .ok()
+            .flatten();
         let command = Command::Start {
             project: self.project.clone(),
             target: target.clone(),
@@ -769,6 +777,7 @@ impl Composer {
             images: self.attached.sending(),
             texts: self.attached.texts(cx),
             mode: self.mode.read(cx).chosen().map(str::to_owned),
+            stand_in: stand_in.clone(),
         };
         let place = match &target {
             Target::Main => None,
@@ -780,19 +789,22 @@ impl Composer {
         self.menu = None;
         self.shell.perform(command, cx);
         // The session's page opens now, not once the daemon answered (#1579).
-        let starting = crate::shell::Starting {
-            project: self.project.clone(),
-            place,
-            message: self.attached.message(cx).trim().to_owned(),
-            pictures: self.attached.pictures(),
-            machine: self.shell.machine().map(str::to_owned),
-        };
-        let shell = (*self.shell).clone();
-        window.defer(cx, move |window, cx| {
-            shell
-                .update(cx, |shell, cx| shell.starting(starting, window, cx))
-                .ok();
-        });
+        if let Some(id) = stand_in {
+            let starting = crate::shell::Starting {
+                project: self.project.clone(),
+                place,
+                message: self.attached.message(cx).trim().to_owned(),
+                pictures: self.attached.pictures(),
+                machine,
+                id,
+            };
+            let shell = (*self.shell).clone();
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.starting(starting, window, cx))
+                    .ok();
+            });
+        }
         cx.notify();
     }
 
