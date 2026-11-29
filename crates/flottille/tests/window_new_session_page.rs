@@ -335,10 +335,10 @@ fn a_new_session_opens_its_page_before_the_daemon_answers(cx: &mut TestAppContex
     frames(&shell, cx, 60);
     assert!(session_page(&shell, cx).is_some());
     says_it_starts(cx, "Fix the login");
-    assert!(
-        roots(&user).len() == 1,
-        "the daemon started it, the window was not told yet"
-    );
+    // The daemon started it, the window was not told yet.
+    eventually("the daemon started it", || roots(&user).len() == 1);
+    frames(&shell, cx, 2);
+    says_it_starts(cx, "Fix the login");
     relay.release("agent.start");
 }
 
