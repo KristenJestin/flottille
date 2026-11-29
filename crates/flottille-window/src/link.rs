@@ -129,6 +129,9 @@ pub enum Update {
         name: String,
         why: String,
         answered: bool,
+        /// A value the hub does not keep, which stayed on this machine: `shared` when the value
+        /// shared became this machine's own, `own` when this machine's own, changed since, stayed.
+        kept_here: Option<String>,
     },
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
@@ -697,6 +700,7 @@ fn settings_changed(event: &Event) -> Option<Update> {
             name: text("name").unwrap_or_default(),
             why: text("why").unwrap_or_default(),
             answered: event.data["answered"].as_bool().unwrap_or(true),
+            kept_here: text("kept_here"),
         },
         "developer.changed" => Update::DeveloperChanged,
         "developer.reported" => Update::FindingsChanged,
@@ -1361,6 +1365,7 @@ mod tests {
                 name: "about.name".into(),
                 why: "the hub cannot write".into(),
                 answered: true,
+                kept_here: None,
             })
         );
         let silent = event(

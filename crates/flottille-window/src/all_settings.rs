@@ -224,6 +224,12 @@ pub struct Shareable {
     pub declaration: Value,
 }
 
+/// Why a value saved for all machines stayed on this machine alone: the hub open does not keep
+/// `names` (one of a version before them), as a save online and one the hub took later say it.
+pub fn hub_lacks(names: &str) -> String {
+    format!("The hub does not keep {names} yet: update the hub to share it.")
+}
+
 /// What the daemon says (`settings.shared`), and the connections All machines may share.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {
@@ -242,6 +248,9 @@ pub struct Shown {
     /// A save that stopped after some of its values were shared: what was saved and why the rest
     /// was not (the window's own, beside the values read again).
     pub unsaved: Option<String>,
+    /// The values of a save the hub does not keep, which stayed this machine's own (the window's
+    /// own: each value is shared alone, one answered `old-hub` is one of them).
+    pub kept_here: Vec<String>,
 }
 
 impl Shown {
@@ -295,6 +304,13 @@ impl Shown {
             connections: shareable,
             defaults: texts(&shared["defaults"]).unwrap_or_default(),
             unsaved: shared["unsaved"].as_str().map(str::to_owned),
+            kept_here: shared["kept_here"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
@@ -678,10 +694,8 @@ impl AllSettings {
                     Some("later") => Toast::success("Saved on this machine").detail(
                         "The hub is out of reach: the other machines get it once it answers.",
                     ),
-                    Some("old-hub") => Toast::failure("Saved on this machine only").detail(
-                        "The hub is of a version that does not keep this setting for all \
-                         machines: update it.",
-                    ),
+                    Some("old-hub") => Toast::failure("Saved on this machine only")
+                        .detail(hub_lacks(&shown.kept_here.join(", "))),
                     _ => Toast::success("Saved for all machines")
                         .detail("A machine that chose its own keeps it."),
                 },

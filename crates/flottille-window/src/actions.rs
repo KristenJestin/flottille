@@ -2183,6 +2183,7 @@ fn share_each(
     let mut last: Option<Value> = None;
     let mut hub = Value::Null;
     let mut saved: Vec<String> = Vec::new();
+    let mut kept_here: Vec<String> = Vec::new();
     for (name, text) in values {
         let said = match signed_by_device(
             connect,
@@ -2193,17 +2194,33 @@ fn share_each(
             bound,
         ) {
             Ok(said) => said,
-            Err(why) if saved.is_empty() => return Err(why),
-            // Those before are shared already: the section is read again, and says what was.
+            // Those before are shared already: the last answer shows them, and says what was.
             Err(why) => {
-                let mut shown = answer(ask_alone(connect, "settings.shared", json!({}), bound))?;
+                let Some(mut shown) = last else {
+                    return Err(why);
+                };
+                let went = match hub.as_str() {
+                    Some("old-hub") => format!(
+                        " (on this machine only: {})",
+                        crate::all_settings::hub_lacks(&kept_here.join(", "))
+                    ),
+                    Some("later") => {
+                        " (on this machine: the hub is out of reach, the other machines get it \
+                         once it answers)"
+                            .to_owned()
+                    }
+                    _ => " (for all machines)".to_owned(),
+                };
                 shown["unsaved"] = json!(format!(
-                    "{} saved; {name} and what follows not ({why}).",
+                    "{} saved{went}; {name} and what follows not ({why}).",
                     saved.join(", ")
                 ));
                 return Ok(shown);
             }
         };
+        if said["hub"] == "old-hub" {
+            kept_here.push(name.clone());
+        }
         saved.push(name);
         if order(&said["hub"]) >= order(&hub) {
             hub = said["hub"].clone();
@@ -2212,6 +2229,7 @@ fn share_each(
     }
     let mut last = last.ok_or("nothing to share")?;
     last["hub"] = hub;
+    last["kept_here"] = json!(kept_here);
     Ok(last)
 }
 

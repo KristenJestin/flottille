@@ -3796,9 +3796,9 @@ impl Shell {
                 name,
                 why,
                 answered,
+                kept_here,
             } => gpui_design_system::toast(
-                Toast::failure(format!("{name} was not shared with all machines"))
-                    .detail(share_refused_detail(&why, answered)),
+                share_refused_toast(&name, &why, answered, kept_here.as_deref()),
                 cx,
             ),
             Update::ServicesChanged => {
@@ -8259,6 +8259,24 @@ mod mark {
     }
 }
 
+/// The toast of a value of all machines the hub did not keep. One it does not keep at all (a hub
+/// of before it) stayed on this machine, as a save online says it: the value shared, or this
+/// machine's own when it changed since.
+fn share_refused_toast(name: &str, why: &str, answered: bool, kept_here: Option<&str>) -> Toast {
+    match kept_here {
+        Some("own") => {
+            Toast::failure(format!("{name} was not shared with all machines")).detail(format!(
+                "{} This machine's own {name}, changed since, stays.",
+                crate::all_settings::hub_lacks(name)
+            ))
+        }
+        Some(_) => Toast::failure("Saved on this machine only")
+            .detail(crate::all_settings::hub_lacks(name)),
+        None => Toast::failure(format!("{name} was not shared with all machines"))
+            .detail(share_refused_detail(why, answered)),
+    }
+}
+
 /// What the toast of a value of all machines the hub kept not says: one it did not answer for is
 /// likely kept at the next session, one it refused is not until what it said is fixed.
 fn share_refused_detail(why: &str, answered: bool) -> String {
@@ -8277,7 +8295,27 @@ fn share_refused_detail(why: &str, answered: bool) -> String {
 
 #[cfg(test)]
 mod share_refused_tests {
-    use super::share_refused_detail;
+    use super::{share_refused_detail, share_refused_toast};
+
+    #[test]
+    fn a_value_the_hub_does_not_keep_says_which_value_stays_here() {
+        let shared = share_refused_toast("rules", "the hub does not keep it", true, Some("shared"));
+        assert_eq!(shared.title(), "Saved on this machine only");
+        assert_eq!(
+            shared.second_line(),
+            Some("The hub does not keep rules yet: update the hub to share it.")
+        );
+        let own = share_refused_toast("rules", "the hub does not keep it", true, Some("own"));
+        assert_eq!(own.title(), "rules was not shared with all machines");
+        let detail = own.second_line().unwrap_or_default();
+        assert!(detail.contains("update the hub to share it"), "{detail}");
+        assert!(
+            detail.contains("own rules, changed since, stays"),
+            "{detail}"
+        );
+        let refused = share_refused_toast("rules", "the hub cannot write", true, None);
+        assert_eq!(refused.title(), "rules was not shared with all machines");
+    }
 
     #[test]
     fn a_refusal_says_what_to_do_and_a_hub_that_did_not_answer_says_it_is_sent_again() {
