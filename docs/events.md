@@ -226,13 +226,17 @@ The hub refused a value of all machines the user changed on this machine, or did
 time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
 all machines"): the value stays this machine's, and is given again at the next session to the hub.
 The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
-refused it is not until what it said is fixed and the value changed again.
+refused it is not until what it said is fixed and the value changed again. Emitted too, `answered`,
+`why` `the hub does not keep it` and `kept_here`, for a value this machine shared while the hub was
+out of reach that the hub answering then does not keep (one of before it), once this machine kept
+it: the window says `Saved on this machine only`, or that this machine's own value stays.
 
 | Field | |
 |---|---|
 | `name` | The value's name (`about.name`, `new_session`, …). |
 | `why` | The hub's reason, or why it did not answer. |
 | `answered` | Whether the hub answered (a refusal), rather than not in time or with its session lost. |
+| `kept_here` | For a value the hub does not keep only: `shared` when the value shared became this machine's own (or, emptied, dropped its own), `own` when this machine's own value, changed after it was shared, stays. |
 
 ### `sessions.changed`
 

@@ -85,9 +85,22 @@ impl TestHub {
 
     /// Serves the hub again from its state folder, at the address it had.
     pub fn start_again(&mut self) {
+        self.serve_again(None);
+    }
+
+    /// Serves the hub again as [`start_again`](Self::start_again) does, as a hub of before that
+    /// keeps only `names` (`Hub::keep_as_before`) from its first session on.
+    pub fn start_again_as_before(&mut self, names: &'static [&'static str]) {
+        self.serve_again(Some(names));
+    }
+
+    fn serve_again(&mut self, before: Option<&'static [&'static str]>) {
         let (folder, address) = (self._folder.path().join("hub"), self.address);
         let served = self._runtime.block_on(async {
-            let hub = Hub::open(&folder, SystemClock).unwrap();
+            let mut hub = Hub::open(&folder, SystemClock).unwrap();
+            if let Some(names) = before {
+                hub.keep_as_before(names);
+            }
             let listener = tokio::net::TcpListener::bind(address).await.unwrap();
             flottille_hub::serve(hub, listener, None, Hello::ours("0.4.0")).unwrap()
         });
@@ -246,7 +259,15 @@ pub fn pc_and_server(server_user: User) -> (TestHub, Machine, Machine) {
 }
 
 pub fn pc_and_server_on(pc: Machine, server_user: User) -> (TestHub, Machine, Machine) {
-    let hub = TestHub::new();
+    pc_and_server_through(TestHub::new(), pc, server_user)
+}
+
+/// [`pc_and_server_on`], through `hub`, as the test made it (one of a version before, say).
+pub fn pc_and_server_through(
+    hub: TestHub,
+    pc: Machine,
+    server_user: User,
+) -> (TestHub, Machine, Machine) {
     let server = Machine::of(server_user);
     set_up(&hub, &pc);
     pair(&hub, &server, "server", "runner");
