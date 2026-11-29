@@ -2211,6 +2211,10 @@ choice:
   clear is not shared. **Each machine signs in for itself**: no token, no vault value and no
   sign-in ever travels, and what each action may do (judged, asked, off) and what was reviewed stay
   each machine's. Taken away from all machines, it leaves each machine as a removed one does.
+- **A connection that names a vault entry is refused for all machines** (#1516): the entry is its
+  machine's, and neither it nor its name is shared. All machines names this machine's `https://`
+  connections left out for that, under its list: `Not offered: <names>. A connection that names a
+  vault entry is not shared with all machines: a vault entry stays on its own machine.`
 - **On a machine, a connection all machines declare and it does not has no Remove** (#1516): its
   row says `From all machines`, and it is taken away on All machines, or turned off there. Edited
   there, it is that machine's own, which Remove then drops: all machines' applies again.
