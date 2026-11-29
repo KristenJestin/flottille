@@ -2019,8 +2019,9 @@ fn workspace_there(server: &Machine, agent: &str) -> (String, String) {
     (workspace, branch)
 }
 
-/// `server`'s `app` on GitHub `acme/app`, as the fake `gh` answers it: its pull request #12 on
-/// `branch`, its one check failed, and the run 900 in progress; a round of the items reads them.
+/// `server`'s `app` on GitHub `acme/app`, as the fake `gh` answers it: its ticket #5, its pull
+/// request #12 on `branch`, its one check failed, and the run 900 in progress; a round of the
+/// items reads them.
 fn red_pull_on(server: &Machine, branch: &str) {
     // Its remote read once, as a project's that was pushed, then said to be GitHub's.
     let repo = server.user.path("work/app");
@@ -2050,10 +2051,17 @@ fn red_pull_on(server: &Machine, branch: &str) {
         .call(
             "project.set_settings",
             json!({"name": "app", "repositories": [{"path": ".",
-                "forge": {"kind": "github", "repository": "acme/app"}}]}),
+                "forge": {"kind": "github", "repository": "acme/app"}}],
+                "tracker": {"kind": "github", "repository": "."}}),
         )
         .unwrap();
     server.user.gh_script(json!({
+        "issues": {"acme/app": {"5": {
+            "number": 5, "title": "The export is slow", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/app/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
         "pulls": {"acme/app": {branch: {
             "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
             "headRefName": branch, "baseRefName": "main",
@@ -2100,6 +2108,23 @@ fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_
     let agent = led_on_server(&mcp);
     let (workspace, branch) = workspace_there(&server, &agent);
     red_pull_on(&server, &branch);
+    // Its workspace there works on the ticket #5, whose pull request it is.
+    server
+        .user
+        .call(
+            "workspace.link_ticket",
+            json!({"project": "app", "name": workspace, "ticket": "#5"}),
+        )
+        .unwrap();
+    eventually("server's line says its pull request", || {
+        server.user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| {
+                line["id"] == agent.as_str() && line["subject"]["pull_request"]["key"] == "#12"
+            })
+    });
     std::fs::write(server.user.path("fake/release"), "").unwrap();
     eventually("it follows its run on server", || {
         server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
@@ -2129,10 +2154,9 @@ fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_
     assert!(machine.contains("server"), "{machine}");
     let place = label(cx, lead_place_id(&row)).unwrap_or_default();
     assert!(place.starts_with(&workspace), "{place}");
-    assert_eq!(
-        label(cx, lead_pull_id(&row)).as_deref(),
-        Some("#12, checks failing")
-    );
+    until(&shell, cx, "its pull request in its row of Leads", |cx| {
+        label(cx, lead_pull_id(&row)).as_deref() == Some("#12, checks failing")
+    });
     // Its pilot's summary counts its red check, as one of this machine's.
     assert_eq!(
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref(),
