@@ -68,7 +68,7 @@ fn pc_and_server() -> (crate::remote::TestHub, Machine, Machine) {
 }
 
 /// `values` shared from `pc` as the user's device signs them there.
-fn share(pc: &Machine, values: Value) {
+fn share(pc: &Machine, values: Value) -> Value {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let answer = pc.raw(&signed(
         &pc.device(),
@@ -78,6 +78,7 @@ fn share(pc: &Machine, values: Value) {
         json!({"values": values}),
     ));
     assert!(answer["error"].is_null(), "{answer}");
+    answer["result"].clone()
 }
 
 fn call(machine: &Machine, method: &str, params: Value) -> Value {
@@ -181,6 +182,22 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
             .read(cx)
             .toasts()
             .map(|toast| toast.title().to_owned())
+            .collect()
+    })
+}
+
+/// The second line of each toast shown, by its title.
+fn details(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| {
+                (
+                    toast.title().to_owned(),
+                    toast.second_line().unwrap_or_default().to_owned(),
+                )
+            })
             .collect()
     })
 }
@@ -357,6 +374,15 @@ fn a_save_to_a_hub_that_keeps_none_says_it_stayed_here(cx: &mut TestAppContext) 
     assert!(
         !said.contains(&"Saved for all machines".to_owned()),
         "{said:?}"
+    );
+    // Point 6 of #1525's round-5 review: the toast names what the hub does not keep.
+    let details = details(&shell, cx);
+    assert!(
+        details.contains(&(
+            "Saved on this machine only".to_owned(),
+            "The hub does not keep rules yet: update the hub to share it.".to_owned()
+        )),
+        "{details:?}"
     );
     let rules = call(&pc, "rules.show", json!({}));
     assert_eq!(rules["text"], RULES, "{rules}");
@@ -580,6 +606,82 @@ fn a_section_saved_in_part_says_so_and_shows_what_was_saved(cx: &mut TestAppCont
         (&judge, "Let a read of the project through.")
     };
     assert_eq!(text_of(unsaved.0, cx), unsaved.1);
+}
+
+/// Point 6 of #1525's round-5 review: rules shared while the hub was out of reach, which the hub
+/// of before answering then does not keep, are said as the same save online says them: saved on
+/// this machine only, the hub not keeping them yet.
+#[gpui_kit::test]
+fn rules_kept_here_from_a_hub_of_before_say_saved_on_this_machine_only(cx: &mut TestAppContext) {
+    let (mut hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    all_machines(&shell, cx);
+    hub.stop();
+    eventually("the hub is out of reach for pc", || {
+        share(&pc, json!({"rules": RULES}))["hub"] == "later"
+    });
+
+    hub.start_again_as_before(flottille_link::SHARED_NAMES_BEFORE);
+
+    until(&shell, cx, "the rules kept here are said", |cx| {
+        toasts(&shell, cx).contains(&"Saved on this machine only".to_owned())
+    });
+    let details = details(&shell, cx);
+    assert!(
+        details.contains(&(
+            "Saved on this machine only".to_owned(),
+            "The hub does not keep rules yet: update the hub to share it.".to_owned()
+        )),
+        "{details:?}"
+    );
+}
+
+/// Nit 4 of #1525's round-4 review: a section saved in part while the hub is out of reach says,
+/// beside what was not saved, where what was saved went.
+#[gpui_kit::test]
+fn a_section_saved_in_part_says_where_the_saved_values_went(cx: &mut TestAppContext) {
+    let (mut hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    hub.stop();
+    pc.wait_until("the hub is out of reach", |remote| {
+        remote["hub"]["state"] == "unreachable"
+    });
+    let signs = signing(&pc);
+    let count = Arc::new(AtomicU64::new(0));
+    let counted = count.clone();
+    let failing: Sign = Arc::new(move |target, request| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(std::io::Error::other("the device key is locked"));
+        }
+        signs(target, request)
+    });
+    shell.update(cx, |s, _| s.sign_with(failing));
+    all_machines(&shell, cx);
+    let judge = text_field(&shell, "judge.guidance", cx);
+    put_text(&judge, "Let a read of the project through.", cx);
+    let compaction = text_field(&shell, "compaction.guidance", cx);
+    put_text(
+        &compaction,
+        "Keep the decisions and the open questions.",
+        cx,
+    );
+    until(&shell, cx, "the Save unfolds", |cx| {
+        present(cx, "all-guidance-save")
+    });
+    settle(&shell, cx);
+
+    click(&shell, "all-guidance-save", cx);
+
+    until(&shell, cx, "the save is said", |cx| {
+        !toasts(&shell, cx).is_empty()
+    });
+    let details = details(&shell, cx);
+    let (_, detail) = details
+        .iter()
+        .find(|(title, _)| title == "Partly saved")
+        .unwrap_or_else(|| panic!("{details:?}"));
+    assert!(detail.contains("out of reach"), "{detail}");
+    assert!(detail.contains("the device key is locked"), "{detail}");
 }
 
 /// Point 3 of #1525's review (#1462): a shade chosen on a machine stays its own, even the same as

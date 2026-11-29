@@ -857,14 +857,15 @@ fn refusals(machine: &Machine) -> Vec<Value> {
         .collect()
 }
 
-/// B1 of #1525's round-4 review: a value shared while the hub is out of reach waits for it; when
-/// the hub that answers is one of before, which does not keep it, the value becomes this
-/// machine's own, leaves the values of all machines, and the user is told.
+/// B1 of #1525's round-4 and round-5 reviews: a value shared while the hub is out of reach waits
+/// for it; when the hub that answers is one of before, which does not keep it, the value becomes
+/// this machine's own, as the same click online makes it (replacing an own value chosen before),
+/// leaves the values of all machines, and the user is told it stays here.
 #[test]
 fn rules_shared_while_a_hub_of_before_is_out_of_reach_stay_this_machine_s_own() {
     let (mut hub, pc, server) = machines_on_a_hub_of_before();
-    // This machine's own judge guidance, chosen before: what it shares for all machines while
-    // the hub is out of reach does not replace it here.
+    // This machine's own judge guidance, chosen before the one shared for all machines: as
+    // online, the one shared replaces it here.
     call(&pc, "judge.set", json!({"text": "Ask about every write."}));
     hub.stop();
     eventually("the hub is out of reach for pc", || {
@@ -884,21 +885,18 @@ fn rules_shared_while_a_hub_of_before_is_out_of_reach_stay_this_machine_s_own() 
     });
     let said = refusals(&pc);
     for name in ["rules", "judge.guidance"] {
-        let refusal = said
-            .iter()
-            .find(|event| event["data"]["name"] == name)
-            .unwrap_or_else(|| panic!("{name}: {said:?}"));
+        let refusal = refusal_of(&said, name);
         assert_eq!(refusal["data"]["answered"], true, "{refusal}");
-        assert_eq!(
-            refusal["data"]["why"], "the hub does not keep it",
-            "{refusal}"
-        );
+        assert_eq!(refusal["data"]["kept_here"], "shared", "{refusal}");
     }
     let rules = call(&pc, "rules.show", json!({}));
     assert_eq!(rules["text"], "Rules of pc.", "{rules}");
     assert_eq!(rules["source"], "global", "{rules}");
     let judge = call(&pc, "judge.show", json!({}));
-    assert_eq!(judge["text"], "Ask about every write.", "{judge}");
+    assert_eq!(
+        judge["text"], "Let a read of the project through.",
+        "{judge}"
+    );
     let all = shared(&pc)["all"].clone();
     assert!(all.get("rules").is_none(), "{all}");
     assert!(all.get("judge.guidance").is_none(), "{all}");
@@ -907,6 +905,140 @@ fn rules_shared_while_a_hub_of_before_is_out_of_reach_stay_this_machine_s_own() 
     assert!(!kept.contains("\"judge.guidance\""), "{kept}");
     assert_ne!(call(&server, "rules.show", json!({}))["source"], "all");
     assert!(!hub_copy(&hub).contains("\"rules\""));
+}
+
+/// The refusal of `name` among `said`.
+fn refusal_of(said: &[Value], name: &str) -> Value {
+    said.iter()
+        .find(|event| event["data"]["name"] == name)
+        .unwrap_or_else(|| panic!("{name}: {said:?}"))
+        .clone()
+}
+
+/// B1 of #1525's round-5 review: this machine's own value changed after the one shared while the
+/// hub was out of reach is the user's latest choice here: when the hub of before does not keep
+/// the shared one, the own stays, and the user is told which.
+#[test]
+fn an_own_value_changed_after_the_one_shared_while_out_of_reach_stays() {
+    let (mut hub, pc, _server) = machines_on_a_hub_of_before();
+    hub.stop();
+    eventually("the hub is out of reach for pc", || {
+        share(
+            &pc,
+            "pc",
+            "judge.guidance",
+            "Let a read of the project through.",
+        )["hub"]
+            == "later"
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    call(&pc, "judge.set", json!({"text": "Ask about every write."}));
+
+    hub.start_again_as_before(flottille_link::SHARED_NAMES_BEFORE);
+
+    eventually("the hub of before's refusal is said", || {
+        !refusals(&pc).is_empty()
+    });
+    let refusal = refusal_of(&refusals(&pc), "judge.guidance");
+    assert_eq!(refusal["data"]["kept_here"], "own", "{refusal}");
+    let judge = call(&pc, "judge.show", json!({}));
+    assert_eq!(judge["text"], "Ask about every write.", "{judge}");
+    let kept = std::fs::read_to_string(pc.folder().join("shared.json")).unwrap_or_default();
+    assert!(!kept.contains("\"judge.guidance\""), "{kept}");
+}
+
+/// Nit 3 of #1525's round-4 review: a value emptied while the hub is out of reach, which the
+/// hub of before answering then does not keep, drops this machine's own choice, as online.
+#[test]
+fn rules_emptied_while_a_hub_of_before_is_out_of_reach_leave_this_machine_s_own() {
+    let (mut hub, pc, _server) = machines_on_a_hub_of_before();
+    call(&pc, "rules.set", json!({"text": "Rules of pc."}));
+    hub.stop();
+    eventually("the hub is out of reach for pc", || {
+        share(&pc, "pc", "rules", "")["hub"] == "later"
+    });
+
+    hub.start_again_as_before(flottille_link::SHARED_NAMES_BEFORE);
+
+    eventually("the hub of before's refusal is said", || {
+        !refusals(&pc).is_empty()
+    });
+    let rules = call(&pc, "rules.show", json!({}));
+    assert_ne!(rules["text"], "Rules of pc.", "{rules}");
+    assert_ne!(rules["source"], "global", "{rules}");
+}
+
+/// Nit 2 of #1525's round-4 review: a value shared while the hub is out of reach that cannot be
+/// written as this machine's own stays where it was, in the values of all machines, never lost
+/// from both, and no toast says it stays here.
+#[test]
+fn a_value_that_cannot_be_kept_here_stays_with_all_machines() {
+    let (mut hub, pc, _server) = machines_on_a_hub_of_before();
+    hub.stop();
+    eventually("the hub is out of reach for pc", || {
+        share(&pc, "pc", "rules", "Rules of pc.")["hub"] == "later"
+    });
+    share(
+        &pc,
+        "pc",
+        "judge.guidance",
+        "Let a read of the project through.",
+    );
+    // The judge's file cannot be written: a folder stands in its place.
+    std::fs::create_dir_all(pc.user.path("config/flottille/judge.md")).unwrap();
+
+    hub.start_again_as_before(flottille_link::SHARED_NAMES_BEFORE);
+
+    eventually("the rules' refusal is said", || !refusals(&pc).is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    let said = refusals(&pc);
+    assert!(
+        !said
+            .iter()
+            .any(|event| event["data"]["name"] == "judge.guidance"),
+        "{said:?}"
+    );
+    let kept = std::fs::read_to_string(pc.folder().join("shared.json")).unwrap_or_default();
+    assert!(kept.contains("\"judge.guidance\""), "{kept}");
+    assert!(!kept.contains("\"rules\""), "{kept}");
+}
+
+/// Nit 4 of #1525's round-4 review: a value another machine shared, which the hub of before
+/// answering now does not keep, is that machine's business: this one leaves it as it is, follows
+/// it as before, and says nothing of it.
+#[test]
+fn a_value_another_machine_shared_is_left_as_it_is_by_a_hub_of_before() {
+    let (mut hub, pc, server) = machines();
+    share(&server, "server", "rules", "Rules of server.");
+    eventually("pc follows the rules of all machines", || {
+        call(&pc, "rules.show", json!({}))["source"] == "all"
+    });
+    hub.stop();
+    eventually("the hub is out of reach for pc", || {
+        share(
+            &pc,
+            "pc",
+            "judge.guidance",
+            "Let a read of the project through.",
+        )["hub"]
+            == "later"
+    });
+
+    hub.start_again_as_before(flottille_link::SHARED_NAMES_BEFORE);
+
+    eventually("the judge guidance's refusal is said", || {
+        !refusals(&pc).is_empty()
+    });
+    let said = refusals(&pc);
+    assert!(
+        !said.iter().any(|event| event["data"]["name"] == "rules"),
+        "{said:?}"
+    );
+    let rules = call(&pc, "rules.show", json!({}));
+    assert_eq!(rules["text"], "Rules of server.", "{rules}");
+    assert_eq!(rules["source"], "all", "{rules}");
+    let kept = std::fs::read_to_string(pc.folder().join("shared.json")).unwrap_or_default();
+    assert!(kept.contains("\"rules\""), "{kept}");
 }
 
 /// A nit of #1525's round-4 review: a value emptied on a hub of before, which does not keep it,
