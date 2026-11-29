@@ -22,9 +22,11 @@ const CATALOGUE: &str = "\n[commands.ends]\nline = \"./ends.sh\"\n\
     [commands.pnpm-brief]\nline = \"./pnpm-brief.sh\"\n\
     [commands.pnpm-waits]\nline = \"./pnpm-waits.sh\"\n\
     [commands.seed]\nline = \"./seed.sh\"\n\
-    [commands.victim]\nline = \"./victim.sh\"\n";
+    [commands.victim]\nline = \"./victim.sh\"\n\
+    [commands.noisy]\nline = \"./noisy.sh\"\n\
+    [commands.loud]\nline = \"./loud.sh\"\n";
 
-const SCRIPTS: [(&str, &str); 7] = [
+const SCRIPTS: [(&str, &str); 9] = [
     // Outlives a call that waits 1 s, then fails with a coloured last line.
     (
         "ends.sh",
@@ -49,6 +51,19 @@ const SCRIPTS: [(&str, &str); 7] = [
     (
         "seed.sh",
         "#!/bin/sh\necho seeding\nwhile [ ! -f seeded ]; do sleep 0.1; done\necho seeded\n",
+    ),
+    // Writes 15 lines of 1,500 characters, then waits as the seed does: its answer is long.
+    (
+        "noisy.sh",
+        "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
+         head -c 1500 /dev/zero | tr '\\0' n; echo; done\n\
+         while [ ! -f seeded ]; do sleep 0.1; done\n",
+    ),
+    // Outlives a call that waits 1 s, its last lines 20 of 1,500 characters: its end is a long note.
+    (
+        "loud.sh",
+        "#!/bin/sh\nsleep 2\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+         head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
     ),
     // Says its pid, for a signal from outside Flottille.
     (
@@ -1595,29 +1610,6 @@ fn a_delivery_that_interrupts_the_agent_s_turn_does_not_stop_its_runs() {
     the_seed_goes_on_to_its_end(&user, &agent, &workspace);
 }
 
-/// The case seen (#1548): an urgent delivery (its pilot's message, as a command's end here), not
-/// taken while the session's only call waits for its seed, is pinned as a note; 30 s later the
-/// turn is cancelled for it to be read, and the agent gives its call up.
-#[test]
-fn an_urgent_delivery_not_taken_while_a_run_call_waits_does_not_stop_the_run() {
-    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
-    let (agent, mcp, workspace) = seeding_session(&user);
-    eventually("the seed to run", || !listed(&user, &agent).is_empty());
-    let other = start(&mcp, "ends");
-    eventually("the other command's end", || {
-        state_of(&user, &agent, &other) == "exited"
-    });
-
-    user.call("test.advance", json!({"ms": 31_000})).unwrap();
-
-    eventually("the call given up", || {
-        user.received()
-            .iter()
-            .any(|record| record["mcp"]["cancelled"] == true)
-    });
-    the_seed_goes_on_to_its_end(&user, &agent, &workspace);
-}
-
 #[test]
 fn a_stopped_run_says_who_stopped_it() {
     let user = User::with_fake_agent();
@@ -1766,12 +1758,13 @@ fn a_run_stopped_by_flottille_stopping_says_so() {
     assert_eq!(shown["stopped_by"], "daemon", "{shown}");
 }
 
-/// A note pinned while the session's call waits is not taken into the answer of that call once
-/// given up (a message sent at once): no one reads it, and the note would be lost.
+/// A note pinned while the session's run call waits, and a message sent at once: the call answers
+/// early with the note (#1558), or is given up first and the note goes in a prompt (#1548). Either
+/// way it reaches the agent, once.
 #[test]
-fn a_call_given_up_takes_no_note() {
+fn a_note_reaches_an_agent_once_when_its_run_call_is_given_up() {
     let user = User::with_fake_agent();
-    let (agent, mcp, _) = seeding_session(&user);
+    let (agent, mcp, _) = seeding_session_that_goes_on(&user);
     eventually("the seed to run", || !listed(&user, &agent).is_empty());
     let other = start(&mcp, "ends");
     eventually("the other command's end", || {
@@ -1793,6 +1786,206 @@ fn a_call_given_up_takes_no_note() {
     )
     .unwrap();
 
-    let prompt = prompted(&user, &["[flottille:command-ended]", &other]);
-    assert!(prompt.contains("exited with code 3"), "{prompt}");
+    prompted(&user, &["Look at this first."]);
+    std::thread::sleep(Duration::from_millis(800));
+    let in_answer = user
+        .received()
+        .iter()
+        .filter(|record| record["mcp"]["status"].is_u64())
+        .filter(|record| record["mcp"]["body"].to_string().contains(&other))
+        .count();
+    let in_prompts = prompts(&user)
+        .iter()
+        .filter(|p| p.contains("[flottille:command-ended]") && p.contains(&other))
+        .count();
+    assert_eq!(in_answer + in_prompts, 1, "{:?}", prompts(&user));
+}
+
+// A run call that waits answers early for an urgent note (#1558).
+
+/// `seeding_session`, its turn going on for a while after the call answered, as an agent's turn
+/// does: the fallback has a turn to cancel.
+fn seeding_session_that_goes_on(user: &User) -> (String, Mcp, PathBuf) {
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"mcp": {"tool": "run",
+            "arguments": {"task": "seed", "timeout": 600}, "keyed": true,
+            "cancellable": true}}, {"wait": 4000}]}
+    ]}));
+    session(user)
+}
+
+/// The text the fake agent's own call was answered with, once it was.
+fn the_call_s_answer(user: &User) -> String {
+    let answered = || {
+        user.received()
+            .iter()
+            .find(|record| record["mcp"]["status"].is_u64())
+            .map(|record| {
+                record["mcp"]["body"]["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+    };
+    eventually("the call's answer", || answered().is_some());
+    answered().unwrap()
+}
+
+/// The seed runs under the session's call, and the session's own `ends` ended meanwhile: its end
+/// is pinned as an urgent note while the call waits. The seed's id and `ends`'s.
+fn a_note_pinned_while_the_seed_waits(user: &User, agent: &str, mcp: &Mcp) -> (String, String) {
+    eventually("the seed to run", || !listed(user, agent).is_empty());
+    let seed = listed(user, agent)[0]["run"].as_str().unwrap().to_owned();
+    let other = start(mcp, "ends");
+    eventually("the other command's end", || {
+        state_of(user, agent, &other) == "exited"
+    });
+    (seed, other)
+}
+
+fn no_cancel(user: &User) {
+    assert!(
+        user.received_requests("session/cancel").is_empty(),
+        "the turn was cancelled"
+    );
+    assert!(
+        !user
+            .received()
+            .iter()
+            .any(|record| record["mcp"]["cancelled"] == true),
+        "the call was given up"
+    );
+}
+
+#[test]
+fn a_run_call_answers_early_when_an_urgent_note_is_pinned() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, _) = seeding_session_that_goes_on(&user);
+
+    let (seed, _) = a_note_pinned_while_the_seed_waits(&user, &agent, &mcp);
+
+    let answer = the_call_s_answer(&user);
+    assert!(answer.starts_with(&format!("run {seed}")), "{answer}");
+    assert!(answer.contains("is running"), "{answer}");
+    assert!(answer.contains("it keeps going"), "{answer}");
+    assert_eq!(state_of(&user, &agent, &seed), "running");
+}
+
+#[test]
+fn the_note_is_in_the_run_call_s_answer_and_the_turn_is_kept() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, _) = seeding_session_that_goes_on(&user);
+
+    let (_, other) = a_note_pinned_while_the_seed_waits(&user, &agent, &mcp);
+
+    let answer = the_call_s_answer(&user);
+    assert!(answer.contains("<flottille-note"), "{answer}");
+    assert!(answer.contains("[flottille:command-ended]"), "{answer}");
+    assert!(answer.contains(&other), "{answer}");
+    assert!(answer.contains("exited with code 3"), "{answer}");
+    no_cancel(&user);
+    // Read once, in the answer: no prompt says it again.
+    never_prompted(&user, &other);
+}
+
+#[test]
+fn the_fallback_does_not_cancel_a_turn_whose_run_call_took_the_note() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (agent, mcp, _) = seeding_session_that_goes_on(&user);
+    let (_, other) = a_note_pinned_while_the_seed_waits(&user, &agent, &mcp);
+    assert!(the_call_s_answer(&user).contains(&other));
+
+    // Past the fallback, while the turn still goes on.
+    user.call("test.advance", json!({"ms": 31_000})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+
+    no_cancel(&user);
+    never_prompted(&user, &other);
+}
+
+#[test]
+fn a_run_detached_for_a_note_still_delivers_its_end_once() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, workspace) = seeding_session_that_goes_on(&user);
+    a_note_pinned_while_the_seed_waits(&user, &agent, &mcp);
+    assert!(the_call_s_answer(&user).contains("it keeps going"));
+
+    the_seed_goes_on_to_its_end(&user, &agent, &workspace);
+}
+
+#[test]
+fn another_agent_s_note_does_not_answer_the_run_call() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"mcp": {"tool": "run",
+            "arguments": {"task": "seed", "timeout": 600}, "keyed": true,
+            "cancellable": true}}]},
+        {"when": "meanwhile", "do": [{"wait": 6000}]}
+    ]}));
+    let (agent, _, workspace) = session(&user);
+    eventually("the seed to run", || !listed(&user, &agent).is_empty());
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": "w", "message": "meanwhile"}),
+        )
+        .unwrap();
+    let second = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    let second_mcp = Mcp::initialize(&url, &authorization);
+
+    // The second agent's command ends while its turn goes on: its note is its own.
+    let other = start(&second_mcp, "ends");
+    eventually("the other command's end", || {
+        state_of(&user, &second, &other) == "exited"
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+
+    assert!(
+        !user
+            .received()
+            .iter()
+            .any(|record| record["mcp"]["status"].is_u64()),
+        "the first agent's call answered"
+    );
+    std::fs::write(workspace.join("seeded"), "").unwrap();
+    assert!(the_call_s_answer(&user).contains("exited with code 0"));
+}
+
+/// A note that would not fit in what the waiting call's answer leaves of a result does not answer
+/// it early: the call goes on waiting, and the fallback handles the note as before (#1558).
+#[test]
+fn a_note_too_long_for_the_answer_leaves_the_run_call_waiting() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"mcp": {"tool": "run",
+            "arguments": {"task": "noisy", "timeout": 600}, "keyed": true,
+            "cancellable": true}}]}
+    ]}));
+    let (agent, mcp, _) = session(&user);
+    eventually("the noisy command to run", || {
+        !listed(&user, &agent).is_empty()
+    });
+    let loud = start(&mcp, "loud");
+    eventually("the loud command's end", || {
+        state_of(&user, &agent, &loud) == "exited"
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(
+        !user
+            .received()
+            .iter()
+            .any(|record| record["mcp"]["status"].is_u64()),
+        "the call answered for a note it has no room for"
+    );
+    user.call("test.advance", json!({"ms": 31_000})).unwrap();
+    eventually("the call given up", || {
+        user.received()
+            .iter()
+            .any(|record| record["mcp"]["cancelled"] == true)
+    });
+    let prompt = prompted(&user, &["[flottille:command-ended]", &loud]);
+    assert!(prompt.contains("exited with code 0"), "{prompt}");
 }

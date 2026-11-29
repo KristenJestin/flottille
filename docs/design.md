@@ -351,7 +351,8 @@ something happens or when nothing does.
 Exactly the mechanism of `reference/hemera.md` §5: stored before sent (idempotent id), targeted
 at a lineage, `between-turns` / `urgent` / `redirect`, pumped as one prompt when the agent is
 between turns, pinned as a note on the next tool result when it is mid-turn (with the 30 s
-fallback that cancels the turn and sends it as a prompt), given back when a turn fails, escaped so
+fallback that cancels the turn and sends it as a prompt; a `run` call that waits answers early
+with it, its run detached, `docs/tools.md`), given back when a turn fails, escaped so
 data can never forge a marker. No timers wake an agent: waking is always a delivery.
 
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
