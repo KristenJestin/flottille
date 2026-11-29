@@ -1299,21 +1299,24 @@ fn eval(script: &Value, log: &Option<String>) {
         );
         std::process::exit(1);
     }
-    let field = |tag: &str, kind: &str, id: &str, autocomplete: &str, label: &str| {
+    // Each selector the path Flottille's script makes, from `html`.
+    let field = |tag: &str, kind: &str, id: &str, autocomplete: &str, label: &str, at: u8| {
         json!({"tag": tag, "type": kind, "name": id, "id": id, "autocomplete": autocomplete,
-            "label": label, "form": 0, "shown": true, "selector": format!("#{id}")})
+            "label": label, "form": 0, "shown": true,
+            "selector": format!("html > body:nth-child(2) > form:nth-child(1) > {tag}:nth-child({at})")})
     };
     let fields = behaviour.get("fields").cloned().unwrap_or_else(|| {
         json!([
-            field("input", "email", "username", "username", "Email"),
+            field("input", "email", "username", "username", "Email", 1),
             field(
                 "input",
                 "password",
                 "password",
                 "current-password",
-                "Password"
+                "Password",
+                2
             ),
-            field("button", "submit", "sign-in", "", "Sign in"),
+            field("button", "submit", "sign-in", "", "Sign in", 3),
         ])
     });
     println!(

@@ -5038,17 +5038,19 @@ fn the_login_fills_the_fields_it_found_on_the_page() {
     // "Username or email" text field, its password field and its "Sign In" input. Flottille looks
     // at the page and gives agent-browser the three fields it found, by type and label.
     let user = user();
+    let at = |n: u8| format!("html > body:nth-child(2) > form:nth-child(2) > input:nth-child({n})");
     let fields = json!([
         {"tag": "input", "type": "text", "name": "q", "id": "", "autocomplete": "",
-            "label": "Search", "form": -1, "shown": true, "selector": "#search"},
+            "label": "Search", "form": -1, "shown": true,
+            "selector": "html > body:nth-child(2) > input:nth-child(1)"},
         {"tag": "input", "type": "text", "name": "username", "id": "username",
             "autocomplete": "username", "label": "Username or email", "form": 0, "shown": true,
-            "selector": "#username"},
+            "selector": at(1)},
         {"tag": "input", "type": "password", "name": "password", "id": "password",
             "autocomplete": "current-password", "label": "Password", "form": 0, "shown": true,
-            "selector": "#password"},
+            "selector": at(2)},
         {"tag": "input", "type": "submit", "name": "login", "id": "kc-login", "autocomplete": "",
-            "label": "", "form": 0, "shown": true, "selector": "#kc-login"},
+            "label": "", "form": 0, "shown": true, "selector": at(3)},
     ]);
     browser(&user, &agent_browser("0.43.0"), json!({"fields": fields}));
     let (_, mcp) = signed_up(&user);
@@ -5060,13 +5062,24 @@ fn the_login_fills_the_fields_it_found_on_the_page() {
     let filled = form(&user).expect("the form was filled");
     assert_eq!(filled["username"], "tester@example.com");
     let login = logged(&user, "browser", "login");
-    let args = login[0]["args"].to_string();
-    for word in [
-        "\"--username-selector\",\"#username\"",
-        "\"--password-selector\",\"#password\"",
-        "\"--submit-selector\",\"#kc-login\"",
+    // Each the field's path, with a guard that matches nothing if the page changed under it.
+    let args: Vec<String> = serde_json::from_value(login[0]["args"].clone()).unwrap();
+    for (flag, selector) in [
+        (
+            "--username-selector",
+            format!("{}:not([type=\"password\"])", at(1)),
+        ),
+        (
+            "--password-selector",
+            format!("{}[type=\"password\"]", at(2)),
+        ),
+        ("--submit-selector", format!("{}[type=\"submit\"]", at(3))),
     ] {
-        assert!(args.contains(word), "{word}: {args}");
+        let given = args
+            .iter()
+            .position(|arg| arg == flag)
+            .map(|at| &args[at + 1]);
+        assert_eq!(given, Some(&selector), "{flag}: {args:?}");
     }
     // Looked at after the page was loaded, before anything was asked of the vault.
     assert_eq!(logged(&user, "browser", "eval").len(), 1);

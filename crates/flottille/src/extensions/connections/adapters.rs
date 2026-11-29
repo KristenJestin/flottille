@@ -2822,7 +2822,7 @@ mod tests {
         }
     }
 
-    /// A field of a page, as Flottille's script describes it, named `#<id>`.
+    /// A field of a page, as Flottille's script describes it; [`page`] gives it its selector.
     fn field(tag: &str, kind: &str, id: &str, label: &str, form: i64) -> Field {
         Field {
             tag: tag.into(),
@@ -2832,9 +2832,20 @@ mod tests {
             label: label.into(),
             form,
             shown: true,
-            selector: format!("#{id}"),
             ..Field::default()
         }
+    }
+
+    /// `fields` as children of the page's body, each the selector Flottille's script makes.
+    fn page<const N: usize>(mut fields: [Field; N]) -> [Field; N] {
+        for (at, field) in fields.iter_mut().enumerate() {
+            field.selector = format!(
+                "html > body:nth-child(2) > {}:nth-child({})",
+                field.tag,
+                at + 1
+            );
+        }
+        fields
     }
 
     #[test]
@@ -2845,19 +2856,20 @@ mod tests {
         user.autocomplete = "off".into();
         let mut hidden = field("input", "hidden", "credentialId", "", 0);
         hidden.shown = false;
-        let fields = [
+        let fields = page([
             field("input", "text", "q", "Search", -1),
             user,
             field("input", "password", "password", "Password", 0),
             hidden,
             field("input", "submit", "kc-login", "", 0),
-        ];
+        ]);
         assert_eq!(
             chosen(&fields, "sso.example.test"),
             Ok(SignIn {
-                username: "#username".into(),
-                password: "#password".into(),
-                submit: "#kc-login".into(),
+                username: "html > body:nth-child(2) > input:nth-child(2):not([type=\"password\"])"
+                    .into(),
+                password: "html > body:nth-child(2) > input:nth-child(3)[type=\"password\"]".into(),
+                submit: "html > body:nth-child(2) > input:nth-child(5)[type=\"submit\"]".into(),
             })
         );
     }
@@ -2866,7 +2878,7 @@ mod tests {
     fn the_username_is_the_field_its_label_names_before_the_password_of_its_form() {
         // A sign-up form beside it, and a remember-me text field: the account field is the one
         // its label names, in the password's own form.
-        let fields = [
+        let fields = page([
             field("input", "email", "signup-email", "Email", 0),
             field("button", "submit", "signup", "Sign up", 0),
             field("input", "text", "account", "Account name", 1),
@@ -2874,44 +2886,134 @@ mod tests {
             field("input", "password", "secret", "Password", 1),
             field("button", "button", "show", "Show", 1),
             field("button", "submit", "go", "Sign in", 1),
-        ];
+        ]);
         let found = chosen(&fields, "sso.example.test").unwrap();
-        assert_eq!(found.username, "#account");
-        assert_eq!(found.password, "#secret");
-        assert_eq!(found.submit, "#go");
+        assert!(
+            found.username.starts_with(&fields[2].selector),
+            "{}",
+            found.username
+        );
+        assert!(
+            found.password.starts_with(&fields[4].selector),
+            "{}",
+            found.password
+        );
+        assert_eq!(
+            found.submit,
+            "html > body:nth-child(2) > button:nth-child(7):not([type=\"button\"]):not([type=\"reset\"])"
+        );
     }
 
     #[test]
     fn a_page_without_a_password_field_says_so_with_its_host() {
-        let fields = [field("input", "text", "q", "Search", -1)];
+        let fields = page([field("input", "text", "q", "Search", -1)]);
         assert_eq!(
             chosen(&fields, "sso.example.test"),
             Err("no password field on sso.example.test".to_owned())
         );
         // A hidden one is none.
-        let mut hidden = field("input", "password", "password", "Password", 0);
+        let [mut hidden] = page([field("input", "password", "password", "Password", 0)]);
         hidden.shown = false;
         assert!(chosen(&[hidden], "sso.example.test").is_err());
     }
 
     #[test]
     fn a_form_without_a_username_or_a_submit_says_which() {
-        let alone = [
+        let alone = page([
             field("input", "password", "password", "Password", 0),
             field("button", "submit", "go", "Sign in", 0),
-        ];
+        ]);
         assert_eq!(
             chosen(&alone, "sso.example.test"),
             Err("no username or email field before the password field on sso.example.test".into())
         );
-        let unsent = [
+        let unsent = page([
             field("input", "email", "email", "Email", 0),
             field("input", "password", "password", "Password", 0),
             field("button", "button", "go", "Sign in", 0),
-        ];
+        ]);
         assert_eq!(
             chosen(&unsent, "sso.example.test"),
             Err("no submit button in the sign-in form on sso.example.test".into())
+        );
+    }
+
+    #[test]
+    fn a_password_selector_matches_only_a_password_field() {
+        // The page drew itself again between the look and the fill (a banner inserted above the
+        // form): the path now leads to the username field. Its guard makes it match nothing,
+        // so the secret is never typed into a field whose value a snapshot shows.
+        let fields = page([
+            field("input", "email", "email", "Email", 0),
+            field("input", "password", "password", "Password", 0),
+            field("button", "submit", "go", "Sign in", 0),
+        ]);
+        let found = chosen(&fields, "sso.example.test").unwrap();
+        assert_eq!(
+            found.password,
+            format!("{}[type=\"password\"]", fields[1].selector)
+        );
+        assert!(
+            found.username.ends_with(":not([type=\"password\"])"),
+            "{}",
+            found.username
+        );
+    }
+
+    #[test]
+    fn a_selector_the_page_made_up_is_refused() {
+        // The page's own script answers in place of Flottille's (it replaced
+        // `querySelectorAll`): a selector that is not the path Flottille's script makes is no
+        // field, so no selector of the page's reaches agent-browser.
+        for made_up in [
+            "#password",
+            "input",
+            "html",
+            "html > body:nth-child(2) > input:nth-child(1), input[type=text]",
+            "html > body:nth-child(2) > input:nth-child(x)",
+            "html > body:nth-child(2) > Input:nth-child(1)",
+            "html > body:nth-child(2) > input:nth-child(1) ~ input",
+            "html > body:nth-child(2) > input:nth-child(1)[type=text]",
+            "-html > input:nth-child(1)",
+        ] {
+            let mut password = field("input", "password", "password", "Password", 0);
+            password.selector = made_up.into();
+            assert_eq!(
+                chosen(&[password], "sso.example.test"),
+                Err("no password field on sso.example.test".to_owned()),
+                "{made_up}"
+            );
+        }
+        // A path whose last step is not the tag the field says it is.
+        let mut password = field("input", "password", "password", "Password", 0);
+        password.selector = "html > body:nth-child(2) > textarea:nth-child(1)".into();
+        assert!(chosen(&[password], "sso.example.test").is_err());
+    }
+
+    #[test]
+    fn a_path_as_the_script_makes_it_is_given_with_its_guard() {
+        // A form as a real page nests it: the selectors are the script's paths from `html`.
+        let mut fields = [
+            field("input", "text", "username", "Username or email", 0),
+            field("input", "password", "password", "Password", 0),
+            field("input", "submit", "kc-login", "", 0),
+        ];
+        let form =
+            "html > body:nth-child(2) > div:nth-child(1) > div:nth-child(3) > form:nth-child(1)";
+        fields[0].selector = format!("{form} > div:nth-child(1) > input:nth-child(2)");
+        fields[1].selector = format!("{form} > div:nth-child(2) > input:nth-child(2)");
+        fields[2].selector = format!("{form} > div:nth-child(4) > input:nth-child(1)");
+        assert_eq!(
+            chosen(&fields, "sso.example.test"),
+            Ok(SignIn {
+                username: format!(
+                    "{form} > div:nth-child(1) > input:nth-child(2):not([type=\"password\"])"
+                ),
+                password: format!(
+                    "{form} > div:nth-child(2) > input:nth-child(2)[type=\"password\"]"
+                ),
+                submit: format!("{form} > div:nth-child(4) > input:nth-child(1)[type=\"submit\"]"),
+            })
         );
     }
 
