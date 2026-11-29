@@ -285,6 +285,8 @@ pub struct Plan {
 struct Copies {
     staging: Option<CString>,
     files: Vec<Copy>,
+    /// The folders shown as they were at the start, shallowest first.
+    views: Vec<View>,
     /// Where the child says why they were not given.
     failed: Option<&'static AtomicI32>,
     /// A test's: the file system is not taken away, as when the kernel refuses it.
@@ -302,6 +304,42 @@ struct Copy {
     text: Vec<u8>,
     tree: libc::c_int,
 }
+
+/// A folder the user cannot write that holds copies, put over itself whole as it was when the
+/// command started: its copies files of the view, its links made again, every other entry bound
+/// from what it was. A file of it replaced by a rename (as a package update writes one) takes the
+/// mount on the old one away in every namespace, and a copy put over the file alone was gone
+/// with it for a command that had started: its `ssh` then refused the new file, owned by no one
+/// it knows (#1542). Over the folder, the view is not on any file a rename replaces.
+struct View {
+    staged: CString,
+    target: CString,
+    /// The folder read (device, inode), as for a copy.
+    id: (u64, u64),
+    entries: Vec<Entry>,
+    tree: libc::c_int,
+}
+
+/// An entry of a [`View`], at its path in the staged folder.
+struct Entry {
+    staged: CString,
+    kind: Kind,
+}
+
+enum Kind {
+    Copied(Vec<u8>),
+    Link(CString),
+    /// A folder (true) or a file bound from `source`, cloned before anything is mounted.
+    Bound {
+        source: CString,
+        folder: bool,
+        tree: libc::c_int,
+    },
+}
+
+/// The entries of a folder shown whole, at most; one with more has its copies put over its files
+/// alone.
+const VIEW_ENTRIES_MAX: usize = 64;
 
 /// Whether the kernel gives a confined command a private mount namespace.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -476,6 +514,32 @@ impl Plan {
         else {
             return Some(self);
         };
+        let mut folders: Vec<PathBuf> = copies
+            .iter()
+            .filter_map(|copied| copied.path.parent().map(Path::to_owned))
+            .collect();
+        folders.sort_by_key(|folder| folder.components().count());
+        folders.dedup();
+        let mut views = Vec::new();
+        for folder in folders {
+            let k = views.len();
+            if let Some(view) = view(
+                &folder,
+                &copies,
+                &staging.join(format!(".flottille-view-{k}")),
+            ) {
+                views.push((folder, view));
+            }
+        }
+        let copies: Vec<_> = copies
+            .into_iter()
+            .filter(|copied| {
+                !views
+                    .iter()
+                    .any(|(folder, _)| copied.path.parent() == Some(folder))
+            })
+            .collect();
+        self.copies.views = views.into_iter().map(|(_, view)| view).collect();
         let mut files = Vec::new();
         for (n, copied) in copies.into_iter().enumerate() {
             files.push(Copy {
@@ -490,6 +554,55 @@ impl Plan {
         self.copies.files = files;
         Some(self)
     }
+}
+
+/// The view of `folder` as it is now, staged at `staged`, with the text of each of `copies` it
+/// holds: none where the user may write it (a run could change what it holds, and the copies are
+/// then put over its files alone, judged as they were read), it holds more than
+/// [`VIEW_ENTRIES_MAX`] entries or another kind than a file, a folder or a link, or a path cannot
+/// be a C string.
+fn view(folder: &Path, copies: &[crate::ssh_owned::Copied], staged: &Path) -> Option<View> {
+    use std::os::unix::fs::MetadataExt;
+    let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).ok();
+    let target = c(folder)?;
+    // SAFETY: a valid C string.
+    if unsafe { libc::access(target.as_ptr(), libc::W_OK) } == 0 {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(folder).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()? {
+        let entry = entry.ok()?;
+        if entries.len() >= VIEW_ENTRIES_MAX {
+            return None;
+        }
+        let path = entry.path();
+        let kind = entry.file_type().ok()?;
+        let kind = match copies.iter().find(|copied| copied.path == path) {
+            Some(copied) => Kind::Copied(copied.text.clone()),
+            None if kind.is_symlink() => Kind::Link(c(&std::fs::read_link(&path).ok()?)?),
+            None if kind.is_dir() || kind.is_file() => Kind::Bound {
+                source: c(&path)?,
+                folder: kind.is_dir(),
+                tree: -1,
+            },
+            None => return None,
+        };
+        entries.push(Entry {
+            staged: c(&staged.join(entry.file_name()))?,
+            kind,
+        });
+    }
+    Some(View {
+        staged: c(staged)?,
+        target,
+        id: (meta.dev(), meta.ino()),
+        entries,
+        tree: -1,
+    })
 }
 
 /// The flags of the mount `path` is in that a namespace of the user's cannot clear, kept when it
@@ -822,31 +935,94 @@ unsafe fn give(given: &mut Copies) -> Result<(), Failed> {
     let Some(staging) = given.staging.as_deref() else {
         return Ok(());
     };
-    let copies = &mut given.files[..];
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     // SAFETY: as the function says.
     unsafe {
-        check(libc::mount(
+        // What a view binds, cloned before the staging file system hides the folder it is in.
+        let cloned = clone_bound(&mut given.views);
+        if cloned.is_err() {
+            close_trees(&mut given.files, &mut given.views);
+        }
+        cloned.map_err(Failed::Without)?;
+        let mounted = check(libc::mount(
             c"tmpfs".as_ptr(),
             staging.as_ptr(),
             c"tmpfs".as_ptr(),
             flags,
             c"mode=0755".as_ptr().cast(),
-        ) as libc::c_long)
-        .map_err(Failed::Without)?;
-        let staged = stage(staging, copies, flags);
+        ) as libc::c_long);
+        if mounted.is_err() {
+            close_trees(&mut given.files, &mut given.views);
+        }
+        mounted.map_err(Failed::Without)?;
+        let staged = stage(staging, &mut given.files, &mut given.views, flags);
         if staged.is_err() {
-            for copy in copies.iter_mut().filter(|copy| copy.tree >= 0) {
-                libc::close(copy.tree);
-            }
+            close_trees(&mut given.files, &mut given.views);
         }
         // What the staging folder held before, shown again, whatever came of the copies.
         check(libc::umount2(staging.as_ptr(), detach) as libc::c_long).map_err(Failed::Left)?;
         staged.map_err(Failed::Without)?;
-        for copy in copies.iter() {
-            let moved = cover(copy);
-            libc::close(copy.tree);
-            moved.map_err(Failed::Without)?;
+        // The folders first, shallowest first: a copy of a file below one is put over it through
+        // the view.
+        let mut covered = Ok(());
+        for view in &given.views {
+            if covered.is_ok() {
+                covered = cover_at(&view.target, libc::O_DIRECTORY, view.id, view.tree);
+            }
+        }
+        for copy in &given.files {
+            if covered.is_ok() {
+                covered = cover_at(&copy.target, 0, copy.id, copy.tree);
+            }
+        }
+        close_trees(&mut given.files, &mut given.views);
+        covered.map_err(Failed::Without)?;
+    }
+    Ok(())
+}
+
+/// Each tree of `files` and `views` still open, closed.
+///
+/// # Safety
+/// As `give`.
+unsafe fn close_trees(files: &mut [Copy], views: &mut [View]) {
+    let views = views.iter_mut().flat_map(|view| {
+        let bound = view
+            .entries
+            .iter_mut()
+            .filter_map(|entry| match &mut entry.kind {
+                Kind::Bound { tree, .. } => Some(tree),
+                _ => None,
+            });
+        std::iter::once(&mut view.tree).chain(bound)
+    });
+    for tree in files.iter_mut().map(|copy| &mut copy.tree).chain(views) {
+        if *tree >= 0 {
+            // SAFETY: a descriptor of the plan's own, open.
+            unsafe { libc::close(*tree) };
+            *tree = -1;
+        }
+    }
+}
+
+/// What each view binds, cloned with what is mounted below it.
+///
+/// # Safety
+/// As `give`.
+unsafe fn clone_bound(views: &mut [View]) -> io::Result<()> {
+    for entry in views.iter_mut().flat_map(|view| view.entries.iter_mut()) {
+        if let Kind::Bound { source, tree, .. } = &mut entry.kind {
+            // SAFETY: as the function says.
+            let fd = unsafe {
+                libc::syscall(
+                    libc::SYS_open_tree,
+                    libc::AT_FDCWD,
+                    source.as_ptr(),
+                    OPEN_TREE_CLONE | AT_RECURSIVE | libc::O_CLOEXEC as libc::c_uint,
+                )
+            };
+            check(fd)?;
+            *tree = fd as libc::c_int;
         }
     }
     Ok(())
@@ -858,10 +1034,15 @@ unsafe fn give(given: &mut Copies) -> Result<(), Failed> {
 ///
 /// # Safety
 /// As `give`.
-unsafe fn cover(copy: &Copy) -> io::Result<()> {
+unsafe fn cover_at(
+    target: &CStr,
+    kind: libc::c_int,
+    id: (u64, u64),
+    tree: libc::c_int,
+) -> io::Result<()> {
     // SAFETY: as the function says.
     unsafe {
-        let target = open_unfollowed(&copy.target, libc::O_PATH);
+        let target = open_unfollowed(target, libc::O_PATH | kind);
         if target < 0 {
             let error = io::Error::last_os_error();
             // Gone, or a link on its way now: not the file read, not covered.
@@ -873,10 +1054,10 @@ unsafe fn cover(copy: &Copy) -> io::Result<()> {
         let target = target as libc::c_int;
         let mut stat: libc::stat = std::mem::zeroed();
         let mut result = check(libc::fstat(target, &mut stat) as libc::c_long);
-        if result.is_ok() && (stat.st_dev, stat.st_ino) == copy.id {
+        if result.is_ok() && (stat.st_dev, stat.st_ino) == id {
             result = check(libc::syscall(
                 libc::SYS_move_mount,
-                copy.tree,
+                tree,
                 c"".as_ptr(),
                 target,
                 c"".as_ptr(),
@@ -893,29 +1074,32 @@ unsafe fn cover(copy: &Copy) -> io::Result<()> {
 ///
 /// # Safety
 /// As `give`.
-unsafe fn stage(staging: &CStr, copies: &mut [Copy], flags: libc::c_ulong) -> io::Result<()> {
+unsafe fn stage(
+    staging: &CStr,
+    copies: &mut [Copy],
+    views: &mut [View],
+    flags: libc::c_ulong,
+) -> io::Result<()> {
     let none = std::ptr::null::<libc::c_char>();
     // SAFETY: as the function says.
     unsafe {
         for copy in copies.iter() {
-            let fd = libc::open(
-                copy.staged.as_ptr(),
-                libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC,
-                0o644,
-            );
-            check(fd as libc::c_long)?;
-            let mut written = 0;
-            while written < copy.text.len() {
-                let rest = &copy.text[written..];
-                let n = libc::write(fd, rest.as_ptr().cast(), rest.len());
-                if n <= 0 {
-                    let error = io::Error::last_os_error();
-                    libc::close(fd);
-                    return Err(error);
+            written(&copy.staged, &copy.text)?;
+        }
+        for view in views.iter() {
+            check(libc::mkdir(view.staged.as_ptr(), 0o755) as libc::c_long)?;
+            for entry in &view.entries {
+                match &entry.kind {
+                    Kind::Copied(text) => written(&entry.staged, text)?,
+                    Kind::Link(to) => {
+                        check(libc::symlink(to.as_ptr(), entry.staged.as_ptr()) as libc::c_long)?
+                    }
+                    Kind::Bound { folder: true, .. } => {
+                        check(libc::mkdir(entry.staged.as_ptr(), 0o755) as libc::c_long)?
+                    }
+                    Kind::Bound { folder: false, .. } => written(&entry.staged, &[])?,
                 }
-                written += n as usize;
             }
-            libc::close(fd);
         }
         // Read-only as a file system: no mount of it can be written, and a command, which has no
         // capability left once it runs its program, cannot remount it.
@@ -936,6 +1120,60 @@ unsafe fn stage(staging: &CStr, copies: &mut [Copy], flags: libc::c_ulong) -> io
             check(fd)?;
             copy.tree = fd as libc::c_int;
         }
+        // Each bound entry onto its place in the view, then the view taken out whole, with them.
+        for view in views.iter_mut() {
+            for entry in view.entries.iter_mut() {
+                if let Kind::Bound { tree, .. } = &mut entry.kind {
+                    check(libc::syscall(
+                        libc::SYS_move_mount,
+                        *tree,
+                        c"".as_ptr(),
+                        libc::AT_FDCWD,
+                        entry.staged.as_ptr(),
+                        MOVE_MOUNT_F_EMPTY_PATH,
+                    ))?;
+                    libc::close(*tree);
+                    *tree = -1;
+                }
+            }
+            let fd = libc::syscall(
+                libc::SYS_open_tree,
+                libc::AT_FDCWD,
+                view.staged.as_ptr(),
+                OPEN_TREE_CLONE | AT_RECURSIVE | libc::O_CLOEXEC as libc::c_uint,
+            );
+            check(fd)?;
+            view.tree = fd as libc::c_int;
+        }
+    }
+    Ok(())
+}
+
+/// A new file at `path` holding `text`.
+///
+/// # Safety
+/// As `give`.
+unsafe fn written(path: &CStr, text: &[u8]) -> io::Result<()> {
+    // SAFETY: as the function says.
+    unsafe {
+        let fd = libc::open(
+            path.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC,
+            0o644,
+        );
+        check(fd as libc::c_long)?;
+        let mut done = 0;
+        while done < text.len() {
+            let rest = &text[done..];
+            let n = libc::write(fd, rest.as_ptr().cast(), rest.len());
+            if n <= 0 {
+                let error = io::Error::last_os_error();
+                libc::close(fd);
+                return Err(error);
+            }
+            done += n as usize;
+        }
+        libc::close(fd);
     }
     Ok(())
 }
@@ -1474,6 +1712,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(root.join("on"));
         }
     }
+
     #[test]
     fn a_copy_outlives_its_file_replaced_while_the_command_runs() {
         use std::os::unix::fs::PermissionsExt;
