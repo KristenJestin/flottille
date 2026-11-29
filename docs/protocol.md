@@ -740,13 +740,15 @@ them, one line) and `notes` (anything every agent should know). Each is optional
   by the user's device (`docs/remote.md`, "Requests from another machine's clients"), by a member
   that is no viewer, on a machine that has a hub; else `refused`. The daemon keeps it, seals it for
   every machine and gives it to the hub, at once or at its next session to it; `refused` when a
-  value, sealed, would be larger than the hub keeps. Answers as `about.show`, with `hub`: `given`
-  (to the hub open now), `later` (the hub out of reach: given at the next session) or `old-hub` (a
-  hub of before the values of all machines, which keeps none).
+  value, sealed, would be larger than the hub keeps. Answers as `about.show`, with `hub`: `sent`
+  (to the hub open now, before it answers: its refusal emits `settings.share_refused`), `later`
+  (the hub out of reach: given at the next session) or `old-hub` (a hub of before the values of
+  all machines, which keeps none).
 
 A change emits `about.changed {}`, and so does a value of all machines this machine takes from the
-hub. No tool of an agent reads or writes them: they are in its
-instructions.
+hub. An agent reads About you with `project {action: about}` and proposes a change of this
+machine's with `set_about`, which goes through `about.set` once the user allows it, in every mode
+(`docs/tools.md`, "The project"); no tool of an agent calls `about.share` or `about.reset`.
 
 ### The settings of all machines
 
@@ -792,7 +794,8 @@ name the entry instead"), and a machine that receives one drops it.
   keeps only About you and the settings a machine often overrides. A value such a hub does not
   keep is no value of all machines: `settings.share` writes it as this machine's own (as the
   setting's own method does: `rules.set`, `judge.set`, `review.set`, `extension.set` and the
-  others), gives it to no hub, and answers `hub: "old-hub"`.
+  others), gives it to no hub, and answers `hub: "old-hub"`: the hub is never asked what it does
+  not keep, so such a value emits no `settings.share_refused`.
 - `settings.use_all {names}` drops this machine's own value of each name (one of `own`), which
   follows all machines again, and answers as `settings.shared`.
 
@@ -1442,9 +1445,8 @@ pictures decoded and written off the runtime's threads.
   "machine:<machine>:session:<agent>"]}`: which composers hold one, never what.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
   window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
-  "leads": {<agent>: <unfolded>}, "ended": <unfolded>, "blocked": <unfolded>}`, each node as the
-  user left it; one that is not in it keeps its default (a project and a lead unfolded, the "Ended"
-  and "Blocked by others" groups folded). Beside
+  "leads": {<agent>: <unfolded>}, "ended": <unfolded>}`, each node as the user left it; one that
+  is not in it keeps its default (a project and a lead unfolded, the "Ended" group folded). Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -2347,10 +2349,10 @@ it (`docs/agents.md`, "The tree"). `gate_mode` is its session's mode, `ask`, `au
 (`agent.mode`). `subject` (in `agent.list` and the tree) is what the session is about, derived
 from what it took in hand (`docs/design.md` §10, "What a session is about") and kept as its last
 `agent.updated` said it, so that a list derives nothing: `null` while it
-never held anything, else `{"kind", "key", "title", "from", "last", "pull_request"}`, `kind`
+never held anything, else `{"kind", "key", "title", "url", "from", "last", "pull_request"}`, `kind`
 being `ticket`, `pull_request` or `free`; `key` the ticket's (`#5`, `ABC-12`) or the pull
 request's (`#12`), `null` when free; `title` as the items last read it, `null` when unknown or
-free; `from` where it comes from in a few words (`the workspace's linked ticket`, `a ticket it
+free; `url` a ticket's page on its tracker as the items last read it, `null` when unknown (a subject kept before `url` was said gets it from the items when it is read, so a client always has what its Open button opens; a pull request's is `pull_request.url`); `from` where it comes from in a few words (`the workspace's linked ticket`, `a ticket it
 changed`, `a ticket it subscribed to`, `a ticket it read`, `a pull request it opened`, `what it
 last held`); `last`, only when free, what it last held (`#5 done · #12 merged`); `pull_request`
 the pull request it opened or its branch's, from the items the daemon keeps (`details.head`),
@@ -2664,7 +2666,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for (`review of #12`, `ticket ABC-1`), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -2747,6 +2749,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "state": "running",
   "exit_code": null,
   "signal": null,
+  "stopped_by": null,
   "started_at": 1792843730808,
   "ended_at": null,
   "ready": "starting",
@@ -2759,7 +2762,9 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 `name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
-`exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"). `ready` is
+`exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
+who stopped one stopped or interrupted, as that event says it (`null` for any other end, and for a
+run stopped before it was kept). `ready` is
 `null` for a run of a task that says no ready, else `starting`, `ready` or `missed` (it ended before
 it was ready); `url` its address, `url_error` why it has none when its task's line for it failed
 (`docs/projects.md`, "Tasks"). `last_line` is the

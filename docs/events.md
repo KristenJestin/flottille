@@ -220,6 +220,20 @@ machines"). Each setting's own change is said too, but the judge's.
 |---|---|
 | `names` | The values' names (`about.name`, `new_session`, `connections`, …). |
 
+### `settings.share_refused`
+
+The hub refused a value of all machines the user changed on this machine, or did not answer in
+time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
+all machines"): the value stays this machine's, and is given again at the next session to the hub.
+The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
+refused it is not until what it said is fixed and the value changed again.
+
+| Field | |
+|---|---|
+| `name` | The value's name (`about.name`, `new_session`, …). |
+| `why` | The hub's reason, or why it did not answer. |
+| `answered` | Whether the hub answered (a refusal), rather than not in time or with its session lost. |
+
 ### `sessions.changed`
 
 The user chose after how many days an inactive session is ended, or switched that off
@@ -1300,9 +1314,10 @@ ended.
 | Field | |
 |---|---|
 | `agent`, `run` | |
-| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, or the call that started it stopped), `interrupted` (the daemon stopped, or the one that ran it is gone). |
+| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, the user's Stop on the turn that waited on it, its session ending, or its workspace removed), `interrupted` (the daemon stopped, or the one that ran it is gone). A call given up never stops its run. |
 | `exit_code` | Its exit code, `null` when it did not exit by itself or a signal ended it. |
-| `signal` | The signal that ended it, `null` otherwise. |
+| `signal` | The signal that ended it, `null` otherwise: one from outside Flottille, whose own stops are `stopped`. |
+| `stopped_by` | Who stopped it: `agent` (the agent that started it), `user` (also the user's Stop on the turn that waited on it), `session` (its session ended), `workspace` (an agent of its tree removed its workspace) or `daemon` (the daemon stopped); `null` for any other end. |
 
 A restart (`run.restart`) is a `run.ended` with state `stopped` for the first run, if it ran, then a
 `run.started` for the new one, of the same `agent`, `project` and `name`.
