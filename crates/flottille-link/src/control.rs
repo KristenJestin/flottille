@@ -2185,6 +2185,7 @@ mod tests {
                 ended: Arc::new(Mutex::new(None)),
                 notices: true,
                 shared: true,
+                names: None,
                 unshare,
             };
             (asker, sent)
