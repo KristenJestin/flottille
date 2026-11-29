@@ -3907,7 +3907,11 @@ mod tests {
         // What it needs is its state's words, never its mark's tooltip cut.
         assert_eq!(lines[0].waits, "needs you");
         // Its ghost holds its line and what its tree follows, as on its machine.
-        let listed = &mut machines.lists.machines[0].1[0];
+        let listed = machines.lists.machines[0]
+            .1
+            .iter_mut()
+            .find(|listed| listed.id == "a1")
+            .unwrap();
         listed.line = json!({"id": "a1", "parent": null, "state": "idle", "project": "app",
             "workspace": "export", "created_at": 10, "active_at": 20,
             "runs_on": {"model": "Fake Large 5.5", "effort": "high"},
