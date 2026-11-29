@@ -13,8 +13,8 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const OPEN_TREE_CLONE: libc::c_uint = 1;
 const AT_RECURSIVE: libc::c_uint = 0x8000;
@@ -162,6 +162,7 @@ pub fn sandbox() -> serde_json::Value {
     if namespaces == Namespaces::Available {
         warnings.extend(whole_refused());
         warnings.extend(copies_failed());
+        warnings.extend(unviewed());
         warnings.extend(crate::ssh_owned::gaps());
     }
     // Where no push is lifted, the agent's lending to one is moot.
@@ -331,10 +332,12 @@ struct Entry {
 enum Kind {
     Copied(Vec<u8>),
     Link(CString),
-    /// A folder (true) or a file bound from `source`, cloned before anything is mounted.
+    /// A folder (true) or a file bound from `source`, cloned before anything is mounted, when it
+    /// is still the one listed (device, inode); left out of the view when it is not (`tree` -1).
     Bound {
         source: CString,
         folder: bool,
+        id: (u64, u64),
         tree: libc::c_int,
     },
 }
@@ -505,10 +508,13 @@ impl Plan {
     /// The plan, which also puts a copy of each file, with its text, over it, read-only and owned
     /// by the user in the namespace (`ssh_owned.rs`). None where a path cannot be a C string.
     pub fn giving(self, copies: Vec<crate::ssh_owned::Copied>) -> Option<Plan> {
-        self.giving_owned(copies, 0)
+        let plan = self.giving_owned(copies, 0)?;
+        said_unviewed(&plan.copies.unviewed);
+        Some(plan)
     }
 
-    fn giving_owned(mut self, copies: Vec<crate::ssh_owned::Copied>, _owner: u32) -> Option<Plan> {
+    /// As `giving`, with the folders `owner` owns shown whole: root's, the test's own in a test.
+    fn giving_owned(mut self, copies: Vec<crate::ssh_owned::Copied>, owner: u32) -> Option<Plan> {
         let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).ok();
         // Said by every command, with copies or none: a failure lasts until one gets them.
         self.copies.failed = failed();
@@ -524,17 +530,20 @@ impl Plan {
             .iter()
             .filter_map(|copied| copied.path.parent().map(Path::to_owned))
             .collect();
-        folders.sort_by_key(|folder| folder.components().count());
+        folders.sort_by_key(|folder| (folder.components().count(), folder.clone()));
         folders.dedup();
         let mut views = Vec::new();
         for folder in folders {
             let k = views.len();
-            if let Some(view) = view(
+            match view(
                 &folder,
                 &copies,
                 &staging.join(format!(".flottille-view-{k}")),
+                owner,
             ) {
-                views.push((folder, view));
+                Ok(view) => views.push((folder, view)),
+                Err(Unviewed::TooMany) => self.copies.unviewed.push(folder),
+                Err(Unviewed::Not) => {}
             }
         }
         let copies: Vec<_> = copies
@@ -562,53 +571,100 @@ impl Plan {
     }
 }
 
+/// Why a folder is not shown whole.
+enum Unviewed {
+    /// It holds more than [`VIEW_ENTRIES_MAX`] entries: said, its copies put over its files alone.
+    TooMany,
+    Not,
+}
+
 /// The view of `folder` as it is now, staged at `staged`, with the text of each of `copies` it
-/// holds: none where the user may write it (a run could change what it holds, and the copies are
-/// then put over its files alone, judged as they were read), it holds more than
+/// holds: none where `owner` does not own it or another can write it (as `ssh` judges a file: a
+/// run could change what it holds, and the copies are then put over its files alone, judged as
+/// they were read; a mode alone is no bar, its owner sets it back), it holds more than
 /// [`VIEW_ENTRIES_MAX`] entries or another kind than a file, a folder or a link, or a path cannot
 /// be a C string.
-fn view(folder: &Path, copies: &[crate::ssh_owned::Copied], staged: &Path) -> Option<View> {
+fn view(
+    folder: &Path,
+    copies: &[crate::ssh_owned::Copied],
+    staged: &Path,
+    owner: u32,
+) -> Result<View, Unviewed> {
     use std::os::unix::fs::MetadataExt;
-    let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).ok();
+    let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| Unviewed::Not);
     let target = c(folder)?;
-    // SAFETY: a valid C string.
-    if unsafe { libc::access(target.as_ptr(), libc::W_OK) } == 0 {
-        return None;
-    }
-    let meta = std::fs::symlink_metadata(folder).ok()?;
-    if !meta.is_dir() {
-        return None;
+    let meta = std::fs::symlink_metadata(folder).map_err(|_| Unviewed::Not)?;
+    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
+        return Err(Unviewed::Not);
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(folder).ok()? {
-        let entry = entry.ok()?;
+    for entry in std::fs::read_dir(folder).map_err(|_| Unviewed::Not)? {
+        let entry = entry.map_err(|_| Unviewed::Not)?;
         if entries.len() >= VIEW_ENTRIES_MAX {
-            return None;
+            return Err(Unviewed::TooMany);
         }
         let path = entry.path();
-        let kind = entry.file_type().ok()?;
+        let kind = entry.file_type().map_err(|_| Unviewed::Not)?;
         let kind = match copies.iter().find(|copied| copied.path == path) {
             Some(copied) => Kind::Copied(copied.text.clone()),
-            None if kind.is_symlink() => Kind::Link(c(&std::fs::read_link(&path).ok()?)?),
-            None if kind.is_dir() || kind.is_file() => Kind::Bound {
-                source: c(&path)?,
-                folder: kind.is_dir(),
-                tree: -1,
-            },
-            None => return None,
+            None if kind.is_symlink() => {
+                Kind::Link(c(&std::fs::read_link(&path).map_err(|_| Unviewed::Not)?)?)
+            }
+            None if kind.is_dir() || kind.is_file() => {
+                let meta = entry.metadata().map_err(|_| Unviewed::Not)?;
+                Kind::Bound {
+                    source: c(&path)?,
+                    folder: kind.is_dir(),
+                    id: (meta.dev(), meta.ino()),
+                    tree: -1,
+                }
+            }
+            None => return Err(Unviewed::Not),
         };
         entries.push(Entry {
             staged: c(&staged.join(entry.file_name()))?,
             kind,
         });
     }
-    Some(View {
+    Ok(View {
         staged: c(staged)?,
         target,
         id: (meta.dev(), meta.ino()),
         entries,
         tree: -1,
     })
+}
+
+/// The folders shown file by file for holding too many entries, said once for as long as they
+/// are the same, and kept for `flottille doctor`.
+static UNVIEWED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn said_unviewed(folders: &[PathBuf]) {
+    if let Ok(mut said) = UNVIEWED.lock()
+        && *said != folders
+    {
+        if let Some(said) = unviewed_said(folders) {
+            eprintln!("flottille daemon: {said}");
+        }
+        *said = folders.to_vec();
+    }
+}
+
+/// What a run's `ssh` may meet in `folders`, in the user's words.
+fn unviewed_said(folders: &[PathBuf]) -> Option<String> {
+    let folders: Vec<_> = folders.iter().map(|f| f.display().to_string()).collect();
+    (!folders.is_empty()).then(|| {
+        format!(
+            "{} holds more than {VIEW_ENTRIES_MAX} entries: a run's ssh is given its files one by \
+             one, and refuses one root replaces while the run goes on (Bad owner or permissions)",
+            folders.join(", ")
+        )
+    })
+}
+
+/// The last folders [`said_unviewed`] said, for `flottille doctor`.
+pub fn unviewed() -> Option<String> {
+    unviewed_said(&UNVIEWED.lock().ok()?)
 }
 
 /// The flags of the mount `path` is in that a namespace of the user's cannot clear, kept when it
@@ -1017,21 +1073,60 @@ unsafe fn close_trees(files: &mut [Copy], views: &mut [View]) {
 /// As `give`.
 unsafe fn clone_bound(views: &mut [View]) -> io::Result<()> {
     for entry in views.iter_mut().flat_map(|view| view.entries.iter_mut()) {
-        if let Kind::Bound { source, tree, .. } = &mut entry.kind {
+        if let Kind::Bound {
+            source, id, tree, ..
+        } = &mut entry.kind
+        {
             // SAFETY: as the function says.
-            let fd = unsafe {
-                libc::syscall(
-                    libc::SYS_open_tree,
-                    libc::AT_FDCWD,
-                    source.as_ptr(),
-                    OPEN_TREE_CLONE | AT_RECURSIVE | libc::O_CLOEXEC as libc::c_uint,
-                )
-            };
-            check(fd)?;
-            *tree = fd as libc::c_int;
+            *tree = unsafe { cloned_unfollowed(source, *id) }?.unwrap_or(-1);
         }
     }
     Ok(())
+}
+
+/// A clone of the tree at `source`, reached through no link, when it is still the one with `id`
+/// (device, inode): none where it is gone, a link or another since it was listed. A link on its
+/// way could reach what the run is kept from (the runtime folder, its bus): the clone is made
+/// before what hides that.
+///
+/// # Safety
+/// As `give`.
+unsafe fn cloned_unfollowed(source: &CStr, id: (u64, u64)) -> io::Result<Option<libc::c_int>> {
+    // SAFETY: as the function says.
+    unsafe {
+        let path = open_unfollowed(source, libc::O_PATH);
+        if path < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ELOOP) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        let path = path as libc::c_int;
+        let tree = libc::syscall(
+            libc::SYS_open_tree,
+            path,
+            c"".as_ptr(),
+            OPEN_TREE_CLONE
+                | AT_RECURSIVE
+                | libc::AT_EMPTY_PATH as libc::c_uint
+                | libc::AT_SYMLINK_NOFOLLOW as libc::c_uint
+                | libc::O_CLOEXEC as libc::c_uint,
+        );
+        libc::close(path);
+        check(tree)?;
+        let tree = tree as libc::c_int;
+        let mut stat: libc::stat = std::mem::zeroed();
+        if let Err(error) = check(libc::fstat(tree, &mut stat) as libc::c_long) {
+            libc::close(tree);
+            return Err(error);
+        }
+        if (stat.st_dev, stat.st_ino) != id {
+            libc::close(tree);
+            return Ok(None);
+        }
+        Ok(Some(tree))
+    }
 }
 
 /// Moves `copy`'s file onto its target, opened without following a link on its way, when it is
@@ -1100,6 +1195,7 @@ unsafe fn stage(
                     Kind::Link(to) => {
                         check(libc::symlink(to.as_ptr(), entry.staged.as_ptr()) as libc::c_long)?
                     }
+                    Kind::Bound { tree: -1, .. } => {}
                     Kind::Bound { folder: true, .. } => {
                         check(libc::mkdir(entry.staged.as_ptr(), 0o755) as libc::c_long)?
                     }
@@ -1129,7 +1225,9 @@ unsafe fn stage(
         // Each bound entry onto its place in the view, then the view taken out whole, with them.
         for view in views.iter_mut() {
             for entry in view.entries.iter_mut() {
-                if let Kind::Bound { tree, .. } = &mut entry.kind {
+                if let Kind::Bound { tree, .. } = &mut entry.kind
+                    && *tree >= 0
+                {
                     check(libc::syscall(
                         libc::SYS_move_mount,
                         *tree,
@@ -1729,8 +1827,8 @@ mod tests {
         }
         // A package update writes a file of `/etc/ssh/ssh_config.d` anew and renames it over the
         // old one: the kernel takes away every mount on the old one, in every namespace, and a
-        // command that started before saw the new file as no one's (#1542). A folder the user
-        // cannot write plays root's.
+        // command that started before saw the new file as no one's (#1542). A folder of the
+        // user's no one else can write plays root's.
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().canonicalize().unwrap().join("ssh_config.d");
         std::fs::create_dir(&folder).unwrap();
@@ -1741,7 +1839,7 @@ mod tests {
         mode(0o555).unwrap();
         let mut plan = plan(&[], &[], &[], None)
             .unwrap()
-            .giving(copy_of(&target, "read\n"))
+            .giving_owned(copy_of(&target, "read\n"), me())
             .unwrap();
         let go = temp.path().join("go");
         let mut command = std::process::Command::new("python3");
@@ -1933,6 +2031,8 @@ mod tests {
 
         assert!(plan.copies.views.is_empty());
         assert_eq!(plan.copies.files.len(), 1);
-        assert_eq!(plan.copies.unviewed, vec![folder]);
+        assert_eq!(plan.copies.unviewed, vec![folder.clone()]);
+        let said = unviewed_said(&plan.copies.unviewed).unwrap();
+        assert!(said.contains(&folder.display().to_string()), "{said}");
     }
 }

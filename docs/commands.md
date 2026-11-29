@@ -187,18 +187,21 @@ push reads it), no pattern names more than 1024 paths over a whole walk, and eac
 anywhere on its path (`openat2`, Linux 5.6 or later: none is copied on an older kernel) or
 waiting on a FIFO, then judged on what was opened, up to 1 MB. Each copy covers a file with the
 device and inode of the one read, its path opened again in the run's namespace without following
-a link: another file put there since is not covered. A folder of such files that the user cannot
-write (`/etc/ssh/ssh_config.d`, `/usr/lib/systemd/ssh_config.d`) and that holds 64 entries at most
-is shown to the run whole, as it was when the run started: its copies, its links made again, and
-every other entry bound from what it was, read-only. A file of it that an update replaces while
+a link: another file put there since is not covered. A folder of such files that root owns and
+no one else can write (`/etc/ssh/ssh_config.d`, `/usr/lib/systemd/ssh_config.d`, as `ssh` judges a
+file; a mode alone is no bar, its owner sets it back) and that holds 64 entries at most is shown
+to the run whole, as it was when the run started: its copies, its links made again, and every
+other entry bound from what it was, read-only, reached through no link and only while it is the
+entry listed (one gone or replaced since is left out of the view). A file of it that an update replaces while
 the run goes on (written anew and renamed over the old one) would otherwise take its copy away in
 the run, whose `ssh` then refused the new file; a file added since is not seen by that run
 either, and the next run sees both. A copy that cannot be made fails no command: it starts
 without the copies, `ssh` refuses as before, and `flottille doctor` says it until a command gets
 them again. A file system of the copies that cannot be taken away from over the folder it was
 made on fails the start instead: the run is refused, and `flottille doctor` says why. What is
-still left to `ssh`'s refusal is said by `flottille doctor`, one line each: more than 64 root-owned
-files included, a root-owned file larger than 1 MB, and a root-owned file the user's
+still left to `ssh`'s refusal is said by `flottille doctor`, one line each: a folder of copies
+holding more than 64 entries (its files are given one by one, so a run's `ssh` still refuses one
+replaced while it goes on), more than 64 root-owned files included, a root-owned file larger than 1 MB, and a root-owned file the user's
 configuration includes from outside `~/.ssh` (which no start looks at, and doctor reads through
 no link, so that no run steers what the daemon reads: copy it into `~/.ssh`), more than 1024
 paths named by the patterns of the includes, and more than 256 files included when one past that
