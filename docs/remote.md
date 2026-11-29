@@ -2245,7 +2245,13 @@ by each setting's own loader under the machine's own file:
   overrides, and none of these: the hub names what it keeps in its welcome, and one that names
   nothing keeps #1514's. Shared through such a hub, a value is written as the machine's own,
   given to no hub, and the window says `Saved on this machine only`: updating the hub, then
-  saving it again, shares it.
+  saving it again, shares it. A value emptied there drops the machine's own choice. A value
+  shared while the hub was out of reach waits in `shared.json`; when the hub that answers does
+  not keep it, it leaves `shared.json` and becomes the machine's own (unless the machine holds
+  its own already), said as `settings.share_refused` (`why`: `the hub does not keep it`). Two
+  hubs of before, then: one of before the values of all machines (`shared: false`) keeps none,
+  and a change waits in `shared.json` as #1514 says; one that keeps some but not this one leaves
+  it to the machine alone.
 - **The rules, and each guidance, say where they come from**: `source: "all"` while the machine
   follows all machines', which a project's own rules still follow or replace as before.
 

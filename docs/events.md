@@ -226,7 +226,9 @@ The hub refused a value of all machines the user changed on this machine, or did
 time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
 all machines"): the value stays this machine's, and is given again at the next session to the hub.
 The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
-refused it is not until what it said is fixed and the value changed again.
+refused it is not until what it said is fixed and the value changed again. Emitted too, `answered`
+and `why` `the hub does not keep it`, for a value shared while the hub was out of reach that the hub
+answering then does not keep (one of before it): the value became this machine's own.
 
 | Field | |
 |---|---|
