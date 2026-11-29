@@ -990,9 +990,10 @@ is off globally, the projects' switches kept.
   cannot be used (`null` when it can; the extension is then off), `guidance` whether it has one
   (`<name>.show`, below), `guidance_parts` the parts of that guidance (Review's
   `["spec", "bugs", "standards", "security"]`, `[]` for none), `commands` the words of its composer commands (`["review"]`),
-  `settings` each `{"key", "label", "hint", "kind", "per_project", "value", "set", "default"}` with its
-  global value (its default when not `set`; all machines' value, with `set` true, for one of
-  Review's models this machine sets none of), `kind` being `"language"`, `"model"` (a slot,
+  `settings` each `{"key", "label", "hint", "kind", "per_project", "value", "set", "source",
+  "default"}` with its global value, `source` saying where it comes from (`global` this machine's
+  own, the only case `set` is true; `all` all machines', for a setting they share and this machine
+  sets none of; `default`), `kind` being `"language"`, `"model"` (a slot,
   `{"provider", "model"?, "effort"?}`, `null` for the extension's own choice), `"switch"` (`true` or
   `false`, the setting's default when none is set: `false` for Review's `auto_on_pull_request`,
   `true` for its `agents_start`), `{"subset": [...]}`
