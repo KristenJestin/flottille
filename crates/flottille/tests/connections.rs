@@ -5033,6 +5033,127 @@ fn agent_browser_logs_in_with_a_vault_entry() {
 }
 
 #[test]
+fn the_login_fills_the_fields_it_found_on_the_page() {
+    // A sign-in form as a Keycloak realm draws it (#1544): a search box above it, then the form's
+    // "Username or email" text field, its password field and its "Sign In" input. Flottille looks
+    // at the page and gives agent-browser the three fields it found, by type and label.
+    let user = user();
+    let at = |n: u8| format!("html > body:nth-child(2) > form:nth-child(2) > input:nth-child({n})");
+    let fields = json!([
+        {"tag": "input", "type": "text", "name": "q", "id": "", "autocomplete": "",
+            "label": "Search", "form": -1, "shown": true,
+            "selector": "html > body:nth-child(2) > input:nth-child(1)"},
+        {"tag": "input", "type": "text", "name": "username", "id": "username",
+            "autocomplete": "username", "label": "Username or email", "form": 0, "shown": true,
+            "selector": at(1)},
+        {"tag": "input", "type": "password", "name": "password", "id": "password",
+            "autocomplete": "current-password", "label": "Password", "form": 0, "shown": true,
+            "selector": at(2)},
+        {"tag": "input", "type": "submit", "name": "login", "id": "kc-login", "autocomplete": "",
+            "label": "", "form": 0, "shown": true, "selector": at(3)},
+    ]);
+    browser(&user, &agent_browser("0.43.0"), json!({"fields": fields}));
+    let (_, mcp) = signed_up(&user);
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(!said.contains(PASSWORD), "the secret reached the agent");
+    let filled = form(&user).expect("the form was filled");
+    assert_eq!(filled["username"], "tester@example.com");
+    let login = logged(&user, "browser", "login");
+    // Each the field's path, with a guard that matches nothing if the page changed under it.
+    let args: Vec<String> = serde_json::from_value(login[0]["args"].clone()).unwrap();
+    for (flag, selector) in [
+        (
+            "--username-selector",
+            format!("{}:not([type=\"password\"])", at(1)),
+        ),
+        (
+            "--password-selector",
+            format!("{}[type=\"password\"]", at(2)),
+        ),
+        ("--submit-selector", format!("{}[type=\"submit\"]", at(3))),
+    ] {
+        let given = args
+            .iter()
+            .position(|arg| arg == flag)
+            .map(|at| &args[at + 1]);
+        assert_eq!(given, Some(&selector), "{flag}: {args:?}");
+    }
+    // Looked at after the page was loaded, before anything was asked of the vault.
+    assert_eq!(logged(&user, "browser", "eval").len(), 1);
+}
+
+#[test]
+fn a_page_without_a_password_field_is_said_and_nothing_is_asked() {
+    // No form on the entry's page: the login says what it did not find and on which host, and
+    // agent-browser is never asked to sign in, so the plugin never gives the secret.
+    let user = user();
+    let fields = json!([
+        {"tag": "input", "type": "text", "name": "q", "id": "q", "autocomplete": "",
+            "label": "Search", "form": -1, "shown": true, "selector": "#q"},
+    ]);
+    browser(&user, &agent_browser("0.43.0"), json!({"fields": fields}));
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(
+        said.contains("no password field on shop.example.com"),
+        "{said}"
+    );
+    assert!(!said.contains(PASSWORD), "the secret is in the error");
+    assert!(!said.contains("tester@example.com"), "{said}");
+    assert!(logged(&user, "browser", "login").is_empty());
+    assert!(form(&user).is_none(), "a form was filled");
+}
+
+#[test]
+fn a_page_flottille_cannot_look_at_still_signs_in() {
+    // The look at the form fails (an option of the user's refuses scripts): the login goes on as
+    // agent-browser alone finds the fields, as before.
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({"eval_fail": true}));
+    let (_, mcp) = signed_up(&user);
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert_eq!(
+        form(&user).expect("the form was filled")["password"],
+        PASSWORD
+    );
+    let args = logged(&user, "browser", "login")[0]["args"].to_string();
+    assert!(!args.contains("--password-selector"), "{args}");
+}
+
+#[test]
+fn a_plugin_that_ends_without_a_reason_is_not_said_bare() {
+    // agent-browser says only "Plugin 'flottille' exited unsuccessfully" of a plugin that ended
+    // without reaching the login and wrote no reason: the error says what Flottille knows.
+    let user = user();
+    browser(
+        &user,
+        &agent_browser("0.43.0"),
+        json!({"plugin_silent": true}),
+    );
+    let (_, mcp) = signed_up(&user);
+    let said = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(
+        said.contains(
+            "Flottille's credential plugin ended without asking this login for the entry"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains(PASSWORD), "the secret is in the error");
+}
+
+#[test]
 fn the_vault_plugin_starts_after_the_binary_was_replaced() {
     // An update replaced Flottille's file while the daemon runs (#1577): the browser's network
     // holder and the vault's plugin, both Flottille's own program, still start.
@@ -5055,6 +5176,54 @@ fn the_vault_plugin_starts_after_the_binary_was_replaced() {
     };
     let login = logged(&user, "browser", "login");
     assert_ne!(login[0]["netns"].as_u64(), Some(ours), "{login:?}");
+}
+
+#[test]
+fn a_login_after_its_vault_folder_was_made_again_reaches_its_plugin() {
+    // agent-browser's daemon keeps the confinement it started with, which holds the vault folder
+    // by its inode, and its plugin runs as its child (#1544). The folder is removed with its
+    // connection and made again by a connection of the same name: the daemon that ran is never
+    // the one the next login reaches, as its socket was in that folder, so the plugin it runs
+    // sees the folder that holds the login's token.
+    use std::os::unix::fs::MetadataExt;
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let (_, mcp) = signed_up(&user);
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    let before = std::fs::metadata(vault_folder(&user)).unwrap().ino();
+    assert!(
+        browser_running(&user).is_some(),
+        "the browser outlives the login"
+    );
+
+    user.call("connection.remove", json!({"name": "browser"}))
+        .unwrap();
+    std::fs::remove_file(form_file(&user)).unwrap();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+
+    assert!(said.contains("shop-test"), "{said}");
+    assert_ne!(
+        std::fs::metadata(vault_folder(&user)).unwrap().ino(),
+        before,
+        "the vault folder was not made again"
+    );
+    assert_eq!(
+        form(&user).expect("the form was filled")["password"],
+        PASSWORD
+    );
+    // The second login started a browser of its own, in the new folder.
+    let browsers: Vec<Value> = logged(&user, "browser", "browser")
+        .into_iter()
+        .filter(|line| line["by"] == "login")
+        .collect();
+    assert_eq!(browsers.last().unwrap()["started"], true, "{browsers:?}");
 }
 
 #[test]
@@ -6063,6 +6232,17 @@ fn real_agent_browser(home: &Path) -> Result<PathBuf, String> {
 /// A login page on this machine, with an invented account: its form sends `username` and
 /// `password` to `/signed-in`, whose query is sent on the channel. It serves until the test ends.
 fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
+    login_page_of(
+        "<!doctype html><title>Sign in</title><form action=\"/signed-in\" method=\"get\">\
+         <label>Email <input type=\"email\" name=\"username\" id=\"username\" \
+         autocomplete=\"username\"></label><label>Password <input type=\"password\" \
+         name=\"password\" id=\"password\" autocomplete=\"current-password\"></label>\
+         <button type=\"submit\">Sign in</button></form>",
+    )
+}
+
+/// [`login_page`], its page `/login` being `page`.
+fn login_page_of(page: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -6084,12 +6264,7 @@ fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
                 let _ = sent.send(query.to_owned());
                 "<!doctype html><title>Signed in</title><p>Welcome.</p>".to_owned()
             } else {
-                "<!doctype html><title>Sign in</title><form action=\"/signed-in\" method=\"get\">\
-                 <label>Email <input type=\"email\" name=\"username\" id=\"username\" \
-                 autocomplete=\"username\"></label><label>Password <input type=\"password\" \
-                 name=\"password\" id=\"password\" autocomplete=\"current-password\"></label>\
-                 <button type=\"submit\">Sign in</button></form>"
-                    .to_owned()
+                page.to_owned()
             };
             let _ = write!(
                 stream,
@@ -6552,6 +6727,123 @@ fn the_real_agent_browser_signs_in_with_a_vault_entry() {
     let after = written_by_others(&user);
     let new: Vec<&String> = after.iter().filter(|path| !before.contains(path)).collect();
     assert!(new.is_empty(), "written outside the vault folder: {new:?}");
+}
+
+/// A sign-in page drawn as a Keycloak realm draws it, with invented names: a search box above the
+/// form, a hidden field, the text field "Username or email" (no `type=email`), the password field
+/// and a "Sign In" input, the form sending to `/signed-in`.
+const KEYCLOAK_LIKE_PAGE: &str = "<!doctype html><title>Sign in to Example</title>\
+    <header><label>Search <input type=\"text\" name=\"q\"></label></header>\
+    <div id=\"kc-form\"><form id=\"kc-form-login\" action=\"/signed-in\" method=\"get\">\
+    <div><label for=\"username\" class=\"pf-c-form__label\">Username or email</label>\
+    <input tabindex=\"1\" id=\"username\" class=\"pf-c-form-control\" name=\"username\" \
+    value=\"\" type=\"text\" autofocus autocomplete=\"off\" aria-invalid=\"\"></div>\
+    <div><label for=\"password\">Password</label><input tabindex=\"2\" id=\"password\" \
+    class=\"pf-c-form-control\" name=\"password\" type=\"password\" autocomplete=\"off\"></div>\
+    <input type=\"hidden\" id=\"id-hidden-input\" name=\"credentialId\">\
+    <input tabindex=\"4\" class=\"pf-c-button\" name=\"login\" id=\"kc-login\" type=\"submit\" \
+    value=\"Sign In\"></form></div>";
+
+/// The vault entry `shop-test` for the page at `url`, and the agent's session in Full mode, on
+/// the real connection.
+fn real_signed_up(user: &User, url: &str) -> Mcp {
+    real_connection(user);
+    project(user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "shop-test", "secret": PASSWORD, "username": "tester@example.com",
+            "url": url, "for": "connection:browser",
+            "description": "The test account of the shop."}),
+    )
+    .unwrap();
+    let (id, mcp) = session(user, "app");
+    set_mode(user, &id, "full");
+    mcp
+}
+
+#[test]
+fn login_fills_a_standard_sign_in_form_and_submits_it() {
+    // The form of a Keycloak realm (#1544), headless: the entry's username and password reach its
+    // fields, found by their types and labels, and its "Sign In" sends them.
+    let Some((user, program)) = real_user() else {
+        return;
+    };
+    let _closed = Closed {
+        program: program.clone(),
+        home: user.path("home"),
+        vault: vault_folder(&user),
+    };
+    let (url, signed_in) = login_page_of(KEYCLOAK_LIKE_PAGE);
+    let mcp = real_signed_up(&user, &url);
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    );
+    assert!(
+        !answer.text.contains(PASSWORD),
+        "the secret reached the agent"
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let query = signed_in
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the form was never sent");
+    let sent: Vec<(&str, &str)> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
+    assert!(
+        sent.contains(&("username", "tester%40example.com")),
+        "the username was not sent in its field"
+    );
+    // Never printed: compared only.
+    assert!(
+        sent.contains(&("password", PASSWORD)),
+        "the password sent is not the entry's"
+    );
+    assert!(
+        !sent.iter().any(|(name, _)| *name == "q"),
+        "the search box was taken for the form"
+    );
+}
+
+#[test]
+fn a_login_that_finds_no_form_says_what_it_did_not_find() {
+    // The entry's page holds no sign-in form: the login says that no password field was found,
+    // and on which host alone, never the secret, the username or the page's query.
+    let Some((user, program)) = real_user() else {
+        return;
+    };
+    let _closed = Closed {
+        program: program.clone(),
+        home: user.path("home"),
+        vault: vault_folder(&user),
+    };
+    let (url, signed_in) = login_page_of(
+        "<!doctype html><title>Welcome</title><label>Search <input type=\"text\" name=\"q\">\
+         </label><button type=\"button\">Go</button>",
+    );
+    let mcp = real_signed_up(&user, &format!("{url}?session=invented-query"));
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    );
+    assert!(answer.error, "signed in on a page without a form");
+    assert!(
+        !answer.text.contains(PASSWORD),
+        "the secret is in the error"
+    );
+    assert!(
+        answer.text.contains("no password field on 127.0.0.1"),
+        "{}",
+        answer.text
+    );
+    assert!(
+        !answer.text.contains("tester@example.com"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("invented-query"), "{}", answer.text);
+    assert!(signed_in.try_recv().is_err(), "a form was sent");
 }
 
 /// What is in the test user's configuration, cache and data folders (`$XDG_CONFIG_HOME`,

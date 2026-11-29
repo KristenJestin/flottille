@@ -100,6 +100,13 @@
 //! `--url=<url>`. Its log line, `login`, says its
 //! arguments, its folder and what the plugin answered, never a password. The lines `start`, `login`
 //! and `open` carry `config`, the JSON of the file `--config` names when the line was written.
+//! With `eval` among its arguments (and no `mcp`), it plays `agent-browser --json eval <script>`
+//! on the page that is open, as Flottille's look at a sign-in form runs it: it prints, as
+//! agent-browser's JSON, the fields of the page, `fields` of the script's `login` or, without it,
+//! those of a standard sign-in form (an email field, a password field and a submit button of one
+//! form). `eval_fail` in `login` makes it fail instead, and `plugin_silent` makes `auth login`
+//! fail as a plugin that ended without a word does, without running it. Its log line `eval` says
+//! nothing of the script.
 //!
 //! With `AGENT_BROWSER_SOCKET_DIR` set, a login and each tool call reach the browser agent-browser's
 //! daemon runs there, which outlives the command that started it: the file `browser.json` in that
@@ -168,6 +175,9 @@ fn main() {
         .any(|pair| pair[0] == "auth" && pair[1] == "login")
     {
         return login(&args, &script, &log);
+    }
+    if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "eval") {
+        return eval(&script, &log);
     }
     if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "open") {
         return open(&args, &script, &log);
@@ -1181,6 +1191,14 @@ fn login(args: &[String], script: &Value, log: &Option<String>) {
     if let (Some(target), Some(why)) = (behaviour["why_planted"].as_str(), beside("vault.why")) {
         let _ = std::os::unix::fs::symlink(target, why);
     }
+    if behaviour["plugin_silent"] == true {
+        write_log(
+            log,
+            json!({"event": "login", "args": args, "plugin": "silent"}),
+        );
+        eprintln!("✗ Plugin '{provider}' exited unsuccessfully");
+        std::process::exit(1);
+    }
     let answer = ask(&plugin);
     if let Some(why) = beside("vault.why") {
         if let Some(target) = behaviour["why_link"].as_str() {
@@ -1267,6 +1285,44 @@ fn open(args: &[String], script: &Value, log: &Option<String>) {
         std::fs::write(page_file(form), url).unwrap();
     }
     println!("✓ opened");
+}
+
+/// `agent-browser --json eval <script>`: the fields of the page that is open, as Flottille's
+/// script describes them.
+fn eval(script: &Value, log: &Option<String>) {
+    write_log(log, json!({"event": "eval"}));
+    let behaviour = &script["login"];
+    if behaviour["eval_fail"] == true {
+        println!(
+            "{}",
+            json!({"success": false, "data": null, "error": "eval is not allowed"})
+        );
+        std::process::exit(1);
+    }
+    // Each selector the path Flottille's script makes, from `html`.
+    let field = |tag: &str, kind: &str, id: &str, autocomplete: &str, label: &str, at: u8| {
+        json!({"tag": tag, "type": kind, "name": id, "id": id, "autocomplete": autocomplete,
+            "label": label, "form": 0, "shown": true,
+            "selector": format!("html > body:nth-child(2) > form:nth-child(1) > {tag}:nth-child({at})")})
+    };
+    let fields = behaviour.get("fields").cloned().unwrap_or_else(|| {
+        json!([
+            field("input", "email", "username", "username", "Email", 1),
+            field(
+                "input",
+                "password",
+                "password",
+                "current-password",
+                "Password",
+                2
+            ),
+            field("button", "submit", "sign-in", "", "Sign in", 3),
+        ])
+    });
+    println!(
+        "{}",
+        json!({"success": true, "data": {"result": fields, "origin": null}})
+    );
 }
 
 /// Where the fake browser keeps the address of the page that is open, beside the form.
