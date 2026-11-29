@@ -744,8 +744,11 @@ pub async fn run(
     let ended = wait_for_end(daemon, &id);
     // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
     // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
-    // has no one to answer: that end is delivered too.
+    // has no one to answer: that end is delivered too. An urgent note for its agent answers the
+    // call early, the run detached as at its timeout, and the note goes in that answer: the turn
+    // is kept (#1558).
     tokio::select! {
+        biased;
         () = ended => {
             if cancelled.is_cancelled() && let Some(going) = &going {
                 tell_given_up(daemon, going).await;
@@ -757,6 +760,7 @@ pub async fn run(
                 tell_given_up(daemon, going).await;
             }
         }
+        () = deliveries::pinned_for(daemon, agent) => detach(daemon, &id),
     }
     let described = describe(daemon, &id, None, None, true);
     Outcome::Done(format!("{services_said}{described}"))

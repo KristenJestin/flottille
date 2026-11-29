@@ -59,6 +59,8 @@ fn note(delivery: &Delivery) -> String {
 #[derive(Default)]
 pub struct Notes {
     pinned: crate::locks::Lock<HashMap<String, Vec<Pinned>>>,
+    /// Wakes the calls that wait for a note of their agent (`pinned_for`).
+    pinning: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,12 @@ impl Notes {
                 at: now_ms(),
             });
         }
+        drop(pinned);
+        self.pinning.notify_waiters();
+    }
+
+    fn holds(&self, agent: &str) -> bool {
+        self.pinned.lock().unwrap().contains_key(agent)
     }
 
     fn unpin(&self, agent: &str) {
@@ -126,6 +134,18 @@ fn fitting(notes: &[impl AsRef<str>], room: usize) -> usize {
 /// The agent ended: its notes go.
 pub fn forget(daemon: &Daemon, agent: &str) {
     daemon.notes.unpin(agent);
+}
+
+/// Ends once a note is pinned for the agent: a call that waits answers early with it, rather than
+/// leave it to the fallback, which would cancel the turn (#1558).
+pub async fn pinned_for(daemon: &Daemon, agent: &str) {
+    loop {
+        let pinning = daemon.notes.pinning.notified();
+        if daemon.notes.holds(agent) {
+            return;
+        }
+        pinning.await;
+    }
 }
 
 /// The notes pinned for the agent that fit, in order, in `room` characters after a result,

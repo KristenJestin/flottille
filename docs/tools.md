@@ -498,6 +498,10 @@ pending requests.
   back.`
 - **Waiting**: the call waits `timeout` seconds (30 by default) for the end. A task
   that keeps running (`serve`) answers at once, and one already running for the agent is joined.
+  **An urgent note pinned for the agent answers the call early** (#1558): the run is detached as
+  at the timeout (the answer says it is running, with its id, and its end is delivered, once),
+  and the note goes in that answer, so the turn is kept and the 30 s fallback does not cancel it.
+  Another agent's note does not.
   A call its client gives up because Flottille cancelled its turn (to take a delivery that was
   not taken in time, a message sent at once, a compaction) leaves its run going, as the timeout
   does: its end is delivered, also when it ends as the call is given up. **The user's Stop on the
