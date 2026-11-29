@@ -2118,13 +2118,23 @@ async fn reload(
     network: &Network,
 ) -> Result<(), String> {
     let words = ["open", url];
-    browse(program, options, env, reached, folder, network, &words)
-        .await
-        .map(drop)
+    browse(
+        program,
+        options,
+        env,
+        reached,
+        folder,
+        network,
+        &words,
+        LOGIN_LIMIT,
+    )
+    .await
+    .map(drop)
 }
 
 /// One command of agent-browser's, Flottille's own, on the login's command line, folder,
-/// environment and session: what it printed, or the first line of its error.
+/// environment and session, ended after `limit`: what it printed, or the first line of its error.
+#[allow(clippy::too_many_arguments)]
 async fn browse(
     program: &[String],
     options: &[String],
@@ -2133,6 +2143,7 @@ async fn browse(
     folder: &Path,
     network: &Network,
     words: &[&str],
+    limit: Duration,
 ) -> Result<String, String> {
     let mut command = tokio::process::Command::new(&program[0]);
     command
@@ -2156,16 +2167,13 @@ async fn browse(
     let leader = child.id();
     let stdout = tokio::spawn(kept(child.stdout.take()));
     let stderr = tokio::spawn(kept(child.stderr.take()));
-    let status = match tokio::time::timeout(LOGIN_LIMIT, child.wait()).await {
+    let status = match tokio::time::timeout(limit, child.wait()).await {
         Ok(status) => status.map_err(|error| error.to_string())?,
         Err(_) => {
             if let Some(leader) = leader {
                 crate::children::end_session(leader).await;
             }
-            return Err(format!(
-                "it did not end within {} seconds",
-                LOGIN_LIMIT.as_secs()
-            ));
+            return Err(format!("it did not end within {} seconds", limit.as_secs()));
         }
     };
     if status.success() {
@@ -2184,6 +2192,10 @@ async fn browse(
 /// How long the page has to show its password field once it is loaded: a page's script may draw
 /// its form after the load.
 const FORM_WAIT: Duration = Duration::from_secs(5);
+
+/// How long one look at the page may take: a script that lists fields ends at once, and a look
+/// that does not leaves the search to agent-browser, with the rest of the login's time.
+const LOOK_LIMIT: Duration = Duration::from_secs(10);
 
 /// Flottille's look at the page open: each input and button, with what tells a sign-in form's
 /// fields apart and a selector that names it alone. It never reads what a field holds.
@@ -2254,7 +2266,10 @@ async fn sign_in_form(
     let deadline = tokio::time::Instant::now() + FORM_WAIT;
     loop {
         let words = ["--json", "eval", FIELDS_SCRIPT];
-        let Ok(said) = browse(program, options, env, reached, folder, network, &words).await else {
+        let looked = browse(
+            program, options, env, reached, folder, network, &words, LOOK_LIMIT,
+        );
+        let Ok(said) = looked.await else {
             return Ok(None);
         };
         let Some(fields) = fields_of(&said) else {
