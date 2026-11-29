@@ -2022,21 +2022,34 @@ fn workspace_there(server: &Machine, agent: &str) -> (String, String) {
 /// `server`'s `app` on GitHub `acme/app`, as the fake `gh` answers it: its pull request #12 on
 /// `branch`, its one check failed, and the run 900 in progress; a round of the items reads them.
 fn red_pull_on(server: &Machine, branch: &str) {
+    // Its remote read once, as a project's that was pushed, then said to be GitHub's.
     let repo = server.user.path("work/app");
+    let bare = server.user.path("remotes/app.git");
+    server.user.git(
+        &server.user.path(""),
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
     let remotes = server.user.git_output(&repo, &["remote"]);
     let set = match remotes.lines().any(|remote| remote == "origin") {
         true => "set-url",
         false => "add",
     };
+    server
+        .user
+        .git(&repo, &["remote", set, "origin", bare.to_str().unwrap()]);
+    server
+        .user
+        .git(&repo, &["push", "--quiet", "origin", "--all"]);
+    server.user.git(&repo, &["fetch", "--quiet", "origin"]);
     server.user.git(
         &repo,
-        &["remote", set, "origin", "git@github.com:acme/app.git"],
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
     );
     server
         .user
         .call(
             "project.set_settings",
-            json!({"name": "app", "repositories": [{"path": ".", "base": ["main"],
+            json!({"name": "app", "repositories": [{"path": ".",
                 "forge": {"kind": "github", "repository": "acme/app"}}]}),
         )
         .unwrap();
