@@ -1743,11 +1743,11 @@ fn a_run_stopped_by_flottille_stopping_says_so() {
     assert_eq!(shown["stopped_by"], "daemon", "{shown}");
 }
 
-/// A note pinned while the session's call waits is not taken into the answer of that call once
-/// given up (a message sent at once): no one reads it, and the note would be lost. The call now
-/// answers early with it (#1558): either way it reaches the agent, once.
+/// A note pinned while the session's run call waits, and a message sent at once: the call answers
+/// early with the note (#1558), or is given up first and the note goes in a prompt (#1548). Either
+/// way it reaches the agent, once.
 #[test]
-fn a_call_given_up_takes_no_note() {
+fn a_note_reaches_an_agent_once_when_its_run_call_is_given_up() {
     let user = User::with_fake_agent();
     let (agent, mcp, _) = seeding_session_that_goes_on(&user);
     eventually("the seed to run", || !listed(&user, &agent).is_empty());
