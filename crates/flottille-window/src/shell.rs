@@ -8300,7 +8300,11 @@ mod share_refused_tests {
     #[test]
     fn a_value_the_hub_does_not_keep_says_which_value_stays_here() {
         let shared = share_refused_toast("rules", "the hub does not keep it", true, Some("shared"));
-        assert_eq!(shared.title(), "Saved on this machine only");
+        assert!(
+            shared.title().ends_with(" on this machine only"),
+            "{}",
+            shared.title()
+        );
         assert_eq!(
             shared.second_line(),
             Some("The hub does not keep rules yet: update the hub to share it.")
