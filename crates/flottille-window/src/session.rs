@@ -10661,11 +10661,18 @@ impl Reply {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Whether the window has the caret in it, not what its events said last.
         let (draft, focused) = {
             let other = other.read(cx);
-            (other.draft_now(cx), other.focused)
+            let focused = other.field.read(cx).focus_handle(cx).is_focused(window);
+            (other.draft_now(cx), focused)
         };
         if draft.is_empty() {
+            // Nothing typed, the caret still goes where the user put it.
+            if focused {
+                let focus = self.field.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
             return;
         }
         let Draft { text, pictures } = draft;
