@@ -644,6 +644,10 @@ fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
     let (lead, led) = a_blocked_led_session(&user);
 
     let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        label(cx, session_id(&lead)).is_some()
+    });
+    common::unfold_pilots(&shell, cx);
     until(&shell, cx, "the led row", |cx| {
         label(cx, session_id(&led)).is_some()
     });
@@ -733,6 +737,10 @@ fn a_blocked_pilot_stays_with_the_sessions_it_leads(cx: &mut TestAppContext) {
     wait_for_maya(&user, &lead, &mcp);
 
     let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        label(cx, session_id(&lead)).is_some()
+    });
+    common::unfold_pilots(&shell, cx);
     until(&shell, cx, "the led row", |cx| {
         label(cx, session_id(&led)).is_some()
     });
