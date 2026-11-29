@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::claude_drops::dropped;
 use common::mcp::{Answer, Mcp, post, server_of};
 use flottille_core::store::Store;
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion, SubscriptionFilter};
@@ -324,6 +325,40 @@ fn tools_list_is_in_the_same_order_every_time_and_every_entry_carries_title_anno
     assert_eq!(hints("search"), (true, false));
     assert_eq!(hints("fs_write"), (false, true));
     assert_eq!(hints("run_status"), (false, true));
+}
+
+#[test]
+fn every_tool_a_lead_or_a_worker_is_listed_is_one_a_claude_client_offers() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    // A tracked project: the forge's and the tracker's tools are listed too.
+    track(&user, true);
+    // The two things that change what is listed while the daemon runs: the developer mode adds
+    // actions to `services`, an entry of the vault gives the `vault` tool.
+    let on = user.run(&["developer", "on"]);
+    assert!(on.status.success(), "{on:?}");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": "an-invented-secret"}),
+    )
+    .unwrap();
+    for role in ["lead", "worker"] {
+        let (_, url, authorization) = agent(&user, json!({"workspace": "w", "role": role}));
+        let tools = Mcp::initialize(&url, &authorization).tools();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for name in ["agent_launch", "services", "vault"] {
+            assert!(names.contains(&name), "{role}: {name}: {names:?}");
+        }
+        let services = tools.iter().find(|t| t["name"] == "services").unwrap();
+        let actions = &services["inputSchema"]["properties"]["action"]["enum"];
+        assert!(
+            actions.as_array().unwrap().contains(&json!("report")),
+            "{role}: {actions}"
+        );
+        let dropped = dropped(&tools);
+        assert!(dropped.is_empty(), "{role}: {dropped:#?}");
+    }
 }
 
 // Protocol revisions.

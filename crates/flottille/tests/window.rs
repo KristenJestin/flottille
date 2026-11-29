@@ -3827,6 +3827,7 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let other = start(&user, "app", None, "another task");
+    let third = start(&user, "app", None, "a third task");
     // The daemon's answer to the click, and what a page reads of the conversation, reach the
     // window when the test lets them.
     let (connect, held) = holding_answers(&user, &["approval.approve", "agent.show"]);
@@ -3846,12 +3847,15 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     });
 
     // The session's page is opened again, its conversation not read yet; then the daemon's answer
-    // to the click reaches the window.
-    cx.update(|window, cx| window.click(session_id(&other), cx));
-    until(&shell, cx, "the other session's page", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
-    });
-    settle(cx);
+    // to the click reaches the window. Two other sessions shown meanwhile, the window no longer
+    // keeps its page.
+    for session in [&other, &third] {
+        cx.update(|window, cx| window.click(session_id(session), cx));
+        until(&shell, cx, "another session's page", |cx| {
+            session_page(&shell, cx).read_with(cx, |p, _| p.id() == *session)
+        });
+        settle(cx);
+    }
     held.lock().unwrap().insert("agent.show");
     cx.update(|window, cx| window.click(session_id(&lead), cx));
     until(&shell, cx, "the session's page, not read", |cx| {
@@ -4414,7 +4418,13 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     type_task("Please launch a helper", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
 
     let page = session_page(&shell, cx);
@@ -4574,7 +4584,13 @@ fn the_pickers_start_on_the_project_s_default_then_on_the_last_ones_used(cx: &mu
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     open_project(&shell, "borealis", cx);
     let borealis = composer_of(&shell, "borealis", cx);
@@ -4621,7 +4637,13 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
     type_task("Look around", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4763,7 +4785,13 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4860,7 +4888,13 @@ fn start_from_composer(
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4962,7 +4996,13 @@ fn a_project_model_its_provider_is_known_not_to_offer_is_said_instead_of_dropped
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5384,7 +5424,13 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5411,7 +5457,13 @@ fn a_session_started_with_nothing_picked_names_the_model_shown(cx: &mut TestAppC
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5466,7 +5518,13 @@ fn the_project_s_model_still_wins_and_is_marked(cx: &mut TestAppContext) {
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5555,7 +5613,13 @@ fn picking_the_default_model_s_row_while_the_project_has_its_own_model_names_the
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -6974,7 +7038,13 @@ fn open_row(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page is shown", |cx| {
         selected(shell, cx) == Some(Selection::Session(id.into()))
-            && shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+            && shell.read_with(cx, |s, cx| {
+                s.main().read(cx).session_page().is_some_and(|p| {
+                    !p.read(cx)
+                        .id()
+                        .starts_with(flottille_window::shell::STARTING)
+                })
+            })
     });
     settle(cx);
 }
@@ -7022,7 +7092,14 @@ fn back_from_a_session_shows_the_project_page_and_forward_shows_the_session_agai
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
-    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some()));
+    assert!(
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some_and(
+            |p| !p
+                .read(cx)
+                .id()
+                .starts_with(flottille_window::shell::STARTING)
+        ))
+    );
     // Nothing is left to go forward to, nor back before the first page.
     forward(cx);
     assert_eq!(
@@ -7535,6 +7612,7 @@ fn alt_left_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAp
 fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
+    let other = start(&user, "app", None, "another task");
     let child = worker_doing(&mcp, "WRITE", "draft the notes");
     eventually("the child replied", || {
         user.call("agent.show", json!({"agent": child})).unwrap()["agent"]["state"] == "idle"
@@ -7555,10 +7633,18 @@ fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut Tes
         session_page(&shell, cx).read_with(cx, |p, _| p.shown() == child)
     });
 
-    // The child leaves the tree while the user is elsewhere.
+    // The child leaves the tree while the user is elsewhere, long enough for the window not to
+    // keep the session's page: another session was shown since.
     cx.update(|window, cx| window.click(project_id("app"), cx));
     settle(cx);
     hidden.lock().unwrap().insert(child.clone());
+    cx.update(|window, cx| window.click(session_id(&other), cx));
+    until(&shell, cx, "the other session's page", |cx| {
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
+    });
+    settle(cx);
+    back(cx);
+    settle(cx);
     back(cx);
     assert_eq!(selected(&shell, cx), Some(Selection::Session(lead.clone())));
     let page = session_page(&shell, cx);

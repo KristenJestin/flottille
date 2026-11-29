@@ -139,15 +139,16 @@ one for a user who never chose (`"picked": true`), or the user saw the notice of
 
 A program's own sign-in or sign-out, started from the window, moved (`signin.start`,
 `signin.cancel`, `signin.sign_out`; `docs/agents.md`, "Signing in"). It says the program and its
-state only: never the address, the code nor anything the program printed, since every event is
-stored. `signin.list` says the rest.
+state only: never the address nor the code, and of what the program printed only the last lines
+of a failure's error output (`why`), masked, since every event is stored. `signin.list` says the
+rest.
 
 | Field | |
 |---|---|
 | `program` | `claude`, `codex`, `gh`, `glab`, `acli` or `bkt`. |
 | `host` | The host it signs in to, `null` for an agent. |
 | `state` | `started`, `signed_in`, `failed`, `cancelled` or `signed_out`. |
-| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed), never the program's words. |
+| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed) and, when the program ended with a code, its last three lines of error output, masked, without any line holding an address, a one-time code or the code the user pasted, a token said after its name masked and an email address masked as an account is (#1529). |
 
 ### `judge.changed`
 
@@ -208,6 +209,30 @@ The user chose the limit above which a tool result is cut (`tool_results.set`,
 | Field | |
 |---|---|
 | `limit` | The limit in characters, or `"off"` for no cut. |
+
+### `settings.shared_changed`
+
+Values of all machines changed on this machine (changed here, taken from the hub, or dropped with
+a device removed), or the machine dropped a value of its own (`docs/remote.md`, "Settings for all
+machines"). Each setting's own change is said too, but the judge's.
+
+| Field | |
+|---|---|
+| `names` | The values' names (`about.name`, `new_session`, `connections`, …). |
+
+### `settings.share_refused`
+
+The hub refused a value of all machines the user changed on this machine, or did not answer in
+time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
+all machines"): the value stays this machine's, and is given again at the next session to the hub.
+The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
+refused it is not until what it said is fixed and the value changed again.
+
+| Field | |
+|---|---|
+| `name` | The value's name (`about.name`, `new_session`, …). |
+| `why` | The hub's reason, or why it did not answer. |
+| `answered` | Whether the hub answered (a refusal), rather than not in time or with its session lost. |
 
 ### `sessions.changed`
 
@@ -553,9 +578,9 @@ in it, or `workspace.rename_branch`), and the record took it ([`workspaces.md`](
 ### `workspace.base_changed`
 
 The base of one repository of the workspace moved: its pull request was moved onto another
-branch on the forge by the workspace's own `forge edit`, or its base branch was merged and
-deleted on the forge and the workspace goes where it went ([`forges.md`](forges.md), "A
-workspace's base").
+branch on the forge by the workspace's own `forge edit`, or its base branch is gone from the
+forge and the workspace goes where it went, else into the project's base branch
+([`forges.md`](forges.md), "A workspace's base").
 
 | Field | |
 |---|---|
@@ -975,6 +1000,28 @@ it was performed for an allowed request.
 | `stop_reason` | `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`, `interrupted` when its process died during the turn, or `failed` when the agent failed the prompt for a reason that leaves its session usable (`docs/agents.md`, "A failed turn"). |
 | `usage` | The turn's token counts when the agent gave them, else `null`. |
 
+#### `agent.requests_said`
+
+The requests of the session's tree that wait for the user were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says only those that reached the
+user after that event, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last event that gave one of them to the user: a request made, its last forward to the user, a vault ask or its join. |
+
+#### `agent.questions_said`
+
+The questions the session asked its pilot with `ask` were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says those that still wait and came
+after, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
@@ -1139,6 +1186,17 @@ notifications follow it.
 | `title` | Masked. |
 | `by` | `agent` or `user`. |
 
+#### `agent.blocked`
+
+Whether the session is blocked by someone else changed (`docs/design.md` §10, "Blocked by
+others"): it came to rest with a subscription that waits on a person, or what it waited for came,
+or it took a turn. Derived from the items the daemon keeps, never asked of the forge.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `blocked` | What its line of the tree says now (`agent.tree`, `blocked`): `{"by", "why", "since"}`, or `null`. |
+
 #### `agent.updated`
 
 What the session is about changed (`docs/design.md` §10, "What a session is about"): it took
@@ -1256,9 +1314,10 @@ ended.
 | Field | |
 |---|---|
 | `agent`, `run` | |
-| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, or the call that started it stopped), `interrupted` (the daemon stopped, or the one that ran it is gone). |
+| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, the user's Stop on the turn that waited on it, its session ending, or its workspace removed), `interrupted` (the daemon stopped, or the one that ran it is gone). A call given up never stops its run. |
 | `exit_code` | Its exit code, `null` when it did not exit by itself or a signal ended it. |
-| `signal` | The signal that ended it, `null` otherwise. |
+| `signal` | The signal that ended it, `null` otherwise: one from outside Flottille, whose own stops are `stopped`. |
+| `stopped_by` | Who stopped it: `agent` (the agent that started it), `user` (also the user's Stop on the turn that waited on it), `session` (its session ended), `workspace` (an agent of its tree removed its workspace) or `daemon` (the daemon stopped); `null` for any other end. |
 
 A restart (`run.restart`) is a `run.ended` with state `stopped` for the first run, if it ran, then a
 `run.started` for the new one, of the same `agent`, `project` and `name`.

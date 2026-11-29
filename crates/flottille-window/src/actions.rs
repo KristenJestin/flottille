@@ -143,6 +143,9 @@ pub enum Command {
         /// The mode the user chose for this session (`ask`, `auto` or `full`); none when they
         /// chose nothing, so that the daemon applies the machine's default.
         mode: Option<String>,
+        /// The page that stands in for the session until the answer, which says it again: the
+        /// answer finds its own page, whichever answer comes first (#1579).
+        stand_in: Option<String>,
     },
     /// Enables or disables a provider in `providers.toml`.
     SetProvider {
@@ -172,10 +175,27 @@ pub enum Command {
     ReadProviders,
     /// What the user says of themselves, which every agent reads (`about.show`).
     AboutRead,
-    /// Saves what the user says of themselves (name, how to refer to them, notes), or with no
-    /// text forgets it (`about.set`, `about.reset`).
+    /// Saves what the user says of themselves, the fields given by key (`name`, `pronouns`,
+    /// `notes`; one given empty follows all machines' value again), or with none forgets it
+    /// (`about.set`, `about.reset`).
     AboutWrite {
-        text: Option<(String, String, String)>,
+        fields: Option<Vec<(String, String)>>,
+    },
+    /// Saves the fields given as the values of all machines (`about.share`), signed with this
+    /// device's key.
+    AboutShare {
+        fields: Vec<(String, String)>,
+    },
+    /// The values of all machines this machine follows (`settings.shared`), and the connections
+    /// they may share (`connection.list`).
+    AllSettingsRead,
+    /// Saves values of all machines by name (`settings.share`), signed with this device's key.
+    AllSettingsShare {
+        values: Vec<(String, String)>,
+    },
+    /// Drops the machine's own values: they follow all machines again (`settings.use_all`).
+    AllSettingsUseAll {
+        names: Vec<String>,
     },
     /// The developer mode (`developer.show`).
     DeveloperRead,
@@ -657,6 +677,15 @@ pub enum Command {
     Resume {
         session: String,
     },
+    /// Hides a project on this machine, or shows it again: this machine's own choice, which
+    /// reaches no other machine (`project.hide`, `project.unhide`).
+    HideProject {
+        name: String,
+        hide: bool,
+    },
+    /// What this machine hides now, as its daemon says it (`project.hidden`): another client may
+    /// have changed it since the window read it.
+    HiddenRead,
     /// Names a session: the user's title, which its agent can no longer change.
     Rename {
         session: String,
@@ -1007,11 +1036,15 @@ pub enum Outcome {
         agent: String,
         /// Its title, as the daemon gave it, or else the first line of its brief.
         title: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// No session started, and why, in a sentence.
     NotStarted {
         project: String,
         why: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// A workspace was created, prepared again or removed as asked.
     WorkspaceDone {
@@ -1191,6 +1224,12 @@ pub enum Outcome {
         project: String,
         name: String,
         read: Result<SkillInfo, String>,
+    },
+    /// The values of all machines as the daemon says them, after a read (`written` none), a save
+    /// (`true`) or the way back to all machines' value (`false`).
+    AllSettings {
+        written: Option<bool>,
+        shown: Result<crate::all_settings::Shown, String>,
     },
     /// What the user says of themselves as the daemon says it, after a read (`written` false) or a
     /// save or a reset.
@@ -1455,6 +1494,15 @@ pub enum Outcome {
         session: String,
         refused: Option<String>,
     },
+    /// A project was hidden on this machine or shown again: what the machine hides now, or why the
+    /// daemon refused.
+    ProjectHidden {
+        name: String,
+        hide: bool,
+        result: Result<Vec<String>, String>,
+    },
+    /// What this machine hides, as its daemon said it; nothing when it did not.
+    HiddenRead(Option<Vec<String>>),
     /// The session was renamed, or the daemon refused with why.
     Renamed {
         refused: Option<String>,
@@ -1669,7 +1717,7 @@ impl Actions {
                 | Command::WindowSet { .. }
                 | Command::ArrangementChange { .. }
         ) {
-            let _ = self.keeper.send(Keep::Do(command));
+            let _ = self.keeper.send(Keep::Do(Box::new(command)));
             return;
         }
         if let Command::Details(project) = command {
@@ -1819,7 +1867,8 @@ impl Actions {
 
 /// What the keeper's thread is asked.
 enum Keep {
-    Do(Command),
+    // Boxed: a command is large, a barrier small.
+    Do(Box<Command>),
     /// Answers once everything asked before it was.
     Barrier(Sender<()>),
 }
@@ -1842,7 +1891,7 @@ fn keep(connect: Connect, asked: Receiver<Keep>, updates: Updates, bounds: Bound
                 let _ = done.send(());
                 continue;
             }
-            Keep::Do(command) => command,
+            Keep::Do(command) => *command,
         };
         let outcome = match command {
             Command::DraftRead { key } => {
@@ -2566,6 +2615,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             mode,
+            stand_in,
         } => {
             let workspace = match target {
                 Target::Main => None,
@@ -2584,8 +2634,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 (&images, &texts),
                 bounds.quick,
             ) {
-                Ok(Ok(started)) => started_outcome(&project, &message, &started),
-                Ok(Err(why)) | Err(why) => Outcome::NotStarted { project, why },
+                Ok(Ok(started)) => started_outcome(&project, &message, &started, stand_in),
+                Ok(Err(why)) | Err(why) => Outcome::NotStarted {
+                    project,
+                    why,
+                    stand_in,
+                },
             }
         }
         Command::SetProvider { name, enabled } => {
@@ -2727,12 +2781,17 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             shown: answer(ask_alone(connect, "about.show", json!({}), bounds.quick))
                 .map(|shown| crate::about::Shown::of(&shown)),
         },
-        Command::AboutWrite { text } => {
-            let asked = match &text {
-                Some((name, pronouns, notes)) => ask_alone(
+        Command::AboutWrite { fields } => {
+            let asked = match fields {
+                Some(fields) => ask_alone(
                     connect,
                     "about.set",
-                    json!({"name": name, "pronouns": pronouns, "notes": notes}),
+                    Value::Object(
+                        fields
+                            .into_iter()
+                            .map(|(key, text)| (key, Value::String(text)))
+                            .collect(),
+                    ),
                     bounds.quick,
                 ),
                 None => ask_alone(connect, "about.reset", json!({}), bounds.quick),
@@ -2742,6 +2801,63 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: answer(asked).map(|shown| crate::about::Shown::of(&shown)),
             }
         }
+        Command::AboutShare { fields } => {
+            let params = Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::String(text)))
+                    .collect(),
+            );
+            Outcome::About {
+                written: true,
+                shown: signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
+                    .map(|shown| crate::about::Shown::of(&shown)),
+            }
+        }
+        Command::AllSettingsRead => Outcome::AllSettings {
+            written: None,
+            shown: all_settings_shown(
+                connect,
+                answer(ask_alone(
+                    connect,
+                    "settings.shared",
+                    json!({}),
+                    bounds.quick,
+                )),
+                bounds.quick,
+            ),
+        },
+        Command::AllSettingsShare { values } => {
+            let values: serde_json::Map<String, Value> = values
+                .into_iter()
+                .map(|(name, text)| (name, Value::String(text)))
+                .collect();
+            Outcome::AllSettings {
+                written: Some(true),
+                shown: signed_by_device(
+                    connect,
+                    sign,
+                    None,
+                    "settings.share",
+                    json!({"values": values}),
+                    bounds.quick,
+                )
+                .map(|shown| crate::all_settings::Shown::of(&shown, &Value::Null)),
+            }
+        }
+        Command::AllSettingsUseAll { names } => Outcome::AllSettings {
+            written: Some(false),
+            shown: all_settings_shown(
+                connect,
+                answer(ask_alone(
+                    connect,
+                    "settings.use_all",
+                    json!({"names": names}),
+                    bounds.quick,
+                )),
+                bounds.quick,
+            ),
+        },
         Command::DeveloperRead | Command::DeveloperSet { .. } => {
             let (method, params, written) = match command {
                 Command::DeveloperSet { log } => ("developer.set", json!({"log": log}), true),
@@ -3832,6 +3948,36 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::Resumed { session, refused }
         }
+        Command::HideProject { name, hide } => {
+            let method = if hide {
+                "project.hide"
+            } else {
+                "project.unhide"
+            };
+            let result = match ask_alone(connect, method, json!({"name": name}), bounds.quick) {
+                Ok(Ok(answer)) => Ok(answer["hidden"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()),
+                Ok(Err(why)) | Err(why) => Err(why),
+            };
+            Outcome::ProjectHidden { name, hide, result }
+        }
+        Command::HiddenRead => Outcome::HiddenRead(
+            match ask_alone(connect, "project.hidden", json!({}), bounds.quick) {
+                Ok(Ok(answer)) => Some(
+                    answer["hidden"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|name| name.as_str().map(str::to_owned))
+                        .collect(),
+                ),
+                _ => None,
+            },
+        ),
         Command::Compact { session } => {
             let answer = ask_alone(
                 connect,
@@ -4162,6 +4308,18 @@ pub fn appearance_of(shown: &Value) -> Result<gpui_design_system::Appearance, St
 }
 
 /// The daemon's answer, or its sentence (or the window's) when there is none.
+/// What `settings.*` said, with the connections the machine lists, none when they cannot be read.
+fn all_settings_shown(
+    connect: &Connect,
+    shared: Result<Value, String>,
+    bound: std::time::Duration,
+) -> Result<crate::all_settings::Shown, String> {
+    let shared = shared?;
+    let connections =
+        answer(ask_alone(connect, "connection.list", json!({}), bound)).unwrap_or_default();
+    Ok(crate::all_settings::Shown::of(&shared, &connections))
+}
+
 fn answer(asked: Result<Result<Value, String>, String>) -> Result<Value, String> {
     match asked {
         Ok(answer) => answer,
@@ -4199,7 +4357,12 @@ fn start_params(
     })
 }
 
-fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
+fn started_outcome(
+    project: &str,
+    message: &str,
+    started: &Value,
+    stand_in: Option<String>,
+) -> Outcome {
     let title = match started["agent"]["title"].as_str() {
         Some(title) if !title.trim().is_empty() => title.to_owned(),
         _ => message
@@ -4214,10 +4377,12 @@ fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
             project: project.to_owned(),
             agent: agent.to_owned(),
             title,
+            stand_in,
         },
         None => Outcome::NotStarted {
             project: project.to_owned(),
             why: "Flottille did not say which agent it started".into(),
+            stand_in,
         },
     }
 }
@@ -4468,6 +4633,7 @@ mod tests {
             images: Vec::new(),
             texts: Vec::new(),
             mode: None,
+            stand_in: None,
         }
     }
 
@@ -4486,7 +4652,8 @@ mod tests {
             Some(Outcome::Started {
                 project: "atlas".into(),
                 agent: "made-up-agent".into(),
-                title: "Fix the timeout".into()
+                title: "Fix the timeout".into(),
+                stand_in: None,
             })
         );
     }
@@ -4501,7 +4668,8 @@ mod tests {
         let actions = Actions::spawn_bounded(daemon(&["agent.start"]), sender, bounds);
         actions.send(start_in_main());
 
-        let Some(Outcome::NotStarted { project, why }) = next(&mut updates, Duration::from_secs(5))
+        let Some(Outcome::NotStarted { project, why, .. }) =
+            next(&mut updates, Duration::from_secs(5))
         else {
             panic!("no answer of the window's own");
         };

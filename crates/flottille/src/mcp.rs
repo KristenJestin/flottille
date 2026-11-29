@@ -373,7 +373,7 @@ const SERVED: [Definition; 33] = [
                 "reviewers_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: reviewers to take off."},
                 "labels_add": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to put on (GitHub only)."},
                 "labels_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to take off (GitHub only)."},
-                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out, a workspace whose base branch was merged and deleted opens it into where that went, and says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
+                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
                 "comment": {"type": "string", "description": "close, reopen: posted on the pull request first."},
                 "verdict": {"type": "string", "enum": crate::forge::REVIEW_VERDICTS, "description": "review: comment, approve or request_changes; the last two wait for the user in every mode."},
                 "comments": {"type": "array", "description": "review: comments on lines of the diff.", "items": {"type": "object", "properties": {
@@ -537,7 +537,9 @@ const SERVED: [Definition; 33] = [
             tracker, rules how agents are told to work; set_settings and set_rules change them \
             once the judge or the user allows it (the tracker and the rules: the user). \
             set_rules replaces the project's text whole (text, at most 8000 characters): send \
-            every rule, never one alone. A forge is {kind: github | bitbucket-cloud, repository} \
+            every rule, never one alone. about reads About you, what every agent is told of the \
+            user; set_about {name?, pronouns?, notes?} changes it on this machine once the user \
+            allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
             or {kind: bitbucket-data-center, host, repository}, a tracker {kind: github, \
             repository} or {kind: jira, site, projects}. {\"action\": \"set_settings\", \"repositories\": [{\"path\": \"api\", \
             \"base\": [\"develop\", \"main\"], \"depends_on\": [\"lib\"]}]}.",
@@ -546,7 +548,7 @@ const SERVED: [Definition; 33] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules"]},
+                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about"]},
                 "repositories": {"type": "array", "items": {"type": "object", "properties": {
                     "path": {"type": "string"},
                     "forge": {"type": ["object", "null"], "description": "{kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, repository}."},
@@ -555,7 +557,10 @@ const SERVED: [Definition; 33] = [
                 }, "required": ["path"], "additionalProperties": false}},
                 "tracker": {"type": ["object", "null"], "description": "{kind: github, repository: <path>} or {kind: jira, site, projects}."},
                 "text": {"type": "string", "description": "set_rules: the project's rules, whole, at most 8000 characters; they replace its current ones and come after the global ones."},
-                "rules_alone": {"type": "boolean", "description": "set_rules: true to give the project's agents its rules alone, without the global ones; false for both. Text or rules_alone, at least one."}
+                "rules_alone": {"type": "boolean", "description": "set_rules: true to give the project's agents its rules alone, without the global ones; false for both. Text or rules_alone, at least one."},
+                "name": {"type": "string", "description": "set_about: what agents call the user, one line, at most 100 characters; empty clears it."},
+                "pronouns": {"type": "string", "description": "set_about: how to refer to the user, one line, at most 100 characters; empty clears it."},
+                "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1004,7 +1009,11 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     refused change saves nothing. rules reads how agents are told to work (the global \
     rules, then the project's); set_rules replaces the project's text whole \
     (text, at most 8000 characters), so send every rule, never one alone, and sets \
-    rules_alone, for the agents created after. A forge is \
+    rules_alone, for the agents created after. about reads About you, what every agent \
+    is told of the user, as about.show answers it; set_about {name?, pronouns?, notes?} \
+    changes this machine's, each field given whole (empty clears it), for the agents \
+    started after, once the user allows it, in every mode; the values of all machines \
+    change only in the window, on All machines. A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
@@ -1180,7 +1189,12 @@ pub fn tool_of(definition: &Definition, always_load: bool) -> Tool {
     let mut description = definition.description.to_owned();
     if on_demand(definition.name).is_some() {
         without_sentences(&mut schema);
-        if let Some(actions) = schema["properties"]["action"]["enum"].as_array_mut() {
+        // Read, never indexed into: indexing would add `"action": {"enum": null}` to a family
+        // with no action, a schema Claude Code drops its tool for (#1509).
+        if let Some(actions) = schema
+            .pointer_mut("/properties/action/enum")
+            .and_then(Value::as_array_mut)
+        {
             actions.push("guide".into());
             description.push_str(GUIDE_SAID);
         } else {
@@ -2608,6 +2622,7 @@ async fn played_whole(
     key: Option<&str>,
     cancelled: CancellationToken,
 ) -> Played {
+    let given_up = cancelled.clone();
     let started = Instant::now();
     let replaced = is_replaced(daemon, grant);
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
@@ -2791,8 +2806,8 @@ async fn played_whole(
                             // a session written to for the first time; so are a service stopped
                             // and a pull request approved or blocked, by `forge` or by a line,
                             // and the worklog's token sent to another site or entry, a
-                            // worklog deleted, a connection written, and a pull request's code
-                            // run by its review. So is, asked from another machine, a removal
+                            // worklog deleted, a connection written, a pull request's code
+                            // run by its review, and About you changed. So is, asked from another machine, a removal
                             // that would lose what did not go back there.
                             _ if mode == GateMode::Full
                                 && !removes_own_workspace(grant, tool, &args)
@@ -2808,6 +2823,7 @@ async fn played_whole(
                                 && !gate::asks_review(&ask)
                                 && !gate::asks_pull_request_code(&ask)
                                 && !gate::asks_worklog_delete(&ask)
+                                && !gate::asks_about(&ask)
                                 && !crate::actions::sends_a_worklog_token(
                                     daemon, grant, tool, &args,
                                 ) =>
@@ -2925,8 +2941,9 @@ async fn played_whole(
         ) => (masked(&text, &grant.place), RESULT_LIMIT),
         (false, outcome) => shown(outcome, &grant.place),
     };
-    // Notes left for the session that replaced this one are its own, not this late call's.
-    let notes = if is_replaced(daemon, grant) {
+    // Notes left for the session that replaced this one are its own, not this late call's; a
+    // call given up has no one to read them.
+    let notes = if is_replaced(daemon, grant) || given_up.is_cancelled() {
         Vec::new()
     } else {
         deliveries::take_notes(
@@ -4147,6 +4164,22 @@ mod tests {
                 definition.name
             );
         }
+    }
+
+    #[test]
+    fn every_served_definition_is_one_a_claude_client_offers() {
+        // Whatever an agent's role and project give it: a list held over HTTP shows only some.
+        let extensions = crate::extensions::definitions();
+        let tools: Vec<Value> = SERVED
+            .iter()
+            .chain(extensions.iter().copied())
+            .map(|definition| serde_json::to_value(tool_of(definition, true)).unwrap())
+            .collect();
+        for name in ["spec", "review"] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+        }
+        let dropped = crate::claude_drops::dropped(&tools);
+        assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
     #[test]

@@ -9,15 +9,21 @@ mod adf;
 mod agent_command;
 mod agent_folders;
 mod agents;
+mod all_settings;
 mod appearance;
 mod approval_command;
 mod approvals;
+mod blocked;
 mod bridge;
 mod browsers;
 mod changes_command;
 mod chat;
 mod children;
 mod claude;
+/// The rules the unit tests of the tool lists share with the integration tests.
+#[cfg(test)]
+#[path = "../tests/common/claude_drops.rs"]
+mod claude_drops;
 mod claude_import;
 mod client;
 mod codex;
@@ -40,6 +46,7 @@ mod findings;
 mod follow;
 mod forge;
 mod gate;
+mod ghost;
 mod git;
 mod hub_session;
 mod import_command;
@@ -93,6 +100,7 @@ mod services;
 mod session_name;
 mod session_read;
 mod setup;
+mod shared;
 mod show;
 mod sign_in;
 mod skill_command;

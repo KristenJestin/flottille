@@ -141,6 +141,10 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `about.show` | read |
 | `about.set` | drive |
 | `about.reset` | drive |
+| `about.share` | drive |
+| `settings.shared` | read |
+| `settings.share` | drive |
+| `settings.use_all` | drive |
 | `rules.show` | read |
 | `rules.set` | drive |
 | `rules.reset` | drive |
@@ -218,6 +222,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `draft.list` | local |
 | `window.get` | local |
 | `window.set` | local |
+| `project.hide` | local |
+| `project.unhide` | local |
+| `project.hidden` | local |
 | `vault.list` | read |
 | `vault.set` | drive |
 | `vault.remove` | drive |
@@ -230,6 +237,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `remote.members` | read |
 | `remote.launches` | read |
 | `remote.sessions` | read |
+| `remote.ghost` | read |
 | `remote.change` | drive |
 | `remote.pair` | local |
 | `remote.declare` | local |
@@ -712,17 +720,66 @@ which every agent reads (`docs/design.md` §8, "Instructions"): `about.toml` in 
 configuration folder, with the keys `name` (what agents call the user), `pronouns` (how to refer to
 them, one line) and `notes` (anything every agent should know). Each is optional.
 
-- `about.show {}` answers `{"name", "pronouns", "notes", "limit", "cut"}`: the three texts (`""`
-  for one not written), the notes' limit (8,000 characters) and why a text edited by hand past a
-  limit is cut for the agents (`null` when none is). `invalid-config` for a file that is not TOML.
-- `about.set {name?, pronouns?, notes?}` writes the fields given, keeps the others, clears one given
-  empty, and answers as `about.show`. `refused` above 8,000 characters for the notes, above 100 for
+- `about.show {}` answers `{"name", "pronouns", "notes", "own", "all", "limit", "cut"}`: the three
+  texts agents read (`""` for one said nowhere), the fields this machine holds itself (`own`, their
+  keys: written in `about.toml`), the values of all machines (`all`, `{"name", "pronouns",
+  "notes"}`, `null` while this machine has no hub: `docs/remote.md`, "Settings for all machines"),
+  the notes' limit (8,000 characters) and why a text past a limit is cut for the agents (`null`
+  when none is). A field this machine holds is what agents read; one it does not hold is all
+  machines' value. `invalid-config` for a file that is not TOML.
+- `about.set {name?, pronouns?, notes?}` writes the fields given as this machine's own, keeps the
+  others, clears one given empty (with a hub, it then follows all machines' value again), and
+  answers as `about.show`. `refused` above 8,000 characters for the notes, above 100 for
   a name or `pronouns`, and for a name or `pronouns` on more than one line. What the user wrote
   around the keys by hand is kept.
-- `about.reset {}` removes the file, and answers as `about.show`.
+- `about.reset {}` removes the file, and answers as `about.show`: with a hub, every field follows
+  all machines again.
+- `about.share {name?, pronouns?, notes?}` sets the values of all machines, the fields given, as
+  `about.set` checks them; one given empty is cleared for all machines. Only as a request signed
+  by the user's device (`docs/remote.md`, "Requests from another machine's clients"), by a member
+  that is no viewer, on a machine that has a hub; else `refused`. The daemon keeps it, seals it for
+  every machine and gives it to the hub, at once or at its next session to it; `refused` when a
+  value, sealed, would be larger than the hub keeps. Answers as `about.show`, with `hub`: `sent`
+  (to the hub open now, before it answers: its refusal emits `settings.share_refused`), `later`
+  (the hub out of reach: given at the next session) or `old-hub` (a hub of before the values of
+  all machines, which keeps none).
 
-A change emits `about.changed {}`. No tool of an agent reads or writes them: they are in its
-instructions.
+A change emits `about.changed {}`, and so does a value of all machines this machine takes from the
+hub. An agent reads About you with `project {action: about}` and proposes a change of this
+machine's with `set_about`, which goes through `about.set` once the user allows it, in every mode
+(`docs/tools.md`, "The project"); no tool of an agent calls `about.share` or `about.reset`.
+
+### The settings of all machines
+
+The settings a machine often overrides (`docs/remote.md`, "Settings for all machines"), each a
+value of all machines under its name, a text: `new_session` (`{"provider", "model"?, "effort"?}` in
+JSON), `judge` and `compactor` (`"none"`, or `{"provider", "model"?}` in JSON, with `effort` for
+the compactor), `review.spec_model`, `review.bugs_model`, `review.standards_model`,
+`review.security_model` and `review.verifier_model` (a model slot in JSON),
+`sessions.end_inactive_days` (`"1"` to `"90"`, or `"off"`), `sessions.resume_at_reset` (`"true"` or
+`"false"`), `workspaces_folder` (a folder under the home, `~/…`, holding `<project>`),
+`update.check` (`"automatically"` or `"never"`) and `connections` (a JSON list of declarations
+reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "client_id"?,
+"enabled"?}`).
+
+- `settings.shared` answers `{"all", "own", "ignored"}`: all machines' values by name (`null`
+  without a hub), the names among them this machine holds itself (a connection it declares
+  otherwise as `connections.<name>`; a judge or compactor Flottille picked is none), and why each
+  value it cannot follow is ignored here, by name (a provider not ready, a model it does not
+  offer).
+- `settings.share {values: {<name>: <text>}}` sets values of all machines, an empty text clearing
+  one. Only as a request signed by the user's device, as `about.share`; `refused` for a name that
+  is none, a value the setting would refuse, a workspaces folder that is not under the home, a
+  connection that names a vault entry, a program or a plain address. Answers as `settings.shared`,
+  with `hub` as `about.share` says it.
+- `settings.use_all {names}` drops this machine's own value of each name (one of `own`), which
+  follows all machines again, and answers as `settings.shared`.
+
+A value of all machines this machine takes or changes, and an own value dropped, emits
+`settings.shared_changed {names}`, and each setting it changes emits its own change
+(`provider.new_session_changed`, `compaction.changed`, `sessions.changed` and the others; the
+judge only `settings.shared_changed`, `provider.judge_changed` being this machine's own choice). No
+tool of an agent reads or writes them.
 
 ### The judge methods
 
@@ -901,7 +958,8 @@ is off globally, the projects' switches kept.
   (`<name>.show`, below), `guidance_parts` the parts of that guidance (Review's
   `["spec", "bugs", "standards", "security"]`, `[]` for none), `commands` the words of its composer commands (`["review"]`),
   `settings` each `{"key", "label", "hint", "kind", "per_project", "value", "set", "default"}` with its
-  global value (its default when not `set`), `kind` being `"language"`, `"model"` (a slot,
+  global value (its default when not `set`; all machines' value, with `set` true, for one of
+  Review's models this machine sets none of), `kind` being `"language"`, `"model"` (a slot,
   `{"provider", "model"?, "effort"?}`, `null` for the extension's own choice), `"switch"` (`true` or
   `false`, the setting's default when none is set: `false` for Review's `auto_on_pull_request`,
   `true` for its `agents_start`), `{"subset": [...]}`
@@ -954,7 +1012,10 @@ server did not start, or `null`), `server` (`{name, version}` as accepted) and `
 setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 
 - `connection.list` answers `{"enabled", "error", "connections"}`: Connections' switch, why
-  `extensions.toml` cannot be used, and each connection.
+  `extensions.toml` cannot be used, and each connection: those this machine declares, then all
+  machines' of the names it declares none of (`all` true for a name all machines share).
+  `connection.edit` of one of all machines declares it here, as this machine's own;
+  `connection.remove` of one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
   enabled?}` declares
   one under `[[connections.server]]` of `extensions.toml`, checked key by key as the file is; `env`
@@ -1351,8 +1412,8 @@ pictures decoded and written off the runtime's threads.
   "machine:<machine>:session:<agent>"]}`: which composers hold one, never what.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
   window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
-  "leads": {<agent>: <unfolded>}, "ended": <unfolded>}`, each node as the user left it; one that is
-  not in it keeps its default (a project and a lead unfolded, the "Ended" group folded). Beside
+  "leads": {<agent>: <unfolded>}, "ended": <unfolded>}`, each node as the user left it; one that
+  is not in it keeps its default (a project and a lead unfolded, the "Ended" group folded). Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -1371,6 +1432,16 @@ pictures decoded and written off the runtime's threads.
   answer is what the window shows from then on. A window that makes no change does not see
   another's until it is opened again (there is no event for it yet).
 - `window.set {key, value}` keeps one key (`null` forgets it) and answers `{}`.
+- `project.hide {name}` and `project.unhide {name}` keep, under their own key of the window's state
+  (`hidden`: `[<name>]`, in the order they were hidden), which projects this machine's window does
+  not show (#1526): the rows' keys, the name a project's row has in the list. Each reads and
+  writes in one transaction, hiding twice is hiding once, a name that is no project (another
+  machine's, not reached for now) is kept all the same, and each answers `{"hidden": [<name>]}`.
+  `project.hidden` answers the same list. The three are of the machine alone (`Local`): a device
+  that follows over a link reads and changes none of it, and nothing of it is sent to the machine
+  that has the project. A window reads it when it opens (`window.get`, `hidden`) and asks the
+  daemon at each change it makes; a hiding made elsewhere (`flottille project hide`) reaches a
+  window that is open when it is opened again.
 
 The pictures of a draft are files of the daemon's state folder (`drafts/`, mode 0700, one folder by
 composer): they go with the draft, with the session that is forgotten, and with the project that
@@ -1550,6 +1621,16 @@ was removed on 2026-11-21).
   does not know makes it refuse the whole list), what is new beside it travels as a message of its
   own (`projects`, `pilots`) that a machine of before refuses alone, and a machine that receives
   none of them draws the list as before.
+- `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
+  the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
+  this machine's store alone, that machine on or off: `{"events": [event…], "more", "view":
+  {"tree", "requests", "asks"} | null, "last": seq | null}`, `events` its last ones (2000 at most,
+  oldest first) as that machine's `agent.show` gives them, numbered there, `more` whether it has
+  earlier ones (read there by `agent.show {before}`), `view` what that machine's `agent.tree`
+  (`agents`), `approval.list {tree}` (`requests`) and `vault.asks` (its tree's `asks`) last
+  answered, `last` the number of its last event, from which that machine's `events.watch {after}`
+  follows it. `not-found` when this machine keeps none of it. It is read only: nothing of it is
+  written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is
   `agent.stop {agent}` for that machine, signed by the client with the device key as any request
   for another machine. This machine stores it before it sends it, sends it once that machine is
@@ -2235,10 +2316,10 @@ it (`docs/agents.md`, "The tree"). `gate_mode` is its session's mode, `ask`, `au
 (`agent.mode`). `subject` (in `agent.list` and the tree) is what the session is about, derived
 from what it took in hand (`docs/design.md` §10, "What a session is about") and kept as its last
 `agent.updated` said it, so that a list derives nothing: `null` while it
-never held anything, else `{"kind", "key", "title", "from", "last", "pull_request"}`, `kind`
+never held anything, else `{"kind", "key", "title", "url", "from", "last", "pull_request"}`, `kind`
 being `ticket`, `pull_request` or `free`; `key` the ticket's (`#5`, `ABC-12`) or the pull
 request's (`#12`), `null` when free; `title` as the items last read it, `null` when unknown or
-free; `from` where it comes from in a few words (`the workspace's linked ticket`, `a ticket it
+free; `url` a ticket's page on its tracker as the items last read it, `null` when unknown (a subject kept before `url` was said gets it from the items when it is read, so a client always has what its Open button opens; a pull request's is `pull_request.url`); `from` where it comes from in a few words (`the workspace's linked ticket`, `a ticket it
 changed`, `a ticket it subscribed to`, `a ticket it read`, `a pull request it opened`, `what it
 last held`); `last`, only when free, what it last held (`#5 done · #12 merged`); `pull_request`
 the pull request it opened or its branch's, from the items the daemon keeps (`details.head`),
@@ -2552,7 +2633,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -2613,8 +2694,9 @@ listing leaves out. `refused` when `before` is not a root agent. The pilot door'
 
 `{"agent", "after"?, "before"?}`. `{"agent", "events", "more"}`: the agent, and a page of its
 events, oldest first: at most 1000, the first ones (those numbered after `after` when it is given),
-or with `before` the last ones numbered before it. `more` says whether events remain past the
-page: newer ones, or with `before` older ones.
+or with `before` the last ones numbered before it, as many of them as hold at most 1 MB of data
+(one at least: a page of long tool outputs is not tens of megabytes). `more` says whether events
+remain past the page: newer ones, or with `before` older ones.
 
 ### The run methods
 
@@ -2634,6 +2716,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "state": "running",
   "exit_code": null,
   "signal": null,
+  "stopped_by": null,
   "started_at": 1792843730808,
   "ended_at": null,
   "ready": "starting",
@@ -2646,7 +2729,9 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 `name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
-`exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"). `ready` is
+`exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
+who stopped one stopped or interrupted, as that event says it (`null` for any other end, and for a
+run stopped before it was kept). `ready` is
 `null` for a run of a task that says no ready, else `starting`, `ready` or `missed` (it ended before
 it was ready); `url` its address, `url_error` why it has none when its task's line for it failed
 (`docs/projects.md`, "Tasks"). `last_line` is the
@@ -2722,7 +2807,8 @@ source's own (`forge`: `project`, `workspace`, `repository`, `number`; `tickets`
 `repository`, the tracker's, empty for Jira, and `key`, `5` or `ABC-1`; `timer`: `why`,
 `expires_at` being when it wakes; `session`: `session` and `title`, the session followed, with no
 end of its own, and, for a following alone, `waits`: what that session waits for the user, oldest
-first, each `{"kind", "number", "what"}`, `kind` being `call` (a call held for approval),
+first, each `{"kind", "number", "what"}`, with `by`, the agent's id, for one an agent below the
+session asked (its `what` naming it), `kind` being `call` (a call held for approval),
 `connection` (a connection's write asked) or `vault` (a vault entry asked for, `number` the ask's),
 `what` what it asks in a few words, masked and cut (`a vault entry asked: staging-login: to sign in
 to staging`, the entry named, never a secret), `[]` when nothing of the user's waits), `from` is `anyone` or `people`, the times are in milliseconds since the Unix
@@ -2806,6 +2892,7 @@ when they name none:
       "ready": true,
       "why": null,
       "warnings": [],
+      "warning_kinds": [],
       "program": {"name": "claude", "present": true, "path": "/usr/bin/claude",
                   "version": "2.1.295", "checked": "2.1.295"},
       "login": {"present": true, "path": "/home/user/.claude/.credentials.json", "api_key": null},
@@ -2835,6 +2922,12 @@ sign-in line of the provider (`Codex's login expired: sign in again (run codex l
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
 stays `null` until then).
+`warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
+warning is about: `version` (a version other than the one Flottille was checked against) or
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing). The kind is told
+by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
+knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
+pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
 `images` says whether its agents take images in a prompt, as the last of them that started said
 (`null` before one did): the window's composer says "takes no images" for a `false` before a start.
 `login.api_key` is the name of the API key found set, never its value. `override` is the test

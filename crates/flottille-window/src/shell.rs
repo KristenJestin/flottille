@@ -3,7 +3,7 @@
 //! again only the parts a change touches.
 
 use crate::glyphs;
-use crate::state::AgentState;
+use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,6 +97,46 @@ impl Layout {
             Self::Narrow
         }
     }
+}
+
+/// A session the user asked from a project's composer: its page opens at once, standing in for
+/// it until the daemon answers (#1579).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Starting {
+    pub project: String,
+    pub place: Place,
+    pub message: String,
+    pub pictures: Vec<Arc<gpui_kit::Image>>,
+    /// The machine whose project it is (`None`: this one).
+    pub machine: Option<String>,
+    /// The stand-in's id, as [`Shell::stand_in`] gave it and the start carries it.
+    pub id: String,
+}
+
+/// The stand-in's id prefix: no agent of the daemon has it.
+pub const STARTING: &str = "starting:";
+
+/// The toast of a session the daemon did not start.
+pub const NOT_STARTED: &str = "The session did not start";
+
+/// The title of a session being started, as the daemon gives one before its agent names it: the
+/// first line of its message.
+fn title_of(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("New session")
+        .to_owned()
+}
+
+/// A session the daemon started that its list does not have yet.
+struct JustStarted {
+    row: String,
+    title: String,
+    project: String,
+    place: Place,
+    status: Entity<Status>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +274,10 @@ pub struct Shell {
     /// Each shared project's machine the user chose its sessions start on, by the project's name:
     /// this machine by its name (`window.get`, #1266).
     starts: HashMap<String, String>,
+    /// The rows this machine hides (`project.hidden`, #1526): the user's view of this machine
+    /// alone, which hides a project from the sidebar and the pickers and nothing else, in the
+    /// order they were hidden.
+    hidden: Vec<String>,
     /// They are shown by machine now: the choice, and another machine to group by.
     grouped: bool,
     /// The "Ended" group at the bottom of the tree, made when a session first ends.
@@ -389,8 +433,8 @@ pub struct Shell {
     /// How many connections each other machine's bell links made, and how many reads of its
     /// ended sessions were started: what a test counts of what is asked there.
     asked_there: HashMap<String, (Arc<std::sync::atomic::AtomicUsize>, usize)>,
-    /// The pages of other machines' sessions last shown, one a machine, still following their
-    /// session: coming back shows it at once.
+    /// The pages of the sessions last shown, the one shown and the one left before it on each
+    /// machine, still following their session: coming back shows it at once.
     kept_pages: HashMap<String, Entity<SessionPage>>,
     /// Whether the machine of the page shown said anything since it was shown, and the wait past
     /// which its page says it does not answer.
@@ -418,6 +462,14 @@ pub struct Shell {
     /// The sessions started from another machine's project page, until that machine lists them:
     /// their rows, and so their pages, are there at once.
     started_there: Vec<(String, crate::machines::Listed)>,
+    /// How many pages of a session being started were made: each stand-in has its own id.
+    starts_made: u64,
+    /// The session the daemon just started, until the list has it: its page stays meanwhile.
+    just_started: Option<JustStarted>,
+    /// The pages that stand in for the sessions asked and not started yet, oldest first: each is
+    /// found again when the user comes back to it, and whichever machine's pages are in front
+    /// when the daemon answers, the answer is its own.
+    standing: Vec<Entity<SessionPage>>,
     /// The link's updates, until a task takes them.
     updates: Option<UnboundedReceiver<Update>>,
     _link: Task<()>,
@@ -529,6 +581,7 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::Providers(..)
             | Update::TextChanged { .. }
             | Update::AboutChanged
+            | Update::SharedChanged
             | Update::DeveloperChanged
             | Update::FindingsChanged
             | Update::ToolResultsChanged
@@ -537,6 +590,7 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::VaultChanged
             | Update::ProgramSignIn { .. }
             | Update::SignIn { .. }
+            | Update::ShareRefused { .. }
             | Update::WorkspacesFolderChanged { .. }
             | Update::Extensions
             | Update::ServicesChanged
@@ -572,11 +626,15 @@ fn settings_of(
     let travelled = cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone()));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
     let sign_in = cx.new(|_| crate::sign_in::SignInSection::new(asks.clone(), modals.clone()));
+    let hidden = cx.new(|_| crate::hidden_projects::HiddenProjects::new(asks.clone()));
     let connections =
         cx.new(|_| ConnectionsSection::new(asks.clone(), vault.clone(), modals.clone()));
     let filing = cx.new(|cx| crate::findings::Filing::new(asks.clone(), window, cx));
     let check = cx.new(|_| crate::check::CheckSection::new(asks.clone()));
+    let all_settings = cx.new(|_| crate::all_settings::AllSettings::new(asks.clone()));
     let settings = cx.new(|cx| {
+        // Its blocks' marks and the sections of All machines follow what it read.
+        cx.observe(&all_settings, |_, _, cx| cx.notify()).detach();
         // A provider's row draws its sign-in from the section: it follows the section's list.
         cx.observe(&sign_in, |_, _, cx| cx.notify()).detach();
         SettingsPage::new(
@@ -592,8 +650,10 @@ fn settings_of(
             shared.machines.clone(),
             shared.version.clone(),
             sign_in.clone(),
+            hidden,
             filing,
             check,
+            all_settings,
         )
         .of_machine(machine.map(str::to_owned))
     });
@@ -746,6 +806,7 @@ impl Shell {
             connect: local.clone(),
             updates: sender.clone().into(),
             opener: crate::open::system(),
+            ghost: None,
         };
         let actions = Actions::spawn(local.clone(), sender.clone());
         let this = cx.entity().downgrade();
@@ -912,6 +973,7 @@ impl Shell {
             sections: HashMap::new(),
             by_machine: false,
             starts: HashMap::new(),
+            hidden: Vec::new(),
             grouped: false,
             ended: None,
             kept: Folds::default(),
@@ -997,6 +1059,9 @@ impl Shell {
             choosing: None,
             answering: None,
             started_there: Vec::new(),
+            starts_made: 0,
+            just_started: None,
+            standing: Vec::new(),
             updates: Some(updates),
             _link: Task::ready(()),
             _clock,
@@ -1055,22 +1120,30 @@ impl Shell {
                     })
             });
         }
-        if let Some(read) = self.machines.read(cx).machines() {
-            let launched = crate::model::remote_agents(read);
-            if cx
-                .try_global::<crate::model::RemoteAgents>()
-                .is_none_or(|now| now.0 != launched)
-            {
-                cx.set_global(crate::model::RemoteAgents(launched));
-                cx.refresh_windows();
-            }
-        }
+        self.share_remote_agents(cx);
         // The sessions on other machines, or their state, may have changed: their rows follow.
         if read && let Some(last) = self.read.clone() {
             let merged = self.with_elsewhere(last, cx);
             if merged != self.snapshot {
                 self.show(merged, window, cx);
             }
+        }
+    }
+
+    /// What the pages read of the launches on other machines, less those the user is closing: a
+    /// launch whose machine is off stays in the list until it is back, but leaves every row at once.
+    fn share_remote_agents(&self, cx: &mut Context<Self>) {
+        let Some(read) = self.machines.read(cx).machines() else {
+            return;
+        };
+        let mut launched = crate::model::remote_agents(read);
+        launched.retain(|remote| !self.closing.contains(&remote.key));
+        if cx
+            .try_global::<crate::model::RemoteAgents>()
+            .is_none_or(|now| now.0 != launched)
+        {
+            cx.set_global(crate::model::RemoteAgents(launched));
+            cx.refresh_windows();
         }
     }
 
@@ -1106,17 +1179,15 @@ impl Shell {
         gone.sort();
         gone.dedup();
         for machine in gone {
-            // Its page shown: this machine's pages come in front, on no page.
+            // Its page shown: this machine's pages come in front, on its first project.
             if self.front.as_deref() == Some(machine.as_str()) {
                 self.bring(None, window, cx);
                 self.selected = None;
                 self.session_page = None;
                 self.project_settings = None;
                 self.spec_page = None;
-                self.main.update(cx, |main, cx| {
-                    main.set_spec_page(None);
-                    main.show(Page::Empty, None, None, None, cx)
-                });
+                // The first of this machine's projects, never a page that says there is none.
+                self.show_next(self.first_shown(), window, cx);
             }
             if let Some(pages) = self.sides.remove(&Some(machine.clone())) {
                 let settings = pages.settings.read(cx);
@@ -1523,22 +1594,23 @@ impl Shell {
         self.open(Selection::Session(agent), window, cx);
     }
 
-    /// The user confirmed the end of the session of the row `session`: one of another machine's
-    /// list is closed through this machine's daemon, which keeps the close while that machine is
-    /// off (`docs/remote.md`, "One list of every machine"), and leaves the list at once; any
-    /// other is stopped where it runs.
+    /// The user confirmed the end of the session of the row `session`: one of another machine,
+    /// of its list or launched there by an agent of this machine, is closed through this machine's
+    /// daemon, which keeps the close while that machine is off (`docs/remote.md`, "One list of
+    /// every machine"), and leaves the list at once; any other is stopped where it runs.
     pub fn end_confirmed(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self
             .snapshot
             .elsewhere(&session)
             .and_then(|found| found.elsewhere.clone())
-            .filter(|there| there.listed && !there.here);
+            .filter(|there| !there.here);
         let Some(there) = listed else {
             self.perform_here(Command::Stop { session });
             return;
         };
         self.closing.insert(session);
         self.remote.close(there.machine, there.agent);
+        self.share_remote_agents(cx);
         if let Some(last) = self.read.clone() {
             let merged = self.with_elsewhere(last, cx);
             self.show(merged, window, cx);
@@ -1566,6 +1638,7 @@ impl Shell {
             (Some(why), _) => {
                 self.closing
                     .remove(&crate::model::elsewhere_id(&machine, &agent));
+                self.share_remote_agents(cx);
                 if let Some(last) = self.read.clone() {
                     let merged = self.with_elsewhere(last, cx);
                     self.show(merged, window, cx);
@@ -1816,7 +1889,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let to = machine.clone();
-        self.reach_then(machine, window, cx, move |shell, window, cx| {
+        // A session of a machine that is off opens from its ghost (`docs/remote.md`, "Machines
+        // are one"): its page says the machine is off, and what is sent waits for it.
+        let off_too = matches!(selection, Selection::Session(_));
+        self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
             shell.bring(to, window, cx);
             shell.select(selection, window, cx);
         });
@@ -1833,6 +1909,18 @@ impl Shell {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
     ) {
+        self.reach_with(machine, false, window, cx, then);
+    }
+
+    /// [`Shell::reach_then`], that runs `then` for a machine that is off too when `off_too`.
+    fn reach_with(
+        &mut self,
+        machine: Option<String>,
+        off_too: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) {
         self.choosing = None;
         let Some(name) = machine else {
             then(self, window, cx);
@@ -1840,7 +1928,7 @@ impl Shell {
         };
         let read: Option<Machines> = self.machines.read(cx).machines().cloned();
         let found = read.as_ref().and_then(|read| read.machine(&name)).cloned();
-        if let Some(found) = found.filter(|found| !found.online()) {
+        if let Some(found) = found.filter(|found| !off_too && !found.online()) {
             let detail = found
                 .reason
                 .clone()
@@ -1910,6 +1998,8 @@ impl Shell {
         if machine == self.front {
             return;
         }
+        // Another machine shown, however it was chosen: All machines is chosen again to be shown.
+        cx.set_global(crate::settings::SettingsOfAll(false));
         // The tab of the Settings left is the one the next machine's shows.
         if self.selected == Some(Selection::Settings) {
             let tab = self.settings.read(cx).tab();
@@ -1959,6 +2049,10 @@ impl Shell {
                     connect,
                     updates,
                     opener: self.follow.opener.clone(),
+                    ghost: Some(crate::session_link::Ghosted {
+                        local: self.local.clone(),
+                        machine: name.to_owned(),
+                    }),
                 };
                 (actions, follow)
             }
@@ -1967,6 +2061,7 @@ impl Shell {
                     connect: self.local.clone(),
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
+                    ghost: None,
                 };
                 let mut actions = Actions::spawn(self.local.clone(), updates);
                 if let Some(sign) = self.sign.clone() {
@@ -2303,14 +2398,17 @@ impl Shell {
 
     /// The projects' list as the user arranged it, for the projects the window holds.
     pub fn listing(&self) -> Listed {
-        self.arrangement.listed(
-            &self
-                .snapshot
-                .projects
-                .iter()
-                .map(|project| project.name.clone())
-                .collect::<Vec<_>>(),
-        )
+        self.arrangement.listed(&self.project_names())
+    }
+
+    /// Whether this machine hides the project row `name`.
+    pub fn is_hidden(&self, name: &str) -> bool {
+        self.hidden.iter().any(|hidden| hidden == name)
+    }
+
+    /// The rows this machine hides, in the order they were hidden.
+    pub fn hidden_projects(&self) -> &[String] {
+        &self.hidden
     }
 
     /// Whether the Projects header's menu offers Group by machine now (there is another machine).
@@ -2328,6 +2426,7 @@ impl Shell {
         self.snapshot
             .projects
             .iter()
+            .filter(|project| !self.is_hidden(&project.name))
             .map(|project| project.name.clone())
             .collect()
     }
@@ -2831,8 +2930,21 @@ impl Shell {
             if open.read(cx).led() != led.as_slice() {
                 open.update(cx, |open, cx| open.set_leads(led, cx));
             }
-            open.update(cx, |open, cx| open.set_title(title, cx));
+            open.update(cx, |open, cx| {
+                open.set_title(title, cx);
+                open.set_status(status.clone(), cx);
+            });
             return Some(open);
+        }
+        // The page that stands in for a session being started, come back to.
+        if let Some(standing) = self
+            .standing
+            .iter()
+            .find(|page| page.read(cx).id() == agent)
+            .cloned()
+        {
+            self.session_page = Some(standing.clone());
+            return Some(standing);
         }
         // Shown before, it followed its session meanwhile: it is shown at once.
         if let Some(kept) = self.kept_pages.get(id).cloned() {
@@ -2872,14 +2984,20 @@ impl Shell {
                     folder,
                 )
             }
-            // Its row is all this window holds of it: its page reads the rest there.
-            None => (
-                self.snapshot.elsewhere(id)?.project.clone(),
-                None,
-                None,
-                None,
-                None,
-            ),
+            // Its row is all this window holds of it: its page reads the rest there. One just
+            // started is not listed yet: its page opens all the same (#1579).
+            None => match &self.just_started {
+                Some(started) if started.row == *id => {
+                    (started.project.clone(), None, None, None, None)
+                }
+                _ => (
+                    self.snapshot.elsewhere(id)?.project.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            },
         };
         let opened = Opened {
             id: agent.clone(),
@@ -2897,32 +3015,8 @@ impl Shell {
         let asks = self
             .actions_of(machine.as_deref())
             .unwrap_or_else(|| self.actions.clone());
-        let reply = match self.replies.get(id) {
-            Some(reply) => reply.clone(),
-            None => {
-                let (shell, project) = (this.clone(), opened.project.clone());
-                let (session, its, on) = (agent.clone(), asks.clone(), machine.clone());
-                let extensions = self.extensions.downgrade();
-                let reply = cx.new(|cx| {
-                    Reply::new(shell, its, on, session, project, window, cx)
-                        .with_extensions(extensions)
-                });
-                self._drafts.push(cx.observe(&reply, |shell, reply, cx| {
-                    let session = reply.read(cx).session().to_owned();
-                    shell.say_draft(&session, cx);
-                }));
-                self.replies.insert(id.clone(), reply.clone());
-                // What this machine keeps of its draft comes back as an `Outcome::Draft`, said of
-                // the machine whose actions asked (the keeper always asks this one).
-                asks.send(Command::DraftRead {
-                    key: DraftKey::Session {
-                        machine: machine.clone(),
-                        agent: agent.clone(),
-                    },
-                });
-                reply
-            }
-        };
+        let project = opened.project.clone();
+        let reply = self.reply_for(id, &agent, &project, machine.clone(), window, cx);
         if self.providers.known {
             let mode = reply.read(cx).mode.clone();
             let chosen = self.providers.judge.is_some();
@@ -2939,25 +3033,82 @@ impl Shell {
             SessionPage::new(this, opened, status, reply, dock, follow, asked, layout, cx)
         });
         let providers = self.providers.clone();
+        let blocked = self.snapshot.session(id).and_then(|s| s.blocked.clone());
         page.update(cx, |page, cx| {
             page.set_providers(&providers, cx);
             page.set_subject(subject, cx);
             page.set_leads(led, cx);
+            page.set_blocked(blocked, cx);
         });
+        let left = self.session_page.clone();
         self.chose_on(&page, id, cx);
         self.session_page = Some(page.clone());
-        // Another machine's, it enters staggered, as a page that shows up, and it is kept,
-        // following its session: one a machine.
+        // Another machine's, it enters staggered, as a page that shows up.
         if agent != *id {
             page.update(cx, |page, cx| page.arrive(cx));
-            self.kept_pages
-                .retain(|_, kept| kept.read(cx).machine() != machine.as_deref());
-            self.kept_pages.insert(id.clone(), page.clone());
         }
+        // It is kept, following its session, with the one left before it on the same machine,
+        // this one too: opened again, a session shows what its page holds at once.
+        self.kept_pages.retain(|_, kept| {
+            kept.read(cx).machine() != machine.as_deref() || left.as_ref() == Some(kept)
+        });
+        self.kept_pages.insert(id.clone(), page.clone());
         // The rail's Run a task lists the project's tasks.
         let project = page.read(cx).project().to_owned();
         self.actions.send(Command::Tasks { project });
         Some(page)
+    }
+
+    /// The composer of the session of the row `row`, its root `agent` on `machine`: made the first
+    /// time, its draft read then.
+    fn reply_for(
+        &mut self,
+        row: &str,
+        agent: &str,
+        project: &str,
+        machine: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Reply> {
+        if let Some(reply) = self.replies.get(row) {
+            return reply.clone();
+        }
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        let (shell, project) = (cx.entity().downgrade(), project.to_owned());
+        let (session, its, on) = (agent.to_owned(), asks.clone(), machine.clone());
+        let extensions = self.extensions.downgrade();
+        let reply = cx.new(|cx| {
+            Reply::new(shell, its, on, session, project, window, cx).with_extensions(extensions)
+        });
+        self._drafts.push(cx.observe(&reply, |shell, reply, cx| {
+            let session = reply.read(cx).session().to_owned();
+            shell.say_draft(&session, cx);
+        }));
+        self.replies.insert(row.to_owned(), reply.clone());
+        // What this machine keeps of its draft comes back as an `Outcome::Draft`, said of the
+        // machine whose actions asked (the keeper always asks this one).
+        asks.send(Command::DraftRead {
+            key: DraftKey::Session {
+                machine,
+                agent: agent.to_owned(),
+            },
+        });
+        reply
+    }
+
+    /// The page that stands in for the session whose start said `id`, shown or not, while it
+    /// still waits: answers come in any order, each finds its own page by the id it carries.
+    fn standing_in(&self, id: Option<&str>, cx: &App) -> Option<Entity<SessionPage>> {
+        let id = id?;
+        self.standing
+            .iter()
+            .find(|page| {
+                let read = page.read(cx);
+                read.id() == id && read.start(cx) == Some(crate::loading::Start::Asked)
+            })
+            .cloned()
     }
 
     /// The agent the history shows on the session page `page`, of the row `row`.
@@ -3053,12 +3204,11 @@ impl Shell {
     /// "End session" in a session's row: the confirmation, which counts the agents that end.
     pub fn ask_end_of(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(found) = self.snapshot.session(session) else {
-            // A session of another machine's list: it alone ends, through its machine.
-            if self
-                .snapshot
-                .elsewhere(session)
-                .is_some_and(|found| found.elsewhere.as_ref().is_some_and(|t| t.listed))
-            {
+            // A session of another machine, of its list or one an agent of this machine launched
+            // there (#1520): it alone ends, through its machine.
+            if self.snapshot.elsewhere(session).is_some_and(|found| {
+                !found.ended && found.elsewhere.as_ref().is_some_and(|t| !t.here)
+            }) {
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.ask_end(session.to_owned(), 1, cx));
             }
@@ -3303,6 +3453,144 @@ impl Shell {
         self.sidebar_changed(cx);
     }
 
+    /// "Hide on this machine" in a project's row: its row and its sessions fold away at once, and
+    /// the daemon keeps the choice (`project.hide`). Nothing is sent to the project's machine.
+    pub fn hide_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_hidden(name, true, window, cx);
+    }
+
+    /// "Show" in Settings, General, Hidden projects: its row unfolds in the sidebar again.
+    pub fn show_project(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_hidden(name, false, window, cx);
+    }
+
+    fn set_hidden(&mut self, name: &str, hide: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_hidden(name) == hide {
+            return;
+        }
+        match hide {
+            true => self.hidden.push(name.to_owned()),
+            false => self.hidden.retain(|hidden| hidden != name),
+        }
+        self.rearrange(window, cx);
+        self.hidden_changed(window, cx);
+        // This machine's own daemon keeps it, whichever machine's page is in front.
+        self.perform_here(Command::HideProject {
+            name: name.to_owned(),
+            hide,
+        });
+    }
+
+    /// What follows the list of hidden projects besides the sidebar: what the switcher finds, and
+    /// Settings' list.
+    fn hidden_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.snapshot.clone();
+        let hidden = self.hidden.clone();
+        self.switcher
+            .update(cx, |switcher, cx| switcher.set_snapshot(&read, &hidden, cx));
+        let section = self.settings.read(cx).hidden().clone();
+        section.update(cx, |section, cx| section.set(hidden, cx));
+        self.leave_hidden_page(window, cx);
+    }
+
+    /// The page of a project this machine hides is not left in front, with no row in the sidebar:
+    /// the next shown project's page opens, or none when none is shown (as a removal does).
+    fn leave_hidden_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pages_shown() || self.front.is_some() {
+            return;
+        }
+        let on = match &self.selected {
+            Some(
+                Selection::Project(name)
+                | Selection::ProjectSettings(name)
+                | Selection::Spec { project: name, .. },
+            ) => name.clone(),
+            _ => return,
+        };
+        if self.is_hidden(&on) {
+            let next = self.first_shown();
+            self.show_next(next, window, cx);
+        }
+    }
+
+    /// Where the page of `selection`, a project that is gone, lands once its machine's projects
+    /// were read: the first project of the machine in front, else this machine's first (#1579).
+    /// `None`: nothing is read yet, or it is not a project's page.
+    fn landing(&self, selection: &Selection, cx: &App) -> Option<(Option<String>, String)> {
+        if !self.pages_shown()
+            || !self.main.read(cx).read()
+            || !matches!(selection, Selection::Project(_))
+        {
+            return None;
+        }
+        // Another machine's projects are known once its copy was read.
+        if let Some(front) = &self.front
+            && !self
+                .copies
+                .get(front)
+                .is_some_and(|copy| copy.read.is_some())
+        {
+            return None;
+        }
+        let shown = |name: &String| self.front.is_some() || !self.is_hidden(name);
+        let names: Vec<String> = self
+            .pages()
+            .projects
+            .iter()
+            .map(|p| p.name.clone())
+            .filter(shown)
+            .collect();
+        names
+            .first()
+            .cloned()
+            .map(|name| (self.front.clone(), name))
+            .or_else(|| self.first_shown().map(|name| (None, name)))
+    }
+
+    /// The page of the project `project` of `machine` opens.
+    fn land(
+        &mut self,
+        (machine, project): (Option<String>, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match machine == self.front {
+            true => self.select(Selection::Project(project), window, cx),
+            false => self.reach(machine, Selection::Project(project), window, cx),
+        }
+    }
+
+    /// The first project of this machine's list that it does not hide.
+    fn first_shown(&self) -> Option<String> {
+        self.snapshot
+            .projects
+            .iter()
+            .find(|p| !self.is_hidden(&p.name))
+            .map(|p| p.name.clone())
+    }
+
+    /// The page of `next` opens; none, this machine's first project's, or an empty one when it
+    /// has none.
+    fn show_next(&mut self, next: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match next {
+            Some(next) => self.select(Selection::Project(next), window, cx),
+            None if self.front.is_some()
+                && let Some(first) = self.first_shown() =>
+            {
+                self.land((None, first), window, cx)
+            }
+            None => {
+                self.selected = None;
+                self.project_settings = None;
+                self.spec_page = None;
+                self.main.update(cx, |main, cx| {
+                    main.set_spec_page(None);
+                    main.show(Page::Empty, None, None, None, cx)
+                });
+            }
+        }
+    }
+
     /// The rows again from the snapshot held, as the projects are now to be shown.
     fn rearrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.snapshot.clone();
@@ -3517,8 +3805,17 @@ impl Shell {
                     | Outcome::Tunnel(_)
             )
         );
-        // Its link's own words (cut, waiting) are no answer of that machine.
-        let link_s = matches!(&update, Update::Disconnected(..) | Update::NotAnswering(_));
+        // Its link's own words (cut, waiting), and what this machine keeps of its sessions, are
+        // no answer of that machine.
+        let link_s = matches!(
+            &update,
+            Update::Disconnected(..)
+                | Update::NotAnswering(_)
+                | Update::Session {
+                    update: crate::session_link::SessionUpdate::Ghost(_),
+                    ..
+                }
+        );
         if !here && !link_s && self.front.as_deref() == Some(machine.as_str()) {
             self.heard(cx);
         }
@@ -3586,8 +3883,9 @@ impl Shell {
                     self.read_texts(cx);
                 }
             }
-            Update::Kept(folds, arrangement, drafts) => {
+            Update::Kept(folds, arrangement, drafts, hidden) => {
                 let by_machine = folds.by_machine;
+                let hid = std::mem::replace(&mut self.hidden, hidden) != self.hidden;
                 self.starts = folds.starts.clone();
                 self.kept = folds;
                 self.kept_read = true;
@@ -3597,8 +3895,9 @@ impl Shell {
                 self.arrangement_kept = arrangement;
                 let now = self.arrangement_now();
                 let moved = std::mem::replace(&mut self.arrangement, now) != self.arrangement;
-                if std::mem::replace(&mut self.by_machine, by_machine) != by_machine {
+                if std::mem::replace(&mut self.by_machine, by_machine) != by_machine || hid {
                     self.rearrange(window, cx);
+                    self.hidden_changed(window, cx);
                 } else if moved {
                     self.show_arrangement(cx);
                 }
@@ -3610,13 +3909,21 @@ impl Shell {
             Update::Providers(read, providers) => self.set_providers(read, providers, cx),
             Update::TextChanged { judge: true, .. } => self.actions.send(Command::JudgeRead),
             Update::AboutChanged => self.actions.send(Command::AboutRead),
+            Update::SharedChanged => self.actions.send(Command::AllSettingsRead),
             Update::DeveloperChanged => self.actions.send(Command::DeveloperRead),
             Update::FindingsChanged => self.actions.send(Command::FindingsRead),
             Update::UpdateShown(shown) => self.update_shown(&shown, cx),
             Update::WhatsNewShown(shown) => self.whats_new_shown(&shown, cx),
             Update::ToolResultsChanged => self.actions.send(Command::ToolResultsRead),
-            Update::CompactionChanged => self.actions.send(Command::CompactionRead),
-            Update::SessionsChanged => self.actions.send(Command::SessionsRead),
+            // A machine's own setting changed: whether it follows all machines is read too.
+            Update::CompactionChanged => {
+                self.actions.send(Command::CompactionRead);
+                self.actions.send(Command::AllSettingsRead);
+            }
+            Update::SessionsChanged => {
+                self.actions.send(Command::SessionsRead);
+                self.actions.send(Command::AllSettingsRead);
+            }
             Update::VaultChanged => self.actions.send(Command::Vault),
             Update::ProgramSignIn {
                 program,
@@ -3632,6 +3939,15 @@ impl Shell {
                     section.sign_in_said(&said, &name, why, cx)
                 });
             }
+            Update::ShareRefused {
+                name,
+                why,
+                answered,
+            } => gpui_design_system::toast(
+                Toast::failure(format!("{name} was not shared with all machines"))
+                    .detail(share_refused_detail(&why, answered)),
+                cx,
+            ),
             Update::ServicesChanged => {
                 if self.pages_shown() && self.main.read(cx).services_page().is_some() {
                     self.actions.send(Command::Services);
@@ -3643,6 +3959,9 @@ impl Shell {
                 self.actions.send(Command::WorkspacesFolderRead {
                     project: project.clone(),
                 });
+                if project.is_none() {
+                    self.actions.send(Command::AllSettingsRead);
+                }
                 if let Some(open) = self
                     .project_settings
                     .as_ref()
@@ -3726,7 +4045,11 @@ impl Shell {
                 project,
                 agent,
                 title,
+                stand_in,
             } => {
+                let place = self
+                    .composer_of(&project)
+                    .and_then(|composer| composer.read(cx).sending_place());
                 if let Some(composer) = self.composer_of(&project).cloned()
                     && let Some(used) =
                         composer.update(cx, |composer, cx| composer.started(window, cx))
@@ -3742,7 +4065,7 @@ impl Shell {
                             machine,
                             crate::machines::Listed {
                                 id: agent.clone(),
-                                title,
+                                title: title.clone(),
                                 project: project.clone(),
                                 state: "running".to_owned(),
                                 exchanged_at: now_ms(),
@@ -3754,8 +4077,43 @@ impl Shell {
                         row
                     }
                 };
+                // The page that stood in for it is the session's now, the same page (#1579),
+                // whichever machine's pages are in front: the user finds it again there.
+                let standing = self.standing_in(stand_in.as_deref(), cx);
+                let from_project = self.selected == Some(Selection::Project(project.clone()));
+                let mut on_it = false;
+                if standing.is_some() || (self.pages_shown() && from_project) {
+                    let status = cx.new(|_| Status::new(AgentState::Running));
+                    self.just_started = Some(JustStarted {
+                        row: row.clone(),
+                        title: title.clone(),
+                        project: project.clone(),
+                        place: place.flatten(),
+                        status: status.clone(),
+                    });
+                    if let Some(page) = standing {
+                        self.standing.retain(|standing| *standing != page);
+                        let was = Selection::Session(page.read(cx).id().to_owned());
+                        on_it = self.selected.as_ref() == Some(&was);
+                        self.history.rename(&was, &Selection::Session(row.clone()));
+                        let machine = page.read(cx).machine().map(str::to_owned);
+                        let reply = self.reply_for(&row, &agent, &project, machine, window, cx);
+                        // What the user typed meanwhile follows the session.
+                        if let Some(typed) = page.read(cx).reply().cloned() {
+                            reply.update(cx, |reply, cx| reply.take_from(&typed, window, cx));
+                        }
+                        let dock = page.read(cx).ask_dock().clone();
+                        page.update(cx, |page, cx| {
+                            page.set_title(&title, cx);
+                            page.started(&agent, reply, status, cx)
+                        });
+                        self.docks.insert(row.clone(), dock);
+                        self.kept_pages.insert(row.clone(), page.clone());
+                        self.chose_on(&page, &row, cx);
+                    }
+                }
                 // Only on the page shown: one of a machine not in front is not left meanwhile.
-                if self.pages_shown() && self.selected == Some(Selection::Project(project)) {
+                if self.pages_shown() && (on_it || from_project) {
                     if self.answering.is_some()
                         && let Some(last) = self.read.clone()
                     {
@@ -3765,9 +4123,22 @@ impl Shell {
                     self.open(Selection::Session(row), window, cx);
                 }
             }
-            Outcome::NotStarted { project, why } => {
+            Outcome::NotStarted {
+                project,
+                why,
+                stand_in,
+            } => {
                 if let Some(composer) = self.composer_of(&project).cloned() {
                     composer.update(cx, |composer, cx| composer.not_started(&why, cx));
+                }
+                // The page that stood in for it says why, where the answer would have come, shown
+                // or not: the user finds it there.
+                if let Some(page) = self.standing_in(stand_in.as_deref(), cx) {
+                    page.update(cx, |page, cx| page.not_started(&why, cx));
+                    gpui_design_system::toast(
+                        gpui_design_system::Toast::failure(NOT_STARTED).detail(why),
+                        cx,
+                    );
                 }
             }
             Outcome::ImageRead {
@@ -3929,6 +4300,51 @@ impl Shell {
                     page.update(cx, |page, cx| page.resumed(refused, cx));
                 }
             }
+            Outcome::ProjectHidden { name, hide, result } => match result {
+                Ok(hidden) => {
+                    gpui_design_system::toast(
+                        match hide {
+                            true => gpui_design_system::Toast::success("Hidden on this machine")
+                                .detail(format!("{name}: show it again in Settings, General.")),
+                            false => gpui_design_system::Toast::success("Shown again")
+                                .detail(format!("{name} is back in the sidebar.")),
+                        },
+                        cx,
+                    );
+                    // The daemon's list is the truth (another window may have hidden another).
+                    if self.hidden != hidden {
+                        self.hidden = hidden;
+                        self.rearrange(window, cx);
+                        self.hidden_changed(window, cx);
+                    }
+                }
+                Err(why) => {
+                    // What the window showed at once is taken back.
+                    match hide {
+                        true => self.hidden.retain(|hidden| *hidden != name),
+                        false if !self.is_hidden(&name) => self.hidden.push(name.clone()),
+                        false => {}
+                    }
+                    self.rearrange(window, cx);
+                    self.hidden_changed(window, cx);
+                    gpui_design_system::toast(
+                        gpui_design_system::Toast::failure(match hide {
+                            true => "Not hidden",
+                            false => "Not shown again",
+                        })
+                        .detail(why),
+                        cx,
+                    );
+                }
+            },
+            Outcome::HiddenRead(Some(hidden)) => {
+                if self.hidden != hidden {
+                    self.hidden = hidden;
+                    self.rearrange(window, cx);
+                    self.hidden_changed(window, cx);
+                }
+            }
+            Outcome::HiddenRead(None) => {}
             Outcome::Renamed { refused } => gpui_design_system::toast(
                 match refused {
                     None => gpui_design_system::Toast::success("Session renamed"),
@@ -4209,7 +4625,7 @@ impl Shell {
                     let next = match self.answering.clone() {
                         None => {
                             self.snapshot.projects.retain(|p| p.name != project);
-                            self.snapshot.projects.first().map(|p| p.name.clone())
+                            self.first_shown()
                         }
                         Some(machine) => self
                             .copies
@@ -4220,19 +4636,9 @@ impl Shell {
                                 read.projects.first().map(|p| p.name.clone())
                             }),
                     };
-                    match (self.pages_shown(), next) {
-                        (false, _) => {}
-                        // The machine in front's own project of that name.
-                        (true, Some(next)) => self.select(Selection::Project(next), window, cx),
-                        (true, None) => {
-                            self.selected = None;
-                            self.project_settings = None;
-                            self.spec_page = None;
-                            self.main.update(cx, |main, cx| {
-                                main.set_spec_page(None);
-                                main.show(Page::Empty, None, None, None, cx)
-                            });
-                        }
+                    // The machine in front's own project of that name.
+                    if self.pages_shown() {
+                        self.show_next(next, window, cx);
                     }
                 }
             }
@@ -4378,6 +4784,12 @@ impl Shell {
                 }
                 self.version
                     .update(cx, |section, cx| section.answered(method, answer, cx));
+            }
+            Outcome::AllSettings { written, shown } => {
+                let section = self.settings.read(cx).all_settings().clone();
+                section.update(cx, |section, cx| {
+                    section.answered(shown, written, window, cx)
+                });
             }
             Outcome::About { written, shown } => {
                 let editor = self.settings.read(cx).about().clone();
@@ -5251,6 +5663,7 @@ impl Shell {
     fn read_settings(&mut self) {
         self.actions.send(Command::RulesRead { project: None });
         self.actions.send(Command::AboutRead);
+        self.actions.send(Command::AllSettingsRead);
         self.actions.send(Command::JudgeRead);
         self.actions.send(Command::CompactionRead);
         self.actions.send(Command::DeveloperRead);
@@ -5262,6 +5675,8 @@ impl Shell {
         self.actions.send(Command::TravelledFolderRead);
         self.actions.send(Command::Vault);
         self.actions.send(Command::SignIns);
+        // Hidden here, by this window or by `flottille project hide` since it opened.
+        self.perform_here(Command::HiddenRead);
         self.ask_appearance(None);
     }
 
@@ -5522,6 +5937,10 @@ impl Shell {
             if row.read(cx).waits() != session.waits {
                 row.update(cx, |row, cx| row.set_waits(&session.waits, cx));
             }
+            let blocked = session.blocked.is_some();
+            if row.read(cx).is_blocked() != blocked {
+                row.update(cx, |row, cx| row.set_blocked(blocked, cx));
+            }
             if row.read(cx).commands() != session.commands {
                 row.update(cx, |row, cx| row.set_commands(session.commands, cx));
             }
@@ -5550,10 +5969,10 @@ impl Shell {
                 row.set_scope(scope.as_deref(), cx);
                 row.set_place(&session.place, cx);
                 row.set_pull(pull.as_ref(), cx);
-                // A session another machine lists is closed from here, through this machine's
-                // daemon; one an agent of this machine started there is ended or detached there.
+                // A session of another machine, of its list or one an agent of this machine
+                // started there, is closed from here through this machine's daemon (#1520).
                 let there = session.elsewhere.as_ref();
-                let closable = there.is_some_and(|there| there.listed && !there.here);
+                let closable = there.is_some_and(|there| !there.here);
                 row.set_elsewhere(there, cx);
                 row.set_tag(session.tag.as_deref(), cx);
                 // Its machine's mark, when it is another machine's.
@@ -5629,7 +6048,7 @@ impl Shell {
                 let machine = machine.map(str::to_owned);
                 cx.new(|cx| ProjectNode::gone(name, machine, this, open, cx))
             });
-            let mark = AgentState::strongest(marks);
+            let mark = AgentState::strongest_held(marks);
             if !node.read(cx).holds(&rows, mark, cx) {
                 node.update(cx, |node, cx| node.set(rows, mark, cx));
             }
@@ -5654,6 +6073,9 @@ impl Shell {
     fn show(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         let now = now_ms();
         let this = cx.entity().downgrade();
+        // A hidden project keeps its rows and its sessions' (a notification still opens its
+        // session): it is only not put in the sidebar, whose list folds its row away.
+        let hidden = self.hidden.clone();
         let mut projects = HashMap::new();
         let mut sessions = HashMap::new();
         let mut project_nodes = Vec::new();
@@ -5677,6 +6099,7 @@ impl Shell {
             // One section for each machine, each with the projects it has and its own sessions.
             for home in &snapshot.homes {
                 let mut nodes = Vec::new();
+                let mut hid = 0;
                 for project in snapshot
                     .projects
                     .iter()
@@ -5711,7 +6134,7 @@ impl Shell {
                         let (name, machine) = key.clone();
                         cx.new(|cx| ProjectNode::new(name, Some(machine), this, open, cx))
                     });
-                    let mark = AgentState::strongest(marks);
+                    let mark = AgentState::strongest_held(marks);
                     if !node.read(cx).holds(&rows, mark, cx) {
                         node.update(cx, |node, cx| node.set(rows, mark, cx));
                     }
@@ -5738,7 +6161,10 @@ impl Shell {
                             )
                         });
                     }
-                    nodes.push(node.clone());
+                    match hidden.contains(&project.name) {
+                        true => hid += 1,
+                        false => nodes.push(node.clone()),
+                    }
                     machine_projects.insert(key, node);
                 }
                 if snapshot.homes.first() == Some(home) {
@@ -5753,6 +6179,7 @@ impl Shell {
                         gone.insert(key, node);
                     }
                 }
+                let nodes_empty = nodes.is_empty();
                 let section = self.sections.remove(&home.machine).unwrap_or_else(|| {
                     let this = this.clone();
                     let open = self
@@ -5767,7 +6194,10 @@ impl Shell {
                 if section.read(cx).home() != home || section.read(cx).projects(cx) != nodes {
                     section.update(cx, |section, cx| section.set(home.clone(), nodes, cx));
                 }
-                section_nodes.push(section.clone());
+                // A machine whose projects are all hidden has no section: it folds away with them.
+                if !(nodes_empty && hid > 0) {
+                    section_nodes.push(section.clone());
+                }
                 sections.insert(home.machine.clone(), section);
             }
         } else {
@@ -5789,7 +6219,7 @@ impl Shell {
                     let open = self.kept.projects.get(&name).copied().unwrap_or(true);
                     cx.new(|cx| ProjectNode::new(name, None, this, open, cx))
                 });
-                let mark = AgentState::strongest(marks);
+                let mark = AgentState::strongest_held(marks);
                 if !node.read(cx).holds(&rows, mark, cx) {
                     node.update(cx, |node, cx| node.set(rows, mark, cx));
                 }
@@ -5809,7 +6239,9 @@ impl Shell {
                         )
                     });
                 }
-                project_nodes.push(node.clone());
+                if !hidden.contains(&project.name) {
+                    project_nodes.push(node.clone());
+                }
                 projects.insert(project.name.clone(), node);
             }
             // The projects with no file go after the user's own list, to be removed.
@@ -5844,7 +6276,8 @@ impl Shell {
         }
         self.sections = sections;
         // The ended sessions leave their places for one folded group below every project.
-        let ended = snapshot.ended_sessions();
+        let mut ended = snapshot.ended_sessions();
+        ended.retain(|session| !hidden.contains(&session.project));
         let mut marks = Vec::new();
         let rows = self.session_rows(
             ended.iter().copied(),
@@ -5889,7 +6322,12 @@ impl Shell {
                 sidebar.set_arrangement(grouped, offered, cx)
             });
         }
-        let names: Vec<String> = snapshot.projects.iter().map(|p| p.name.clone()).collect();
+        let names: Vec<String> = snapshot
+            .projects
+            .iter()
+            .map(|p| p.name.clone())
+            .filter(|name| !hidden.contains(name))
+            .collect();
         let arranged = self.arranged_rows(&names, &self.projects, cx);
         self.sidebar_changed(cx);
         // GPUI Fast takes any update for a change: touch the list only when it did.
@@ -5911,10 +6349,16 @@ impl Shell {
             self.forms
                 .retain(|name, _| snapshot.projects.iter().any(|p| &p.name == name));
         }
-        let listed = |id: &String| {
+        let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
         };
+        // Listed, a session just started is a session as any other.
+        if self.just_started.as_ref().is_some_and(|s| in_list(&s.row)) {
+            self.just_started = None;
+        }
+        let just = self.just_started.as_ref().map(|s| s.row.clone());
+        let listed = |id: &String| in_list(id) || just.as_ref() == Some(id);
         self.replies.retain(|id, _| listed(id));
         self.docks.retain(|id, _| listed(id));
         self.kept_pages.retain(|id, _| listed(id));
@@ -5927,6 +6371,14 @@ impl Shell {
         {
             let (started_by, led_by) = (found.started_by.clone(), found.led_by.clone());
             page.update(cx, |page, cx| page.set_by(started_by, led_by, cx));
+        }
+        // A session blocked by someone else, or no longer: its open page's Workspace section says it.
+        if let Some(page) = self.session_page.clone()
+            && let Some(found) = self.snapshot.session(page.read(cx).id())
+            && page.read(cx).blocked() != found.blocked.as_ref()
+        {
+            let blocked = found.blocked.clone();
+            page.update(cx, |page, cx| page.set_blocked(blocked, cx));
         }
         // What the open session is about changed: its page says it.
         if let Some(page) = self.session_page.clone()
@@ -5951,8 +6403,9 @@ impl Shell {
         }
         // The sessions on other machines are found there, not here: they are not in `sessions`.
         let read = self.snapshot.clone();
+        let hidden = self.hidden.clone();
         self.switcher
-            .update(cx, |switcher, cx| switcher.set_snapshot(&read, cx));
+            .update(cx, |switcher, cx| switcher.set_snapshot(&read, &hidden, cx));
         self.ring(cx);
 
         self.reshow(window, cx);
@@ -5972,12 +6425,18 @@ impl Shell {
     fn reshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected.clone() {
             None => {
-                if let Some(first) = self.snapshot.projects.first() {
-                    self.select(Selection::Project(first.name.clone()), window, cx);
+                if let Some(first) = self.first_shown() {
+                    self.select(Selection::Project(first), window, cx);
                 }
             }
             Some(selection) => {
                 let page = self.page_of(&selection, cx);
+                // Gone, it is not left as a page that is not known (#1579).
+                if page == Page::Empty
+                    && let Some(to) = self.landing(&selection, cx)
+                {
+                    return self.land(to, window, cx);
+                }
                 if self.main.read(cx).page() != &page {
                     let forms = self.forms_for(&page, window, cx);
                     let session = self.session_for(&page, window, cx);
@@ -6934,9 +7393,10 @@ impl Shell {
                 let agent = self.agent_of(id);
                 let open = self
                     .session_page
-                    .as_ref()
+                    .iter()
+                    .chain(self.standing.iter())
                     .map(|page| page.read(cx))
-                    .filter(|page| page.id() == agent);
+                    .find(|page| page.id() == agent);
                 // Another machine's session: its row of the one list is its page's title.
                 if agent != *id
                     && let Some(row) = self.snapshot.elsewhere(id)
@@ -6968,10 +7428,150 @@ impl Shell {
                         place: session.place.clone(),
                         status: page.status().clone(),
                     },
+                    // The page of a session being started, and of one just started that the list
+                    // does not have yet: it is the session's page, never an empty one (#1579).
+                    (None, None, Some(page)) if page.is_starting(cx) => Page::Session {
+                        id: id.clone(),
+                        title: page.title().to_owned(),
+                        place: page.place().clone(),
+                        status: page.status().clone(),
+                    },
+                    (None, None, _)
+                        if let Some(started) =
+                            self.just_started.as_ref().filter(|s| s.row == *id) =>
+                    {
+                        Page::Session {
+                            id: id.clone(),
+                            title: started.title.clone(),
+                            place: started.place.clone(),
+                            status: started.status.clone(),
+                        }
+                    }
                     _ => Page::Empty,
                 }
             }
         }
+    }
+
+    /// The pages that stand in for sessions asked and not started yet, oldest first.
+    pub fn standing(&self) -> &[Entity<SessionPage>] {
+        &self.standing
+    }
+
+    /// A session is asked from the composer of `project` of `machine` (`None`: this one): the id
+    /// of the page that stands in for it until the daemon answers, which the start carries and
+    /// its answer says again (#1579). Asked again from the page of a start that was refused ("Try
+    /// again"), that page waits again; from its project's page, a page of its own is to open
+    /// ([`Shell::starting`]), and those refused there before are left for good; from anywhere
+    /// else, none.
+    pub fn stand_in(
+        &mut self,
+        project: &str,
+        machine: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if let Some(page) = self.session_page.clone()
+            && self.standing.contains(&page)
+            && self.selected == Some(Selection::Session(page.read(cx).id().to_owned()))
+            && matches!(
+                page.read(cx).start(cx),
+                Some(crate::loading::Start::Refused(_))
+            )
+            && page.read(cx).project() == project
+            && page.read(cx).machine() == machine
+        {
+            page.update(cx, |page, cx| page.start_asked(cx));
+            return Some(page.read(cx).id().to_owned());
+        }
+        if !self.pages_shown()
+            || self.selected != Some(Selection::Project(project.to_owned()))
+            || machine != self.front.as_deref()
+        {
+            return None;
+        }
+        // Sent anew, a start refused before is not one to come back to.
+        self.standing.retain(|page| {
+            let read = page.read(cx);
+            !(read.project() == project
+                && read.machine() == machine
+                && matches!(read.start(cx), Some(crate::loading::Start::Refused(_))))
+        });
+        self.starts_made += 1;
+        Some(format!("{STARTING}{}", self.starts_made))
+    }
+
+    /// The page of the session asked as `starting.id` opens now, standing in for it with its
+    /// place and its message, until the daemon answers (#1579): once, a page already waiting
+    /// under that id stays as it is.
+    pub fn starting(&mut self, starting: Starting, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .standing
+            .iter()
+            .any(|page| page.read(cx).id() == starting.id)
+        {
+            return;
+        }
+        let id = starting.id.clone();
+        let folder = match &starting.place {
+            None => self
+                .pages()
+                .projects
+                .iter()
+                .find(|p| p.name == starting.project)
+                .map(|p| p.folder.clone()),
+            Some(name) => self
+                .pages()
+                .workspaces
+                .iter()
+                .find(|w| w.project == starting.project && &w.name == name)
+                .map(|w| w.folder.clone()),
+        };
+        let opened = Opened {
+            id: id.clone(),
+            title: title_of(&starting.message),
+            project: starting.project.clone(),
+            place: starting.place.clone(),
+            folder: folder.map(Into::into),
+            started_by: None,
+            led_by: None,
+            child_of: None,
+        };
+        let this = cx.entity().downgrade();
+        let machine = starting.machine.clone();
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        let (on, its, project) = (machine.clone(), asks.clone(), starting.project.clone());
+        let (shell, session) = (this.clone(), id.clone());
+        let reply = cx.new(|cx| {
+            let mut reply = Reply::new(shell, its, on, session, project, window, cx);
+            reply.hold_sends();
+            reply
+        });
+        let status = cx.new(|_| Status::new(AgentState::Running));
+        let dock = cx.new(|_| crate::ask_dock::AskDock::new());
+        let (follow, layout) = (self.follow.clone(), self.layout);
+        let (message, pictures) = (starting.message.clone(), starting.pictures.clone());
+        let page = cx.new(|cx| {
+            SessionPage::starting(
+                this,
+                opened,
+                (&message, pictures),
+                status,
+                reply,
+                dock,
+                follow,
+                (machine, asks),
+                layout,
+                cx,
+            )
+        });
+        let providers = self.providers.clone();
+        page.update(cx, |page, cx| page.set_providers(&providers, cx));
+        self.session_page = Some(page.clone());
+        self.standing.push(page);
+        // A place of the history, which becomes the session's once it started.
+        self.select(Selection::Session(id), window, cx);
     }
 
     /// "New session": the composer that starts one is on the project page.
@@ -6983,7 +7583,10 @@ impl Shell {
             Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
         }
-        .or_else(|| self.snapshot.projects.first().map(|p| p.name.clone()));
+        // A hidden project's page can be open (a notification opens it), and no session starts
+        // there.
+        .filter(|project| !self.is_hidden(project))
+        .or_else(|| self.first_shown());
         if let Some(project) = project {
             self.open(Selection::Project(project.clone()), window, cx);
             if let Some(composer) = self.composer_of(&project).cloned() {
@@ -8046,5 +8649,38 @@ mod mark {
         let outline = MARK_SAIL_OUTLINE.to_string();
         assert_eq!(widths[..2], [outline.clone(), outline]);
         assert_eq!(widths[2], MARK_HULL_STROKE.to_string());
+    }
+}
+
+/// What the toast of a value of all machines the hub kept not says: one it did not answer for is
+/// likely kept at the next session, one it refused is not until what it said is fixed.
+fn share_refused_detail(why: &str, answered: bool) -> String {
+    if answered {
+        format!(
+            "The hub refused it: {why}. It stays on this machine: once that is fixed, change it \
+             again to share it."
+        )
+    } else {
+        format!(
+            "The hub did not keep it ({why}). It stays on this machine, sent again at the next \
+             session to the hub."
+        )
+    }
+}
+
+#[cfg(test)]
+mod share_refused_tests {
+    use super::share_refused_detail;
+
+    #[test]
+    fn a_refusal_says_what_to_do_and_a_hub_that_did_not_answer_says_it_is_sent_again() {
+        let refused = share_refused_detail("the hub cannot write", true);
+        assert!(refused.contains("change it again"), "{refused}");
+        assert!(!refused.contains("sent again"), "{refused}");
+        let silent = share_refused_detail("the hub did not answer in time", false);
+        assert!(
+            silent.contains("sent again at the next session"),
+            "{silent}"
+        );
     }
 }

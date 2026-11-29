@@ -11,12 +11,18 @@ mod guard;
 #[path = "../remote/mod.rs"]
 mod remote;
 
+#[path = "../window_all_machines.rs"]
+mod window_all_machines;
+#[path = "../window_all_settings.rs"]
+mod window_all_settings;
 #[path = "../window_allow_files.rs"]
 mod window_allow_files;
 #[path = "../window_any_machine.rs"]
 mod window_any_machine;
 #[path = "../window_appearance.rs"]
 mod window_appearance;
+#[path = "../window_blocked.rs"]
+mod window_blocked;
 #[path = "../window_centre.rs"]
 mod window_centre;
 #[path = "../window_clicks.rs"]
@@ -43,6 +49,8 @@ mod window_first_frame;
 mod window_folds;
 #[path = "../window_health_check.rs"]
 mod window_health_check;
+#[path = "../window_hidden_projects.rs"]
+mod window_hidden_projects;
 #[path = "../window_instance.rs"]
 mod window_instance;
 #[path = "../window_link.rs"]

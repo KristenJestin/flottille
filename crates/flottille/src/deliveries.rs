@@ -59,6 +59,8 @@ fn note(delivery: &Delivery) -> String {
 #[derive(Default)]
 pub struct Notes {
     pinned: crate::locks::Lock<HashMap<String, Vec<Pinned>>>,
+    /// Wakes the calls that wait for a note of their agent (`pinned_for`).
+    pinning: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,17 @@ impl Notes {
                 at: now_ms(),
             });
         }
+        drop(pinned);
+        self.pinning.notify_waiters();
+    }
+
+    /// Whether the first note pinned for the agent fits in `room`, as `take_notes` takes them.
+    fn fits(&self, agent: &str, room: usize) -> bool {
+        self.pinned
+            .lock()
+            .unwrap()
+            .get(agent)
+            .is_some_and(|notes| fitting(notes, room) > 0)
     }
 
     fn unpin(&self, agent: &str) {
@@ -126,6 +139,20 @@ fn fitting(notes: &[impl AsRef<str>], room: usize) -> usize {
 /// The agent ended: its notes go.
 pub fn forget(daemon: &Daemon, agent: &str) {
     daemon.notes.unpin(agent);
+}
+
+/// Ends once a note pinned for the agent fits in the `room` its answer would leave: a call that
+/// waits answers early with it, rather than leave it to the fallback, which would cancel the turn
+/// (#1558). A note that does not fit wakes nothing: it would stay pinned, and every later call
+/// would answer at once for it until the fallback; it is the fallback's, as before.
+pub async fn pinned_for(daemon: &Daemon, agent: &str, room: impl Fn() -> usize) {
+    loop {
+        let pinning = daemon.notes.pinning.notified();
+        if daemon.notes.fits(agent, room()) {
+            return;
+        }
+        pinning.await;
+    }
 }
 
 /// The notes pinned for the agent that fit, in order, in `room` characters after a result,

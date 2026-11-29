@@ -28,7 +28,8 @@ connection shared the same way (#833), the window's machines, in Settings, Machi
 (#814), one list of the sessions of every machine in the window, with the close of a session
 of a machine that is off kept until it is back (#1150, its points 1 to 3), and the pictures and
 videos a session showed, sent to any device (#1165), and the runner's and the hub's side of the
-phone's notifications, with the window's presence and **Notify the phone** (#827). What is decided is said as such; the defaults taken are in "Defaults taken, to confirm";
+phone's notifications, with the window's presence and **Notify the phone** (#827), and About you for all machines, kept by
+the hub sealed end to end ("Settings for all machines", #1330). What is decided is said as such; the defaults taken are in "Defaults taken, to confirm";
 what is open
 is in "Open questions". It replaces the proposal of 2026-11-03 (a relay
 every device connects to, on a private network) and the review that put Tailscale and SSH at the
@@ -36,6 +37,70 @@ centre: Flottille stays generic (`AGENTS.md`), and depends on no one network and
 third party. The user runs one small program of Flottille's, the hub, which every device keeps a
 connection to; since 2026-11-20 the links between their devices go through it, encrypted end to
 end, so that nothing but the hub needs to be reachable ("The transport").
+
+## Machines are one
+
+**The rule of the remote, non-negotiable (decided with the maintainer on 2026-11-25, #1517; in
+`AGENTS.md` too).** An agent on another machine does exactly what it does on its own. Until then
+each remote feature added its own rule on top of one choice (decision 11 of "What is decided": a
+machine alone "can do only what an agent can", a caller of another machine a hollow stand-in), and
+the user met the result (#1512): the mode did not follow, a launched session asked leave to write
+to its launcher, removing a workspace made elsewhere asked leave even in Full, a remote child that
+reported stayed as a row nobody could remove. This rule replaces that choice. **A pull request or
+an issue that adds a rule of its own for another machine is sent back by the review.**
+
+### Machines
+
+1. **No distinction between machines.** A device the hub paired as a `runner` is the user, with
+   the user's powers. The hub, which signs who is a member and in which role, is the trust; the
+   pairing is the only check between machines. A `viewer` or a `controller` (a phone, a device
+   passing by) stays bounded by its role ("Roles").
+2. **Every action is caught and sent to the machine of its target**, and runs there through the
+   very code it runs through locally. No closed list of the tools that may cross: what an agent
+   may do on its own machine, it may do on another.
+3. **On the target's machine, the caller is a full stand-in**: the same mode as its tree, known as
+   the parent of what it launched, with all its tools. No leave is asked that one machine would
+   not ask; Full follows the tree without a signed switch.
+4. **On every machine, a local ghost of each session of another machine it shows**: its
+   conversation, its texts, its state, kept current from that machine's events. Opening it is
+   instant, as a local one; writing, answering or closing goes to its machine. The ghost only
+   reflects: the session's own machine alone decides.
+5. **A close follows the whole tree, across machines**: when a launcher ends, everything it
+   launched ends cleanly, wherever it runs.
+
+### Sessions
+
+6. **A session an agent launched belongs to that agent**: it is shown in its launcher's Agents
+   panel, on any machine, not in the sidebar. The user can open it, answer its questions and stop
+   it, as today; its launcher is the one who talks to it.
+7. **The sidebar holds the user's sessions only**: those the user starts, on any machine (with the
+   machine's mark), and those an agent handed to the user (a normal session, launched by an
+   agent).
+8. **One-shot and lasting launches look and behave the same**: a one-shot (a review, a child that
+   reports) ends by itself after its report; a lasting one (its own workspace, talked to, on any
+   machine) ends when its launcher closes it or ends. A child that reported is tidied away by
+   itself.
+
+### The window
+
+9. **One pass on the sidebar and the Agents panel**, from a prototype covering every case (local
+   and remote, one-shot and lasting, a review, a handed session, ended, a machine that is off); a
+   review takes the same look as the rest. The look of points 4 and 6 to 9 follows the prototype
+   validated in its own issue.
+
+### What stays
+
+One daemon per machine, each working alone when the hub is down; the hub and its end-to-end link;
+pairing and roles; code travelling as git bundles ("What travels"); what waits for a machine that
+is off, kept by the machine that sends it; tunnels; sharing (vault entries, connections); the
+phone's notifications. A machine changes only that it can be off.
+
+### What it replaces
+
+The parts of this design that say otherwise are marked **Replaced by the rule (#1517)** at their
+head, with one line of what the rule says instead. They are kept until the code follows (the
+parity test, then the rewrite of the layer between machines, then the window, each in its own
+issue), which removes them.
 
 ## The cases it serves
 
@@ -121,7 +186,12 @@ window, the command line, the tools and the docs.
    The user asks for it in words; there are no presets and no "solo" modes.
 10. **The agent knows nothing of phones or clients.** It asks (`ask`); Flottille routes: to its
     parent or pilot when reachable, to the user wherever they are otherwise.
-11. **The user's actions are signed by their device's key.** A machine may carry them, never forge
+11. **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a device the hub
+    paired as a `runner` is the user, with the user's powers; a machine sends any action of its
+    agents to the machine of its target, which runs it as locally. The user's requests stay signed
+    by their device, bounded by its role. Kept until the code follows.
+
+    **The user's actions are signed by their device's key.** A machine may carry them, never forge
     them. A machine on its own can do only what an agent can: start a session (judged by the gate),
     deliver a report, ask, forward a request.
 12. **Vault and Connections are shareable**, entry by entry, with the user's consent, end to end
@@ -179,6 +249,9 @@ window, the command line, the tools and the docs.
   equivalent): `client`, the user's requests (the methods of `protocol.md`, each signed by a
   device), and `machine`, the closed set of messages one machine sends another for its agents
   ("What a machine may send"). A message of one kind on the other is refused.
+  **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): no closed set of
+  messages; every action of an agent crosses and runs there through the code it runs through
+  locally. Kept until the code follows.
 - **The protocol is the daemon's** (`protocol.md`), unchanged in its framing: the same requests,
   answers and events, numbered, resumed with `events.watch {after}`. It was written for this.
 - **When the hub is down**, devices do not link to each other: the links open end, on both sides,
@@ -659,7 +732,12 @@ left, then read again. Its Settings follow a change made there by another client
 holds them (#1476): the bell link of that machine, which hears all of its events, says each change
 of its settings (`about.changed`, `developer.changed`, `rules.changed` and the other settings
 events), and only the section it names is read again; no other connection, no read of the whole
-machine. The first time, the
+machine. Its providers follow the same way (#1483): a `provider.*` event of that machine has its
+bell link read `provider.list` again, on a thread of its own (one read at a time, one more when
+events came meanwhile), so that a machine slow to list them never delays that link's notices, and
+the page shows the answer.
+That link resumes its events after the last one it saw (`events.watch` with `after`) each time it
+connects again, so a change made while it was cut is heard when it is back, not lost. The first time, the
 page says it is reading that machine (its own skeletons, in the pane). A machine that does not
 answer within the window's limit (30 s) is said on its page only, `server does not answer`, a
 line above it that folds away once it answers or another page is shown; the rest of the window is
@@ -836,7 +914,9 @@ sends it in chunks.
 The command line takes `--machine <name>` on every command (`FLOTTILLE_MACHINE` too). The window
 shows the sessions of every machine in one list ("One list of every machine", decided by the
 maintainer on 2026-11-20); a led session on another machine appears under its pilot with the
-machine's name.
+machine's name. **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session
+an agent launched is shown in its launcher's Agents panel, on any machine, not in the sidebar. Kept
+until the code follows.
 
 ### Pictures sent to another machine
 
@@ -920,11 +1000,29 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   members: a machine removed, or added again as another role, loses its list. A list that names an
   id twice or whose pilots make a cycle is refused. There is no rate limit on `sessions` (a
   follow-up).
-  Reading, writing, answering, Allow/Deny and Stop work in any session through its machine: opening
-  a session of another machine shows its page, read on that machine's own connection, every request
-  signed for it and carried by this machine's daemon, its conversation watched live as a request carried
-  is ("Requests from another machine's clients").
-- **Led from another machine.** A session led by an agent of another machine (`agent_launch`
+
+  **The ghost of a session of another machine** (#1527, [Machines are one](#machines-are-one)).
+  Each machine keeps, in its store, a local ghost of every session another machine lists: its
+  conversation (its last 2000 events, as that machine's `agent.show` gives them), its tree and its
+  waits (as its `agent.tree`, `approval.list` and `vault.asks` answer), what that machine shows
+  and nothing more, its secrets masked there as they are for its own window. Once a link to a
+  runner is made, this machine asks it for them (`ghost`, "What a machine may send"), each from
+  after the last event it holds: a gap is caught up from where it stopped, not read whole again.
+  Then that machine sends each new event of its listed sessions as it stores it, their tree and
+  waits again when they move. Opening such a session reads its ghost from this machine's daemon
+  (`remote.ghost`, `docs/protocol.md`): its conversation, tree and waits show at once, and the page
+  then follows that machine live from the ghost's last event, on that machine's own connection,
+  reading there what the ghost does not hold (the commands, the place, the subscriptions, an earlier
+  page). A ghost goes when its session leaves that machine's list (it ended, its project is not
+  shown there) or with that machine's list (removed from the members). It only reflects: no method
+  writes it, and reading, writing, answering, Allow/Deny and Stop go to the session's machine, every
+  request signed for it and carried by this machine's daemon ("Requests from another machine's
+  clients"), which alone decides; the ghost shows the result when its event comes back.
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session an agent
+  launched is in its launcher's Agents panel, on any machine, never under its launcher's row in the
+  sidebar; the look follows the prototype validated in its own issue. Kept until the code follows.
+
+  **Led from another machine.** A session led by an agent of another machine (`agent_launch`
   `led` with `machine`) shows under its pilot's row, with its machine's mark, on every window, as a
   led session of the same machine does (#1340). The list's `pilot` is a session of the same list
   only (an id of another machine there would make every machine of before refuse the whole list,
@@ -947,9 +1045,12 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   `pilots` never hides, moves or duplicates a row. A row whose line gains its machine's mark, once
   its pilot's list comes, fades from one line to the other.
 - **A machine that is off.** Its sessions stay in the list, greyed, their machine's mark under a
-  hollow ring saying `server · offline since 22:14`, and cannot be opened. Each machine keeps, in its store, a light copy of each other
-  machine's list for this: each live root session's title, project, state and last exchange, never
-  its conversation, the copy replaced whenever that machine lists again, kept across a restart.
+  hollow ring saying `server · offline since 22:14`, and open from their ghost (#1527): what this
+  machine last knew of each, the page saying `server offline since 22:14` and taking no change until
+  that machine is back, as any page of a machine that is off. Each machine keeps, in its store, a
+  light copy of each other machine's list for this: each live root session's title, project, state
+  and last exchange, the copy replaced whenever that machine lists again, kept across a restart, the
+  ghosts beside it.
   A machine lists only the sessions of the projects it knows (the window of that machine shows
   those and no other): a session of a project whose file is gone, or whose file cannot be used (a
   typo), is not sent until the file is back, since the machine would answer that it has no such
@@ -973,6 +1074,11 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
 
 ## What a machine may send
 
+**Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): no closed list of what may
+cross: every action of an agent is sent to the machine of its target and runs there through the very
+code it runs through locally, the caller a full stand-in. The list below, and "Nothing else" after
+it, describe the code as it is. Kept until the code follows.
+
 On the `machine` side of a link, a machine sends only these messages, signed with its machine key,
 each naming the agent of its own that it acts for, and the receiving machine checks each against
 what it recorded (that this agent of that machine started that session, or is that child's parent):
@@ -982,13 +1088,14 @@ what it recorded (that this agent of that machine started that session, or is th
 | `launch` | Starts a session or a child for an agent of the sender (`agent_launch` with `machine`), judged by the receiving machine's gate ("A tree across machines"). |
 | `git` | Sends a bundle of a place's commits and its uncommitted work, or of a session's new commits on its way back ("What travels"). |
 | `deliver` | A delivery for an agent of the receiver: a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, as `design.md` §5.2–5.3 make them. |
-| `call` | One of the tree's tools aimed at a session of the receiver: one the caller started (`agent_send`, `agent_status`, `agent_stop`, `session_send`, `session_read`, `approval_answer`, and `review` `{start, agent}` of a led session, checked against the launch, `workspace` `remove` of the workspace made for it, and `session_losses`, the machine's own, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation; a read carries the caller's fields as any other does), or any other, by any tool of the tree that addresses a session (`launch` left empty, `agent` the session, with the caller's `project`, `title`, `tree`, `mode` and signed `switch`): judged there as the same call of one of its own agents ("Sessions of another machine").
+| `call` | One of the tree's tools aimed at a session of the receiver: one the caller started (`agent_send`, `agent_status`, `agent_stop`, `session_send`, `session_read`, `approval_answer`, and `review` `{start, agent}` of a led session, checked against the launch, `workspace` `remove` of the workspace made for it, and `session_losses`, the machine's own, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation; a read carries the caller's fields as any other does), or any other, by any tool of the tree that addresses a session (`launch` left empty, `agent` the session, with the caller's `project`, `title`, `tree` and `mode`): judged there as the same call of one of its own agents ("Sessions of another machine").
 | `capabilities` | What a runner offers: its projects, its agents signed in, its free slots ("Roles"). |
 | `share` | A vault entry or a connection the user shared, signed by their device ("Sharing"): `{"request", "entry", "secret"}`, the device's signed `vault.share` as the client wrote it, the entry's metadata, its secret; for a connection (`share_connection`), `{"request", "connection", "entries": [{"entry", "secret"}]}`, the signed `connection.share`, the declaration, and each entry the request names with its secret. |
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
 | `sessions` | A runner's live root sessions, light: each one's id, title, project, state, last exchange, and the session leading it there; 500 at most, a title 200 characters at most, no id twice and no cycle of pilots. Kept by the receiver, in place of the one before ("One list of every machine"). |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
+| `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list` and its tree's `vault.asks` there), and `gone` when it leaves the list. Kept by the sender of the message, a ghost of 500 sessions a machine at most. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 
 Nothing else: no user method but the kept close, no `approval.approve`, no `agent.mode`, no `agent.send` as the user, no
@@ -1014,7 +1121,12 @@ local child's work; nothing moves your branch.*
 - **Who**: as today. `led` and `handed` from a root only; `child` from any agent that launches
   children. A led session on the computer may start a child on the server; a led session on the
   server is a root there, and may start its own children there.
-- **A child there is a child** (#1274). On the machine it runs on, a `child` an agent of another
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the caller is a full
+  stand-in there, known as the parent of what it launched: a child of another machine has its
+  parent, and is no child without one; nothing is refused it that a child here is not refused, and
+  its tree's mode is its own. Kept until the code follows.
+
+  **A child there is a child** (#1274). On the machine it runs on, a `child` an agent of another
   machine launched has no parent, and is a child all the same: a child's tools (none of the
   project's actions, no `session_*`, no `agent_*` at the depth limit), and its parent's depth plus
   one, so the depth limit holds across machines. The launch carries the caller's `depth`, left out
@@ -1173,7 +1285,12 @@ local child's work; nothing moves your branch.*
   caller's place, with the caller's uncommitted changes laid on it as uncommitted changes. A `child`
   on another machine works in that copy of its parent's place: a child still works in its parent's
   place, which here is the same branch on another machine.
-- **Judged by the receiving machine's gate**, every time, child or led, as a session launch is
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a launch is judged there
+  as the same launch is on one machine (a child launch unjudged, a session launch as a local one),
+  not because "a machine alone must not be able to start anything unjudged". How a held launch is
+  answered stays. Kept until the code follows.
+
+  **Judged by the receiving machine's gate**, every time, child or led, as a session launch is
   (`tools.md`, "Sessions an agent starts"): the words name the machine (`Start a session led by
   agent … of pc on this machine, in a new workspace on feat/export with its uncommitted changes:
   "Finish the export"`), the brief whole. The receiving machine judges because its quota, its
@@ -1217,11 +1334,10 @@ local child's work; nothing moves your branch.*
   for its user in every mode but Full, never the judge's (`this agent is a session another agent
   started for the user, …`). A `led` or `handed` session a machine started for an agent of
   another is, to its own gate, a session an agent started: a session it starts comes to the user.
-- **The mode** is the caller's tree's, as for any session an agent starts, **except Full**, which a
-  machine alone cannot raise: a session on another machine is in Full only when the caller's tree
-  was put in Full by the user from a device, whose signed switch the caller's daemon keeps and sends
-  with the launch, and that switch is less than 12 hours old on the receiving machine's clock.
-  Otherwise it starts in Auto. A switch out of Full forgets the kept switch.
+- **The mode** is the caller's tree's, as for any session an agent starts on one machine, Full
+  included: Full follows the tree, with no switch signed from a device and no time limit. A
+  runner is the user ("Machines are one"); a call of a device of another role is never taken in
+  Full. A machine of before sends a signed switch with Full (`switch`), which none reads any more.
 - **What the sender says is bounded** before a card or the judge reads it: a title of one line, 200
   characters at most; the caller and its tree named by agents' ids (1 to 64 letters, digits,
   dashes or underscores); the branch a name git takes, 255 bytes at most. Otherwise refused.
@@ -1261,7 +1377,12 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   two machines list is refused, naming both: ids are each machine's own. A child an agent of
   another machine launched is a child there too, never listed nor called as a session.
   A session the caller started there, named by its title, is called as by its id.
-- **Judged by the machine it runs on, by the same code.** The caller's daemon sends the call as it
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the caller is a full
+  stand-in there, with its tree's mode, known as the parent of what it launched, with all its tools,
+  not a hollow `<caller>@<machine's key>` given five: no leave is asked that one machine would not
+  ask (a launched session writing to its launcher included). Kept until the code follows.
+
+  **Judged by the machine it runs on, by the same code.** The caller's daemon sends the call as it
   is (`call`, signed with its machine key) and judges nothing of it. The receiving machine stands
   the caller in by an agent of its own, `<caller>@<machine's key>` (never an id of its own, never
   listed, shown as `agent <id> of pc`), in the caller's project by its name and in its tree's mode,
@@ -1288,8 +1409,8 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   daemon needs updating. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
-- **The mode** is the caller's tree's, Full only with the user's switch signed by a device, as a
-  launch's ("Starting a session on another machine"): a machine alone cannot raise it.
+- **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
+  another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its
   sessions stay listed with its state (`on server, offline since 22:14`), and a call is refused at
   once saying so (`refused: server is offline since 22:14: the session "Night lead" (agent …)
@@ -1358,7 +1479,10 @@ of its own agents' removals (`tools.md`, "The workspace"), its caller stood in f
 workspace's project there, in its tree's mode: held for its user as a removal of its own agents'
 is, its card saying what would be lost, refused while an agent works in it, and done only with nothing lost or
 by the user's answer to discard. Commits that went back count as kept, as commits another branch
-holds do: what the card names is only what never reached the caller. Nothing of it is done, not
+holds do, and so does the caller's uncommitted work laid with the launch while it is as it was
+laid (#1512): it is the caller's, which its machine still has. What the card names is only the
+work of that workspace's own that never reached the caller, so nothing waits for the user, in Full
+or not, that would not wait on one machine. Nothing of it is done, not
 even the commits sent, before the call is found to be one that machine plays: its device's role
 (`refused: pc may only view: …` for a viewer), its words, its workspace that launch's. The user's
 answer comes back as an `approval` delivery, as any held call of another machine's, and is done for
@@ -1369,6 +1493,11 @@ the workspace it works in does. Only a root removes one, as on one machine (a ch
 caller removes no other workspace, of any name, and `machine` goes with no other action
 (`refused: with machine, workspace only removes the workspace there of a session or child you
 started: …`).
+
+**Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session an agent
+launched, on any machine, is in its launcher's Agents panel, one-shot and lasting alike, and a child
+that reported is tidied away by itself; the look follows the prototype validated in its own issue.
+Kept until the code follows.
 
 **Built (#819), in the window.** While the window shows this machine, each led session and each
 child an agent of this machine started on another (`remote.launches`, `protocol.md`) has a row
@@ -1440,7 +1569,14 @@ As built (#818):
 - A led session's pilot of another machine answers with `session_send`, as here: the message is
   stored under an id naming the pilot (`session-<pilot>-<launch>-<call>`), which answers the
   questions asked of it, even while it still waits there, queued, the session busy. It is woken at the turn's end (`session-turn-ended`, `it asked you a
-  question`), its questions said whole.
+  question`), its questions said whole, and the requests of the session and of its children that
+  wait for the user there. When that user answers one, the pilot is told, once, as a pilot of the
+  same machine is (`session-request-answered`, queued there, ringing nobody: `docs/tools.md`,
+  "Following a session", #1470): each is a message of its own while that machine is linked;
+  while it is off, one message of the launch waits for it at a time, the latest listing every
+  answer not sent yet (the newest that fit, when they do not all fit), replacing the one waiting
+  in the same write, so that it is kept even when as many messages wait as may. Only a `led`
+  launch takes one.
 - When the pilot's machine links again, each led session it leads here sends it one
   `session-meanwhile` delivery: each question it asked the user while that machine was off, with
   the user's answer or `not answered yet`; kept, ordered and sent once as every delivery
@@ -1464,11 +1600,17 @@ As built (#818):
   pictures, the ask card, the requests with Allow and Deny, the mode, Stop, the tree read only. A
   phone is a `controller` by default; as a `viewer`, the composer, the answers and the controls are
   not drawn. A project's settings come later.
-- **The navigation, decided**: a bottom bar with three destinations. **Needs you**: each request
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): led sessions are not
+  indented under their pilot in **Sessions**; a session an agent launched is its launcher's. Kept
+  until the code follows.
+
+  **The navigation, decided**: a bottom bar with three destinations. **Needs you**: each request
   and question as a card answered in place (Allow and Deny on the card, the whole call in sight).
   **Sessions**: the window's sidebar, each machine, its projects folded or not, their sessions in one
   list newest first (#1441: a session that reports never moves), led sessions indented under their
-  pilot; the state is the row's mark, so rows never jump between groups. **Machines**: their state, their agents, their slots.
+  pilot; the state is the row's mark, so rows never jump between groups. A row says what its session
+  is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
+  faint, and a title the user gave first with the key under it (#1488). **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the
   same session every device keeps, which carries the links (#1151). Android requires its permanent
@@ -1542,7 +1684,11 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   and its key's fingerprint, read from the code, no network); the user confirms this phone's name
   (the model's) and its role (**Control** or **View only**); the result says the role the hub gave.
   A refused code or a refused join stays on its screen, said.
-- **The screens**: a bottom bar, **Sessions** (the window's sidebar, design B, #1441: each machine
+- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the Sessions list, as
+  the window's sidebar, holds the user's sessions only; a session an agent launched is its
+  launcher's, never a row under its pilot there. Kept until the code follows.
+
+  **The screens**: a bottom bar, **Sessions** (the window's sidebar, design B, #1441: each machine
   in the list's order, said once, its header carrying its **mark** (#1249: its icon in its colour
   from the member list, a badge of one shape per state: a filled dot online, a hollow ring offline
   with the icon greyed, an amber dot with an arrow for an update, a dashed ring unknown) and its
@@ -1953,6 +2099,140 @@ never told, and with no session to the hub nothing is told and nothing is kept f
   The client's side listens on that very port of `127.0.0.1` or refuses (the redirect names it).
   What `tunnel.open {run}` may reach is unchanged.
 
+## Settings for all machines
+
+A user with four machines fills the same settings four times. The hub keeps **settings for all
+machines**: every machine uses them, each machine can **override any one** of them, and go back to
+the value of all machines (decided 2026-11-25, #1330). Built for About you first (#1330, part 1),
+then for the settings a machine often overrides (#1462, below); the guidance files and the rest of
+"Shared, personal" (#1330's inventory) follow in their own issue.
+
+- **Three levels**, read in this order: the project's value (where one exists) → **the machine's
+  own** → **all machines'** → the default, as `extensions::value()` reads project → global →
+  default. About you has no project level: a field written on a machine (`about.toml`) is that
+  machine's own; one not written there is all machines' value; neither is nothing.
+- **What is shared is the user's change, signed.** The user's device signs it, as any request it
+  makes (`about.share`, "Requests from another machine's clients"), for its own machine, whose
+  daemon checks it as it checks a request (member, signature, time, nonce, role). That machine then
+  **seals** the signed request for every machine of the member list (`crates/flottille-link/src/shared.rs`):
+  a random key encrypts it (ChaCha20-Poly1305), and that key is encrypted for each machine's key,
+  by X25519 between a key made for this seal alone and the machine's Ed25519 key turned into its
+  X25519 form, through HKDF-SHA256; the value's name and time are outside, bound to what is
+  encrypted, and the machine signs the whole with its machine key. One sealed copy a value
+  (`about.name`, `about.pronouns`, `about.notes`), so that two changes of different values do not
+  undo each other.
+- **The hub keeps them without reading them**: the latest copy of each name (`hub.json`, `shared`),
+  from a member's machine whose role is a runner's or a controller's, its signature checked, 40 KiB
+  at most a copy, of a name it knows (`SHARED_NAMES` in `flottille-link`: a setting shared later
+  adds its own there), dated no later than its clock plus a request's five minutes (a time far
+  ahead would hold the name for ever). A copy of the same time replaces the one kept only when it
+  is sealed for every machine the kept one is and one more: the same value sealed again for the
+  same machines is not written, and while two machines see different member lists, a copy that
+  drops a machine does not swing the kept one between them (#1500). It sends them whole to each session that asks for them
+  (`{"ask": {"kind": "shared"}}`), then again at each change (`{"shared": [...]}`); a hub of before
+  says nothing of them in its welcome, and a machine asks it nothing. What the hub sees of them:
+  their names, their times, which machines they are sealed for, and their size.
+- **Each machine checks each copy itself**: it opens it with its machine key, then checks the
+  user's request inside as its own (a member's device, not a viewer's, the method `about.share`,
+  the value and the time the copy says, the limits and the one line `about.set` asks, a name
+  trimmed), whichever machine sealed it and whatever the hub says: what authenticates a value is
+  the device's signature inside, not the machine's that sealed it, which only lets the hub keep it.
+- **A device removed, or made a viewer**: each machine drops the values its device signed at the
+  next list, and gives them to the hub no more; About you is then as if none were shared, until the
+  user changes it again. The first machine that finds the hub's copy void (the device inside
+  removed by its list, or a viewer) tells the hub to drop it (`{"ask": {"kind": "unshare", "name",
+  "at"}}`, #1500), so that no machine is given a value of a device it no longer counts; the hub,
+  which cannot open the copy, takes a member's machine at its word, as it takes the copies it
+  seals, and refuses a viewer's. The hub remembers each copy it dropped (its name and time, one per
+  name, in its state file) and refuses that copy, or an older one, saying why (the user whose own
+  change it is sees it, as any refusal of the hub): a
+  machine whose list is behind still counts the device inside and gives it again, and the two
+  machines would otherwise drop and give it in turn. A newer value is kept as ever, and clears
+  it. A hub of before says nothing of it in its welcome
+  (`unshare`), and is asked nothing: its copy stays, refused by every machine, until a newer one
+  replaces it. A machine whose list does not know the device yet leaves the copy.
+  Neither the request's five minutes nor its nonce is checked again: a machine off for a week takes
+  the latest copy when it is back, and an older copy never replaces a newer one. **The latest of
+  two changes wins**, by the time the device signed it (then by its signature, so that every
+  machine keeps the same one).
+- **Each machine keeps the last copy it checked**, `remote/shared.json` (600), the user's signed
+  requests themselves: with the hub out of reach its agents read what it last checked, and a change
+  made meanwhile waits on the machine where it was made, given to the hub at the next session.
+  `about.share` says where it went (`hub`: `sent` to the hub open now, `later` with the hub out of
+  reach, `old-hub` with a hub of before them, which keeps none), and the window's toast says it; a
+  refusal of the hub's comes after the answer, as `settings.share_refused`, which the window shows
+  as a toast too; a value that,
+  sealed for every machine, would be larger than the hub keeps (notes of characters escaped twice
+  over) is refused on the machine, before anything is kept. A
+  change reaches every machine at once, a machine that was off at its connect. A machine paired
+  since a value was sealed is given it: a machine that finds the hub's copy sealed for fewer
+  machines than the list has seals it again for all of them, the user's request unchanged.
+- **Who may change them**: a device allowed to change another machine's settings today, a
+  `controller` or a `runner` ("Roles"); a viewer's change is refused by the machine it is asked of,
+  by the hub when its machine seals it, and by every machine that opens it.
+- **Secrets never go there**: no vault value, no OAuth token, no key, no project `[variables]`.
+  `about.share` takes the three fields of About you and nothing else, `settings.share` the settings
+  below by their names; a connection that names a vault entry is not shared.
+- **Without a hub** (remote off, or this machine paired with no other runner), Settings is as it
+  was: About you is the machine's own, and `about.show` says `all: null`.
+- **What a hub that misbehaves can do**: read nothing and change nothing (each copy is sealed and
+  signed inside), but withhold a value, or give an older copy than the latest to a machine paired
+  since, which has no copy of its own to prefer; the machines that have the latest keep it and give
+  it again. A hub downgraded to a version of before these values refuses its own `hub.json` (its
+  `shared` is a field it does not know): moving back to an older hub means dropping `shared` from
+  its `hub.json` first.
+
+### The settings a machine often overrides
+
+The same mechanism carries them (`settings.share`, `docs/protocol.md`, "The settings of all
+machines"), each a value of its own name, read by the setting's own loader under the machine's own
+choice:
+
+| Setting | Value | A machine's own |
+|---|---|---|
+| New sessions' provider, model and effort | `new_session` | `[new_session]` of `providers.toml` |
+| The Auto judge's model | `judge` | `[judge]`, or `judge = "none"` |
+| The compaction model | `compactor` | `compactor` of `compaction.toml` |
+| Review's models | `review.<pass>_model` | `<pass>_model` under `[review]` of `extensions.toml`, and a project's |
+| Sessions | `sessions.end_inactive_days`, `sessions.resume_at_reset` | the key of `sessions.toml`, each on its own |
+| The workspaces folder, a `~/…` template | `workspaces_folder` | `place` of `workspaces.toml`, and a project's `workspaces_root` |
+| The check for updates | `update.check` | `check` of `updates.toml` |
+| `https://` connections | `connections` | a declaration of the same name in `extensions.toml` |
+
+- **A judge or compactor Flottille picked is no choice of the user's**: all machines' value applies
+  over it, and none is picked while all machines say one.
+- **What a machine lacks is ignored there, and said**: a provider that is not ready, a model it
+  does not offer. A new session starts on what the provider proposes, the judge and the compactor
+  are the machine's own pick, a review's pass follows its rule; `settings.shared` says why
+  (`ignored`), and the machine's page says it above the section.
+- **A connection shares its declaration only**: its address, sentence, limits, left-out projects,
+  client id and whether it is on. One that names a vault entry, runs a program or is reached in
+  clear is not shared. **Each machine signs in for itself**: no token, no vault value and no
+  sign-in ever travels, and what each action may do (judged, asked, off) and what was reviewed stay
+  each machine's. Taken away from all machines, it leaves each machine as a removed one does.
+- **The check for updates is shared, the channel is not**; a desktop theme's colours stay the
+  machine's.
+
+**In the window** (decided 2026-11-25 on the prototype): Settings' picker "Settings of", on the
+title's line of the page's header, which stays in place while the sections scroll, lists **All
+machines** first, then each machine. All machines shows the sections every machine may share on
+General: About you, New sessions, Models (the judge's, the compactor's and Review's), Sessions,
+Workspaces folder, Updates and Connections (a switch for each of this machine's `https://`
+connections that names no vault entry). A change there is signed with the device key and saved for
+all machines, each section by its own Save, drawn once something differs; a model is chosen from
+this machine's providers, or `Each machine's own`. A section a machine changed is marked under it,
+`Changed on server` with **Use all machines' value** (on a machine's page: New sessions, Sessions,
+the judge, the compaction, Review, Connections, the workspaces folder, and on this machine's
+Version), a value it ignores is said above it, and Appearance and Version say what stays the
+machine's.
+On a machine, About you says once `The values of all machines, unless changed here.`; a field
+changed there is that machine's own: its edge takes the colour of what waits (`wait`), and one line
+under it says `Changed on server` with **Use all machines' value**, which drops it. A section that
+belongs to the machine alone (Providers, Forges, Vault, the folder of travelled projects, Developer
+mode, Check) says `This machine only.` above it. Each of these moves: the line and the mark unfold
+and fold with their gaps, the edge fades over `PANEL`, the way back fades on hover, and All
+machines' page enters staggered as another machine's does.
+
 ## The repository
 
 One monorepo. The crates and folders this milestone adds:
@@ -1997,10 +2277,10 @@ on a real phone, by hand, and reported.
 - **A tree in Full can sign as this device.** A command an agent runs in Full is held back from
   nothing (`docs/tools.md`, "In Full, a run is the user's own"): it reaches the keyring, and in it
   the `Flottille: device` key that signs the user's requests to every machine, and Flottille's
-  state folder. Code it runs can sign what this device's role allows, a switch to Full among
-  them: the twelve hours a signed switch to Full counts for, and the check that the user made it,
-  do not hold against code run in Full, which can sign a new one at any time.
-- **Configuration is not synced**: a project is registered by hand on each machine.
+  state folder. Code it runs can sign what this device's role allows.
+- **Configuration is synced for About you and the settings a machine often overrides only**
+  ("Settings for all machines"): the rest of the settings follow in their own issues, and a project
+  is registered by hand on each machine.
 - **No session moves** between machines; no conversation travels.
 - **Files other than pictures** do not travel yet; submodules and Git LFS objects are not sent by a
   launch.
@@ -2009,6 +2289,42 @@ on a real phone, by hand, and reported.
 
 ## Defaults taken, to confirm
 
+**Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the entries below that
+give another machine a rule of its own, each kept until the code follows: a child of another
+machine without a parent and what is refused it (#1274's depth at every open, #1275's child
+counted as a session an agent started and session that cannot be detached, #1304's refusals and
+depth); the hollow stand-in (#1250's leave that the writer's end does not take, a held call's `<caller>@<key>`, a stand-in's folder that does not exist;
+#1263's reach to one machine only and stand-ins kept by an unread member list; #1361's cap of a
+pilot); the closed list of calls a caller may
+make, `review` for one call alone among them ("Across machines", #1279); #1272's led session whose
+pilot is a stand-in and a row under its pilot; the rows of another machine's launches (a reported
+child that stays under its pilot, rows of the tree that nothing offers to end, #1280); and #1441's phone
+row of a session led from another machine.
+
+- **Settings for all machines are sealed to the machines' own keys** (#1330): each machine's
+  Ed25519 key is turned into its X25519 form to open what is sealed for it (as libsodium and age
+  do), rather than a key of its own for it, which the member list would have to sign and send. The
+  use of one key for both is studied (eprint 2021/509) and found sound for this.
+- **A connection that names a vault entry is not shared** (#1462), rather than shared without the
+  entry's place, which would reach the server without what it needs, or with the entry's name, a
+  machine's own.
+- **All machines' `https://` connections are one value** (#1462), a list: sharing or taking one
+  away is a change of the whole list, and the latest change wins.
+- **A choice this machine made stays its own** (#1462), even the same as all machines': it is
+  marked, and Use all machines' value drops it. Turning resuming off writes it in
+  `sessions.toml`, which before left the key out.
+- **The workspaces folder shared is only a `~/…` template** (#1462): `data` and `beside` stay each
+  machine's choice.
+- **About you's field written empty on a machine follows all machines again** (#1330): there is no
+  way to say "nothing on this machine" while all machines say something; Use all machines' value
+  writes the field empty.
+- **All machines is offered while the picker is** (#1330): with another runner in the list; with
+  this machine alone, Settings is as it was.
+- **A section is said "This machine only." when nothing of it will be shared** (#1330's "Never"):
+  Providers, Forges, Vault, the folder of travelled projects, Developer mode and Check. Appearance
+  and Version say what stays the machine's (#1462: the desktop theme's colours, the update
+  channel); the workspaces folder and Version hold a setting all machines may share (a `~/…`
+  folder, the check for updates), marked once the machine chooses its own.
 - **A machine's state this machine cannot vouch for is the dashed ring** (#1249): the badge of a
   machine's mark follows the state the hub's list gives it (`online`, `offline`, `needs an
   update`); any other one is drawn as not known, the dashed ring. A hub that cannot be reached
@@ -2204,12 +2520,6 @@ on a real phone, by hand, and reported.
   live sessions that machine listed, an untitled one by the first line its list gives it. The
   name only: the identity of a project by its repositories' remotes (#1228's `projects` list) is
   a follow-up.
-- **A led session writing to its pilot on another machine** is asked the leave as any other pair
-  (#1250): the receiving machine does not stand its caller in as started by that pilot.
-- **The user's signed switch to Full counts for a call as for a launch** (#1250): checked against
-  the machine that sends it and the tree that machine names. The receiving machine cannot tell
-  which tree the caller belongs to; a machine that holds a switch could name its tree for another
-  of its agents, for 12 hours at most, as it already could for a launch.
 - **A machine of before refuses a call of another session** with the link's own refusal of a
   message it does not read (#1250), not with a sentence of its own: no protocol bump for it.
 - **A held call of a caller of another machine is that machine's user's request** (#1250), as a
@@ -2299,8 +2609,8 @@ on a real phone, by hand, and reported.
   machine's.
 - **The bell and "Ended" hold every machine's** (#1280). The window follows each other runner that
   is online: its notification centre by a light link of its own (made once the device key is read, signed as every
-  request to that machine, and reading `notifications.list` only, at each connection and on each
-  `notifications.*` event of that machine, so while the bell's list is open too): the bell lists that machine's notifications beside this
+  request to that machine, and reading `notifications.list` at each connection and on each
+  `notifications.*` event of that machine, and `provider.list` on each `provider.*` event, so while the bell's list is open too): the bell lists that machine's notifications beside this
   one's, each session's heading saying `on server`, and its badge and counts add them. Choosing one
   opens that machine's page of its session, and opening that page, or **Mark all read**, marks them
   read on that machine (`notifications.read`); the request or question is answered on that page,
@@ -2339,21 +2649,8 @@ on a real phone, by hand, and reported.
 - The project must be registered by hand on the other machine, under the same name.
 - A launch on another machine is judged by the receiving machine's gate, `child` as `led`; a child
   launch on the same machine stays unjudged.
-- A session on another machine is in Full only with the user's signed switch to Full of the
-  launcher's tree; otherwise Auto.
-- That signed switch is the `agent.mode` request a device signed, kept whole by the caller's
-  machine while the tree stays in Full, checked by the receiving machine for its signature, its
-  signer's role, the caller's machine, the tree and Full, and its time: it counts for **12 hours**
-  from when it was signed (one night's work), by the receiving machine's clock; past that, the
-  launch starts in Auto, and the user switches the tree to Full again. Its nonce is not checked: it
-  goes with every launch of those hours.
-- The switch is kept on the tree's root and may name any agent of the tree (the user switched it
-  from a child): the launch names the tree by that agent, which the receiving machine checks the
-  switch against.
-- The tree a launch names is the caller's machine's word: a machine holding the user's switch of
-  one tree to Full may name that tree for a launch of any of its agents within those 12 hours, and
-  that launch starts in Full. Accepted as a limit: the switch is the user's, for that machine, and
-  that machine runs the user's agents already.
+- A session on another machine takes the launcher's tree mode, Full included, with no switch
+  signed and no time limit (#1512): a runner is the user.
 - A launch held for the user on the receiving machine makes its agent and its workspace there once
   its code came, the agent sent nothing and the setup waiting until the user allows it; the code
   of a launch is taken when the gate accepted it or held it for the user, never when it refused it.
@@ -2525,7 +2822,20 @@ on a real phone, by hand, and reported.
   linked to, waiting longer after each failure (5 seconds at most). A file caught half written,
   or broken by hand, leaves the last one read whole in use (said once in the log).
 - Two machines that dial each other at once each hold two links: both keep the one the machine of
-  the lower key dialled, and close the other (`linked already`).
+  the lower key dialled, and close the other (`linked already`). The other is let go, not cut
+  (#1491): it sends nothing more, and is still read, whether it was linked first or second: what
+  comes on it is turned away unserved (its answer stream reset, which a machine of before reads
+  as a lost link, not a refusal). A request and its one answer under way on it either way are
+  finished; it closes once none is (a second at the soonest, ten at the latest), cutting an answer
+  given frame by frame (a client's request, a git fetch) or a tunnel's connection. A request sent
+  on it goes on the link kept instead, once, waiting ten seconds at most for it, only when it is
+  known not to have been served: it was never written whole on the link let go, or the other
+  machine turned it away; a tool call can so take ten seconds more before it is answered, or said
+  as a machine that cannot be reached now. A message kept for the other machine (the outbox) that
+  meets it stays kept, and goes on the link kept. One whose link was cut after it was written (a
+  machine of before, or the ten seconds past) may have been served: it is not sent again, and
+  fails as today. A link lost for any other reason (the machine left the hub, was removed) says
+  so as before.
 - The version handshake is the first stream of a link: the dialler sends its hello, the other
   answers its own, and each chooses or refuses by itself; the dialler closes a refused link. A
   link that hears nothing for 15 seconds is lost (each side says something every 5).
@@ -2776,13 +3086,17 @@ on a real phone, by hand, and reported.
   about submodules and remotes, not a file of Flottille's; and `fetch.fsckObjects` and
   `transfer.fsckObjects`: an object git finds malformed fetches nothing.
 - The snapshot's ref on the sending side is removed once the travel ends, placed or failed; the
-  incoming refs on the receiving side once its workspace is made, or its making failed. A launch
+  incoming refs on the receiving side once its making failed, or once the workspace made for the
+  launch is removed: until then the snapshot tells what was laid from work of the workspace's own,
+  and a snapshot git no longer has makes every change of it a loss. A launch
   whose code never came whole (the sender gone mid-way) is forgotten an hour after it was asked,
   with its incoming refs, when its machine next asks a launch; and a machine may leave 4 launches
   at most waiting for their code, its next refused until they are placed or forgotten.
 - The snapshot is laid with `read-tree -m -u HEAD <snapshot>`, then `reset`, on a workspace with
   no change of its own (refused otherwise): every change is unstaged, and a file `HEAD` does not
-  have is untracked there, even one the sender had staged.
+  have is untracked there, even one the sender had staged. So a change staged there since is the
+  workspace's own, a loss, even when the file was put back as laid; and a copy forced away for what
+  was laid is read again right before its removal, which a change written since refuses.
 - Every git of a launch runs with `GIT_NO_LAZY_FETCH=1`, and a partial clone
   (`extensions.partialClone`, or a remote with `promisor = true`) is refused on either side: what
   it lacks is on its remote, and a bundle of it would be incomplete.
@@ -2854,7 +3168,7 @@ on a real phone, by hand, and reported.
   `base` and `project` are refused with it, since the place is a copy of the caller's. It then
   sends the `launch` machine message (the launch's name, the caller and the root of its tree, the
   kind, the project, the title, the brief, the provider, model, effort and role, the mode, the
-  kept switch to Full, the caller's branch and repositories, each repository's root commits and
+  caller's branch and repositories, each repository's root commits and
   remote URL without credentials, and the project's settings that travel), and the code of the
   caller's place
   under the launch's name, and answers with the agent started there or the request waiting there.
@@ -2862,7 +3176,7 @@ on a real phone, by hand, and reported.
   it runs agents itself, recognises the project by its repositories or makes it (`travelled.rs`,
   #1188), and checks the provider signed in
   there, the brief's length (the judge's 8,000 characters) and, for a child, a free slot of its own
-  cap. Its gate then judges it: Full (with a switch it verified) accepts it; Auto asks its judge,
+  cap. Its gate then judges it: Full accepts it; Auto asks its judge,
   with the words and the brief whole, nothing of the caller's conversation (which is on the other
   machine), and holds what the judge does not allow, or everything when no judge is chosen; Ask
   holds it. A launch held makes its agent and its workspace once the code came, and a request for
@@ -2901,13 +3215,6 @@ on a real phone, by hand, and reported.
   is offline since 22:14: agent … cannot be reached now. You will be woken by what comes back
   from it.`). The sweep drops a message kept 30 days, with a `remote.delivery_dropped` event, an
   entry of kind `dropped` in the inbox.
-- The user's switch to Full is kept by the caller's machine when `agent.mode {mode: full}` came
-  from another machine's client, signed by a device: the request whole, as it was signed. Any
-  other switch of that tree's mode forgets it. The receiving machine takes it only signed by a
-  member that may switch a mode (a runner or a controller), for the caller's machine, that tree
-  and Full; neither its time nor its nonce is checked, since it lasts as long as the tree stays in
-  Full. A switch made in the window or the command line of the caller's own machine is signed by
-  no device: a launch from such a tree starts in Auto.
 - A child on another machine counts in its parent's project cap on the parent's machine from its
   launch for as long as its parent lives, until its report or failure comes back or its parent
   stops it (the `out` launch is then `ended`); in the receiving machine's cap from its launch
@@ -2919,8 +3226,10 @@ on a real phone, by hand, and reported.
   what that machine delivered here: `running` once launched until its first delivery, `waiting`
   after a turn's end, a question or a request, until the next delivery says otherwise (a message
   the pilot sends does not make it `running` again here). An ended launch leaves its pilot's
-  rows unless its last delivery was a report: a reported child stays, `reported`, under its pilot
-  while the pilot lives. A session handed to the user is not shown under the agent that started it.
+  rows unless its last delivery was a report: a reported child is an ended child (#1520), in its
+  parent's `N ended` of the rail (of its Review, under a review's pilot), no row of the sidebar,
+  while its parent lives. A session handed to the user is not shown under the agent that started
+  it.
   The daemon leaves them out of `remote.launches` itself, in one read, and also a reported launch
   whose caller ended: an old launch is never read again. A launch held for the user there is
   `needs you` from the moment it is held, drawn with the request's mark, until the user's answer
@@ -2928,8 +3237,10 @@ on a real phone, by hand, and reported.
   delivery; refused, it leaves its pilot's rows. While it is held, a list that says `idle` (a
   machine of before, which did not list a held launch as `needs you`) does not take it back.
 - Those rows are rows of the tree only (`Snapshot.elsewhere`): this machine's daemon does not know
-  those sessions, so a project's page, search, a session's page and the inbox do not list them,
-  and nothing offers to end them from here.
+  those sessions, so a project's page, search, a session's page and the inbox do not list them.
+  Their row's End session closes them as a session of another machine's list is closed (#1520):
+  the user's close goes to that machine, which stops it there, kept while that machine is off; the
+  launch leaves its pilot's rail and rows at once.
 - Those rows are always in the list, which is this machine's whatever page is shown (#1271).
 - Links through the hub (#1151): a link's packets travel in the control session as JSON lines, the
   packet in base64, not as binary WebSocket frames: the session is one JSON object a line since
@@ -3068,6 +3379,19 @@ on a real phone, by hand, and reported.
   another project, is a row of its own in its project rather than under that pilot. "Ended" is one
   group pinned below every machine, its rows newest ended first by their last exchange (the view
   has no `ended_at`).
+- **A renamed session's row on the phone gains a line for its key** (#1488): the phone's row has a
+  second line only for a pilot or an ended session, not the window's two, so a renamed session that
+  has a key is one line higher than the others, and that line unfolds.
+
+- **What a ghost holds** (#1527): a session's last 2000 events, its tree and its waits; the
+  page of a session of another machine still starts its live link there when it opens, in the
+  background, and reads there what the ghost does not hold (the commands, the place, the
+  subscriptions, the leaves, an earlier page). A sub-agent chosen in the rail is read there, as
+  before. Nothing waits for that link to show the conversation.
+- **A ghost goes with its session by that machine's word** (#1527): a session that leaves a
+  machine's list is said `gone` on the ghosts' stream (again at the next link for one that left
+  while this machine was away); a list received is not used to drop ghosts, the two coming on
+  streams with no order between them.
 
 ## Open questions
 

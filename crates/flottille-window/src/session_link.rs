@@ -439,6 +439,9 @@ pub enum RepositoryFacts {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
+    /// What this machine keeps of a session of another machine, its ghost, as that machine last
+    /// showed it: no word of that machine now.
+    Ghost(Vec<SessionUpdate>),
     Tree(Vec<TreeAgent>),
     /// The last pages of the shown agent's stored conversation, oldest first, once per link;
     /// `earlier` when older events were left out.
@@ -585,9 +588,10 @@ const COMMANDS_EVERY: Duration = Duration::from_secs(1);
 /// breaks sooner (a request that keeps failing) waits longer each time.
 const HEALTHY: Duration = Duration::from_secs(10);
 
-/// Whether the event is a request of a session a following follows, asked or answered: it
-/// changes what the following says the session waits for (#1305). An ask answered names the
-/// sessions that joined it, which wait on it as the one that asked.
+/// Whether the event is a request of a session a following follows, or of an agent below it,
+/// asked or answered: it changes what the following says the session waits for (#1305, #1496).
+/// `followed` holds those sessions and every agent below them. An ask answered names the sessions
+/// that joined it, which wait on it as the one that asked.
 fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -> bool {
     let of = |agent: &Value| agent.as_str().is_some_and(|agent| followed.contains(agent));
     (name.starts_with("approval.")
@@ -601,8 +605,17 @@ fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -
                 .is_some_and(|joined| joined.iter().any(of)))
 }
 
+/// Where the ghost of a session of another machine is read (`docs/remote.md`, "Machines are
+/// one"): this machine's own daemon, which keeps it, and that machine's name.
+#[derive(Clone)]
+pub struct Ghosted {
+    pub local: Connect,
+    pub machine: String,
+}
+
 /// Starts the link of the session of `root`, showing the last `pages` pages of `shown`'s
-/// conversation.
+/// conversation. A session of another machine whose ghost this machine keeps (`ghost`) shows it
+/// first, read from this machine's daemon, then follows that machine from where its ghost stops.
 pub fn spawn(
     connect: Connect,
     updates: impl Into<Updates>,
@@ -610,6 +623,7 @@ pub fn spawn(
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
 ) -> SessionLink {
     let token = TOKENS.fetch_add(1, Ordering::Relaxed);
     let stop = Arc::new(AtomicBool::new(false));
@@ -623,6 +637,7 @@ pub fn spawn(
         shown,
         place,
         pages: pages.max(1),
+        ghost,
         stop: stop.clone(),
         stream: stream.clone(),
         watched: watched.clone(),
@@ -647,6 +662,7 @@ struct Link {
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     watched: Arc<Mutex<Option<String>>>,
@@ -713,6 +729,12 @@ impl Link {
     fn run(self) {
         let mut retry = FIRST_RETRY;
         let mut resume = Resume::default();
+        // Its ghost first, from this machine: nothing waits for the link to the session's own.
+        if self.shown == self.root
+            && let Some(ghost) = &self.ghost
+        {
+            self.read_ghost(ghost, &mut resume);
+        }
         while !self.stopped() {
             let began = Instant::now();
             let broke = match (self.connect)().and_then(|s| Ok((s.try_clone()?, s))) {
@@ -858,6 +880,14 @@ impl Link {
             let ours = tree.contains(agent)
                 || (name == "agent.created"
                     && data["parent"].as_str().is_some_and(|p| tree.contains(p)));
+            // An agent that joins a followed session's tree: its requests are the following's to say.
+            if name == "agent.created"
+                && data["parent"]
+                    .as_str()
+                    .is_some_and(|p| followed.contains(p))
+            {
+                followed.insert(agent.to_owned());
+            }
             if !ours {
                 continue;
             }
@@ -900,6 +930,72 @@ impl Link {
             if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {
                 return Ok(());
             }
+        }
+    }
+
+    /// The ghost this machine keeps of the session, sent as the session's own machine would
+    /// have answered it: its tree, its waits, its conversation. The link to that machine then
+    /// resumes its events after the ghost's last one, and reads no conversation again. A ghost
+    /// that cannot be read, or holds no event yet, changes nothing: the session is read there.
+    fn read_ghost(&self, ghost: &Ghosted, resume: &mut Resume) {
+        let Ok(stream) = (ghost.local)() else {
+            return;
+        };
+        let Ok(mut conn) = Conn::new(stream) else {
+            return;
+        };
+        let kept = conn.ask(
+            "remote.ghost",
+            json!({"machine": ghost.machine, "session": self.root}),
+        );
+        let Ok(Ok(kept)) = kept else {
+            return;
+        };
+        let Some(last) = kept["last"].as_u64() else {
+            return;
+        };
+        let view = &kept["view"];
+        let tree: Vec<TreeAgent> = view["tree"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(TreeAgent::of)
+            .collect();
+        let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+        let requests = view["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Request::of)
+            .collect();
+        let asks = view["asks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|ask| {
+                ask["agent"]
+                    .as_str()
+                    .is_some_and(|agent| ids.contains(agent))
+            })
+            .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
+            .collect();
+        let events: Vec<Event> = kept["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|event| serde_json::from_value(event.clone()).ok())
+            .collect();
+        let mut shown = Vec::new();
+        if !tree.is_empty() {
+            shown.push(SessionUpdate::Tree(tree));
+        }
+        shown.push(SessionUpdate::Requests(requests));
+        shown.push(SessionUpdate::VaultAsks(asks));
+        let earlier = kept["more"] == true;
+        shown.push(SessionUpdate::History { events, earlier });
+        if self.send(SessionUpdate::Ghost(shown)) {
+            resume.last = Some(last);
+            resume.read = true;
         }
     }
 
@@ -982,20 +1078,29 @@ impl Link {
         Ok(running)
     }
 
-    /// The subscriptions of the session's tree, sent; the sessions its followings follow.
+    /// The subscriptions of the session's tree, sent; the sessions its followings follow, and
+    /// every agent below them, whose requests the followings say too.
     fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("subscription.list", json!({"tree": self.root}))?;
         let listed = answer["subscriptions"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let followed = listed
+        let sessions: HashSet<String> = listed
             .iter()
             .filter(|s| s["source"] == "session")
             .filter_map(|s| s["target"]["session"].as_str().map(str::to_owned))
             .collect();
         let rows = listed.iter().map(SubscriptionRow::of).collect();
         self.send(SessionUpdate::Subscriptions(rows));
+        // A session that ended since is its own tree; its following goes with it.
+        let mut followed = sessions.clone();
+        for session in &sessions {
+            if let Ok(tree) = conn.ask("agent.tree", json!({"agent": session}))? {
+                let below = tree["agents"].as_array().into_iter().flatten();
+                followed.extend(below.filter_map(|a| a["agent"]["id"].as_str().map(str::to_owned)));
+            }
+        }
         Ok(followed)
     }
 
@@ -1180,5 +1285,28 @@ mod tests {
         ));
         let own = json!({"agent": "led", "ask": 7});
         assert!(request_of_a_followed("vault.ask_answered", &own, &followed));
+    }
+
+    #[test]
+    fn a_request_of_an_agent_below_a_followed_session_touches_the_following_and_no_other() {
+        let followed = HashSet::from(["led".to_owned(), "child".to_owned()]);
+        let child = json!({"agent": "child", "number": 3, "held_by": "user"});
+        assert!(request_of_a_followed(
+            "approval.forwarded",
+            &child,
+            &followed
+        ));
+        assert!(request_of_a_followed("approval.decided", &child, &followed));
+        let unrelated = json!({"agent": "elsewhere", "number": 4, "held_by": "user"});
+        assert!(!request_of_a_followed(
+            "approval.forwarded",
+            &unrelated,
+            &followed
+        ));
+        assert!(!request_of_a_followed(
+            "agent.turn_ended",
+            &child,
+            &followed
+        ));
     }
 }

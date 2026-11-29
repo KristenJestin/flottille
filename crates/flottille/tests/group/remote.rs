@@ -23,12 +23,16 @@ mod mcp;
 mod remote_asks;
 #[path = "../remote_child.rs"]
 mod remote_child;
+#[path = "../remote_close.rs"]
+mod remote_close;
 #[path = "../remote_code.rs"]
 mod remote_code;
 #[path = "../remote_deliveries.rs"]
 mod remote_deliveries;
 #[path = "../remote_files.rs"]
 mod remote_files;
+#[path = "../remote_ghosts.rs"]
+mod remote_ghosts;
 #[path = "../remote_hub.rs"]
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
@@ -65,6 +69,10 @@ mod remote_settings;
 mod remote_tunnels;
 #[path = "../remote_uploads.rs"]
 mod remote_uploads;
+#[path = "../shared_settings.rs"]
+mod shared_settings;
+#[path = "../shared_settings_often.rs"]
+mod shared_settings_often;
 #[path = "../ssh_agent.rs"]
 mod ssh_agent;
 #[path = "../ssh_files.rs"]

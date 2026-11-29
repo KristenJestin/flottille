@@ -3,6 +3,7 @@
 // Each test file uses its own part of it.
 #![allow(dead_code)]
 
+pub mod claude_drops;
 pub mod mcp;
 
 use std::io::{BufRead, BufReader, Write};
@@ -558,6 +559,25 @@ impl User {
             .with_env("FLOTTILLE_FAKE_CODEX_DIR", dir.to_str().unwrap())
     }
 
+    /// This user's `codex` says `--version` is `version`, and is the fake `codex` otherwise: a
+    /// Codex of a version other than the one Flottille was checked against, which the user allows
+    /// (`allow_unqualified_version`), so that its version is a warning and not a refusal.
+    pub fn codex_of_version(&self, version: &str) {
+        let bin = self.path("bin/codex");
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\n\
+                 exec '{}' \"$@\"\n",
+                fake_codex().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+
     /// The fake `codex`'s script.
     pub fn codex_script(&self, script: Value) {
         std::fs::write(self.path("codex/script.json"), script.to_string()).unwrap();
@@ -866,6 +886,40 @@ impl User {
     /// instance, under the name it will answer to.
     pub fn command_through(&self, program: &Path, args: &[&str]) -> Command {
         command_for(program, self.dir.path(), &self.env, args)
+    }
+
+    /// Starts this user's daemon from a file of its own, then replaces that file while it runs,
+    /// as an update does: the daemon's `/proc/<pid>/exe` then names `… (deleted)`. Hard links in
+    /// the folder of the built binary, so nothing of its gigabyte is copied. The folder is kept as long as the
+    /// returned guard.
+    pub fn daemon_from_replaced_binary(&self) -> TempDir {
+        let built = Path::new(env!("CARGO_BIN_EXE_flottille"));
+        let folder = tempfile::Builder::new()
+            .prefix("flottille-replaced")
+            .tempdir_in(built.parent().unwrap())
+            .unwrap();
+        let installed = folder.path().join("flottille");
+        std::fs::hard_link(built, &installed).unwrap();
+        let output = self
+            .command_through(&installed, &["status"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The file it runs from is gone, and a build is at its path: a link to the same file, as
+        // a rename of a link onto itself would change nothing.
+        std::fs::remove_file(&installed).unwrap();
+        std::fs::hard_link(built, &installed).unwrap();
+        let pid = std::fs::read_to_string(self.path("runtime/flottille/daemon.lock")).unwrap();
+        let running = std::fs::read_link(format!("/proc/{}/exe", pid.trim())).unwrap();
+        assert_eq!(
+            running,
+            PathBuf::from(format!("{} (deleted)", installed.display()))
+        );
+        folder
     }
 
     /// Connects to this user's daemon as a client that starts it when nobody listens (the

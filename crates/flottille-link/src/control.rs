@@ -23,7 +23,7 @@
 //!                                                                 reset, reason)}}
 //! then           device → hub {"ask": {"id": n, …}}; hub → device {"answer": {"id": n, …}},
 //!                {"list": […]}, {"presence": […]}, {"facts": […]},
-//!                {"notice": {"from": K', "notice": N}}
+//!                {"notice": {"from": K', "notice": N}}, {"shared": [S, …]}
 //! and            device → hub {"relay": {"to": K', "packet": P}}; hub → device
 //!                {"relayed": {"from": K, "packet": P}}, {"online": [K, …]}
 //! and each way   {"keepalive": {}}
@@ -106,6 +106,7 @@ use sha2::Sha256;
 
 use crate::members::Signature;
 use crate::serial::{from_hex_text, invisible, shown, to_hex};
+use crate::shared::Sealed;
 use crate::{
     Change, ChangeHash, Hello, HubKey, ListError, MachineKey, MemberList, Members, NeedsUpdate,
     PairCode, PairSecret, Proposed, PublicKey, choose_hub,
@@ -591,6 +592,16 @@ pub enum Ask {
     Presence { active: bool, last_input: u64 },
     /// What a runner's machine tells the user's phones (`docs/remote.md`, "Notifications").
     Notify { notice: Notice },
+    /// A value of all machines, sealed by this machine (`docs/remote.md`, "Settings for all
+    /// machines"): the hub keeps the latest of each name. Asked only of a hub whose welcome said
+    /// `shared`.
+    Share { sealed: Sealed },
+    /// This session takes the values of all machines: the hub sends them now and at each change.
+    Shared {},
+    /// The hub's copy of the value `name` sealed at `at` is void, the device that signed the
+    /// change inside having left the members or become a viewer: a member's machine, which alone
+    /// can open it, tells the hub to drop it. Asked only of a hub whose welcome said `unshare`.
+    Unshare { name: String, at: u64 },
 }
 
 /// What a runner tells the user's phones through the hub: a kind and ids, never a title, an
@@ -694,6 +705,14 @@ pub enum ToDevice {
     Welcome {
         #[serde(default)]
         notices: bool,
+        /// The hub keeps the values of all machines (`Ask::Share`); a hub of before #1330 says
+        /// nothing, and would close a session that asks it.
+        #[serde(default)]
+        shared: bool,
+        /// The hub drops a copy a machine says is void (`Ask::Unshare`); a hub of before #1500
+        /// says nothing, and would close a session that asks it.
+        #[serde(default)]
+        unshare: bool,
     },
     /// The device is not one of the members; `reset` when the list it pinned is not the hub's
     /// any more, the hub having been set up again. At the end of the handshake, `proof` is the
@@ -727,6 +746,8 @@ pub enum ToDevice {
     Online(Vec<PublicKey>),
     /// What the runner whose machine's key is `from` tells this phone.
     Notice { from: PublicKey, notice: Notice },
+    /// The values of all machines the hub keeps, whole, to a session that asked for them.
+    Shared(Vec<Sealed>),
     /// Nothing to say: the session is alive.
     Keepalive {},
 }
@@ -899,6 +920,8 @@ pub enum Pushed {
     List(MemberList),
     Presence(Vec<PresenceOf>),
     Facts(Vec<Facts>),
+    /// The values of all machines, as the hub keeps them.
+    Shared(Vec<Sealed>),
     /// What the runner whose machine's key is `from` tells this phone.
     Notice {
         from: PublicKey,
@@ -1206,6 +1229,10 @@ pub struct Session {
     relay: Option<RelayPort>,
     /// Whether the hub said it takes `Ask::Notify`.
     notices: bool,
+    /// Whether the hub said it keeps the values of all machines.
+    shared: bool,
+    /// Whether the hub said it drops a copy a machine says is void.
+    unshare: bool,
 }
 
 impl fmt::Debug for Session {
@@ -1225,6 +1252,8 @@ pub struct Asker {
     asks: mpsc::UnboundedSender<(Ask, Answered)>,
     ended: Arc<Mutex<Option<String>>>,
     notices: bool,
+    shared: bool,
+    unshare: bool,
 }
 
 impl Asker {
@@ -1233,9 +1262,32 @@ impl Asker {
         self.notices
     }
 
+    /// Whether the hub said it keeps the values of all machines (`Ask::Share`, `Ask::Shared`).
+    pub fn takes_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Whether the hub said it drops a copy a machine says is void (`Ask::Unshare`).
+    pub fn takes_unshare(&self) -> bool {
+        self.unshare
+    }
+
     /// Asks the hub, and waits for its answer. `Ask::Notify` is never sent to a hub that did not
     /// say it takes it: such a hub would close the session.
     pub async fn ask(&self, ask: Ask) -> Result<(), ControlError> {
+        if matches!(ask, Ask::Share { .. } | Ask::Shared {}) && !self.shared {
+            return Err(ControlError::Refused {
+                hub: self.authority.clone(),
+                reason: "it keeps no value of all machines, being of before them: update it"
+                    .to_owned(),
+            });
+        }
+        if matches!(ask, Ask::Unshare { .. }) && !self.unshare {
+            return Err(ControlError::Refused {
+                hub: self.authority.clone(),
+                reason: "it drops no copy, being of before it: update it".to_owned(),
+            });
+        }
         if matches!(ask, Ask::Notify { .. }) && !self.notices {
             return Err(ControlError::Refused {
                 hub: self.authority.clone(),
@@ -1415,9 +1467,17 @@ impl Session {
         let ended = Arc::new(Mutex::new(None));
         let (relay, carried) = relay_ends();
         let mut takes_notices = false;
+        let mut takes_shared = false;
+        let mut takes_unshare = false;
         let refused = match welcome {
-            ToDevice::Welcome { notices } => {
+            ToDevice::Welcome {
+                notices,
+                shared,
+                unshare,
+            } => {
                 takes_notices = notices;
+                takes_shared = shared;
+                takes_unshare = unshare;
                 tokio::spawn(drive(
                     reader,
                     writer,
@@ -1470,6 +1530,8 @@ impl Session {
             refused,
             relay: Some(relay),
             notices: takes_notices,
+            shared: takes_shared,
+            unshare: takes_unshare,
         })
     }
 
@@ -1500,6 +1562,8 @@ impl Session {
             asks: self.asks.clone(),
             ended: self.ended.clone(),
             notices: self.notices,
+            shared: self.shared,
+            unshare: self.unshare,
         }
     }
 
@@ -1710,6 +1774,7 @@ async fn drive(
                         }
                     }
                     Some(Ok(ToDevice::Facts(facts))) => { let _ = pushing.send(Pushed::Facts(facts)); }
+                    Some(Ok(ToDevice::Shared(shared))) => { let _ = pushing.send(Pushed::Shared(shared)); }
                     Some(Ok(ToDevice::List(list))) => { let _ = pushing.send(Pushed::List(list)); }
                     Some(Ok(ToDevice::Addresses(_))) => {}
                     Some(Ok(ToDevice::Presence(presence))) => { let _ = pushing.send(Pushed::Presence(presence)); }
@@ -1806,7 +1871,15 @@ impl Arriving {
     /// [`Arriving::welcome`], the session lost after `silence` without a word from the device, or
     /// a line it does not read for as long.
     pub async fn welcome_within(mut self, silence: Duration) -> std::io::Result<HubSession> {
-        write_line(&mut self.writer, &ToDevice::Welcome { notices: true }).await?;
+        write_line(
+            &mut self.writer,
+            &ToDevice::Welcome {
+                notices: true,
+                shared: true,
+                unshare: true,
+            },
+        )
+        .await?;
         let (sender, asks) = mpsc::channel(16);
         let (relaying, relays) = mpsc::channel(RELAY_WAITING);
         let mut reader = self.reader;
@@ -2069,6 +2142,49 @@ mod tests {
             );
         }
         assert!("../.env".parse::<NoticeId>().is_err());
+    }
+
+    /// A hub whose welcome did not say `unshare` would close the session on an ask it does not
+    /// know: it is never sent one, and the asker hears why.
+    #[tokio::test]
+    async fn a_hub_of_before_unshare_is_never_asked_to_drop_a_copy() {
+        let asker = |unshare| {
+            let (asks, sent) = mpsc::unbounded_channel();
+            let asker = Asker {
+                authority: "hub.example.net:443".to_owned(),
+                asks,
+                ended: Arc::new(Mutex::new(None)),
+                notices: true,
+                shared: true,
+                unshare,
+            };
+            (asker, sent)
+        };
+        let unshare = || Ask::Unshare {
+            name: "about.name".to_owned(),
+            at: 7,
+        };
+
+        let (old, mut sent) = asker(false);
+        // Bounded: an ask that was sent would wait for an answer no one gives.
+        let wait = Duration::from_secs(5);
+        match tokio::time::timeout(wait, old.ask(unshare()))
+            .await
+            .unwrap()
+        {
+            Err(ControlError::Refused { reason, .. }) => {
+                assert!(reason.contains("drops no copy"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(sent.try_recv().is_err());
+
+        let (new, mut sent) = asker(true);
+        let asked = tokio::spawn(async move { new.ask(unshare()).await });
+        let (ask, answer) = sent.recv().await.unwrap();
+        assert!(matches!(ask, Ask::Unshare { at: 7, .. }));
+        answer.send(Ok(())).unwrap();
+        assert!(asked.await.unwrap().is_ok());
     }
 
     #[test]

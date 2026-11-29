@@ -107,6 +107,23 @@ pub fn project_remove_id(name: &str) -> ElementId {
     ElementId::Name(format!("project-remove-{name}").into())
 }
 
+/// The menu of the row of a project that has its settings file: Hide on this machine. `key` is
+/// what the row's ids are made from (its name, and its machine in a machine's section); it is
+/// not [`project_menu_id`], the menu of a project with no file, which one of its name may sit
+/// beside.
+pub fn project_options_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-options-{key}").into())
+}
+
+/// Hide on this machine, in the menu of a project's row (`key` is what the row's ids are made
+/// from: its name, and its machine in a machine's section).
+pub fn project_hide_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-hide-{key}").into())
+}
+
+/// What the menu of a project's row says of hiding it.
+pub const HIDE_LABEL: &str = "Hide on this machine";
+
 /// The element id of a machine's section header (Group by machine).
 pub fn machine_id(machine: &str) -> ElementId {
     ElementId::Name(format!("machine-{machine}").into())
@@ -273,14 +290,8 @@ pub fn session_pull_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-pull-{id}").into())
 }
 
-/// The element id of the chip of the key of what a session is about, before its title on its
-/// row's first line.
-pub fn session_key_id(id: &str) -> ElementId {
-    ElementId::Name(format!("session-key-{id}").into())
-}
-
-/// The element id of the same chip on the second line, where it goes when the user named the
-/// session: their title keeps the first.
+/// The element id of the key of what a session is about, on its row's second line: it never goes
+/// on the first, which the title keeps whole.
 pub fn session_key_beside_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-key-beside-{id}").into())
 }
@@ -1313,6 +1324,25 @@ impl ProjectNode {
             None => name.clone(),
         };
         let fold = cx.new(|_| Fold::new(format!("fold-project-{key}"), sessions.clone(), open));
+        // Hiding works on any project of the list, whichever machine has it: one entry, the row's.
+        let menu = {
+            let (shell, name, key) = (shell.clone(), name.clone(), key.clone());
+            cx.new(|cx| {
+                Menu::new(project_options_id(&key), "Project actions", cx).entry(
+                    project_hide_id(&key),
+                    HIDE_LABEL,
+                    Some(glyphs::HIDE),
+                    move |window, cx| {
+                        let name = name.clone();
+                        shell
+                            .update(cx, |shell, cx| shell.hide_project(&name, window, cx))
+                            .ok();
+                    },
+                )
+            })
+        };
+        // The row keeps the menu in sight while it is open: it draws again as it changes.
+        let watch = cx.observe(&menu, |_, _, cx| cx.notify());
         Self {
             title: name.clone().into(),
             name,
@@ -1325,7 +1355,7 @@ impl ProjectNode {
             commands: 0,
             unconfigured: false,
             removal: None,
-            menu: None,
+            menu: Some((menu, watch)),
             sessions,
             fold,
             shell,
@@ -1871,8 +1901,8 @@ pub struct Level {
     rows: Vec<Entity<SessionRow>>,
     list: Listing<Entity<SessionRow>>,
     /// Takes at most [`ENDED_ROWS`] rows, or [`ENDED_SHARE`] of the window when that is less, and
-    /// scrolls inside itself beyond it.
-    scrolls: bool,
+    /// scrolls inside itself beyond it, in the block it names; `None` for a project's level.
+    scroll: Option<ElementId>,
 }
 
 /// How many rows the "Ended" group shows before it scrolls.
@@ -1888,14 +1918,19 @@ impl Level {
         Self {
             rows: Vec::new(),
             list: Listing::default(),
-            scrolls: false,
+            scroll: None,
         }
     }
 
     /// The level of the "Ended" group, which scrolls inside itself.
     fn scrolling() -> Self {
+        Self::scrolling_as(ended_scroll_id())
+    }
+
+    /// A level of a group pinned at the bottom, which scrolls inside itself in the block `id`.
+    fn scrolling_as(id: ElementId) -> Self {
         Self {
-            scrolls: true,
+            scroll: Some(id),
             ..Self::new()
         }
     }
@@ -1921,12 +1956,12 @@ impl Render for Level {
             return div().into_any_element();
         }
         let rows = tree_children(rows, cx);
-        if !self.scrolls {
+        let Some(id) = self.scroll.clone() else {
             return rows.into_any_element();
-        }
+        };
         let most = (px(ENDED_ROWS * ROW) + px(4.)).min(window.viewport_size().height * ENDED_SHARE);
         div()
-            .id(ended_scroll_id())
+            .id(id)
             .max_h(most)
             .overflow_y_scroll()
             .child(rows)
@@ -2099,6 +2134,9 @@ pub struct SessionRow {
     /// The project it belongs to, said in the "Ended" group where projects are mixed; a row with
     /// none is a live one, which says its place on a second line.
     scope: Option<SharedString>,
+    /// Whether it waits for someone else: its project sorts it at the foot, and says who on its
+    /// second line.
+    blocked: bool,
     /// Where it works: `main`, or a workspace.
     place: Place,
     /// Its place's pull request, when the window has read it, and the last one it showed, which
@@ -2179,6 +2217,7 @@ impl SessionRow {
             ago: SharedString::default(),
             selected: false,
             scope: None,
+            blocked: false,
             place: None,
             pull: None,
             pull_shown: None,
@@ -2244,6 +2283,11 @@ impl SessionRow {
         cx.notify();
     }
 
+    /// What it is about, as the row last read it.
+    pub fn subject(&self) -> Option<&crate::model::Subject> {
+        self.subject.as_ref()
+    }
+
     /// The key of what it is about: `SHOP-60`, `#12`; none for a free session.
     fn key(&self) -> Option<SharedString> {
         // A pilot that leads keeps its own title: its second line sums up what it leads.
@@ -2267,54 +2311,42 @@ impl SessionRow {
         }
     }
 
-    /// The key's chip, fading in as it comes and out as it goes over `PANEL`, `beside` on the
-    /// second line.
+    /// The key's mono word on the second line, fading in as it comes and out as it goes over
+    /// `PANEL`. A key never goes on the first line: it would push the title.
     fn key_chip(
         &self,
-        beside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let on = self.key().is_some() && self.renamed == beside;
-        let fade_id = match beside {
-            false => format!("session-key-fade-{}", self.id),
-            true => format!("session-key-beside-fade-{}", self.id),
-        };
-        let t = fade(ElementId::Name(fade_id.into()), on, PANEL, window, cx);
+        let t = fade(
+            ElementId::Name(format!("session-key-beside-fade-{}", self.id).into()),
+            self.key().is_some(),
+            PANEL,
+            window,
+            cx,
+        );
         if t <= 0.0 || self.key_shown.is_empty() {
             return None;
         }
-        let (key, gap) = match beside {
-            false => (
-                gpui_design_system::Tag::new(session_key_id(&self.id), self.key_shown.clone())
-                    .into_any_element(),
-                px(ROW_GAP),
-            ),
-            // The second line is 16 px high, a tag is taller: there the key is its mono word,
-            // which fades to a new one as a tag's does and says itself whole when cut.
-            true => {
-                let id = session_key_beside_id(&self.id);
-                let opacity = changed(&id, &self.key_shown, window, cx);
-                (
-                    tipped_when_cut(
-                        div()
-                            .id(id)
-                            .aria_label(self.key_shown.clone())
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .mono(11.)
-                            .opacity(opacity)
-                            .child(self.key_shown.clone()),
-                        self.key_shown.clone(),
-                        window,
-                        cx,
-                    ),
-                    space::SM,
-                )
-            }
-        };
+        // The second line is 16 px high, a tag is taller: the key is a mono word, which fades to
+        // a new one as the kit's `changing` fades words and says itself whole when cut.
+        let id = session_key_beside_id(&self.id);
+        let opacity = changed(&id, &self.key_shown, window, cx);
+        let key = tipped_when_cut(
+            div()
+                .id(id)
+                .aria_label(self.key_shown.clone())
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .mono(11.)
+                .opacity(opacity)
+                .child(self.key_shown.clone()),
+            self.key_shown.clone(),
+            window,
+            cx,
+        );
         Some(
             div()
                 .flex_none()
@@ -2322,7 +2354,7 @@ impl SessionRow {
                 .overflow_hidden()
                 .max_w(px(KEY_WIDTH * t))
                 // The gap after it comes and goes with it.
-                .mr(-gap * (1.0 - t))
+                .mr(-space::SM * (1.0 - t))
                 .opacity(t)
                 .child(key)
                 .into_any_element(),
@@ -2468,6 +2500,17 @@ impl SessionRow {
     /// What its meta says of its project (the "Ended" group).
     pub fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.blocked
+    }
+
+    pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if self.blocked != blocked {
+            self.blocked = blocked;
+            cx.notify();
+        }
     }
 
     /// Says its project in its meta (the "Ended" group), or stops.
@@ -2776,11 +2819,10 @@ impl Render for SessionRow {
                 let elsewhere = elsewhere.clone();
                 shell
                     .update(cx, |shell, cx| match elsewhere {
-                        // Its machine is off: nothing of it can be read now.
-                        Some(there) if there.offline => {}
                         // This machine's, listed while another is in front: this one comes back.
                         Some(there) if there.here => shell.open_here(there.agent, window, cx),
-                        // Another machine's: its page is that machine's, on that session.
+                        // Another machine's, on or off: its page is that machine's, on that
+                        // session, shown from its ghost at once.
                         Some(there) => shell.open_elsewhere(there.machine, there.agent, window, cx),
                         None => shell.open(Selection::Session(session), window, cx),
                     })
@@ -2854,10 +2896,7 @@ impl Render for SessionRow {
                 meta(when, cx),
             ))
             .into_any_element();
-        if let Some(key) = self.key_chip(false, window, cx) {
-            row = row.leading(key);
-        }
-        if self.scope.is_none() {
+        if self.scope.is_none() || self.blocked_line() {
             row = row.second(self.second_line(window, cx));
         }
         // The connector to the row above, and the indent it runs into, fade with the row.
@@ -2870,6 +2909,7 @@ impl Render for SessionRow {
         );
         let first_line = match self.scope {
             None => (TWO_LINES - (FIRST + LINE)) / 2. + FIRST / 2.,
+            Some(_) if self.blocked_line() => (TWO_LINES - (FIRST + LINE)) / 2. + FIRST / 2.,
             Some(_) => 14.,
         };
         // A session whose machine is off fades its ink, and takes it back when the machine is.
@@ -2938,10 +2978,8 @@ impl SessionRow {
 /// How wide what a session waits for may unfold on its row, more than the sidebar holds: the
 /// row cuts it.
 const WAITS_WIDTH: f32 = 400.;
-/// How wide the chip of a key may unfold: a tag is cut at 160 px.
+/// How wide the key may unfold on the second line.
 const KEY_WIDTH: f32 = 160.;
-/// The gap a session's row puts between its key and its title (the kit's `TreeRow`).
-const ROW_GAP: f32 = 7.;
 /// The height of a session's second line.
 const LINE: f32 = 16.;
 /// The height of a row's first line, above its second.
@@ -2960,6 +2998,52 @@ pub fn session_summary_part_id(id: &str, part: &str) -> ElementId {
 }
 
 impl SessionRow {
+    /// Whether it says on its second line who it waits for: a blocked row, once the daemon has
+    /// said who.
+    fn blocked_line(&self) -> bool {
+        self.blocked && !self.waits.is_empty()
+    }
+
+    /// The second line of a blocked row: `waits for Maya · review of
+    /// #123` in the `away` ink, cut with an ellipsis inside the row and whole in a tooltip; its
+    /// words fade as they change.
+    fn blocked_line_of(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let p = palette(cx);
+        let waits = self.waits.clone();
+        let line = div()
+            .id(session_line_id(&self.id))
+            .flex()
+            .items_center()
+            .h(px(LINE))
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .text_color(p.away)
+            .gap(space::SM)
+            .children(self.key_chip(window, cx))
+            .child(
+                div()
+                    .id(session_waits_id(&self.id))
+                    .aria_label(waits.clone())
+                    .min_w_0()
+                    .h(px(LINE))
+                    .child(changing(
+                        ElementId::Name(format!("session-waits-words-{}", self.id).into()),
+                        waits.clone(),
+                        move |waits| {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(waits)
+                                .into_any_element()
+                        },
+                    ))
+                    .test_support(),
+            );
+        tipped(line, waits, LINE, window, cx).into_any_element()
+    }
+
     /// Under the title, faint: the place's icon and name, then, when there is room, its pull
     /// request and its checks' mark. The line is one line high and wraps: what does not fit goes
     /// under it, out of sight, and the name is cut with an ellipsis. The whole is in a tooltip.
@@ -2968,6 +3052,7 @@ impl SessionRow {
         // lists it after it was drawn), goes, or changes: the new one fades in, as the kit's
         // `changing` fades words.
         let kind = match (&self.elsewhere, &self.tag) {
+            _ if self.blocked_line() => "blocked".to_owned(),
             (Some(there), _) if !there.listed => format!("machine {}", there.machine),
             (_, Some(tag)) => format!("tag {tag}"),
             _ => "place".to_owned(),
@@ -2984,6 +3069,9 @@ impl SessionRow {
 
     /// The line itself, [`SessionRow::second_line`] without its fade.
     fn line_of(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if self.blocked_line() {
+            return self.blocked_line_of(window, cx);
+        }
         let p = palette(cx);
         let (name, icon, said) = match &self.place {
             None => ("main".to_owned(), Icon::Folder, "Project folder"),
@@ -3028,7 +3116,8 @@ impl SessionRow {
         // as they change.
         let running = fade(
             ElementId::Name(format!("session-runs-fade-{}", self.id).into()),
-            !self.runs.is_empty(),
+            // The key takes the model's place on this line: the model fades out as it fades in.
+            !self.runs.is_empty() && self.key().is_none(),
             PANEL,
             window,
             cx,
@@ -3109,7 +3198,7 @@ impl SessionRow {
                     .min_w_0()
                     .max_w_full()
                     .h(px(LINE))
-                    .children(self.key_chip(true, window, cx))
+                    .children(self.key_chip(window, cx))
                     .child(place)
                     .children(waits.map(|waits| {
                         div()
@@ -3140,7 +3229,7 @@ impl SessionRow {
                             .test_support()
                     }))
                     .children(summary.map(|parts| self.summary_line(parts, summing, &p)))
-                    .children(runs.map(|runs| {
+                    .children(runs.filter(|_| running > 0.0).map(|runs| {
                         div()
                             .id(session_runs_id(&self.id))
                             .aria_label(runs.clone())

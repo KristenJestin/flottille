@@ -10,6 +10,8 @@ mod common;
 mod guard;
 #[path = "../kit_common/mod.rs"]
 mod kit_common;
+#[path = "../remote/mod.rs"]
+mod remote;
 
 #[path = "../window.rs"]
 mod window;
@@ -19,12 +21,16 @@ mod window_cards;
 mod window_commit_checks;
 #[path = "../window_conversation.rs"]
 mod window_conversation;
+#[path = "../window_conversation_loading.rs"]
+mod window_conversation_loading;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
 #[path = "../window_models.rs"]
 mod window_models;
+#[path = "../window_new_session_page.rs"]
+mod window_new_session_page;
 #[path = "../window_pilot_leads.rs"]
 mod window_pilot_leads;
 #[path = "../window_questions.rs"]
