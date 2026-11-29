@@ -2670,7 +2670,8 @@ row of a session led from another machine.
 - What crosses machines (#817): a child's report, question, failure, idle and stuck notices, the
   notice that its process died and it goes on (`child-replaced`), and a led session's
   `session-turn-ended` (at each end of a turn, and when it ends or fails
-  unless it ended with its pilot, its body the local wake's), and since #818 a child's held request (`child-asks`) and what a led
+  unless it ended with its pilot, its body the local wake's; a plain turn whose last call wrote to
+  its pilot sends none, as one machine wakes it once: `docs/tools.md`, "One wake a turn", #1554), and since #818 a child's held request (`child-asks`) and what a led
   session asked the user while its pilot's machine was off (`session-meanwhile`), and since #1272
   `led-integrated` (checked on the session's machine, against its forge and its base) and
   `detached`.
