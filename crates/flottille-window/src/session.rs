@@ -27,6 +27,7 @@ use std::time::Duration;
 use gpui_design_system::card::Block as CardBlock;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
+use gpui_design_system::typography::BODY;
 use gpui_design_system::{
     Badge, Button, Card, Confirm, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
     Piece, PulsingLabel, Side, Skeleton, Toast, TokenEvent, TokenField, TokenText, Type, awaiting,
@@ -65,6 +66,7 @@ use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
+use crate::loading::{ConversationLoading, Opening};
 use crate::mode::ModeSwitch;
 use crate::model::Place;
 use crate::open::Opener;
@@ -113,11 +115,82 @@ const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it t
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
 pub const COMPACT_CHIP: &str = "Compact";
 
-/// The widest a chip of the line under the header is (a tag is cut at 160 px, a pull request's
-/// mark follows its tag): a chip that comes or goes unfolds to it or folds from it.
-const ABOUT_CHIP_WIDTH: f32 = 180.;
+/// What a session is about, as the Workspace section says it: a ticket or a pull request.
+#[derive(Clone, Debug, PartialEq)]
+struct About {
+    /// A pull request (`#12`); else a ticket.
+    pull: bool,
+    key: SharedString,
+    /// The repository of a pull request, its path in the project, when the daemon says it.
+    repository: Option<String>,
+    title: Option<String>,
+    url: Option<String>,
+    /// Where it comes from, in a few words: the line's tooltip.
+    from: String,
+}
 
-/// The key of the ticket a subject is about, its chip under the header; none for another kind.
+/// Whether the pull request `number` of `repository` is the one a wait names (`repository` none:
+/// the daemon did not say it, the number alone tells): #12 of another repository is not.
+fn is_that_pull(on: Option<&str>, number: u64, repository: Option<&str>, other: u64) -> bool {
+    number == other && on.is_none_or(|on| repository.is_none_or(|repository| repository == on))
+}
+
+/// Whether two keys say the same ticket, however they are spelt: `#5` and `5`, `abc-1` and `ABC-1`.
+fn same_ticket(a: &str, b: &str) -> bool {
+    let plain = |key: &str| key.trim().trim_start_matches('#').to_uppercase();
+    plain(a) == plain(b)
+}
+
+/// The number of a pull request's key (`#12`).
+fn pull_number(key: &str) -> Option<u64> {
+    key.trim().trim_start_matches('#').parse().ok()
+}
+
+/// What a subject is about, as the Workspace section says it; none when it is free.
+fn about_of(subject: &crate::model::Subject) -> Option<About> {
+    let pull = match subject.kind.as_str() {
+        "ticket" => false,
+        "pull_request" => true,
+        _ => return None,
+    };
+    let key = subject.key.clone()?;
+    // A pull request's page is the one its subject carries beside it.
+    let url = subject.url.clone().or_else(|| {
+        subject
+            .pull
+            .as_ref()
+            .filter(|_| pull)
+            .map(|pull| pull.url.clone())
+            .filter(|url| !url.is_empty())
+    });
+    Some(About {
+        pull,
+        key: SharedString::from(key),
+        repository: subject
+            .pull
+            .as_ref()
+            .filter(|_| pull)
+            .map(|pull| pull.repository.clone())
+            .filter(|repository| !repository.is_empty()),
+        title: subject.title.clone(),
+        url,
+        from: subject.from.clone(),
+    })
+}
+
+/// What the Workspace section says of a session's subject now, and what it said last (a line
+/// stays drawn while it folds away).
+#[derive(Default)]
+struct AboutNow {
+    /// It is about a ticket or a pull request now.
+    present: bool,
+    about: Option<About>,
+    /// It is free and says what it last held now.
+    held_present: bool,
+    held: Option<String>,
+}
+
+/// The key of the ticket a subject is about, said in the Workspace section; none for another kind.
 fn ticket_key(subject: &crate::model::Subject) -> Option<SharedString> {
     subject
         .key
@@ -260,18 +333,30 @@ pub fn said_at_offset(ms: u64, offset: i64) -> String {
     )
 }
 
-/// What the banner of a session blocked by someone else says: `Waits for Maya: review of #123,
-/// since 14:02. It comes back by itself when they answer.`, the day said too when it is not today.
-pub fn blocked_banner(blocked: &crate::model::Blocked) -> String {
-    format!(
-        "Waits for {}: {}, since {}. It comes back by itself when they answer.",
-        blocked.who(),
-        blocked.why,
-        since_at_offset(blocked.since, now_ms(), local_offset(blocked.since))
-    )
+/// What the Workspace section's line of a session blocked by someone else says: `Waits for Maya ·
+/// since 14:02`, the day said too when it is not today.
+pub fn blocked_line(blocked: &crate::model::Blocked, what: bool) -> String {
+    let since = since_at_offset(blocked.since, now_ms(), local_offset(blocked.since));
+    match what {
+        true => format!(
+            "Waits for {}: {} · since {since}",
+            blocked.who(),
+            blocked.why
+        ),
+        false => format!("Waits for {} · since {since}", blocked.who()),
+    }
 }
 
-/// When `ms` was, as a banner says it at `now`, `offset` seconds east of UTC: its time of day
+/// The line's tooltip: it needs nothing of the user.
+pub fn blocked_tip(blocked: &crate::model::Blocked) -> String {
+    let answers = match blocked.by.len() {
+        1 => format!("{} answers", blocked.who()),
+        _ => "they answer".to_owned(),
+    };
+    format!("It comes back by itself when {answers}.")
+}
+
+/// When `ms` was, as a wait says it at `now`, `offset` seconds east of UTC: its time of day
 /// when it is the same day, else its date too (`31 Oct 2026, 14:05`).
 pub fn since_at_offset(ms: u64, now: u64, offset: i64) -> String {
     let said = said_at_offset(ms, offset);
@@ -301,6 +386,9 @@ pub struct Follow {
     pub connect: Connect,
     pub updates: Updates,
     pub opener: Opener,
+    /// For a page of another machine: where its sessions' ghosts are read, at once and while
+    /// that machine is off (`docs/remote.md`, "Machines are one").
+    pub ghost: Option<crate::session_link::Ghosted>,
 }
 
 /// What the shell knows of the session when it opens it.
@@ -330,17 +418,18 @@ pub struct SessionPage {
     machine: Option<String>,
     asks: crate::actions::Actions,
     opened: Opened,
-    /// What the session is about, as the daemon derives it: the line under the header says it.
+    /// What the session is about, as the daemon derives it: the Workspace section says its ticket.
     subject: Option<crate::model::Subject>,
-    /// The last subject it said, which stays drawn while its line folds away.
-    subject_shown: Option<crate::model::Subject>,
-    /// The last ticket key and pull request its line showed, drawn while their chips fold away.
-    about_key: Option<SharedString>,
-    about_pull: Option<crate::session_link::PullRequest>,
+    /// The last ticket or pull request it was about, which stays drawn while its line folds away.
+    about: Option<About>,
+    /// What it last held, said once it is free, which stays drawn while its line folds away.
+    held: Option<String>,
+    /// The last wait it had, which stays drawn while its line folds away.
+    blocked_last: Option<crate::model::Blocked>,
     follow: Follow,
     layout: Layout,
-    /// It waits on a person, at rest (`blocked`): the banner above its composer says who, what
-    /// and since when.
+    /// It waits on a person, at rest (`blocked`): the Workspace section says who, what and since
+    /// when.
     blocked: Option<crate::model::Blocked>,
     /// The session's state, as the shell's tree draws it.
     status: Entity<Status>,
@@ -562,9 +651,9 @@ impl SessionPage {
             opened,
             blocked: None,
             subject: None,
-            subject_shown: None,
-            about_key: None,
-            about_pull: None,
+            about: None,
+            held: None,
+            blocked_last: None,
         };
         page.relink();
         page.sync_pending(cx);
@@ -1068,12 +1157,63 @@ impl SessionPage {
         self.perform(Command::Detach { session, from }, cx);
     }
 
-    /// Whom it waits on, as the daemon derives it now: the banner unfolds, changes or folds away.
+    /// Whom it waits on, as the daemon derives it now: the Workspace section's line unfolds,
+    /// changes or folds away, and the Agents row takes the person.
     pub fn set_blocked(&mut self, blocked: Option<crate::model::Blocked>, cx: &mut Context<Self>) {
         if self.blocked != blocked {
+            if blocked.is_some() {
+                self.blocked_last = blocked.clone();
+            }
             self.blocked = blocked;
+            self.show_states(cx);
             cx.notify();
         }
+    }
+
+    /// The Workspace section's facts, as the daemon says them now.
+    pub fn set_place(&mut self, place: Option<PlaceFacts>, cx: &mut Context<Self>) {
+        self.rail.update(cx, |rail, cx| rail.set_place(place, cx));
+    }
+
+    /// The Agents row of the root is the person while the session waits on someone else.
+    fn state_shown(&self, agent: &TreeAgent) -> AgentState {
+        match state_of(agent) {
+            AgentState::Waiting if agent.parent.is_none() && self.blocked.is_some() => {
+                AgentState::Blocked
+            }
+            state => state,
+        }
+    }
+
+    /// Draws each agent of the tree in the state it is shown with.
+    fn show_states(&mut self, cx: &mut Context<Self>) {
+        let tree = self.tree.clone();
+        for agent in &tree {
+            let state = self.state_shown(agent);
+            if let Some(status) = self.statuses.get(&agent.id)
+                && status.read(cx).state() != state
+            {
+                status.update(cx, |status, cx| status.set(state, cx));
+            }
+        }
+    }
+
+    /// What it is about now, and what it was about last.
+    fn about_now(&self) -> AboutNow {
+        AboutNow {
+            present: self.subject.as_ref().and_then(about_of).is_some(),
+            about: self.about.clone(),
+            held_present: self
+                .subject
+                .as_ref()
+                .is_some_and(|subject| subject.kind == "free" && subject.last.is_some()),
+            held: self.held.clone(),
+        }
+    }
+
+    /// The wait it has now, and the last one it had.
+    fn wait_now(&self) -> (Option<crate::model::Blocked>, Option<crate::model::Blocked>) {
+        (self.blocked.clone(), self.blocked_last.clone())
     }
 
     pub fn blocked(&self) -> Option<&crate::model::Blocked> {
@@ -1087,151 +1227,16 @@ impl SessionPage {
     pub fn set_subject(&mut self, subject: Option<crate::model::Subject>, cx: &mut Context<Self>) {
         if self.subject != subject {
             if let Some(subject) = &subject {
-                self.subject_shown = Some(subject.clone());
-                if let Some(key) = ticket_key(subject) {
-                    self.about_key = Some(key);
+                if let Some(about) = about_of(subject) {
+                    self.about = Some(about);
                 }
-                if let Some(pull) = &subject.pull {
-                    self.about_pull = Some(pull.clone());
+                if let Some(last) = &subject.last {
+                    self.held = Some(last.clone());
                 }
             }
             self.subject = subject;
             cx.notify();
         }
-    }
-
-    /// Under the header: the chips of what the session is about, its ticket and its pull request
-    /// with its checks, then where that comes from, faint. It unfolds as a subject comes and
-    /// folds away as it goes; each chip fades in and unfolds as it comes, with the gap after it,
-    /// and folds away as it goes; its key, its mark and its words fade as they change.
-    fn about_line(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let present = self.subject.as_ref().map(|subject| {
-            SharedString::from(format!(
-                "{} {}",
-                subject.from,
-                subject.last.clone().unwrap_or_default()
-            ))
-        });
-        let has_key = self.subject.as_ref().and_then(ticket_key).is_some();
-        let has_pull = self.subject.as_ref().is_some_and(|s| s.pull.is_some());
-        let key_t = fade("session-about-ticket-fade", has_key, PANEL, window, cx);
-        let pull_t = fade("session-about-pull-fade", has_pull, PANEL, window, cx);
-        let has_mark = has_pull
-            && self
-                .subject
-                .as_ref()
-                .and_then(|s| s.pull.as_ref())
-                .is_some_and(|pull| pull.mark.is_some());
-        let mark_t = fade(
-            "session-about-pull-checks-fade",
-            has_mark,
-            PANEL,
-            window,
-            cx,
-        );
-        // Drawn while it is there or still folding away; from 0 as it comes.
-        let key = self.about_key.clone().filter(|_| has_key || key_t > 0.0);
-        let pull = self.about_pull.clone().filter(|_| has_pull || pull_t > 0.0);
-        // Built on every frame, a subject or none: the line unfolds when the first one comes.
-        let shown = self.subject_shown.clone();
-        presence_of("session-about-line", present, move |_| {
-            let Some(subject) = shown else {
-                return div().into_any_element();
-            };
-            let from = subject.from.clone();
-            let said = match &subject.last {
-                Some(last) => format!("What it is about, from {from}: {last}."),
-                None => format!("What it is about, from {from}."),
-            };
-            // A chip as wide and as opaque as it is shown, the gap after it with it.
-            let unfolding = |t: f32, chip: AnyElement| {
-                div()
-                    .flex_none()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .max_w(px(ABOUT_CHIP_WIDTH * t))
-                    .mr(space::SM * t)
-                    .opacity(t)
-                    .child(chip)
-                    .into_any_element()
-            };
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .px(space::XL)
-                .py(space::SM)
-                .border_b_1()
-                .border_color(p.line)
-                .children(key.map(|key| {
-                    unfolding(
-                        key_t,
-                        gpui_design_system::Tag::new("session-about-ticket", key)
-                            .into_any_element(),
-                    )
-                }))
-                .children(pull.map(|pull| {
-                    let (mark, ink) = match pull.mark.as_deref() {
-                        Some("passing") => (Some(Icon::Check), p.ok),
-                        Some("failing") => (Some(Icon::Close), p.fail),
-                        Some(_) => (Some(Icon::Running), p.run),
-                        None => (None, p.faint),
-                    };
-                    let checks = SharedString::from(pull.mark.clone().unwrap_or_default());
-                    let chip = div()
-                        .id("session-about-pull")
-                        .flex()
-                        .items_center()
-                        .aria_label(SharedString::from(format!("#{}", pull.number)))
-                        .child(gpui_design_system::Tag::new(
-                            "session-about-pull-key",
-                            format!("#{}", pull.number),
-                        ))
-                        // The mark's room and the gap before it widen as the checks come.
-                        .child(
-                            div()
-                                .flex_none()
-                                .overflow_hidden()
-                                .max_w(px(11. * mark_t))
-                                .ml(space::XS * mark_t)
-                                .opacity(mark_t)
-                                .child(changing(
-                                    "session-about-pull-checks-change",
-                                    checks,
-                                    move |checks| match mark {
-                                        Some(mark) => div()
-                                            .id("session-about-pull-checks")
-                                            .aria_label(checks)
-                                            .child(icon(mark).size(px(11.)).text_color(ink))
-                                            .test_support()
-                                            .into_any_element(),
-                                        None => div().into_any_element(),
-                                    },
-                                )),
-                        )
-                        .test_support()
-                        .into_any_element();
-                    unfolding(pull_t, chip)
-                }))
-                .child(changing(
-                    "session-about-from",
-                    SharedString::from(said),
-                    move |said| {
-                        div()
-                            .id("session-about-from-words")
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
-                            .aria_label(said.clone())
-                            .child(said)
-                            .test_support()
-                            .into_any_element()
-                    },
-                ))
-                .into_any_element()
-        })
-        .into_any_element()
     }
 
     pub fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
@@ -1292,6 +1297,7 @@ impl SessionPage {
                 workspace: self.opened.place.clone(),
             },
             self.pages,
+            self.follow.ghost.clone(),
         ));
         if let Some(link) = &self.link {
             link.watch(self.watching.clone());
@@ -1499,6 +1505,13 @@ impl SessionPage {
         cx.notify();
     }
 
+    /// The first page of the shown conversation, which could not be read, is asked again.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.conversation.update(cx, |view, cx| view.read_again(cx));
+        self.relink();
+        cx.notify();
+    }
+
     /// How many pages of the shown conversation are asked for.
     pub fn pages(&self) -> usize {
         self.pages
@@ -1626,6 +1639,11 @@ impl SessionPage {
             return;
         }
         match update {
+            SessionUpdate::Ghost(updates) => {
+                for update in updates {
+                    self.apply(token, update, cx);
+                }
+            }
             SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
@@ -1669,10 +1687,14 @@ impl SessionPage {
                 self.fetch_pictures(cx);
             }
             SessionUpdate::HistoryFailed(why) => {
-                // The first read is the skeleton's; only a page asked for is told.
-                if self.pages > 1 {
-                    self.conversation
-                        .update(cx, |view, cx| view.load_failed(why, cx));
+                // A page asked for says why at its line; the first read, in place of the rows.
+                match self.pages > 1 {
+                    true => self
+                        .conversation
+                        .update(cx, |view, cx| view.load_failed(why, cx)),
+                    false => self
+                        .conversation
+                        .update(cx, |view, cx| view.unread(why, cx)),
                 }
             }
             // One row added or drawn again: nothing else is looked at.
@@ -1972,7 +1994,7 @@ impl SessionPage {
 
     fn set_tree(&mut self, tree: Vec<TreeAgent>, cx: &mut Context<Self>) {
         for agent in &tree {
-            let state = state_of(agent);
+            let state = self.state_shown(agent);
             match self.statuses.get(&agent.id) {
                 Some(status) => {
                     if status.read(cx).state() != state {
@@ -2645,38 +2667,6 @@ impl Render for SessionPage {
                         .into_any_element()
                 },
             ))
-            // Blocked by someone else: who, what for, since when, and that it comes back by
-            // itself. It unfolds and fades in, and folds away once the person answered.
-            .child(presence_of(
-                "session-blocked-line",
-                self.blocked
-                    .as_ref()
-                    .filter(|_| root)
-                    .map(|blocked| SharedString::from(blocked_banner(blocked))),
-                move |said| {
-                    div()
-                        .id("session-blocked")
-                        .mb(space::SM)
-                        .px(space::MD)
-                        .py(space::SM)
-                        .rounded(gpui_design_system::theme::radius::LIST_ROW)
-                        .bg(p.away_bg)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.text)
-                        .aria_label(said.clone())
-                        .child(
-                            gpui_design_system::icon(crate::glyphs::PERSON)
-                                .size(px(13.))
-                                .text_color(p.away),
-                        )
-                        .child(div().min_w_0().child(said))
-                        .test_support()
-                        .into_any_element()
-                },
-            ))
             // A led session: the user's messages reach it, not its pilot. It folds away once the
             // user detached it.
             .child(presence_of(
@@ -2732,7 +2722,6 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
-            .child(self.section(1, self.about_line(window, cx)))
             // The conversation gives up its room to the dock first, down to what it keeps: past
             // that the questions of the card scroll.
             .child(
@@ -2785,7 +2774,7 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
-            .child(self.section(2, dock))
+            .child(self.section(1, dock))
             .test_support();
         div()
             .id("session-page")
@@ -2815,7 +2804,7 @@ impl Render for SessionPage {
 
 impl SessionPage {
     /// The section `index` of the page: it enters, after those before it, once the page arrived
-    /// by a switch to its machine (the conversation's rows, section 1, enter as their own).
+    /// by a switch to its machine (the conversation's rows enter as their own).
     fn section(&self, index: usize, section: impl IntoElement) -> AnyElement {
         match self.arrived {
             true => enter(
@@ -3025,6 +3014,8 @@ pub struct ConversationView {
     /// The user's messages recorded while one sent from here waits for the daemon's answer: not
     /// drawn until it says which is that one, which then becomes it in place.
     held: HashSet<usize>,
+    /// What it shows until its first page has arrived, over the list.
+    loading: Entity<ConversationLoading>,
     renders: usize,
 }
 
@@ -3127,6 +3118,7 @@ impl ConversationView {
     ) -> Self {
         let list = Self::list();
         let to_end = cx.new(|_| ToEnd::new(list.clone()));
+        let loading = cx.new(|cx| ConversationLoading::new(id, page.clone(), cx));
         let mut model = Conversation::new(me, parent);
         model.set_project(project);
         let this = Self {
@@ -3151,6 +3143,7 @@ impl ConversationView {
             pending: Vec::new(),
             in_place: HashMap::new(),
             held: HashSet::new(),
+            loading,
             renders: 0,
         };
         this.watch(cx);
@@ -3663,6 +3656,26 @@ impl ConversationView {
         Some(again)
     }
 
+    /// Whether its first page has arrived.
+    pub fn is_read(&self, cx: &gpui_kit::App) -> bool {
+        *self.loading.read(cx).opening() == Opening::Read
+    }
+
+    /// Its first page could not be read, with why: it says so, unless a page arrived before.
+    pub(crate) fn unread(&mut self, why: String, cx: &mut Context<Self>) {
+        self.loading.update(cx, |loading, cx| {
+            if *loading.opening() != Opening::Read {
+                loading.set(Opening::Unread(why), cx);
+            }
+        });
+    }
+
+    /// Its first page is asked again.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.loading
+            .update(cx, |loading, cx| loading.set(Opening::Waiting, cx));
+    }
+
     /// The page asked for did not come, with why.
     pub(crate) fn load_failed(&mut self, why: String, cx: &mut Context<Self>) {
         if self.load == Load::Idle || self.load == Load::Failed(why.clone()) {
@@ -3833,6 +3846,8 @@ impl ConversationView {
         // A page of earlier events keeps the user where they were reading.
         let anchor = (!read.follow).then(|| self.anchor()).flatten();
         let had_head = self.head() == 1;
+        self.loading
+            .update(cx, |loading, cx| loading.set(Opening::Read, cx));
         self.model = self.model.restarted();
         self.model.place_approvals(read.placed);
         for event in read.events {
@@ -4493,25 +4508,39 @@ impl Render for ConversationView {
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
         if self.rows.is_empty() && !self.earlier && self.pending.is_empty() {
+            // Nothing was said only once the history says so: until then it is being read.
+            let read = self.is_read(cx);
+            let empty = fade(
+                SharedString::from(format!("conversation-empty-fade-{}", self.id)),
+                read,
+                PANEL,
+                window,
+                cx,
+            );
             return div()
                 .id(id)
                 .size_full()
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "conversation-empty-{}",
-                            self.id
-                        )))
-                        .max_w(px(780.))
-                        .w_full()
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pt(if narrow { space::XL } else { space::XXL })
-                        .text_color(p.faint)
-                        .aria_label("Nothing said yet.")
-                        .child("Nothing said yet.")
-                        .test_support(),
-                )
+                .relative()
+                .when(read || empty > 0.0, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "conversation-empty-{}",
+                                self.id
+                            )))
+                            .max_w(px(780.))
+                            .w_full()
+                            .mx_auto()
+                            .px(if narrow { space::LG } else { space::XXL })
+                            .pt(if narrow { space::XL } else { space::XXL })
+                            .text_color(p.faint)
+                            .opacity(empty)
+                            .aria_label("Nothing said yet.")
+                            .child("Nothing said yet.")
+                            .test_support(),
+                    )
+                })
+                .child(self.loading.clone())
                 .into_any_element();
         }
         div()
@@ -4526,6 +4555,7 @@ impl Render for ConversationView {
                 .size_full(),
             )
             .child(self.to_end.clone())
+            .child(self.loading.clone())
             .test_support()
             .into_any_element()
     }
@@ -8995,6 +9025,257 @@ impl Render for SessionRail {
             .collect();
         let several = repositories.len() > 1;
         let forge_pending = self.place.as_ref().is_some_and(|place| place.forge_pending);
+        // What the session is about, when the section does not say it already: a ticket or a pull
+        // request, its key, its title and a button that opens it. The ticket the workspace links
+        // and a pull request that has its own line say it above.
+        let about_now = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).about_now())
+            .unwrap_or_default();
+        let about_last = about_now.about.clone();
+        let linked_reference = self
+            .place
+            .as_ref()
+            .and_then(|place| place.ticket.as_ref())
+            .map(|ticket| ticket.reference.clone());
+        let said_above = |about: &About| match about.pull {
+            true => pull_number(&about.key).is_some_and(|number| {
+                self.place
+                    .iter()
+                    .flat_map(|place| place.pulls.iter())
+                    .any(|pull| {
+                        is_that_pull(
+                            about.repository.as_deref(),
+                            number,
+                            Some(&pull.repository),
+                            pull.number,
+                        )
+                    })
+            }),
+            false => linked_reference
+                .as_deref()
+                .is_some_and(|linked| same_ticket(linked, &about.key)),
+        };
+        let about_shown =
+            about_now.present && about_last.as_ref().is_some_and(|about| !said_above(about));
+        let about_content = match about_last.clone() {
+            Some(about) => {
+                let said = SharedString::from(match &about.title {
+                    Some(title) => format!("{} {title}", about.key),
+                    None => about.key.to_string(),
+                });
+                let key = about.key.clone();
+                let open = about.url.clone().map(|url| {
+                    let page = self.page.clone();
+                    Button::icon("rail-about-open", Icon::OpenInEditor, format!("Open {key}"))
+                        .on_click(move |_, _, cx| {
+                            page.update(cx, |page, _| page.open_link(&url)).ok();
+                        })
+                });
+                let row = div()
+                    .id("rail-about-line")
+                    .px(space::XS)
+                    .min_h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(FACT_LABEL_SIZE))
+                    .child(
+                        div().w(px(FACT_ICON)).flex_none().child(
+                            icon(match about.pull {
+                                true => glyphs::PULL_REQUEST,
+                                false => glyphs::TICKET,
+                            })
+                            .size(px(FACT_ICON))
+                            .text_color(p.faint),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(space::XS)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(FACT_SIZE)
+                            .child(div().flex_none().child(key))
+                            .children(about.title.clone().map(|title| {
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(title))
+                            })),
+                    )
+                    .children(open);
+                div()
+                    .id(match about.pull {
+                        true => "rail-about-pull",
+                        false => "rail-about-ticket",
+                    })
+                    .aria_label(said)
+                    .child(tipped(
+                        row,
+                        format!("What it is about, from {}.", about.from),
+                        24.,
+                        window,
+                        cx,
+                    ))
+                    .test_support()
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        let about_line = presence("rail-about-block", about_shown, about_content);
+        // What a free session last held, under the line of what it was about.
+        let held_content = match &about_now.held {
+            Some(held) => {
+                let said = SharedString::from(held.clone());
+                let row = div()
+                    .id("rail-about-last-row")
+                    .px(space::XS)
+                    .min_h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(FACT_LABEL_SIZE))
+                    .child(div().w(px(FACT_ICON)).flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(FACT_SIZE)
+                            .text_color(p.faint)
+                            .child(said.clone()),
+                    );
+                div()
+                    .id("rail-about-last")
+                    .aria_label(said)
+                    .child(tipped(
+                        row,
+                        "What it is about, from what it last held.",
+                        24.,
+                        window,
+                        cx,
+                    ))
+                    .test_support()
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        let held_line = presence(
+            "rail-about-last-block",
+            about_now.held_present,
+            held_content,
+        );
+        // What it waits on, said under the line of what it waits on: the ticket's, or the pull
+        // request's. It comes back by itself when they answer; anywhere else it says what for.
+        let (waiting, waited) = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).wait_now())
+            .unwrap_or_default();
+        let wait_on = waiting
+            .as_ref()
+            .or(waited.as_ref())
+            .and_then(|blocked| blocked.on.clone());
+        // Under the line of the ticket or the pull request it waits on, when the section says it
+        // just above: the workspace's ticket, or the session's subject.
+        let under_subject = match &wait_on {
+            Some(crate::model::WaitOn::Ticket(key)) => {
+                linked_reference
+                    .as_deref()
+                    .is_some_and(|linked| same_ticket(linked, key))
+                    || (about_shown
+                        && about_last
+                            .as_ref()
+                            .is_some_and(|about| !about.pull && same_ticket(&about.key, key)))
+            }
+            Some(crate::model::WaitOn::PullRequest { repository, number }) => {
+                about_shown
+                    && about_last.as_ref().is_some_and(|about| {
+                        about.pull
+                            && pull_number(&about.key).is_some_and(|said| {
+                                is_that_pull(
+                                    repository.as_deref(),
+                                    *number,
+                                    about.repository.as_deref(),
+                                    said,
+                                )
+                            })
+                    })
+            }
+            None => false,
+        };
+        // One instance of the line each place it can be in: it folds away where it was and
+        // unfolds where it comes, never jumping from one to the other.
+        let make_wait = {
+            let present = waiting.is_some();
+            let shown = waiting.clone().or(waited.clone());
+            move |window: &mut Window,
+                  cx: &mut App,
+                  block: ElementId,
+                  here: bool,
+                  what: bool|
+                  -> AnyElement {
+                let content = match &shown {
+                    Some(blocked) => {
+                        let said = SharedString::from(blocked_line(blocked, what));
+                        let row =
+                            div()
+                                .id("rail-wait-line")
+                                .px(space::XS)
+                                .min_h(px(24.))
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .text_size(px(FACT_LABEL_SIZE))
+                                .text_color(p.away)
+                                .child(div().w(px(FACT_ICON)).flex_none().child(
+                                    icon(glyphs::PERSON).size(px(FACT_ICON)).text_color(p.away),
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(said.clone()),
+                                );
+                        div()
+                            .id("rail-wait")
+                            .aria_label(said)
+                            .child(tipped(row, blocked_tip(blocked), 24., window, cx))
+                            .test_support()
+                            .into_any_element()
+                    }
+                    None => div().into_any_element(),
+                };
+                presence(block, present && here, content).into_any_element()
+            }
+        };
+        // Under the line of the pull request it waits on when the section draws that line (the
+        // first of its repository, the one `pull_of` gives): the repository's path. Else at the
+        // top.
+        let wait_under_pull: Option<String> = match &wait_on {
+            Some(crate::model::WaitOn::PullRequest { repository, number }) => repositories
+                .iter()
+                .map(|(path, ..)| path)
+                .find(|path| {
+                    pull_of(path).is_some_and(|pull| {
+                        is_that_pull(
+                            repository.as_deref(),
+                            *number,
+                            Some(&pull.repository),
+                            pull.number,
+                        )
+                    })
+                })
+                .cloned(),
+            _ => None,
+        };
         let mut lines: Vec<AnyElement> = Vec::new();
         // The icon before each repository says where the session works, as the sidebar's does.
         let (place_icon, place_said) = match &self.workspace {
@@ -9072,7 +9353,7 @@ impl Render for SessionRail {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(px(13.))
+                            .text_size(px(REPOSITORY_SIZE))
                             .medium()
                             .child(tipped(
                                 div()
@@ -9132,7 +9413,7 @@ impl Render for SessionRail {
                                     div()
                                         .id(ElementId::Name(format!("rail-status-{name}").into()))
                                         .pl(space::XL)
-                                        .mono(11.5)
+                                        .mono(STATUS_SIZE)
                                         .text_color(p.faint)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -9203,7 +9484,25 @@ impl Render for SessionRail {
                 ),
                 false => lines.extend(pull_line),
             }
+            // Built for each repository on every frame: the line unfolds where the wait comes
+            // and folds away where it was, a block present at its first frame would pop in.
+            lines.push(make_wait(
+                window,
+                cx,
+                ElementId::Name(format!("rail-wait-pull-block-{name}").into()),
+                wait_under_pull.as_deref() == Some(path.as_str()),
+                false,
+            ));
         }
+        // On top, under the ticket's line, when it waits on a ticket or on a pull request the
+        // section does not show.
+        let wait_top = make_wait(
+            window,
+            cx,
+            ElementId::Name("rail-wait-block".into()),
+            wait_under_pull.is_none(),
+            !under_subject,
+        );
         let forge_problem = self.place.as_ref().and_then(|p| p.forge_problem.clone());
         // The forge is the project's setting, not a line of the workspace: the section only says
         // which repositories have none, once, since their pull requests cannot show.
@@ -9362,6 +9661,29 @@ impl Render for SessionRail {
         {
             facts.push(("From", place.bases.join(", ")));
         }
+        // What the window knows of the section before the daemon answers: its repositories and
+        // the base they started from, and whether the session is about a ticket.
+        let (skeleton_repositories, skeleton_ticket, skeleton_from) = match self.page.upgrade() {
+            Some(page) => {
+                let page = page.read(cx);
+                let ticket = page.subject().and_then(ticket_key).is_some();
+                let (repositories, from) = page.shell().upgrade().map_or((0, false), |shell| {
+                    let snapshot = shell.read(cx).snapshot();
+                    match &self.workspace {
+                        Some(name) => snapshot
+                            .workspace(&self.project, name)
+                            .map_or((0, false), |w| (w.repositories.len(), !w.bases.is_empty())),
+                        None => snapshot
+                            .projects
+                            .iter()
+                            .find(|p| p.name == self.project)
+                            .map_or((0, false), |p| (p.repositories.len(), false)),
+                    }
+                });
+                (repositories, ticket, from)
+            }
+            None => (0, false, false),
+        };
         let workspace = div()
             .id("rail-workspace")
             .flex()
@@ -9379,7 +9701,7 @@ impl Render for SessionRail {
             .child(awaiting(
                 "rail-workspace-wait",
                 !self.place_known,
-                workspace_skeleton(),
+                workspace_skeleton(skeleton_repositories, skeleton_ticket, skeleton_from),
                 div()
                     .id("rail-workspace-read")
                     .test_support()
@@ -9399,6 +9721,9 @@ impl Render for SessionRail {
                             .test_support(),
                     ))
                     .child(ticket_line)
+                    .child(about_line)
+                    .child(held_line)
+                    .child(wait_top)
                     .child(spec_line)
                     .children(lines)
                     .child(presence(
@@ -9579,21 +9904,72 @@ fn skeleton_line(id: String, value: f32) -> impl IntoElement {
                 .w(px(FACT_ICON))
                 .h(px(FACT_ICON)),
         )
-        .child(Skeleton::new(part("label")).w(px(72.)).h(px(10.)))
+        .child(
+            Skeleton::new(part("label"))
+                .w(px(72.))
+                .h(px(FACT_LABEL_SIZE)),
+        )
         .child(div().flex_1())
-        .child(Skeleton::new(part("value")).w(px(value)).h(px(10.)))
+        .child(Skeleton::new(part("value")).w(px(value)).h(px(FACT_SIZE)))
         .test_support()
 }
 
-/// The Workspace section before the daemon first answered: a line for each of its facts.
-fn workspace_skeleton() -> impl IntoElement {
+/// The size of a fact's label.
+const FACT_LABEL_SIZE: f32 = 12.5;
+
+/// The size of a repository's name in the Workspace section, and of its status under it.
+const REPOSITORY_SIZE: f32 = 13.;
+const STATUS_SIZE: f32 = 11.5;
+
+/// The Workspace section before the daemon first answered, shaped as what replaces it: the
+/// ticket's line when the session is about one, then each repository's, its name over its status,
+/// one when the window does not know them yet, then the base they started from when they have
+/// one. Each bar is of its text's size, in a line of its height.
+fn workspace_skeleton(repositories: usize, ticket: bool, from: bool) -> impl IntoElement {
+    let bar = |id: String, width: f32, size: f32| {
+        Skeleton::new(ElementId::Name(id.into()))
+            .w(px(width))
+            .h(px(size))
+    };
     div()
         .id("rail-workspace-skeleton")
         .flex()
         .flex_col()
-        .child(skeleton_line("rail-skeleton-repository".to_owned(), 80.))
-        .child(skeleton_line("rail-skeleton-ticket".to_owned(), 150.))
-        .child(skeleton_line("rail-skeleton-from".to_owned(), 60.))
+        .children(ticket.then(|| skeleton_line("rail-skeleton-ticket".to_owned(), 150.)))
+        .children((0..repositories.max(1)).map(|n| {
+            let id = |part: &str| format!("rail-skeleton-repository-{n}-{part}");
+            div()
+                .id(ElementId::Name(id("line").into()))
+                .flex()
+                .flex_col()
+                .px(space::XS)
+                .py(space::XS)
+                .child(
+                    div()
+                        .h(px(BODY * 1.5))
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(bar(id("icon"), FACT_ICON, FACT_ICON))
+                        .child(bar(id("name"), 96., REPOSITORY_SIZE)),
+                )
+                .child(
+                    div()
+                        .mt(space::XS)
+                        .pl(space::XL)
+                        .h(px((STATUS_SIZE * 1.4).round()))
+                        .flex()
+                        .items_center()
+                        .child(bar(id("status"), 140., STATUS_SIZE)),
+                )
+                .test_support()
+        }))
+        // The facts sit under the lines after a space of their own, whether there is one or not.
+        .child(
+            div()
+                .pt(space::SM)
+                .children(from.then(|| skeleton_line("rail-skeleton-from".to_owned(), 60.))),
+        )
         .test_support()
 }
 
@@ -9623,7 +9999,7 @@ fn fact_line(
         .flex()
         .items_center()
         .gap(space::SM)
-        .text_size(px(12.5))
+        .text_size(px(FACT_LABEL_SIZE))
         .child(slot)
         .child(
             div()
@@ -11491,6 +11867,44 @@ mod tests {
             assert_eq!(older_tools(Some(&root)), None, "{ended}");
         }
         assert_eq!(older_tools(None), None);
+    }
+
+    #[test]
+    fn a_ticket_is_the_same_whatever_its_spelling() {
+        assert!(same_ticket("#5", "#5"));
+        assert!(same_ticket("#5", "5"));
+        assert!(same_ticket(" 5 ", "#5"));
+        assert!(same_ticket("abc-1", "ABC-1"));
+        assert!(same_ticket("#ABC-1", "abc-1"));
+        assert!(!same_ticket("#5", "#6"));
+        assert!(!same_ticket("ABC-1", "ABC-11"));
+        assert!(!same_ticket("#5", "ABC-5"));
+    }
+
+    #[test]
+    fn a_wait_says_who_since_when_and_that_it_comes_back_by_itself() {
+        let blocked = |by: &[&str]| crate::model::Blocked {
+            by: by.iter().map(|name| name.to_string()).collect(),
+            why: "ticket ATL-48".into(),
+            on: None,
+            since: 0,
+        };
+        let line = blocked_line(&blocked(&["Maya"]), false);
+        assert!(line.starts_with("Waits for Maya · since "), "{line}");
+        // Away from the line of what it waits on, it says what for.
+        let line = blocked_line(&blocked(&["Maya"]), true);
+        assert!(
+            line.starts_with("Waits for Maya: ticket ATL-48 · since "),
+            "{line}"
+        );
+        assert_eq!(
+            blocked_tip(&blocked(&["Maya"])),
+            "It comes back by itself when Maya answers."
+        );
+        assert_eq!(
+            blocked_tip(&blocked(&["Maya", "Noor"])),
+            "It comes back by itself when they answer."
+        );
     }
 
     #[test]

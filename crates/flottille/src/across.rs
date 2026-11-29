@@ -267,6 +267,57 @@ pub(crate) fn caller_of(daemon: &Daemon, agent: &Agent, kind: &str) -> Option<St
         .map(|launch| launch.caller)
 }
 
+/// The agent of this machine that launched the caller of another machine stood in for here as
+/// `stand_in` (`<agent>@<machine's key>`): the one it writes to as a session writes to the agent
+/// that started it on one machine. `None` for any other agent, a child among them: a child writes
+/// to its parent with its own tools, never as a session writes to its starter; and a session the
+/// user detached, theirs alone, as one machine clears its `launched_by`.
+pub(crate) fn launcher_here(daemon: &Daemon, stand_in: &str) -> Option<String> {
+    let (agent, machine) = stand_in.split_once('@')?;
+    daemon
+        .read(|store| store.launches("out", Some(machine), LaunchFilter::Agent(agent)))
+        .ok()?
+        .into_iter()
+        .find(|launch| {
+            launch.state != "refused" && launch.kind != "child" && launch.asked["detached"] != true
+        })
+        .map(|launch| launch.caller)
+}
+
+/// How long a call of another machine waits for a launch sent there to be recorded here: one
+/// round trip, the workspace made there.
+const RECORDING_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits while `call` of the machine of key `machine` (named `name`), stood in for as
+/// `stand_in`, may be the first call of a session a launch of this machine starts there and whose
+/// answer naming it is not recorded here yet (`launches::Placings::holds`): that session may write
+/// to its launcher in its first turn, the answer and the call coming apart, and is then judged as
+/// the session its launcher started (`launcher_here`). Any other call goes on at once. At most
+/// [`RECORDING_WAIT`].
+async fn launches_recorded(
+    daemon: &Daemon,
+    call: &Call,
+    stand_in: &str,
+    machine: &str,
+    name: &str,
+) {
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return;
+    };
+    let waits = || {
+        remote.placing.holds(machine, &call.caller, &call.agent)
+            && launcher_here(daemon, stand_in).is_none()
+    };
+    if !waits() {
+        return;
+    }
+    eprintln!("flottille daemon: a call of {name} waits for its launches there to be recorded");
+    let until = std::time::Instant::now() + RECORDING_WAIT;
+    while waits() && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// This machine's name among the user's, as the member list says it.
 pub(crate) fn own_name(daemon: &Daemon) -> Option<String> {
     let remote = crate::link::remote_of(daemon).ok()?;
@@ -2743,7 +2794,7 @@ fn stand_in_cap(name: &str) -> String {
 /// A `call` of the machine of `from` aimed at a session of this machine its agent did not start:
 /// served as the same call of an agent of this machine would be, by the same gate, the same
 /// judge and the same tool, the caller stood in for by an agent of its own (`stand_in`), in its
-/// tree's mode (Full only with the user's signed switch). A `viewer` device's agents only read.
+/// tree's mode. A `viewer` device's agents only read.
 /// `reads`: the session or child of this machine the caller started, which it reads as its
 /// starter (`Grant::reads`). `review`: the call is the review of the session it leads here
 /// (`led_review`), the one call for which it is given the review tool. `removes`: the launch
@@ -2823,18 +2874,9 @@ async fn session_call(
              session of another machine"
         )}));
     }
-    let tree = match call.tree.is_empty() {
-        true => &call.caller,
-        false => &call.tree,
-    };
-    let mode = crate::launches::mode_taken(
-        &call.mode,
-        call.switch.as_deref(),
-        &member.name,
-        tree,
-        &members,
-    );
+    let mode = crate::launches::mode_taken(&call.mode, member.role);
     let agent = stand_in(daemon, &call, &machine, &name, mode)?;
+    launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
     let (grant, key, came) = match removes {
         Some(launch) => {
             let grant =
@@ -3178,7 +3220,7 @@ async fn forward_to(
             ));
         }
     };
-    let (tree, mode, switch) = crate::launches::mode_sent(daemon, &caller);
+    let (tree, mode) = crate::launches::mode_sent(daemon, &caller);
     let title: String = caller
         .title
         .as_deref()
@@ -3201,7 +3243,7 @@ async fn forward_to(
         title,
         tree,
         mode: mode.to_owned(),
-        switch,
+        switch: None,
     };
     // Until what it awaits is recorded, or the call is given up: an answer that comes before is
     // sent again, one that comes after none is refused.

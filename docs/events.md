@@ -139,15 +139,16 @@ one for a user who never chose (`"picked": true`), or the user saw the notice of
 
 A program's own sign-in or sign-out, started from the window, moved (`signin.start`,
 `signin.cancel`, `signin.sign_out`; `docs/agents.md`, "Signing in"). It says the program and its
-state only: never the address, the code nor anything the program printed, since every event is
-stored. `signin.list` says the rest.
+state only: never the address nor the code, and of what the program printed only the last lines
+of a failure's error output (`why`), masked, since every event is stored. `signin.list` says the
+rest.
 
 | Field | |
 |---|---|
 | `program` | `claude`, `codex`, `gh`, `glab`, `acli` or `bkt`. |
 | `host` | The host it signs in to, `null` for an agent. |
 | `state` | `started`, `signed_in`, `failed`, `cancelled` or `signed_out`. |
-| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed), never the program's words. |
+| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed) and, when the program ended with a code, its last three lines of error output, masked, without any line holding an address, a one-time code or the code the user pasted, a token said after its name masked and an email address masked as an account is (#1529). |
 
 ### `judge.changed`
 
@@ -1010,6 +1011,17 @@ user after that event, whatever ended the turns between. No sign of activity.
 | `agent` | |
 | `upto` | The `seq` of the last event that gave one of them to the user: a request made, its last forward to the user, a vault ask or its join. |
 
+#### `agent.questions_said`
+
+The questions the session asked its pilot with `ask` were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says those that still wait and came
+after, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
@@ -1302,9 +1314,10 @@ ended.
 | Field | |
 |---|---|
 | `agent`, `run` | |
-| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, or the call that started it stopped), `interrupted` (the daemon stopped, or the one that ran it is gone). |
+| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, the user's Stop on the turn that waited on it, its session ending, or its workspace removed), `interrupted` (the daemon stopped, or the one that ran it is gone). A call given up never stops its run. |
 | `exit_code` | Its exit code, `null` when it did not exit by itself or a signal ended it. |
-| `signal` | The signal that ended it, `null` otherwise. |
+| `signal` | The signal that ended it, `null` otherwise: one from outside Flottille, whose own stops are `stopped`. |
+| `stopped_by` | Who stopped it: `agent` (the agent that started it), `user` (also the user's Stop on the turn that waited on it), `session` (its session ended), `workspace` (an agent of its tree removed its workspace) or `daemon` (the daemon stopped); `null` for any other end. |
 
 A restart (`run.restart`) is a `run.ended` with state `stopped` for the first run, if it ran, then a
 `run.started` for the new one, of the same `agent`, `project` and `name`.
