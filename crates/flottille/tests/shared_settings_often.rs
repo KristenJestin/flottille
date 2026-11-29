@@ -773,6 +773,33 @@ fn a_value_a_machine_could_not_set_is_refused_before_it_is_sealed() {
 }
 
 #[test]
+fn a_shared_workspaces_folder_that_leaves_home_or_has_no_slash_is_refused() {
+    let (hub, pc, _server) = two();
+
+    for wrong in ["~/../etc/<project>", "~", "~<project>", "~other/<project>"] {
+        let why = refused(&pc, json!({"workspaces_folder": wrong}));
+        assert!(why.contains("~/"), "{wrong}: {why}");
+    }
+    assert_eq!(hub_copy(&hub), "[]");
+}
+
+#[test]
+fn a_workspace_is_made_in_the_shared_folder_template() {
+    let (_hub, pc, server) = two();
+    project(&server);
+    share(&pc, "pc", json!({"workspaces_folder": TEMPLATE}));
+    eventually("the server follows", || {
+        call(&server, "workspaces_folder.show", json!({}))["path"] == TEMPLATE
+    });
+
+    let folder = ready_workspace(&server, "w");
+
+    let root = server.user.path("home/work/app-ws");
+    assert_eq!(folder, root.join("w"));
+    assert!(folder.join("README.md").is_file(), "{}", folder.display());
+}
+
+#[test]
 fn a_change_of_these_values_needs_the_device_s_signature() {
     let (_hub, pc, _server) = two();
 
