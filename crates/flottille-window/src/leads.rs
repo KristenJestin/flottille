@@ -12,7 +12,6 @@ use gpui_design_system::{
     Icon, ListCard, ListRow, Listing, MachineMark, MarkSize, Type as _, changing, fade, icon,
     palette, presence_of, section_label, space,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _,
@@ -89,13 +88,10 @@ pub struct LedLine {
     /// Its ticket's title, else its own.
     pub title: String,
     /// Where it works and what it runs on: `login · Sonnet 5.5 · medium`, or for a held launch
-    /// `launch held on server · 2 files`; `None` when its machine's list does not say it.
-    pub place: Option<String>,
+    /// `launch held on server · 2 files`.
+    pub place: String,
     /// The machine it runs on, when it is another one.
     pub machine: Option<Home>,
-    /// What its machine says of its place, its pull request and its runs reaches here: a
-    /// session of another machine's list says none of them, and its row leaves them unsaid.
-    pub known: bool,
     pub pull: Option<PullRequest>,
     pub runs: Vec<String>,
     /// What it waits for: `needs you: a permission`, `waits for run 900`, `working`, `at rest`.
@@ -140,8 +136,7 @@ pub fn led_lines<'a>(
             mark: Some(AgentState::NeedsYou),
             ticket: None,
             title: launch.title.clone(),
-            place: Some(place),
-            known: true,
+            place,
             machine: launch
                 .machine
                 .as_ref()
@@ -154,9 +149,6 @@ pub fn led_lines<'a>(
     });
     let led = led.into_iter().map(|session| {
         let subject = session.subject.as_ref().filter(|s| s.kind == "ticket");
-        // A session of another machine's list is known here by its title and its state only:
-        // its place, its pull request and its runs are left unsaid, never made up.
-        let known = session.elsewhere.is_none();
         let place = session.place.clone().unwrap_or_else(|| "main".to_owned());
         let machine = session
             .elsewhere
@@ -192,11 +184,10 @@ pub fn led_lines<'a>(
                 .and_then(|s| s.title.clone())
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| session.title.clone()),
-            place: known.then(|| match session.runs.is_empty() {
+            place: match session.runs.is_empty() {
                 true => place,
                 false => format!("{place} · {}", session.runs),
-            }),
-            known,
+            },
             machine: machine
                 .and_then(|machine| homes.iter().find(|home| home.machine == machine))
                 .cloned()
@@ -365,7 +356,7 @@ impl Leads {
                 .gap_x(space::MD)
                 .text_size(px(11.5))
                 .text_color(p.faint);
-            let place = SharedString::from(line.place.clone().unwrap_or_default());
+            let place = SharedString::from(line.place.clone());
             let machine = line.machine.as_ref().map(|home| {
                 MachineMark::new(
                     lead_machine_id(key),
@@ -376,14 +367,12 @@ impl Leads {
                 )
                 .size(MarkSize::Small)
             });
-            let glyph = line.place.is_some().then(|| {
-                icon(match line.session {
-                    Some(_) => Icon::Branch,
-                    None => Icon::Clock,
-                })
-                .size(px(11.))
-                .text_color(p.faint)
-            });
+            let glyph = icon(match line.session {
+                Some(_) => Icon::Branch,
+                None => Icon::Clock,
+            })
+            .size(px(11.))
+            .text_color(p.faint);
             below = below.child(
                 div()
                     .id(lead_place_id(key))
@@ -393,27 +382,23 @@ impl Leads {
                     .gap(space::XS)
                     .min_w_0()
                     .children(machine)
-                    .children(glyph)
-                    .when(line.place.is_some(), |d| {
-                        d.child(changing(
-                            ElementId::Name(format!("session-lead-place-change-{key}").into()),
-                            place,
-                            |place| {
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(place)
-                                    .into_any_element()
-                            },
-                        ))
-                    })
+                    .child(glyph)
+                    .child(changing(
+                        ElementId::Name(format!("session-lead-place-change-{key}").into()),
+                        place,
+                        |place| {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(place)
+                                .into_any_element()
+                        },
+                    ))
                     .test_support(),
             );
-            if line.known {
-                below = below.child(pull_words(line, &p));
-            }
+            below = below.child(pull_words(line, &p));
             // What it follows unfolds and fades in after the rest, its words fading as they
             // change, and fades out once it follows nothing.
             let following = fade(

@@ -4072,6 +4072,8 @@ impl Shell {
                                 created_at: now_ms(),
                                 pilot: None,
                                 pilot_elsewhere: None,
+                                line: serde_json::Value::Null,
+                                subscriptions: serde_json::Value::Null,
                             },
                         ));
                         row

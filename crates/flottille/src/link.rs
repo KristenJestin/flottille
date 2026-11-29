@@ -1268,6 +1268,37 @@ pub(crate) fn try_sessions_of(
     Ok(flottille_link::SessionList { sessions })
 }
 
+/// Each session of another machine's list with what its ghost holds of its line and of what its
+/// tree follows (`line`, `subscriptions`), as that machine's `agent.list` and `subscription.list`
+/// say them: its row there says its place, its subject and its runs from them, as a row of this
+/// machine does from its own (`docs/remote.md`, "Machines are one"). Only the fields of its line
+/// that say them are carried: who leads it there (a stand-in of this machine's pilot) stays the
+/// list's to say. One with no ghost yet has neither.
+fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
+    for session in sessions {
+        let Some(id) = session["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some((_, view)) = views.iter().find(|(ghost, _)| *ghost == id) else {
+            continue;
+        };
+        let line = view["tree"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| &entry["agent"])
+            .find(|agent| agent["id"] == id.as_str());
+        if let Some(line) = line {
+            session["line"] = ["id", "workspace", "runs_on", "subject"]
+                .into_iter()
+                .map(|field| (field.to_owned(), line[field].clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            session["subscriptions"] = view["subscriptions"].clone();
+        }
+    }
+}
+
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
 /// an agent of another machine stood in for here, as `agent.list` says it (`launched_from`), by
 /// that machine's name and the agent's id there. Its window draws such a session under its pilot,
@@ -1986,6 +2017,9 @@ impl Remote {
             .map(|(machine, name, mut list, at)| {
                 let pilots: Vec<flottille_link::LightPilot> =
                     serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+                let views = daemon
+                    .read(|store| store.ghost_views(&machine))
+                    .unwrap_or_default();
                 if let Some(sessions) = list["sessions"].as_array_mut() {
                     sessions.retain(|session| {
                         !closing.contains(&(
@@ -1994,6 +2028,7 @@ impl Remote {
                         ))
                     });
                     with_pilots(sessions, &pilots, &name, &members);
+                    with_ghosts(sessions, &views);
                 }
                 json!({
                     "name": name,

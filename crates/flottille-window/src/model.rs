@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1168,6 +1168,48 @@ fn under_an_ended<'a>(
     false
 }
 
+/// What a row of another machine says as a row of this machine says it: its place, what it runs
+/// on, what it is about and the runs it follows.
+#[derive(Default)]
+struct Carried {
+    place: Option<String>,
+    runs: String,
+    subject: Option<Subject>,
+    followed: Vec<String>,
+}
+
+/// [`Carried`] of a session of another machine, read from that machine's line of it and what its
+/// tree follows (its ghost, `remote.sessions`) by the very code that reads this machine's own
+/// (`Snapshot::build`): machines are one (`docs/remote.md`). Nothing while no ghost of it is held.
+fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
+    let Some(listed) = listed.filter(|listed| listed.line.is_object()) else {
+        return Carried::default();
+    };
+    let empty = json!({});
+    Snapshot::build(Answers {
+        projects: &empty,
+        workspaces: &empty,
+        agents: &json!({"agents": [listed.line]}),
+        approvals: &empty,
+        vault_asks: &empty,
+        needs_user: &HashSet::new(),
+        briefs: &HashMap::new(),
+        questions: &HashMap::new(),
+        commands: &empty,
+        subscriptions: &json!({"subscriptions": listed.subscriptions}),
+    })
+    .sessions
+    .into_iter()
+    .find(|session| session.id == listed.id)
+    .map(|session| Carried {
+        place: session.place,
+        runs: session.runs,
+        subject: session.subject,
+        followed: session.followed,
+    })
+    .unwrap_or_default()
+}
+
 impl Snapshot {
     /// What waits for the user is the daemon's to say, as `flottille status` shows it:
     ///
@@ -1691,6 +1733,7 @@ impl Snapshot {
                 machines.machine(&launched.machine),
                 machines.listed(launched),
             );
+            let there = carried(machines.listed(launched));
             let said = |words: &str| {
                 format!(
                     "{}{} on {}",
@@ -1702,7 +1745,7 @@ impl Snapshot {
             added.push(Session {
                 id: elsewhere_id(&launched.machine, &launched.agent),
                 project: pilot.project.clone(),
-                place: None,
+                place: there.place,
                 title: match launched.title.is_empty() {
                     true => format!("agent {}", launched.agent),
                     false => launched.title.clone(),
@@ -1722,7 +1765,7 @@ impl Snapshot {
                 commands: 0,
                 started_by: None,
                 led_by: Some(pilot.title.clone()),
-                runs: String::new(),
+                runs: there.runs,
                 pilot: Some(root),
                 led_from_elsewhere: false,
                 elsewhere: Some(Elsewhere {
@@ -1744,10 +1787,10 @@ impl Snapshot {
                 child_of: None,
                 child: launched.kind == "child",
                 blocked: None,
-                subject: None,
+                subject: there.subject,
                 renamed: false,
                 held: Vec::new(),
-                followed: Vec::new(),
+                followed: there.followed,
             });
         }
         self.elsewhere = added;
@@ -1814,10 +1857,11 @@ impl Snapshot {
                     Some(machine) => machine.state_words(),
                     None => session.state.clone(),
                 };
+                let there = carried(Some(session));
                 added.push(Session {
                     id: elsewhere_id(name, &session.id),
                     project: session.project.clone(),
-                    place: None,
+                    place: there.place,
                     title: match session.title.is_empty() {
                         true => format!("agent {}", session.id),
                         false => session.title.clone(),
@@ -1843,7 +1887,7 @@ impl Snapshot {
                     commands: 0,
                     started_by: None,
                     led_by: None,
-                    runs: String::new(),
+                    runs: there.runs,
                     pilot: session
                         .pilot
                         .as_deref()
@@ -1883,10 +1927,10 @@ impl Snapshot {
                     child_of: None,
                     child: false,
                     blocked: None,
-                    subject: None,
+                    subject: there.subject,
                     renamed: false,
                     held: Vec::new(),
-                    followed: Vec::new(),
+                    followed: there.followed,
                 });
                 if !self
                     .projects
@@ -2233,6 +2277,8 @@ mod tests {
             created_at: 1,
             pilot: None,
             pilot_elsewhere: None,
+            line: Value::Null,
+            subscriptions: Value::Null,
         }
     }
 
@@ -3845,23 +3891,36 @@ mod tests {
         let lines = crate::leads::led_lines("r1", &snapshot.sessions, &[], &[]);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].waits, "needs you: a permission");
-        assert_eq!(lines[0].place.as_deref(), Some("login"));
-        assert!(lines[0].known);
+        assert_eq!(lines[0].place, "login");
     }
 
     #[test]
-    fn a_row_of_leads_of_another_machine_says_only_what_its_list_says() {
+    fn a_row_of_leads_of_another_machine_says_what_its_ghost_says() {
         let turn = Some("session-turn-ended");
-        let row = the_led_row(&led_on_server("started", turn, Some("needs you")));
-        let lines = crate::leads::led_lines("r1", [&row], &[], &[]);
+        let mut machines = led_on_server("started", turn, Some("needs you"));
+        // Before its ghost: its place is its machine's `main`, its runs none.
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
         assert_eq!(lines.len(), 1);
-        // Its list says neither its place nor its pull request nor its runs: nothing is made up.
-        assert_eq!(lines[0].place, None);
-        assert!(!lines[0].known);
+        assert_eq!(lines[0].place, "main");
         assert_eq!(lines[0].pull, None);
         assert!(lines[0].runs.is_empty());
         // What it needs is its state's words, never its mark's tooltip cut.
         assert_eq!(lines[0].waits, "needs you");
+        // Its ghost holds its line and what its tree follows, as on its machine.
+        let listed = &mut machines.lists.machines[0].1[0];
+        listed.line = json!({"id": "a1", "parent": null, "state": "idle", "project": "app",
+            "workspace": "export", "created_at": 10, "active_at": 20,
+            "runs_on": {"model": "Fake Large 5.5", "effort": "high"},
+            "subject": {"kind": "pull_request", "key": "#12", "title": "Export the report",
+                "from": "the workspace's branch",
+                "pull_request": {"key": "#12", "state": "open", "checks": "failing",
+                    "url": "https://git.example/acme/app/pull/12"}}});
+        listed.subscriptions = json!([{"id": 1, "agent": "a1", "source": "run",
+            "events": [], "target": {"forge": "github", "run": 900}}]);
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
+        assert_eq!(lines[0].place, "export · Fake Large 5.5 · high");
+        assert_eq!(lines[0].pull.as_ref().map(|pull| pull.number), Some(12));
+        assert_eq!(lines[0].runs, ["run 900"]);
     }
 
     #[test]

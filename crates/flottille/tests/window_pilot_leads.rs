@@ -800,9 +800,8 @@ fn line(place: &str, pull: Option<u64>, runs: &[&str]) -> LedLine {
         mark: Some(AgentState::Running),
         ticket: None,
         title: "Docs".into(),
-        place: Some(place.into()),
+        place: place.into(),
         machine: None,
-        known: true,
         pull: pull.map(|number| PullRequest {
             repository: "api".into(),
             number,

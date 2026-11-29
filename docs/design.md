@@ -1313,14 +1313,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   another machine, and what it runs on, its pull request with its checks' mark (`no pull request
   yet`), the runs it follows, and what it waits for in the colour of its mark (`needs you: a
   permission`, `waits for run 900`, `waits for Maya · review of #12` as its row says it when it is
-  blocked, `working`, `at rest`). A launch of the pilot's held for the
-  user is a row (`launch held on server · 2 files`, `needs you: allow its launch`, `no session
-  yet`) until it starts, when the session's row takes its place. A click on a session's row opens
-  it. A session of another machine says what that machine's list says of it, its title, its
-  state and its machine's mark; its place, model, pull request and runs are not in that list, and
-  its row leaves them unsaid rather than guess them. Past about four rows the card scrolls inside
-  its frame, so that a pilot leading many sessions keeps its conversation in view. The section
-  unfolds with its first row and folds away with its last, its title saying its last count
+  blocked, `working`, `at rest`). A launch of the pilot's held for the user is a row (`launch held
+  on server · 2 files`, `needs you: allow its launch`, `no session yet`) until it starts, when the
+  session's row takes its place. A click on a session's row opens it. A session of another
+  machine says what it would say on this machine, its machine's mark before its place: its place,
+  model, pull request and runs are read from its ghost, by the code that reads this machine's
+  (`docs/remote.md`, "Machines are one"). Past about four rows the card scrolls inside its frame,
+  so that a pilot leading many sessions keeps its conversation in view. The section unfolds with
+  its first row and folds away with its last, its title saying its last count
   meanwhile; it enters with the page, staggered; its rows unfold, fold away and slide, their marks
   and their words (title, place and model, pull request, runs, what it waits for, the count) fade
   as they change, a ticket's key unfolding beside the title, the runs fading in and out, and a row's hover fades over `HOVER`. Its page's header says "led by <pilot>", and a line above its composer says
@@ -1962,12 +1962,10 @@ nothing built, in [`extensions.md`](extensions.md).
 - A pilot's summary and its Leads (#1452): a red check is a led session's pull request whose
   checks failed, as its tree's line says it; a run it follows that ends red is not counted yet
   (the window learns its end only as the following closes; #1494 has the tree's line say a
-  followed run's conclusion). A session it leads in
-  another project sits among that project's rows and is counted in neither. Leads shows while
-  the pilot has a launch held for the user even when it leads nothing yet (the held row is the
-  only one), and the summary only once it leads a session. A Leads row of a session of another
-  machine says no place, model, pull request or runs: that machine's list does not carry them,
-  and carrying them is a change of the list of its own.
+  followed run's conclusion). A session it leads in another project sits among that project's
+  rows and is counted in neither. Leads shows while the pilot has a launch held for the user even
+  when it leads nothing yet (the held row is the only one), and the summary only once it leads a
+  session.
 - Two machines that dialled each other at once let the link they do not keep go rather than cut
   it (#1491, `docs/remote.md`): it stays open a second at the least (GRACE), so that what the
   other sent on it before it chose too is turned away or served, and ten at the most, while a
