@@ -2198,7 +2198,7 @@ fn share_each(
             Err(why) => {
                 let mut shown = answer(ask_alone(connect, "settings.shared", json!({}), bound))?;
                 shown["unsaved"] = json!(format!(
-                    "Saved: {}. Not saved: {name} and what follows ({why}).",
+                    "{} saved; {name} and what follows not ({why}).",
                     saved.join(", ")
                 ));
                 return Ok(shown);
