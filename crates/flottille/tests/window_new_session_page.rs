@@ -119,6 +119,12 @@ impl Relay {
                 for line in BufReader::new(from_window).lines() {
                     let Ok(line) = line else { return };
                     let request: Value = serde_json::from_str(&line).unwrap_or_default();
+                    // A request for another machine is signed: its method is in what is signed.
+                    let id = request["id"].to_string();
+                    let request = match request["signed"].is_object() {
+                        true => request["signed"].clone(),
+                        false => request,
+                    };
                     if let Some(method) = request["method"].as_str() {
                         let what = match method == "agent.show"
                             && !request["params"]["before"].is_null()
@@ -126,10 +132,7 @@ impl Relay {
                             true => "agent.show:before".to_owned(),
                             false => method.to_owned(),
                         };
-                        marks
-                            .lock()
-                            .unwrap()
-                            .insert(request["id"].to_string(), what);
+                        marks.lock().unwrap().insert(id, what);
                     }
                     if writeln!(to_daemon, "{line}").is_err() {
                         return;
@@ -526,3 +529,156 @@ fn opening_a_session_shows_its_page_while_it_loads(cx: &mut TestAppContext) {
         )
     });
 }
+
+// Another machine's project: a hub, `pc` and `server`, the window on `pc` behind the relay.
+
+fn machine_user() -> User {
+    let user = User::with_fake_providers();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
+/// `pc` and `server`, `app` on `pc` and `site` on `server` only, the window on `pc` that knows
+/// both, behind `relay`.
+fn on_two_machines<'a>(
+    relay: &Relay,
+    cx: &'a mut TestAppContext,
+) -> (
+    (
+        crate::remote::TestHub,
+        crate::remote::Machine,
+        crate::remote::Machine,
+    ),
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+) {
+    let (hub, pc, server) =
+        crate::remote::pc_and_server_on(crate::remote::Machine::of(machine_user()), machine_user());
+    project(&pc.user, "app");
+    project(&server.user, "site");
+    eventually("pc is told the server's projects", || {
+        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"][0]["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["name"] == "site")
+    });
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let device = Some(flottille_window::device::Device::in_folder(
+        pc.user.path("state/flottille/remote"),
+    ));
+    let connect = relay.connect(&pc.user);
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1440.), px(800.)));
+    until(&shell, cx, "the server is known and online", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.providers().offered().next().is_some()
+                && s.machines()
+                    .read(cx)
+                    .machines()
+                    .is_some_and(|read| read.machine("server").is_some_and(|m| m.online()))
+        })
+    });
+    ((hub, pc, server), shell, cx)
+}
+
+fn shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, _| s.machine_shown())
+}
+
+/// The server's roots.
+fn roots_on(machine: &crate::remote::Machine) -> Vec<String> {
+    roots(&machine.user)
+}
+
+/// A session asked from the server's `site`, its answer held, then this machine's `app` shown.
+fn start_on_the_server_then_leave(
+    relay: &Relay,
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) {
+    relay.hold("agent.start");
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("site".into()), window, cx)
+    });
+    until(shell, cx, "the server's page of site", |cx| {
+        shown(shell, cx).as_deref() == Some("server") && present(cx, "place-picker")
+    });
+    frames(shell, cx, 30);
+    type_task("Ship the site", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(shell, cx, "the page of the session being started", |cx| {
+        session_page(shell, cx).is_some()
+    });
+    says_it_starts(cx, "Ship the site");
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(shell, cx, "this machine's page of app", |cx| {
+        shown(shell, cx).is_none()
+            && shell.read_with(cx, |s, _| {
+                s.selected() == Some(&Selection::Project("app".into()))
+            })
+    });
+    frames(shell, cx, 20);
+}
+
+fn back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |s, window, cx| {
+        s.go(flottille_window::history::Way::Back, window, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn a_start_that_ends_while_another_machine_s_page_is_shown_is_its_page_again(
+    cx: &mut TestAppContext,
+) {
+    let relay = Relay::default();
+    let (machines, shell, cx) = on_two_machines(&relay, cx);
+    let server = &machines.2;
+    start_on_the_server_then_leave(&relay, &shell, cx);
+
+    eventually("the server started it", || roots_on(server).len() == 1);
+    let agent = roots_on(server).remove(0);
+    relay.release("agent.start");
+    frames(&shell, cx, 40);
+
+    // Back where it was asked, the page is the session's, its start over.
+    back(&shell, cx);
+    until(&shell, cx, "the started session's page", |cx| {
+        page_id(&shell, cx).as_deref() == Some(agent.as_str())
+    });
+    assert_eq!(shown(&shell, cx).as_deref(), Some("server"));
+    until(&shell, cx, "its conversation shows the message", |cx| {
+        !present(cx, "session-starting-message") && !present(cx, "session-starting-answer")
+    });
+}
+
+#[gpui_kit::test]
+fn a_refusal_while_another_machine_s_page_is_shown_is_said_on_its_page(cx: &mut TestAppContext) {
+    let relay = Relay::default();
+    let (_machines, shell, cx) = on_two_machines(&relay, cx);
+    relay.refuse("agent.start", Some("made-up failure"));
+    start_on_the_server_then_leave(&relay, &shell, cx);
+    relay.release("agent.start");
+    frames(&shell, cx, 40);
+
+    back(&shell, cx);
+    until(&shell, cx, "the page says it did not start", |cx| {
+        present(cx, "session-not-started")
+    });
+    let said = label(cx, "session-not-started").unwrap();
+    assert!(said.contains("made-up failure"), "{said}");
+    assert_eq!(
+        label(cx, "session-starting-message").as_deref(),
+        Some("Ship the site"),
+        "the message stays"
+    );
+}
+
