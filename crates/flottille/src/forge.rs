@@ -3661,9 +3661,9 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
             .any(|r| r.path == checkout.path && r.delete_branch_on_merge),
         keep_because,
     };
-    // The base a pull request goes into: the one a `create` asked for; else where the workspace's
-    // base went when that branch was merged and deleted on the forge (a stacked workspace); else
-    // the recorded one. A base that moved is recorded once the write is done.
+    // The base a pull request goes into: the one a `create` asked for; else, when the recorded
+    // one is gone from the forge, where it went or the project's base; else the recorded one. A
+    // base that moved is recorded once the write is done.
     let recorded = repository.base.branch.clone();
     let mut base = recorded.clone();
     let mut followed = None;
@@ -3676,7 +3676,11 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         }
         ("create" | "merge", _) => {
             let rule = &repository_rule(&project, &checkout.path);
-            if let Some(moved) = stacked::moved(&forge, &recorded, rule).await {
+            // A `merge` goes into a branch of the rule or nowhere: only a stacked base moves
+            // for it. A `create` has to open somewhere, whichever base is gone.
+            if (asked.action == "create" || !rule.contains(&recorded))
+                && let Some(moved) = stacked::moved(&forge, &recorded, rule).await
+            {
                 base = moved.to.clone();
                 followed = Some(moved);
             }
@@ -3687,19 +3691,23 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         let Some(followed) = &followed else {
             return forge_said.to_owned();
         };
-        let why = if followed.merged {
-            format!(
+        let taken = match followed.by {
+            stacked::By::Merged => None,
+            stacked::By::Rule => Some("the repository's base rule"),
+            stacked::By::Default => Some("the remote's default branch"),
+        };
+        let why = match taken {
+            None => format!(
                 "{} is gone from {}, merged and deleted",
                 masked(&recorded),
                 forge.slug()
-            )
-        } else {
-            format!(
-                "{} was not found on {} and no merged pull request says where it went, so the \
-                 repository's base rule is taken",
+            ),
+            Some(taken) => format!(
+                "{} was not found on {} and no merged pull request says where it went, so {taken} \
+                 is taken",
                 masked(&recorded),
                 forge.slug()
-            )
+            ),
         };
         let moved = workspaces::move_base(
             daemon,

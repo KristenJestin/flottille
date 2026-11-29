@@ -768,17 +768,21 @@ moves, and only when the forge says so:
   a lenient Auto no one approves it) is the forge's: the workspace's base stays, the answer says
   the merge into it will be refused and why, and `merge` refuses as before. A pull request that is
   not the workspace's own, a refused edit and a failed one leave it too.
-- **A base branch merged and deleted on the forge.** Before a `create` or a `merge` of a base
-  that is not one of the repository's base rule (a stacked one, started with `--base`), the forge
-  is asked whether it still has the branch (`gh api repos/<repository>/branches/<b>`; Bitbucket
-  Cloud's `refs/branches/<b>`; Data Center cannot be asked and is taken to have it). When it has
+- **A base branch gone from the forge** (merged and deleted, most often). Before a `create` of
+  any base, and before a `merge` of a base that is not one of the repository's base rule (a
+  stacked one, started with `--base`), the forge is asked whether it still has the branch (`gh
+  api repos/<repository>/branches/<b>`; Bitbucket Cloud's `refs/branches/<b>`; Data Center's
+  listing `branches?filterText=<b>`), never the local clone, which may still hold it. When it has
   not, the base goes where the branch went: the base of its merged pull request (`gh pr list
-  --head <b> --state merged`; `bkt pr list --state MERGED`) when the forge has that base, else
-  the first branch of the repository's base rule that the forge confirms it has, said in the
-  answer to be where the branch was not found, not merged and deleted. A forge's answer that is
-  not a clear "not found" (`HTTP 404` / `Not Found`, never a bare `404`: a branch named
-  `fix/1404-x` is in the URL a dropped call prints; and a 404 may also be a repository the
-  sign-in cannot see) for the base, and a clear "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
+  --head <b> --state merged`; `bkt pr list --state MERGED`) when the forge has that base. Else it
+  is the project's base branch: the first branch of the repository's base rule that the forge
+  confirms it has, else the forge's default branch (`gh api repos/<repository>`'s
+  `default_branch`; Cloud's `mainbranch`; Data Center's `default-branch`), the answer saying
+  which, and that the branch was not found, not merged and deleted. A forge's answer that is not
+  a clear "not found" (`HTTP 404` / `Not Found`, never a bare `404`: a branch named `fix/1404-x`
+  is in the URL a dropped call prints; and a 404 may also be a repository the sign-in cannot see;
+  on Data Center, a listing that was read and does not hold the branch) for the base, and a clear
+  "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
   base, and only into it (GitHub retargets a pull request there itself when its base branch is
   deleted); a pull request into any other branch is refused as before, and so is one into the
   project's base while the branch is still there.
@@ -788,8 +792,8 @@ moves, and only when the forge says so:
 `create` takes an optional `base`, the branch the pull request goes into in place of the
 workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened
 when the forge has no such branch, and it does not change the workspace's base. Without it, a
-workspace whose base branch is gone opens the pull request into where it went and says so in the
-answer.
+workspace whose base branch is gone from the forge opens the pull request into where that branch
+went, else into the project's base branch, as above, and says so in the answer.
 
 A move is made from the base its decision was read at: written only if the record still holds
 that base (one transaction), else the record is left and the answer says the base moved meanwhile

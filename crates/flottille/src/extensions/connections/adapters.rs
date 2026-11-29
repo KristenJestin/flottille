@@ -1936,6 +1936,13 @@ async fn run(
                 .to_owned(),
         );
     }
+    // The sign-in form looked at before anything is asked of the vault: a page without one says
+    // what it lacks, and agent-browser is given the fields Flottille found.
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let found = sign_in_form(program, &options, &env, &reached, &folder, network, &host).await?;
     // Written once the page is loaded, which needs no token: it asks for no secret.
     let token_file = socket.with_file_name(TOKEN_FILE);
     written(&token_file, token.as_bytes()).map_err(|error| format!("{error}"))?;
@@ -1955,6 +1962,17 @@ async fn run(
         // Two words, as agent-browser's own help shows them: the URL is a web address, which
         // never starts with `-`.
         .args(["--url", url]);
+    // Each a path from `html`, as Flottille's script makes it ([`path_end`]), never `-`.
+    if let Some(found) = &found {
+        command.args([
+            "--username-selector",
+            &found.username,
+            "--password-selector",
+            &found.password,
+            "--submit-selector",
+            &found.submit,
+        ]);
+    }
     command
         .env_clear()
         .envs(&env)
@@ -1977,6 +1995,8 @@ async fn run(
     let shared = Arc::new(login.clone());
     let mut refused = None;
     let mut stray = false;
+    // Whether anything reached the login's socket.
+    let mut asked = false;
     // Each request answered on its own: one that says nothing does not hold the plugin's.
     let mut asks = tokio::task::JoinSet::new();
     // The first refusal is the login's: one that follows is a stray request's, never its reason.
@@ -1994,6 +2014,7 @@ async fn run(
                 status = child.wait() => return status,
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
+                    asked = true;
                     asks.spawn(answer(daemon.clone(), stream, shared.clone(), token.clone()));
                 }
                 Some(done) = asks.join_next() => heard(done),
@@ -2043,11 +2064,21 @@ async fn run(
         why.push_str(&format!("; it said: {line}"));
     }
     // The plugin's own reason, when it failed before the daemon could refuse it.
-    if refused.is_none()
-        && let Some(said) = why_of(&why_file)
-        && let Some(line) = said.lines().find(|line| !line.trim().is_empty())
-    {
-        why.push_str(&format!("; Flottille's credential plugin said: {line}"));
+    let reason = why_of(&why_file).and_then(|said| {
+        said.lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+    });
+    match reason {
+        Some(line) if refused.is_none() => {
+            why.push_str(&format!("; Flottille's credential plugin said: {line}"));
+        }
+        // agent-browser says of it only that it "exited unsuccessfully".
+        None if !asked && error.contains(&format!("Plugin '{PLUGIN}'")) => why.push_str(
+            "; Flottille's credential plugin ended without asking this login for the entry, and \
+             left no reason",
+        ),
+        _ => {}
     }
     reloaded(
         program, &options, &env, &reached, &folder, url, network, &mut why,
@@ -2086,16 +2117,44 @@ async fn reload(
     url: &str,
     network: &Network,
 ) -> Result<(), String> {
+    let words = ["open", url];
+    browse(
+        program,
+        options,
+        env,
+        reached,
+        folder,
+        network,
+        &words,
+        LOGIN_LIMIT,
+    )
+    .await
+    .map(drop)
+}
+
+/// One command of agent-browser's, Flottille's own, on the login's command line, folder,
+/// environment and session, ended after `limit`: what it printed, or the first line of its error.
+#[allow(clippy::too_many_arguments)]
+async fn browse(
+    program: &[String],
+    options: &[String],
+    env: &BTreeMap<OsString, OsString>,
+    reached: &Reached<'_>,
+    folder: &Path,
+    network: &Network,
+    words: &[&str],
+    limit: Duration,
+) -> Result<String, String> {
     let mut command = tokio::process::Command::new(&program[0]);
     command
         .args(&program[1..])
         .args(options)
-        .args(["open", url])
+        .args(words)
         .env_clear()
         .envs(env)
         .current_dir(folder)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     network.entered(&mut command);
@@ -2106,21 +2165,19 @@ async fn reload(
     ))
     .map_err(|error| format!("{}: {error}", program[0]))?;
     let leader = child.id();
+    let stdout = tokio::spawn(kept(child.stdout.take()));
     let stderr = tokio::spawn(kept(child.stderr.take()));
-    let status = match tokio::time::timeout(LOGIN_LIMIT, child.wait()).await {
+    let status = match tokio::time::timeout(limit, child.wait()).await {
         Ok(status) => status.map_err(|error| error.to_string())?,
         Err(_) => {
             if let Some(leader) = leader {
                 crate::children::end_session(leader).await;
             }
-            return Err(format!(
-                "it did not end within {} seconds",
-                LOGIN_LIMIT.as_secs()
-            ));
+            return Err(format!("it did not end within {} seconds", limit.as_secs()));
         }
     };
     if status.success() {
-        return Ok(());
+        return Ok(stdout.await.unwrap_or_default());
     }
     let error = stderr.await.unwrap_or_default();
     Err(error
@@ -2128,6 +2185,190 @@ async fn reload(
         .find(|line| !line.trim().is_empty())
         .unwrap_or("it failed")
         .to_owned())
+}
+
+// ── The sign-in form ─────────────────────────────────────────────────────────────────────────
+
+/// How long the page has to show its password field once it is loaded: a page's script may draw
+/// its form after the load.
+const FORM_WAIT: Duration = Duration::from_secs(5);
+
+/// How long one look at the page may take: a script that lists fields ends at once, and a look
+/// that does not leaves the search to agent-browser, with the rest of the login's time.
+const LOOK_LIMIT: Duration = Duration::from_secs(10);
+
+/// Flottille's look at the page open: each input and button, with what tells a sign-in form's
+/// fields apart and a selector that names it alone. It never reads what a field holds.
+const FIELDS_SCRIPT: &str = r#"(() => {
+  const forms = [...document.forms];
+  const path = (e) => {
+    const steps = [];
+    for (; e && e !== document.documentElement; e = e.parentElement) {
+      let n = 1;
+      for (let s = e.previousElementSibling; s; s = s.previousElementSibling) n++;
+      steps.unshift(e.localName + ':nth-child(' + n + ')');
+    }
+    return ['html', ...steps].join(' > ');
+  };
+  const label = (e) => e.localName === 'button' ? e.textContent
+    : [...(e.labels || [])].map((l) => l.textContent).join(' ')
+      || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '';
+  return [...document.querySelectorAll('input, button')].map((e) => ({
+    tag: e.localName,
+    type: String(e.type || '').toLowerCase(),
+    name: e.getAttribute('name') || '',
+    id: e.getAttribute('id') || '',
+    autocomplete: (e.getAttribute('autocomplete') || '').toLowerCase(),
+    label: String(label(e) || '').trim().slice(0, 200),
+    form: e.form ? forms.indexOf(e.form) : -1,
+    shown: e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden',
+    selector: path(e),
+  }));
+})()"#;
+
+/// An input or a button of the page, as [`FIELDS_SCRIPT`] says it.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Field {
+    tag: String,
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+    id: String,
+    autocomplete: String,
+    label: String,
+    /// Its form's place among the page's forms, -1 outside any.
+    form: i64,
+    shown: bool,
+    selector: String,
+}
+
+/// The fields of a sign-in form, as selectors agent-browser fills and clicks.
+#[derive(Debug, PartialEq)]
+struct SignIn {
+    username: String,
+    password: String,
+    submit: String,
+}
+
+/// The sign-in form of the page open on `host`: its fields, or what it lacks. `None` when
+/// agent-browser cannot show Flottille the page (an option of the user's refuses scripts): it then
+/// looks for the fields itself, as it did before.
+async fn sign_in_form(
+    program: &[String],
+    options: &[String],
+    env: &BTreeMap<OsString, OsString>,
+    reached: &Reached<'_>,
+    folder: &Path,
+    network: &Network,
+    host: &str,
+) -> Result<Option<SignIn>, String> {
+    let deadline = tokio::time::Instant::now() + FORM_WAIT;
+    loop {
+        let words = ["--json", "eval", FIELDS_SCRIPT];
+        let looked = browse(
+            program, options, env, reached, folder, network, &words, LOOK_LIMIT,
+        );
+        let Ok(said) = looked.await else {
+            return Ok(None);
+        };
+        let Some(fields) = fields_of(&said) else {
+            return Ok(None);
+        };
+        match chosen(&fields, host) {
+            Ok(found) => return Ok(Some(found)),
+            Err(why) if tokio::time::Instant::now() >= deadline => return Err(why),
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+}
+
+/// The fields agent-browser's `--json eval` printed: its last line that holds them.
+fn fields_of(said: &str) -> Option<Vec<Field>> {
+    said.lines().rev().find_map(|line| {
+        let answer: Value = serde_json::from_str(line).ok()?;
+        serde_json::from_value(answer.get("data")?.get("result")?.clone()).ok()
+    })
+}
+
+/// The sign-in form among `fields`: the first password field shown, the username or email field
+/// before it in its form (said so by its type, its autocomplete, its label or its name, else the
+/// nearest text field), and the submit button of that form after it. What is missing is said with
+/// the page's host alone.
+fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
+    // The page can answer in place of Flottille's script: a selector is used only when it is the
+    // path the script makes, ending on the field's own tag.
+    let usable =
+        |field: &&Field| field.shown && path_end(&field.selector) == Some(field.tag.as_str());
+    let input = |field: &Field, kinds: &[&str]| {
+        field.tag == "input" && kinds.contains(&field.kind.as_str())
+    };
+    let at = fields
+        .iter()
+        .position(|field| usable(&field) && input(field, &["password"]))
+        .ok_or_else(|| format!("no password field on {host}"))?;
+    let password = &fields[at];
+    let before: Vec<&Field> = fields[..at]
+        .iter()
+        .filter(usable)
+        .filter(|field| field.form == password.form && input(field, &["text", "email", "tel"]))
+        .collect();
+    let said_so = |field: &&&Field| {
+        let words = format!("{} {} {}", field.label, field.name, field.id).to_lowercase();
+        field.kind == "email"
+            || field.autocomplete.contains("username")
+            || field.autocomplete.contains("email")
+            || ["user", "email", "e-mail", "login", "identifier", "account"]
+                .iter()
+                .any(|word| words.contains(word))
+    };
+    let username = before
+        .iter()
+        .rev()
+        .find(said_so)
+        .or(before.last())
+        .ok_or_else(|| format!("no username or email field before the password field on {host}"))?;
+    let submit = fields[at + 1..]
+        .iter()
+        .filter(usable)
+        .find(|field| {
+            field.form == password.form
+                && ((field.tag == "button" && field.kind == "submit")
+                    || input(field, &["submit", "image"]))
+        })
+        .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
+    // Each guarded: a path the page moved under (it drew itself again after the look) matches
+    // nothing rather than another field, so the secret never goes into a field a snapshot shows.
+    // A `<button>` without a `type` is a submit button; an `<input>` says its type.
+    let submit_guard = match (submit.tag.as_str(), submit.kind.as_str()) {
+        ("input", "image") => "[type=\"image\"]",
+        ("input", _) => "[type=\"submit\"]",
+        _ => ":not([type=\"button\"]):not([type=\"reset\"])",
+    };
+    Ok(SignIn {
+        username: format!("{}:not([type=\"password\"])", username.selector),
+        password: format!("{}[type=\"password\"]", password.selector),
+        submit: format!("{}{submit_guard}", submit.selector),
+    })
+}
+
+/// The tag a selector of [`FIELDS_SCRIPT`]'s shape ends on: `html`, then steps
+/// ` > <tag>:nth-child(<n>)`. `None` for anything else, which the page made up.
+fn path_end(selector: &str) -> Option<&str> {
+    let mut end = None;
+    for step in selector.strip_prefix("html > ")?.split(" > ") {
+        let (tag, place) = step.split_once(":nth-child(")?;
+        let place = place.strip_suffix(')')?;
+        let tagged = tag.starts_with(|c: char| c.is_ascii_lowercase())
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !tagged || place.is_empty() || !place.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        end = Some(tag);
+    }
+    end
 }
 
 /// The plugin's reason, its first [`WHY_BYTES`]: never through a link, never a file that is not
@@ -2622,6 +2863,212 @@ mod tests {
         ] {
             assert_eq!(version(text), None, "{text}");
         }
+    }
+
+    /// A field of a page, as Flottille's script describes it; [`page`] gives it its selector.
+    fn field(tag: &str, kind: &str, id: &str, label: &str, form: i64) -> Field {
+        Field {
+            tag: tag.into(),
+            kind: kind.into(),
+            name: id.into(),
+            id: id.into(),
+            label: label.into(),
+            form,
+            shown: true,
+            ..Field::default()
+        }
+    }
+
+    /// `fields` as children of the page's body, each the selector Flottille's script makes.
+    fn page<const N: usize>(mut fields: [Field; N]) -> [Field; N] {
+        for (at, field) in fields.iter_mut().enumerate() {
+            field.selector = format!(
+                "html > body:nth-child(2) > {}:nth-child({})",
+                field.tag,
+                at + 1
+            );
+        }
+        fields
+    }
+
+    #[test]
+    fn a_keycloak_form_is_found_by_its_types_and_label() {
+        // A Keycloak realm's form: a text field (no type=email) labelled "Username or email",
+        // the password, a hidden field, and the "Sign In" input; a search box above the form.
+        let mut user = field("input", "text", "username", "Username or email", 0);
+        user.autocomplete = "off".into();
+        let mut hidden = field("input", "hidden", "credentialId", "", 0);
+        hidden.shown = false;
+        let fields = page([
+            field("input", "text", "q", "Search", -1),
+            user,
+            field("input", "password", "password", "Password", 0),
+            hidden,
+            field("input", "submit", "kc-login", "", 0),
+        ]);
+        assert_eq!(
+            chosen(&fields, "sso.example.test"),
+            Ok(SignIn {
+                username: "html > body:nth-child(2) > input:nth-child(2):not([type=\"password\"])"
+                    .into(),
+                password: "html > body:nth-child(2) > input:nth-child(3)[type=\"password\"]".into(),
+                submit: "html > body:nth-child(2) > input:nth-child(5)[type=\"submit\"]".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_username_is_the_field_its_label_names_before_the_password_of_its_form() {
+        // A sign-up form beside it, and a remember-me text field: the account field is the one
+        // its label names, in the password's own form.
+        let fields = page([
+            field("input", "email", "signup-email", "Email", 0),
+            field("button", "submit", "signup", "Sign up", 0),
+            field("input", "text", "account", "Account name", 1),
+            field("input", "text", "nickname", "Shown as", 1),
+            field("input", "password", "secret", "Password", 1),
+            field("button", "button", "show", "Show", 1),
+            field("button", "submit", "go", "Sign in", 1),
+        ]);
+        let found = chosen(&fields, "sso.example.test").unwrap();
+        assert!(
+            found.username.starts_with(&fields[2].selector),
+            "{}",
+            found.username
+        );
+        assert!(
+            found.password.starts_with(&fields[4].selector),
+            "{}",
+            found.password
+        );
+        assert_eq!(
+            found.submit,
+            "html > body:nth-child(2) > button:nth-child(7):not([type=\"button\"]):not([type=\"reset\"])"
+        );
+    }
+
+    #[test]
+    fn a_page_without_a_password_field_says_so_with_its_host() {
+        let fields = page([field("input", "text", "q", "Search", -1)]);
+        assert_eq!(
+            chosen(&fields, "sso.example.test"),
+            Err("no password field on sso.example.test".to_owned())
+        );
+        // A hidden one is none.
+        let [mut hidden] = page([field("input", "password", "password", "Password", 0)]);
+        hidden.shown = false;
+        assert!(chosen(&[hidden], "sso.example.test").is_err());
+    }
+
+    #[test]
+    fn a_form_without_a_username_or_a_submit_says_which() {
+        let alone = page([
+            field("input", "password", "password", "Password", 0),
+            field("button", "submit", "go", "Sign in", 0),
+        ]);
+        assert_eq!(
+            chosen(&alone, "sso.example.test"),
+            Err("no username or email field before the password field on sso.example.test".into())
+        );
+        let unsent = page([
+            field("input", "email", "email", "Email", 0),
+            field("input", "password", "password", "Password", 0),
+            field("button", "button", "go", "Sign in", 0),
+        ]);
+        assert_eq!(
+            chosen(&unsent, "sso.example.test"),
+            Err("no submit button in the sign-in form on sso.example.test".into())
+        );
+    }
+
+    #[test]
+    fn a_password_selector_matches_only_a_password_field() {
+        // The page drew itself again between the look and the fill (a banner inserted above the
+        // form): the path now leads to the username field. Its guard makes it match nothing,
+        // so the secret is never typed into a field whose value a snapshot shows.
+        let fields = page([
+            field("input", "email", "email", "Email", 0),
+            field("input", "password", "password", "Password", 0),
+            field("button", "submit", "go", "Sign in", 0),
+        ]);
+        let found = chosen(&fields, "sso.example.test").unwrap();
+        assert_eq!(
+            found.password,
+            format!("{}[type=\"password\"]", fields[1].selector)
+        );
+        assert!(
+            found.username.ends_with(":not([type=\"password\"])"),
+            "{}",
+            found.username
+        );
+    }
+
+    #[test]
+    fn a_selector_the_page_made_up_is_refused() {
+        // The page's own script answers in place of Flottille's (it replaced
+        // `querySelectorAll`): a selector that is not the path Flottille's script makes is no
+        // field, so no selector of the page's reaches agent-browser.
+        for made_up in [
+            "#password",
+            "input",
+            "html",
+            "html > body:nth-child(2) > input:nth-child(1), input[type=text]",
+            "html > body:nth-child(2) > input:nth-child(x)",
+            "html > body:nth-child(2) > Input:nth-child(1)",
+            "html > body:nth-child(2) > input:nth-child(1) ~ input",
+            "html > body:nth-child(2) > input:nth-child(1)[type=text]",
+            "-html > input:nth-child(1)",
+        ] {
+            let mut password = field("input", "password", "password", "Password", 0);
+            password.selector = made_up.into();
+            assert_eq!(
+                chosen(&[password], "sso.example.test"),
+                Err("no password field on sso.example.test".to_owned()),
+                "{made_up}"
+            );
+        }
+        // A path whose last step is not the tag the field says it is.
+        let mut password = field("input", "password", "password", "Password", 0);
+        password.selector = "html > body:nth-child(2) > textarea:nth-child(1)".into();
+        assert!(chosen(&[password], "sso.example.test").is_err());
+    }
+
+    #[test]
+    fn a_path_as_the_script_makes_it_is_given_with_its_guard() {
+        // A form as a real page nests it: the selectors are the script's paths from `html`.
+        let mut fields = [
+            field("input", "text", "username", "Username or email", 0),
+            field("input", "password", "password", "Password", 0),
+            field("input", "submit", "kc-login", "", 0),
+        ];
+        let form =
+            "html > body:nth-child(2) > div:nth-child(1) > div:nth-child(3) > form:nth-child(1)";
+        fields[0].selector = format!("{form} > div:nth-child(1) > input:nth-child(2)");
+        fields[1].selector = format!("{form} > div:nth-child(2) > input:nth-child(2)");
+        fields[2].selector = format!("{form} > div:nth-child(4) > input:nth-child(1)");
+        assert_eq!(
+            chosen(&fields, "sso.example.test"),
+            Ok(SignIn {
+                username: format!(
+                    "{form} > div:nth-child(1) > input:nth-child(2):not([type=\"password\"])"
+                ),
+                password: format!(
+                    "{form} > div:nth-child(2) > input:nth-child(2)[type=\"password\"]"
+                ),
+                submit: format!("{form} > div:nth-child(4) > input:nth-child(1)[type=\"submit\"]"),
+            })
+        );
+    }
+
+    #[test]
+    fn the_fields_are_read_from_agent_browsers_json() {
+        let said = "notice\n{\"success\":true,\"data\":{\"result\":[{\"tag\":\"input\",\
+            \"type\":\"password\",\"form\":0,\"shown\":true,\"selector\":\"html > body\"}],\
+            \"origin\":\"https://sso.example.test/\"}}\n";
+        let fields = fields_of(said).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].kind, "password");
+        assert!(fields_of("✓ done").is_none());
     }
 
     #[test]

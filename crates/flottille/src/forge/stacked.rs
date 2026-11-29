@@ -1,12 +1,12 @@
-//! The base of a stacked workspace (#1323, #1245; `docs/forges.md`, "A workspace's base"): a
-//! workspace started from another ticket's branch, once that branch is merged and deleted on the
-//! forge, goes where it went. Only what the forge says counts: the branch is gone from it, and a
-//! merged pull request of that branch names where it went.
+//! The base of a stacked workspace (#1323, #1245, #1545; `docs/forges.md`, "A workspace's
+//! base"): a workspace started from another ticket's branch, once that branch is merged and deleted
+//! on the forge, goes where it went, else into the project's base branch. Only what the forge says
+//! counts: the branch is gone from it, a merged pull request of that branch names where it went,
+//! and the branches it has and its default one say what the project's base is.
 
 use super::{Forge, bitbucket, branch_name, declared, gh_json, gh_text};
 
-/// Whether the forge has the branch: the error it answered with when it could not say. A Data
-/// Center repository cannot be asked (`bkt` has no such call), and has every branch.
+/// Whether the forge has the branch: the error it answered with when it could not say.
 pub(super) async fn has_branch(forge: &Forge, branch: &str) -> Result<bool, String> {
     let found = match forge {
         Forge::GitHub { .. } => {
@@ -22,7 +22,10 @@ pub(super) async fn has_branch(forge: &Forge, branch: &str) -> Result<bool, Stri
             .await
             .map(|_| ())
         }
-        Forge::Bitbucket { .. } if !bitbucket::cloud(forge) => return Ok(true),
+        // A listing, not a read of the branch: its 404 is the repository's, never the branch's.
+        Forge::Bitbucket { .. } if !bitbucket::cloud(forge) => {
+            return bitbucket::dc_has_branch(forge, branch).await;
+        }
         Forge::Bitbucket { .. } => bitbucket::branch_exists(forge, &encoded(branch)).await,
     };
     match found {
@@ -89,32 +92,68 @@ pub(super) async fn successor(forge: &Forge, base: &str) -> Option<String> {
     (has_branch(forge, &to).await == Ok(true)).then_some(to)
 }
 
+/// The branch the repository on the forge names as its default; none when it could not say.
+async fn default_branch(forge: &Forge) -> Option<String> {
+    match forge {
+        Forge::GitHub { .. } => {
+            let path = format!("repos/{}", forge.slug());
+            gh_text(&[
+                "api",
+                &path,
+                "--hostname",
+                declared::GITHUB,
+                "--jq",
+                ".default_branch",
+            ])
+            .await
+            .ok()
+            .map(|said| said.trim().to_owned())
+        }
+        Forge::Bitbucket { .. } => bitbucket::default_branch(forge).await,
+    }
+}
+
 /// Where a workspace's base went, and how it is known.
 pub(super) struct Moved {
     pub to: String,
-    /// Said by a merged pull request of the base; else a guess from the repository's base rule.
-    pub merged: bool,
+    pub by: By,
+}
+
+/// What says where a gone base's pull requests go.
+pub(super) enum By {
+    /// A merged pull request of the base went there.
+    Merged,
+    /// The repository's base rule names it, in the project's settings.
+    Rule,
+    /// It is the repository's default branch on the forge.
+    Default,
 }
 
 /// Where the workspace's `base` went, when it is gone from the forge: the base of its merged pull
-/// request, else the first branch of the repository's own base rule the forge confirms it has.
-/// None while the base is there, when it is one of the rule's (the project's own, not a stacked
-/// one), or when the forge could not say: an answer that is not a clear "not found" for the base
-/// and a clear "found" for where it went moves nothing.
+/// request, else the first branch of the repository's own base rule the forge confirms it has,
+/// else the forge's default branch. None while the base is there, or when the forge could not say:
+/// an answer that is not a clear "not found" for the base and a clear "found" for where it went
+/// moves nothing.
 pub(super) async fn moved(forge: &Forge, base: &str, rule: &[String]) -> Option<Moved> {
-    if rule.iter().any(|branch| branch == base) || has_branch(forge, base).await != Ok(false) {
+    if has_branch(forge, base).await != Ok(false) {
         return None;
     }
     if let Some(to) = successor(forge, base).await {
-        return Some(Moved { to, merged: true });
+        return Some(Moved { to, by: By::Merged });
     }
     for branch in rule {
         if has_branch(forge, branch).await == Ok(true) {
             return Some(Moved {
                 to: branch.clone(),
-                merged: false,
+                by: By::Rule,
             });
         }
     }
-    None
+    let to = default_branch(forge)
+        .await
+        .filter(|to| branch_name(to) && to != base)?;
+    (has_branch(forge, &to).await == Ok(true)).then_some(Moved {
+        to,
+        by: By::Default,
+    })
 }

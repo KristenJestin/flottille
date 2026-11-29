@@ -125,6 +125,9 @@
 //! 404)`, and the path is percent-decoded as a server does (`%25` is a `%` of the name; a `%`
 //! that starts no escape is `Bad Request (HTTP 400)`).
 //!
+//! `default_branch` (`{"acme/api": "develop"}`) is what `api repos/<owner>/<name> --jq
+//! .default_branch` answers; a repository it does not name is `Not Found (HTTP 404)`.
+//!
 //! `issue list` keeps the issues of `--state` (`open` by default), with a `--label` and an
 //! `--assignee` (`labels[].name`, `assignees[].login`) when given and, for `--search`, those whose
 //! title or body hold its words (a simplification of GitHub's search; an `in:title,body,comments`
@@ -826,6 +829,14 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             } else {
                 println!("{}", Value::from(users));
             }
+            0
+        }
+        ["api", path, .., "--jq", ".default_branch"] if path.starts_with("repos/") => {
+            let Some(branch) = script["default_branch"][&path["repos/".len()..]].as_str() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            println!("{branch}");
             0
         }
         ["api", path, ..] if path.starts_with("repos/") && path.contains("/branches/") => {

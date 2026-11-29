@@ -343,8 +343,8 @@ impl Render for MainArea {
             .text_color(p.text);
         let page = div().flex_1().min_h_0().relative();
         let page = match &self.page {
-            // Nothing read yet: what there is is not known.
-            Page::Empty if !self.read => page,
+            // Nothing read yet of the page's machine: what there is is not known (#1579).
+            Page::Empty if !self.read || self.reading => page,
             Page::Empty => page.child(
                 div()
                     .size_full()

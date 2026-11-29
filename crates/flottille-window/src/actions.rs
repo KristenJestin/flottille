@@ -143,6 +143,9 @@ pub enum Command {
         /// The mode the user chose for this session (`ask`, `auto` or `full`); none when they
         /// chose nothing, so that the daemon applies the machine's default.
         mode: Option<String>,
+        /// The page that stands in for the session until the answer, which says it again: the
+        /// answer finds its own page, whichever answer comes first (#1579).
+        stand_in: Option<String>,
     },
     /// Enables or disables a provider in `providers.toml`.
     SetProvider {
@@ -1035,11 +1038,15 @@ pub enum Outcome {
         agent: String,
         /// Its title, as the daemon gave it, or else the first line of its brief.
         title: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// No session started, and why, in a sentence.
     NotStarted {
         project: String,
         why: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// A workspace was created, prepared again or removed as asked.
     WorkspaceDone {
@@ -1712,7 +1719,7 @@ impl Actions {
                 | Command::WindowSet { .. }
                 | Command::ArrangementChange { .. }
         ) {
-            let _ = self.keeper.send(Keep::Do(command));
+            let _ = self.keeper.send(Keep::Do(Box::new(command)));
             return;
         }
         if let Command::Details(project) = command {
@@ -1862,7 +1869,8 @@ impl Actions {
 
 /// What the keeper's thread is asked.
 enum Keep {
-    Do(Command),
+    // Boxed: a command is large, a barrier small.
+    Do(Box<Command>),
     /// Answers once everything asked before it was.
     Barrier(Sender<()>),
 }
@@ -1885,7 +1893,7 @@ fn keep(connect: Connect, asked: Receiver<Keep>, updates: Updates, bounds: Bound
                 let _ = done.send(());
                 continue;
             }
-            Keep::Do(command) => command,
+            Keep::Do(command) => *command,
         };
         let outcome = match command {
             Command::DraftRead { key } => {
@@ -2688,6 +2696,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             mode,
+            stand_in,
         } => {
             let workspace = match target {
                 Target::Main => None,
@@ -2706,8 +2715,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 (&images, &texts),
                 bounds.quick,
             ) {
-                Ok(Ok(started)) => started_outcome(&project, &message, &started),
-                Ok(Err(why)) | Err(why) => Outcome::NotStarted { project, why },
+                Ok(Ok(started)) => started_outcome(&project, &message, &started, stand_in),
+                Ok(Err(why)) | Err(why) => Outcome::NotStarted {
+                    project,
+                    why,
+                    stand_in,
+                },
             }
         }
         Command::SetProvider { name, enabled } => {
@@ -4429,7 +4442,12 @@ fn start_params(
     })
 }
 
-fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
+fn started_outcome(
+    project: &str,
+    message: &str,
+    started: &Value,
+    stand_in: Option<String>,
+) -> Outcome {
     let title = match started["agent"]["title"].as_str() {
         Some(title) if !title.trim().is_empty() => title.to_owned(),
         _ => message
@@ -4444,10 +4462,12 @@ fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
             project: project.to_owned(),
             agent: agent.to_owned(),
             title,
+            stand_in,
         },
         None => Outcome::NotStarted {
             project: project.to_owned(),
             why: "Flottille did not say which agent it started".into(),
+            stand_in,
         },
     }
 }
@@ -4698,6 +4718,7 @@ mod tests {
             images: Vec::new(),
             texts: Vec::new(),
             mode: None,
+            stand_in: None,
         }
     }
 
@@ -4716,7 +4737,8 @@ mod tests {
             Some(Outcome::Started {
                 project: "atlas".into(),
                 agent: "made-up-agent".into(),
-                title: "Fix the timeout".into()
+                title: "Fix the timeout".into(),
+                stand_in: None,
             })
         );
     }
@@ -4731,7 +4753,8 @@ mod tests {
         let actions = Actions::spawn_bounded(daemon(&["agent.start"]), sender, bounds);
         actions.send(start_in_main());
 
-        let Some(Outcome::NotStarted { project, why }) = next(&mut updates, Duration::from_secs(5))
+        let Some(Outcome::NotStarted { project, why, .. }) =
+            next(&mut updates, Duration::from_secs(5))
         else {
             panic!("no answer of the window's own");
         };

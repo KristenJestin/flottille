@@ -498,6 +498,13 @@ pending requests.
   back.`
 - **Waiting**: the call waits `timeout` seconds (30 by default) for the end. A task
   that keeps running (`serve`) answers at once, and one already running for the agent is joined.
+  **An urgent note pinned for the agent answers the call early** (#1558): the run is detached as
+  at the timeout (the answer says it is running, with its id, and its end is delivered, once),
+  and the note goes in that answer, so the turn is kept and the 30 s fallback does not cancel it.
+  Another agent's note does not, nor a note too long for what the answer leaves of a result: that
+  one waits for the fallback, as before. Two run calls of the agent waiting at once are both woken
+  and usually both answer early, only one of them carrying the note; one that looks after the
+  other took it goes on waiting.
   A call its client gives up because Flottille cancelled its turn (to take a delivery that was
   not taken in time, a message sent at once, a compaction) leaves its run going, as the timeout
   does: its end is delivered, also when it ends as the call is given up. **The user's Stop on the
@@ -895,8 +902,10 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   gate with another method, `refused: forge merge by merge takes no message: …`, or on another
   action), or re-runs the failed jobs of its last
   commit's pipelines (`docs/commands.md`, "`forge`"). **`create`** also takes `base` (the branch it
-  goes into, in place of the workspace's, which must exist on the forge; `docs/forges.md`, "A
-  workspace's base"), `reviewers`
+  goes into, in place of the workspace's, which must exist on the forge; left out when the
+  workspace's base branch is gone from the forge, it goes where that branch's merge went, else
+  into the project's base branch, the base rule's or the forge's default one, and the answer says
+  so; `docs/forges.md`, "A workspace's base"), `reviewers`
   (each a person as the agent knows them, "People" below; added to the project's, none twice,
   and asked **when the pull request is opened, on GitHub (`gh pr create --reviewer`) and on
   Bitbucket (`bkt pr create --reviewer`) alike**: an agent adds none afterwards with `edit`,
