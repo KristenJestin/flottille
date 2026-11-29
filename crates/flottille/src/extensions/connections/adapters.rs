@@ -1962,7 +1962,7 @@ async fn run(
         // Two words, as agent-browser's own help shows them: the URL is a web address, which
         // never starts with `-`.
         .args(["--url", url]);
-    // Each a selector Flottille's script made, which starts with `html` and never with `-`.
+    // Each a path from `html`, as Flottille's script makes it ([`path_end`]), never `-`.
     if let Some(found) = &found {
         command.args([
             "--username-selector",
@@ -2281,9 +2281,10 @@ fn fields_of(said: &str) -> Option<Vec<Field>> {
 /// nearest text field), and the submit button of that form after it. What is missing is said with
 /// the page's host alone.
 fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
-    let usable = |field: &&Field| {
-        field.shown && !field.selector.is_empty() && !field.selector.starts_with('-')
-    };
+    // The page can answer in place of Flottille's script: a selector is used only when it is the
+    // path the script makes, ending on the field's own tag.
+    let usable =
+        |field: &&Field| field.shown && path_end(&field.selector) == Some(field.tag.as_str());
     let input = |field: &Field, kinds: &[&str]| {
         field.tag == "input" && kinds.contains(&field.kind.as_str())
     };
@@ -2321,11 +2322,38 @@ fn chosen(fields: &[Field], host: &str) -> Result<SignIn, String> {
                     || input(field, &["submit", "image"]))
         })
         .ok_or_else(|| format!("no submit button in the sign-in form on {host}"))?;
+    // Each guarded: a path the page moved under (it drew itself again after the look) matches
+    // nothing rather than another field, so the secret never goes into a field a snapshot shows.
+    // A `<button>` without a `type` is a submit button; an `<input>` says its type.
+    let submit_guard = match (submit.tag.as_str(), submit.kind.as_str()) {
+        ("input", "image") => "[type=\"image\"]",
+        ("input", _) => "[type=\"submit\"]",
+        _ => ":not([type=\"button\"]):not([type=\"reset\"])",
+    };
     Ok(SignIn {
-        username: username.selector.clone(),
-        password: password.selector.clone(),
-        submit: submit.selector.clone(),
+        username: format!("{}:not([type=\"password\"])", username.selector),
+        password: format!("{}[type=\"password\"]", password.selector),
+        submit: format!("{}{submit_guard}", submit.selector),
     })
+}
+
+/// The tag a selector of [`FIELDS_SCRIPT`]'s shape ends on: `html`, then steps
+/// ` > <tag>:nth-child(<n>)`. `None` for anything else, which the page made up.
+fn path_end(selector: &str) -> Option<&str> {
+    let mut end = None;
+    for step in selector.strip_prefix("html > ")?.split(" > ") {
+        let (tag, place) = step.split_once(":nth-child(")?;
+        let place = place.strip_suffix(')')?;
+        let tagged = tag.starts_with(|c: char| c.is_ascii_lowercase())
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !tagged || place.is_empty() || !place.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        end = Some(tag);
+    }
+    end
 }
 
 /// The plugin's reason, its first [`WHY_BYTES`]: never through a link, never a file that is not
