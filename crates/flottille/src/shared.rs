@@ -203,6 +203,21 @@ pub fn keep(folder: &Path, changes: Vec<(String, Kept)>) -> Vec<String> {
     changed
 }
 
+/// The values `lacks` says the hub open now does not keep, taken out of what this machine keeps:
+/// no value of all machines while that hub is the user's (`crate::hub_session`).
+pub fn take_out(folder: &Path, lacks: impl Fn(&str) -> bool) -> Values {
+    let mut values = read(folder);
+    let (out, kept): (Values, Values) = std::mem::take(&mut values)
+        .into_iter()
+        .partition(|(name, _)| lacks(name));
+    if !out.is_empty()
+        && let Err(error) = write(folder, &kept)
+    {
+        eprintln!("flottille daemon: the values of all machines are not kept: {error}");
+    }
+    out
+}
+
 /// What the hub sent, taken: the values it holds newer than this machine's are kept, and the names
 /// of those this machine must give the hub again (its own newer, one the hub lacks, or one sealed
 /// for fewer machines than the members have now, a machine having been paired since).

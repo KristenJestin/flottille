@@ -121,8 +121,9 @@ impl Control {
     /// sealed would be larger than the hub keeps. Where it went: `sent` to a hub open now, whose
     /// refusal is said later (`settings.share_refused`), `later` with none open, `old-hub` to a
     /// hub of before the values of all machines, which keeps none, or of before one of these
-    /// values, which is never asked to keep it (so never refuses it).
-    pub(crate) fn share(&self, text: &str) -> Result<&'static str, String> {
+    /// values, which is never asked to keep it (so never refuses it). Beside it, the names of
+    /// those it does not keep: the caller keeps them as this machine's own, as decided here once.
+    pub(crate) fn share(&self, text: &str) -> Result<(&'static str, Vec<String>), String> {
         let (_, members) = self.checked()?;
         // A value the hub open now does not keep (one of a version before it) is no value of
         // all machines: it stays this machine's own (`crate::all_settings`), never given.
@@ -142,7 +143,7 @@ impl Control {
             Some(_) => "sent",
         };
         self.give(&members, &changed, true);
-        Ok(delivery)
+        Ok((delivery, lacked.into_iter().map(|(name, _)| name).collect()))
     }
 
     /// Why `share` would refuse the value `name` of `params` for its size, sealed for every
@@ -253,8 +254,28 @@ impl Control {
         if !changed.is_empty() {
             (self.emit)("settings.shared_changed", json!({"names": changed}));
         }
+        self.lacked_by_hub();
         self.give(members, &again, false);
         self.unshare(crate::shared::void(&hub, &self.key, members));
+    }
+
+    /// The values this machine kept for all machines that the hub open now does not keep (shared
+    /// while the hub was out of reach, one of before them answering): never given, they leave the
+    /// values of all machines and become this machine's own, said to the user as the hub's
+    /// refusal (`crate::all_settings::kept_here`).
+    fn lacked_by_hub(&self) {
+        let Some(asker) = self.asker.borrow().clone().filter(Asker::takes_shared) else {
+            return;
+        };
+        let lacked = crate::shared::take_out(&self.folder, |name| !asker.keeps(name));
+        if lacked.is_empty() {
+            return;
+        }
+        let values: serde_json::Map<String, Value> = lacked
+            .into_iter()
+            .map(|(name, kept)| (name, Value::String(kept.value)))
+            .collect();
+        (self.emit)("settings.kept_here", json!({"values": values}));
     }
 
     /// The hub's copies `void` dropped, as this machine asks a hub that takes it: a hub of before

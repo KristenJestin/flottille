@@ -416,10 +416,13 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                          with all machines",
                     )
                 })?;
-            let delivery = control.share(&asked.signed).map_err(Failure::refused)?;
-            for (name, value) in &values {
-                if !control.keeps(name) {
-                    keep_here(daemon, name, value)?;
+            let (delivery, lacked) = control.share(&asked.signed).map_err(Failure::refused)?;
+            for name in &lacked {
+                match values.get(name).map(String::as_str) {
+                    // Emptied on a hub that does not keep it: this machine's own choice goes.
+                    Some("") => use_all(daemon, name)?,
+                    Some(value) => keep_here(daemon, name, value)?,
+                    None => {}
                 }
             }
             applied(daemon, &values.into_keys().collect::<Vec<_>>());
@@ -448,6 +451,34 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
         )),
     }
 }
+
+/// What the hub open now does not keep of the values this machine kept for all machines (shared
+/// while the hub was out of reach, one of before them answering): each becomes this machine's
+/// own, unless it holds its own already, and the user is told as of a refusal of the hub's.
+pub fn kept_here(daemon: &Arc<Daemon>, values: BTreeMap<String, String>) {
+    let names: Vec<String> = values.keys().cloned().collect();
+    let held = own(daemon, &values).map_or_else(|_| Vec::new(), |(own, _)| own);
+    for (name, value) in &values {
+        if !held.contains(name)
+            && let Err(failure) = keep_here(daemon, name, value)
+        {
+            eprintln!(
+                "flottille daemon: {name} is not kept on this machine: {}",
+                failure.message
+            );
+        }
+    }
+    applied(daemon, &names);
+    for name in names {
+        let refused = json!({"name": name, "why": HUB_LACKS, "answered": true});
+        if let Err(error) = daemon.emit("settings.share_refused", refused) {
+            eprintln!("flottille daemon: settings.share_refused was not stored: {error}");
+        }
+    }
+}
+
+/// Why a value the hub does not keep was not shared.
+const HUB_LACKS: &str = "the hub does not keep it";
 
 /// Writes `value` as this machine's own `name`, through the setting's own method: what a hub
 /// that does not keep the name for all machines (one of a version before it) leaves to this
