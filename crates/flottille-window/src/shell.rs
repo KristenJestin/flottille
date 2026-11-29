@@ -464,10 +464,10 @@ pub struct Shell {
     starts_made: u64,
     /// The session the daemon just started, until the list has it: its page stays meanwhile.
     just_started: Option<JustStarted>,
-    /// The page that stands in for the session asked last, until it started: it is found again
-    /// when the user comes back to it, and whichever machine's pages are in front when the
-    /// daemon answers, the answer is its.
-    standing: Option<Entity<SessionPage>>,
+    /// The pages that stand in for the sessions asked and not started yet, oldest first: each is
+    /// found again when the user comes back to it, and whichever machine's pages are in front
+    /// when the daemon answers, the answer is its own.
+    standing: Vec<Entity<SessionPage>>,
     /// The link's updates, until a task takes them.
     updates: Option<UnboundedReceiver<Update>>,
     _link: Task<()>,
@@ -1059,7 +1059,7 @@ impl Shell {
             started_there: Vec::new(),
             starts_made: 0,
             just_started: None,
-            standing: None,
+            standing: Vec::new(),
             updates: Some(updates),
             _link: Task::ready(()),
             _clock,
@@ -2931,8 +2931,11 @@ impl Shell {
             return Some(open);
         }
         // The page that stands in for a session being started, come back to.
-        if let Some(standing) = self.standing.clone()
-            && standing.read(cx).id() == agent
+        if let Some(standing) = self
+            .standing
+            .iter()
+            .find(|page| page.read(cx).id() == agent)
+            .cloned()
         {
             self.session_page = Some(standing.clone());
             return Some(standing);
@@ -3085,15 +3088,30 @@ impl Shell {
         reply
     }
 
-    /// The page that stands in for a session of `project` being started on the machine that
-    /// answers, shown or not.
-    fn standing_in(&self, project: &str, cx: &App) -> Option<Entity<SessionPage>> {
-        let page = self.standing.as_ref()?;
-        let read = page.read(cx);
-        (read.is_starting(cx)
-            && read.project() == project
-            && read.machine() == self.answering.as_deref())
-        .then(|| page.clone())
+    /// The page that stands in for the session of `project` the machine that answers was asked
+    /// to start, shown or not: of those still waiting, the one titled `title` when the answer
+    /// says it, or else the oldest.
+    fn standing_in(
+        &self,
+        project: &str,
+        title: Option<&str>,
+        cx: &App,
+    ) -> Option<Entity<SessionPage>> {
+        let waiting: Vec<&Entity<SessionPage>> = self
+            .standing
+            .iter()
+            .filter(|page| {
+                let read = page.read(cx);
+                read.start(cx) == Some(crate::loading::Start::Asked)
+                    && read.project() == project
+                    && read.machine() == self.answering.as_deref()
+            })
+            .collect();
+        waiting
+            .iter()
+            .find(|page| Some(page.read(cx).title()) == title)
+            .or(waiting.first())
+            .map(|page| (*page).clone())
     }
 
     /// The agent the history shows on the session page `page`, of the row `row`.
@@ -4062,7 +4080,7 @@ impl Shell {
                 };
                 // The page that stood in for it is the session's now, the same page (#1579),
                 // whichever machine's pages are in front: the user finds it again there.
-                let standing = self.standing_in(&project, cx);
+                let standing = self.standing_in(&project, Some(&title), cx);
                 let from_project = self.selected == Some(Selection::Project(project.clone()));
                 let mut on_it = false;
                 if standing.is_some() || (self.pages_shown() && from_project) {
@@ -4075,7 +4093,7 @@ impl Shell {
                         status: status.clone(),
                     });
                     if let Some(page) = standing {
-                        self.standing = None;
+                        self.standing.retain(|standing| *standing != page);
                         let was = Selection::Session(page.read(cx).id().to_owned());
                         on_it = self.selected.as_ref() == Some(&was);
                         self.history.rename(&was, &Selection::Session(row.clone()));
@@ -4112,7 +4130,7 @@ impl Shell {
                 }
                 // The page that stood in for it says why, where the answer would have come, shown
                 // or not: the user finds it there.
-                if let Some(page) = self.standing_in(&project, cx) {
+                if let Some(page) = self.standing_in(&project, None, cx) {
                     page.update(cx, |page, cx| page.not_started(&why, cx));
                     gpui_design_system::toast(
                         gpui_design_system::Toast::failure(NOT_STARTED).detail(why),
@@ -7399,11 +7417,17 @@ impl Shell {
     }
 
     /// A session was asked from the project page's composer: its page opens now, standing in for
-    /// it with its place and its message, until the daemon answers (#1579). Asked again from that
-    /// page, the same page waits again.
+    /// it with its place and its message, until the daemon answers (#1579). Asked again from the
+    /// page of a start that was refused ("Try again"), that page waits again; from anywhere else,
+    /// a page of its own opens.
     pub fn starting(&mut self, starting: Starting, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.standing.clone()
-            && page.read(cx).is_starting(cx)
+        if let Some(page) = self.session_page.clone()
+            && self.standing.contains(&page)
+            && self.selected == Some(Selection::Session(page.read(cx).id().to_owned()))
+            && matches!(
+                page.read(cx).start(cx),
+                Some(crate::loading::Start::Refused(_))
+            )
             && page.read(cx).project() == starting.project
             && page.read(cx).machine() == starting.machine.as_deref()
         {
@@ -7475,7 +7499,7 @@ impl Shell {
         let providers = self.providers.clone();
         page.update(cx, |page, cx| page.set_providers(&providers, cx));
         self.session_page = Some(page.clone());
-        self.standing = Some(page);
+        self.standing.push(page);
         // A place of the history, which becomes the session's once it started.
         self.select(Selection::Session(id), window, cx);
     }

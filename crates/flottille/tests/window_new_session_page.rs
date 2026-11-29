@@ -854,3 +854,158 @@ fn a_machine_that_loses_its_last_project_lands_on_this_machine_s(cx: &mut TestAp
             && !present(cx, VEIL)
     });
 }
+
+/// What the page's own composer holds.
+fn reply_text(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| {
+        page.reply()
+            .map(|reply| reply.read(cx).field().read(cx).value().to_string())
+    })
+}
+
+#[gpui_kit::test]
+fn a_start_asked_again_from_the_project_page_opens_a_new_page_at_once(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.refuse("agent.start", Some("made-up failure"));
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Try the broken start", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page says it did not start", |cx| {
+        present(cx, "session-not-started")
+    });
+    let refused = session_page(&shell, cx).unwrap();
+    eventually("the daemon has the first one", || roots(&user).len() == 1);
+    let before = roots(&user).remove(0);
+
+    // Back on the project's page, the message edited and sent again: a page of its own, at once.
+    relay.refuse("agent.start", None);
+    relay.hold("agent.start");
+    back(&shell, cx);
+    until(&shell, cx, "the project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("atlas".into()))
+        })
+    });
+    frames(&shell, cx, 30);
+    type_task(" now", cx);
+    let composer = shell.read_with(cx, |s, _| s.composer_of("atlas").cloned().unwrap());
+    let message = composer.read_with(cx, |c, cx| c.field().read(cx).value().trim().to_owned());
+    cx.update(|window, cx| window.click("send", cx));
+    frames(&shell, cx, 2);
+    let page = session_page(&shell, cx).expect("the new session's page is shown at once");
+    assert_ne!(page, refused, "a new page, not the refused one");
+    says_it_starts(cx, &message);
+
+    // The refused start's answer only was refused: the daemon has that session too.
+    eventually("the daemon started it", || roots(&user).len() == 2);
+    let agent = roots(&user)
+        .into_iter()
+        .find(|id| id.as_str() != before)
+        .unwrap();
+    relay.release("agent.start");
+    until(&shell, cx, "the started session is the new page's", |cx| {
+        page_id(&shell, cx).as_deref() == Some(agent.as_str())
+    });
+    assert_eq!(session_page(&shell, cx).unwrap(), page);
+}
+
+#[gpui_kit::test]
+fn two_sessions_starting_at_once_each_become_their_page(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    project(&user, "borealis");
+    let relay = Relay::default();
+    relay.hold("agent.start");
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+
+    // A start in atlas, the user writing on its page, then a start in borealis.
+    open_project(&shell, "atlas", cx);
+    type_task("Fix the login", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(
+        &shell,
+        cx,
+        "atlas's page of the session being started",
+        |cx| session_page(&shell, cx).is_some(),
+    );
+    frames(&shell, cx, 20);
+    let first = session_page(&shell, cx).unwrap();
+    cx.update(|window, cx| window.click("reply-field", cx));
+    cx.simulate_input("And the logout");
+    frames(&shell, cx, 2);
+    eventually("the daemon started atlas's", || roots(&user).len() == 1);
+    let atlas = roots(&user).remove(0);
+
+    open_project(&shell, "borealis", cx);
+    type_task("Draw the map", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(
+        &shell,
+        cx,
+        "borealis's page of the session being started",
+        |cx| session_page(&shell, cx).is_some_and(|page| page != first),
+    );
+    let second = session_page(&shell, cx).unwrap();
+    frames(&shell, cx, 20);
+    eventually("the daemon started borealis's", || roots(&user).len() == 2);
+    let borealis = roots(&user).into_iter().find(|id| *id != atlas).unwrap();
+
+    relay.release("agent.start");
+    until(&shell, cx, "borealis's session is its page's", |cx| {
+        page_id(&shell, cx).as_deref() == Some(borealis.as_str())
+    });
+    assert_eq!(session_page(&shell, cx).unwrap(), second);
+    until(&shell, cx, "atlas's session is its page's", |cx| {
+        first.read_with(cx, |page, _| page.id() == atlas)
+    });
+    assert_eq!(
+        reply_text(&first, cx).as_deref(),
+        Some("And the logout"),
+        "what was typed on atlas's page follows its session"
+    );
+
+    // Back goes through borealis's page to atlas's session, never an empty page.
+    back(&shell, cx);
+    until(&shell, cx, "borealis's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("borealis".into()))
+        })
+    });
+    back(&shell, cx);
+    until(&shell, cx, "atlas's session's page", |cx| {
+        page_id(&shell, cx).as_deref() == Some(atlas.as_str())
+    });
+    assert_eq!(session_page(&shell, cx).unwrap(), first);
+}
+
+#[gpui_kit::test]
+fn back_from_a_started_session_goes_to_its_project_once(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.hold("agent.start");
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Fix the login", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page of the session being started", |cx| {
+        session_page(&shell, cx).is_some()
+    });
+    eventually("the daemon started it", || roots(&user).len() == 1);
+    let agent = roots(&user).remove(0);
+    relay.release("agent.start");
+    until(&shell, cx, "the started session is the page's", |cx| {
+        page_id(&shell, cx).as_deref() == Some(agent.as_str())
+    });
+    frames(&shell, cx, 20);
+
+    back(&shell, cx);
+    until(&shell, cx, "the project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("atlas".into()))
+        })
+    });
+}
