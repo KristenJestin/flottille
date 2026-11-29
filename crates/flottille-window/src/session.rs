@@ -900,11 +900,9 @@ impl SessionPage {
         self.shown = agent.to_owned();
         self.conversation
             .update(cx, |view, _| view.id = agent.to_owned());
-        let page = cx.entity().downgrade();
-        let opened = self.opened.clone();
-        self.rail = cx.new(|cx| SessionRail::new(page.clone(), agent.to_owned(), &opened, cx));
-        let rail = self.rail.clone();
-        self.drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail));
+        // The rail and its drawer stay, as they are: only what reads the root follows it.
+        self.rail
+            .update(cx, |rail, cx| rail.started(agent.to_owned(), cx));
         let asks = self.asks.clone();
         self.queued =
             cx.new(|_| QueuedMessages::new(self.shell.clone(), agent.to_owned()).asking(asks));
@@ -8048,6 +8046,15 @@ impl SessionRail {
             removed: false,
             renders: 0,
         }
+    }
+
+    /// The session it stood in for started: its root is `root` now.
+    fn started(&mut self, root: String, cx: &mut Context<Self>) {
+        self.commands = cx.new(|_| CommandList::new(self.page.clone()).of_agent(root.clone()));
+        self.leaves = cx.new(|_| LeaveList::new(self.page.clone(), root.clone()));
+        self.exceptions = cx.new(|_| ExceptionList::new(self.page.clone(), root.clone()));
+        self.selected = root;
+        cx.notify();
     }
 
     /// Who started the session, as the daemon says now: the agent's menu offers Detach from it

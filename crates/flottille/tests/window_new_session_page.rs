@@ -1009,3 +1009,35 @@ fn back_from_a_started_session_goes_to_its_project_once(cx: &mut TestAppContext)
         })
     });
 }
+
+#[gpui_kit::test]
+fn the_rail_stays_as_it_was_when_the_session_starts(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.hold("agent.start");
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Fix the login", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page of the session being started", |cx| {
+        session_page(&shell, cx).is_some()
+    });
+    let page = session_page(&shell, cx).unwrap();
+    // The user opened the rail's drawer while the session started.
+    let drawer = page.read_with(cx, |page, _| page.drawer().clone());
+    drawer.update(cx, |drawer, cx| drawer.open(cx));
+    frames(&shell, cx, 30);
+    eventually("the daemon started it", || roots(&user).len() == 1);
+    let agent = roots(&user).remove(0);
+    relay.release("agent.start");
+    until(&shell, cx, "the started session is the page's", |cx| {
+        page_id(&shell, cx).as_deref() == Some(agent.as_str())
+    });
+    assert_eq!(
+        page.read_with(cx, |page, _| page.drawer().clone()),
+        drawer,
+        "the same drawer: nothing is drawn anew"
+    );
+    assert!(drawer.read_with(cx, |d, _| d.is_open()), "it stays open");
+}
