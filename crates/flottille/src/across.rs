@@ -2446,7 +2446,7 @@ pub(crate) async fn call(
                 ));
             }
             if !child {
-                crate::subscriptions::exchanged(daemon, &caller.id, &agent, false);
+                crate::subscriptions::exchanged(daemon, &caller.id, &agent);
             }
             Some(Outcome::Done(match link {
                 Ok(_) => format!(

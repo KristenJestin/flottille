@@ -259,10 +259,10 @@ pub fn paused(daemon: &Daemon, starter: &str, session: &str) -> bool {
         .any(|s| s.seen["paused"] == true)
 }
 
-/// The two sessions of a following wrote to each other once more (`session_send`, from either;
-/// `answered` when the session wrote to its starter, said by when): at the fiftieth with no message
-/// of the user's in either, the following pauses and the user's inbox says so.
-pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: bool) {
+/// The two sessions of a following wrote to each other once more (`session_send`, from either):
+/// at the fiftieth with no message of the user's in either, the following pauses and the user's
+/// inbox says so.
+pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str) {
     let _counting = COUNTING.lock().unwrap();
     let Some(subscription) = following(daemon, starter, Some(session)).pop() else {
         return;
@@ -270,14 +270,10 @@ pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: b
     let count = subscription.seen["exchanges"].as_u64().unwrap_or(0) + 1;
     let paused = subscription.seen["paused"] == true;
     let pausing = !paused && count >= EXCHANGES;
-    let answered = match answered {
-        true => json!(now_ms()),
-        false => subscription.seen["answered"].clone(),
-    };
     store_seen(
         daemon,
         &subscription,
-        json!({"exchanges": count, "paused": paused || pausing, "answered": answered}),
+        json!({"exchanges": count, "paused": paused || pausing}),
     );
     if pausing {
         // A session led on another machine: its questions go to the user there meanwhile.
@@ -309,11 +305,10 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
     if !paused && subscription.seen["exchanges"].as_u64().unwrap_or(0) == 0 {
         return;
     }
-    let answered = subscription.seen["answered"].clone();
     store_seen(
         daemon,
         subscription,
-        json!({"exchanges": 0, "paused": false, "answered": answered}),
+        json!({"exchanges": 0, "paused": false}),
     );
     if paused {
         if let (true, Some(session)) = (
