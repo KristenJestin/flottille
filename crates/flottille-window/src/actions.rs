@@ -2182,19 +2182,33 @@ fn share_each(
     };
     let mut last: Option<Value> = None;
     let mut hub = Value::Null;
+    let mut saved: Vec<String> = Vec::new();
     for (name, text) in values {
-        let answer = signed_by_device(
+        let said = match signed_by_device(
             connect,
             sign.clone(),
             None,
             "settings.share",
-            json!({"values": {name: text}}),
+            json!({"values": {name.as_str(): text}}),
             bound,
-        )?;
-        if order(&answer["hub"]) >= order(&hub) {
-            hub = answer["hub"].clone();
+        ) {
+            Ok(said) => said,
+            Err(why) if saved.is_empty() => return Err(why),
+            // Those before are shared already: the section is read again, and says what was.
+            Err(why) => {
+                let mut shown = answer(ask_alone(connect, "settings.shared", json!({}), bound))?;
+                shown["unsaved"] = json!(format!(
+                    "Saved: {}. Not saved: {name} and what follows ({why}).",
+                    saved.join(", ")
+                ));
+                return Ok(shown);
+            }
+        };
+        saved.push(name);
+        if order(&said["hub"]) >= order(&hub) {
+            hub = said["hub"].clone();
         }
-        last = Some(answer);
+        last = Some(said);
     }
     let mut last = last.ok_or("nothing to share")?;
     last["hub"] = hub;

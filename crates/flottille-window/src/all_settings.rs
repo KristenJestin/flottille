@@ -239,6 +239,9 @@ pub struct Shown {
     /// Flottille's default of the guidance and the rest, by name: what All machines shows of a
     /// value no machine shared.
     pub defaults: BTreeMap<String, String>,
+    /// A save that stopped after some of its values were shared: what was saved and why the rest
+    /// was not (the window's own, beside the values read again).
+    pub unsaved: Option<String>,
 }
 
 impl Shown {
@@ -291,6 +294,7 @@ impl Shown {
             hub: shared["hub"].as_str().map(str::to_owned),
             connections: shareable,
             defaults: texts(&shared["defaults"]).unwrap_or_default(),
+            unsaved: shared["unsaved"].as_str().map(str::to_owned),
         }
     }
 
@@ -663,7 +667,12 @@ impl AllSettings {
         if written.is_some() {
             self.waiting = false;
         }
+        let partly = said.as_ref().ok().and_then(|shown| shown.unsaved.clone());
         match (written, &said) {
+            (Some(true), Ok(_)) if partly.is_some() => toast(
+                Toast::failure("Partly saved").detail(partly.clone().unwrap_or_default()),
+                cx,
+            ),
             (Some(true), Ok(shown)) => toast(
                 match shown.hub.as_deref() {
                     Some("later") => Toast::success("Saved on this machine").detail(
@@ -688,6 +697,8 @@ impl AllSettings {
             ),
             (None, _) => {}
         }
+        // Saved in part: the values read again, what was typed and not saved kept, as a read.
+        let written = if partly.is_some() { None } else { written };
         if let Ok(mut shown) = said {
             // A save's answer names no connection: those read before stay listed.
             if written.is_some()
