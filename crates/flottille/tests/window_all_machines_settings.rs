@@ -523,6 +523,65 @@ fn a_section_with_a_refused_value_shares_none_of_them(cx: &mut TestAppContext) {
     assert_eq!(text_of(&judge, cx), "Let a read of the project through.");
 }
 
+/// A nit of #1525's round-4 review: a section whose second value cannot be signed, the first
+/// shared already, says it was saved in part and shows what all machines now have; what was not
+/// saved stays typed.
+#[gpui_kit::test]
+fn a_section_saved_in_part_says_so_and_shows_what_was_saved(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    let signs = signing(&pc);
+    let count = Arc::new(AtomicU64::new(0));
+    let counted = count.clone();
+    let failing: Sign = Arc::new(move |target, request| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(std::io::Error::other("the device key is locked"));
+        }
+        signs(target, request)
+    });
+    shell.update(cx, |s, _| s.sign_with(failing));
+    all_machines(&shell, cx);
+    let judge = text_field(&shell, "judge.guidance", cx);
+    put_text(&judge, "Let a read of the project through.", cx);
+    let compaction = text_field(&shell, "compaction.guidance", cx);
+    put_text(
+        &compaction,
+        "Keep the decisions and the open questions.",
+        cx,
+    );
+    until(&shell, cx, "the Save unfolds", |cx| {
+        present(cx, "all-guidance-save")
+    });
+    settle(&shell, cx);
+
+    click(&shell, "all-guidance-save", cx);
+
+    until(&shell, cx, "the save is said", |cx| {
+        !toasts(&shell, cx).is_empty()
+    });
+    let said = toasts(&shell, cx);
+    assert!(said.contains(&"Partly saved".to_owned()), "{said:?}");
+    assert!(!said.contains(&"Not saved".to_owned()), "{said:?}");
+    let all = call(&pc, "settings.shared", json!({}))["all"].clone();
+    let saved: Vec<&str> = ["judge.guidance", "compaction.guidance"]
+        .into_iter()
+        .filter(|name| all.get(*name).is_some())
+        .collect();
+    assert_eq!(saved.len(), 1, "{all}");
+    // The section read again: it shows the value all machines have now.
+    let all_settings = all_settings(&shell, cx);
+    let shown = all_settings.read_with(cx, |all, _| all.shown().cloned());
+    let shown_all = shown.and_then(|shown| shown.all).unwrap_or_default();
+    assert!(shown_all.contains_key(saved[0]), "{shown_all:?}");
+    // What was not saved is still typed, to be saved again.
+    let unsaved = if saved[0] == "judge.guidance" {
+        (&compaction, "Keep the decisions and the open questions.")
+    } else {
+        (&judge, "Let a read of the project through.")
+    };
+    assert_eq!(text_of(unsaved.0, cx), unsaved.1);
+}
+
 /// Point 3 of #1525's review (#1462): a shade chosen on a machine stays its own, even the same as
 /// all machines', and its page marks it once all machines change theirs.
 #[gpui_kit::test]
