@@ -530,6 +530,44 @@ fn opening_a_session_shows_its_page_while_it_loads(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn text_typed_while_the_session_starts_follows_it(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.hold("agent.start");
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Fix the login", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page of the session being started", |cx| {
+        session_page(&shell, cx).is_some()
+    });
+    frames(&shell, cx, 20);
+
+    // The user goes on writing on the page while the daemon has not answered.
+    cx.update(|window, cx| window.click("reply-field", cx));
+    cx.simulate_input("And the logout");
+    frames(&shell, cx, 2);
+    eventually("the daemon started it", || roots(&user).len() == 1);
+    let agent = roots(&user).remove(0);
+    relay.release("agent.start");
+    until(&shell, cx, "the started session is the page's", |cx| {
+        page_id(&shell, cx).as_deref() == Some(agent.as_str())
+    });
+    frames(&shell, cx, 20);
+    let page = session_page(&shell, cx).unwrap();
+    let field = page.read_with(cx, |page, cx| {
+        page.reply()
+            .map(|reply| reply.read(cx).field().read(cx).value().to_string())
+    });
+    assert_eq!(
+        field.as_deref(),
+        Some("And the logout"),
+        "what was typed is the session's draft now"
+    );
+}
+
 /// The window's frames until `check` holds, with no frame asked to say anything of the projects.
 fn until_any(
     shell: &Entity<Shell>,

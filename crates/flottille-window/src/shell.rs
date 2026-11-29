@@ -4083,6 +4083,10 @@ impl Shell {
                         self.history.rename(&was, &Selection::Session(row.clone()));
                         let machine = page.read(cx).machine().map(str::to_owned);
                         let reply = self.reply_for(&row, &agent, &project, machine, window, cx);
+                        // What the user typed meanwhile follows the session.
+                        if let Some(typed) = page.read(cx).reply().cloned() {
+                            reply.update(cx, |reply, cx| reply.take_from(&typed, window, cx));
+                        }
                         let dock = page.read(cx).ask_dock().clone();
                         page.update(cx, |page, cx| {
                             page.set_title(&title, cx);

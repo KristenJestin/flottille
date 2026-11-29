@@ -10407,6 +10407,26 @@ impl Reply {
         self.sending = true;
     }
 
+    /// Takes what was typed in `other`, the composer of the page that stood in for its session
+    /// while it started: its words and its pictures, and the focus if it had it.
+    pub fn take_from(
+        &mut self,
+        other: &Entity<Reply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (draft, focused) = {
+            let other = other.read(cx);
+            (other.draft_now(cx), other.focused)
+        };
+        if draft.is_empty() {
+            return;
+        }
+        let Draft { text, pictures } = draft;
+        self.restore_all(&text, pictures, Vec::new(), focused, window, cx);
+        self.draft_changed(cx);
+    }
+
     pub fn field(&self) -> &Entity<TextareaState> {
         &self.field
     }
