@@ -1617,7 +1617,11 @@ fn a_host_bkt_has_no_context_for_is_a_failure_that_says_what_to_do() {
         "{}",
         answer.text
     );
-    assert_eq!(bkt_calls(&user), ["context list --json"]);
+    // Once to ask whether the base is still there (#1545), once for the write; nothing else.
+    assert_eq!(
+        bkt_calls(&user),
+        ["context list --json", "context list --json"]
+    );
 }
 
 #[test]

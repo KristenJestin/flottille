@@ -1,7 +1,8 @@
 //! A stacked workspace (#1323, #1245): started from another ticket's branch, it opens and merges
 //! its pull request once that branch is merged and deleted (`docs/forges.md`, "A workspace's
-//! base"). The forge is the fake `gh` and `bkt`; the remotes are throwaway bare repositories; every
-//! write is held for the user and done once they allow it.
+//! base"), into the project's base branch when nothing says where that branch went (#1545). The
+//! forge is the fake `gh` and `bkt`; the remotes are throwaway bare repositories; every write is
+//! held for the user and done once they allow it.
 
 use crate::common;
 
@@ -83,6 +84,24 @@ fn on_bitbucket(user: &User) {
         "git@bitbucket.org:acme/app.git",
         "{ kind = \"bitbucket-cloud\", repository = \"acme/app\" }",
     );
+}
+
+fn on_data_center(user: &User) {
+    project(
+        user,
+        "ssh://git@bitbucket.example.com:7999/APP/app.git",
+        "{ kind = \"bitbucket-data-center\", host = \"bitbucket.example.com\", repository = \
+         \"APP/app\" }",
+    );
+}
+
+/// The base rule of the project's repository becomes `branches`, as TOML.
+fn base_rule(user: &User, branches: &str) {
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("base = [\"main\"]"), "{text}");
+    let text = text.replace("base = [\"main\"]", &format!("base = {branches}"));
+    std::fs::write(file, text).unwrap();
 }
 
 /// The base branch the workspace `login` records for its repository.
@@ -245,6 +264,133 @@ fn cloud(base: &str, others: Vec<Value>, branches: &[&str]) -> Value {
         "checks": {"acme/app": {"12": [{"state": "SUCCESSFUL", "name": "build"}]}}, "api": api})
 }
 
+/// Bitbucket Data Center's script: the branches the repository has, and its default one.
+fn data_center(branches: &[&str], default: &str) -> Value {
+    let repository = "/rest/api/1.0/projects/APP/repos/app";
+    let listed: Vec<Value> = branches.iter().map(|b| json!({"displayId": b})).collect();
+    let mut api = json!({});
+    api[format!("{repository}/branches")] = json!({"values": listed, "isLastPage": true});
+    api[format!("{repository}/default-branch")] = json!({"displayId": default});
+    json!({"created": 12, "contexts": [{"name": "work", "host": "bitbucket.example.com",
+        "active": true}], "pulls": {"APP/app": []}, "api": api})
+}
+
+#[derive(Clone, Copy, Debug)]
+enum On {
+    GitHub,
+    Cloud,
+    DataCenter,
+}
+
+const FORGES: [On; 3] = [On::GitHub, On::Cloud, On::DataCenter];
+
+/// A user whose workspace `login` is on the forge `on`, which has `branches` and the default
+/// branch `default`, and no merged pull request of the start branch.
+fn forge_with(on: On, branches: &[&str], default: &str) -> User {
+    let user = User::with_fake_agent();
+    match on {
+        On::GitHub => {
+            let user = user.with_fake_gh();
+            on_github(&user);
+            let mut script = github("main", branches, json!({}));
+            script["default_branch"] = json!({"acme/app": default});
+            user.gh_script(script);
+            user
+        }
+        On::Cloud => {
+            let user = user.with_fake_bkt();
+            on_bitbucket(&user);
+            let mut script = cloud("main", vec![], branches);
+            script["api"]["/repositories/acme/app"] = json!({"mainbranch": {"name": default}});
+            user.bkt_script(script);
+            user
+        }
+        On::DataCenter => {
+            let user = user.with_fake_bkt();
+            on_data_center(&user);
+            user.bkt_script(data_center(branches, default));
+            user
+        }
+    }
+}
+
+/// The base of each pull request the forge was asked to open.
+fn opened_into(user: &User, on: On) -> Vec<String> {
+    let (calls, flag) = match on {
+        On::GitHub => (gh_starting(user, "pr create"), "--base "),
+        On::Cloud | On::DataCenter => (bkt_starting(user, "pr create"), "--target "),
+    };
+    calls
+        .iter()
+        .map(|call| {
+            let (_, after) = call.split_once(flag).unwrap();
+            after.split(' ').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn open(user: &User, mcp: &Mcp) -> Answer {
+    write(
+        user,
+        mcp,
+        json!({"action": "create", "repository": ".", "title": "Add the login page"}),
+    )
+}
+
+#[test]
+fn forge_create_falls_back_to_the_project_s_base_when_the_start_branch_is_gone() {
+    for on in FORGES {
+        // The branch the project's settings name, which the forge has.
+        let user = forge_with(on, &["main", "develop"], "develop");
+        let (_, mcp) = agent(&user);
+        let answer = open(&user, &mcp);
+        assert!(!answer.error, "{on:?}: {}", answer.text);
+        assert_eq!(opened_into(&user, on), ["main"], "{on:?}: {}", answer.text);
+        let said = format!("moved from {STACKED} to main: {STACKED} was not found on");
+        assert!(answer.text.contains(&said), "{on:?}: {}", answer.text);
+        assert_eq!(base_of(&user), "main", "{on:?}");
+
+        // The forge has none of the branches the settings name: its own default branch.
+        let user = forge_with(on, &["develop"], "develop");
+        let (_, mcp) = agent(&user);
+        let answer = open(&user, &mcp);
+        assert!(!answer.error, "{on:?}: {}", answer.text);
+        assert_eq!(
+            opened_into(&user, on),
+            ["develop"],
+            "{on:?}: {}",
+            answer.text
+        );
+        assert!(
+            answer.text.contains(STACKED) && answer.text.contains("default branch is taken"),
+            "{on:?}: {}",
+            answer.text
+        );
+        assert_eq!(base_of(&user), "develop", "{on:?}");
+
+        // The start branch is one the settings name: gone all the same, the next one is taken.
+        let user = forge_with(on, &["main"], "main");
+        base_rule(&user, &format!("[\"{STACKED}\", \"main\"]"));
+        let (_, mcp) = agent(&user);
+        let answer = open(&user, &mcp);
+        assert!(!answer.error, "{on:?}: {}", answer.text);
+        assert_eq!(opened_into(&user, on), ["main"], "{on:?}: {}", answer.text);
+        assert!(answer.text.contains(STACKED), "{on:?}: {}", answer.text);
+
+        // The start branch is still on the forge: it is the base, and nothing is said.
+        let user = forge_with(on, &["main", STACKED], "main");
+        let (_, mcp) = agent(&user);
+        let answer = open(&user, &mcp);
+        assert!(!answer.error, "{on:?}: {}", answer.text);
+        assert_eq!(opened_into(&user, on), [STACKED], "{on:?}: {}", answer.text);
+        assert!(
+            !answer.text.contains("moved from"),
+            "{on:?}: {}",
+            answer.text
+        );
+    }
+}
+
 #[test]
 fn a_workspace_whose_start_branch_was_deleted_opens_its_pull_request_into_the_project_s_base() {
     // GitHub.
@@ -377,6 +523,22 @@ fn forge_create_takes_a_base() {
         unknown.text
     );
     assert_eq!(bkt_starting(&user, "pr create").len(), 1);
+
+    // Bitbucket Data Center.
+    let user = forge_with(On::DataCenter, &["main", "release", STACKED], "main");
+    let (_, mcp) = agent(&user);
+    let answer = write(&user, &mcp, create("release"));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(opened_into(&user, On::DataCenter), ["release"]);
+    let unknown = write(&user, &mcp, create("nowhere"));
+    assert!(
+        unknown
+            .text
+            .contains("refused: APP/app has no branch nowhere on the forge; nothing was written"),
+        "{}",
+        unknown.text
+    );
+    assert_eq!(opened_into(&user, On::DataCenter).len(), 1);
 }
 
 #[test]

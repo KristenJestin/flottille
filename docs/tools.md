@@ -902,8 +902,10 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   gate with another method, `refused: forge merge by merge takes no message: …`, or on another
   action), or re-runs the failed jobs of its last
   commit's pipelines (`docs/commands.md`, "`forge`"). **`create`** also takes `base` (the branch it
-  goes into, in place of the workspace's, which must exist on the forge; `docs/forges.md`, "A
-  workspace's base"), `reviewers`
+  goes into, in place of the workspace's, which must exist on the forge; left out when the
+  workspace's base branch is gone from the forge, it goes where that branch's merge went, else
+  into the project's base branch, the base rule's or the forge's default one, and the answer says
+  so; `docs/forges.md`, "A workspace's base"), `reviewers`
   (each a person as the agent knows them, "People" below; added to the project's, none twice,
   and asked **when the pull request is opened, on GitHub (`gh pr create --reviewer`) and on
   Bitbucket (`bkt pr create --reviewer`) alike**: an agent adds none afterwards with `edit`,
