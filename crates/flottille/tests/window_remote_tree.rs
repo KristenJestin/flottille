@@ -17,7 +17,8 @@ use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
 use flottille_window::leads::{
-    lead_machine_id, lead_place_id, lead_pull_id, lead_row_id, lead_waits_id, leads_id,
+    lead_machine_id, lead_place_id, lead_pull_id, lead_row_id, lead_runs_id, lead_waits_id,
+    leads_id,
 };
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
@@ -74,7 +75,12 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 /// A hub, `pc` its first member with the project `app` on `feat/export`, and `server` a runner
 /// paired with it, `app` registered there, its judge allowing; the two linked, `server` offering.
 fn pc_and_server() -> (TestHub, Machine, Machine) {
-    let server = runner().with_judge(json!([
+    pc_and_server_as(runner())
+}
+
+/// The same, `server` being `user`.
+fn pc_and_server_as(user: User) -> (TestHub, Machine, Machine) {
+    let server = user.with_judge(json!([
         {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
     ]));
     let (hub, pc, server) = pc_and_server_on(Machine::of(runner()), server);
@@ -1759,10 +1765,6 @@ fn a_led_session_of_another_machine_says_its_machine_in_leads(cx: &mut TestAppCo
     });
     let machine = label(cx, lead_machine_id(&row)).unwrap_or_default();
     assert!(machine.contains("server"), "{machine}");
-    // What server's list does not say is left unsaid: no place, no pull request made up.
-    let place = label(cx, lead_place_id(&row)).unwrap_or_default();
-    assert!(place.is_empty(), "{place}");
-    assert!(!present(cx, lead_pull_id(&row)), "no pull request said");
     let waits = label(cx, lead_waits_id(&row)).unwrap_or_default();
     assert!(!waits.contains("on server"), "{waits}");
 }
@@ -1987,4 +1989,140 @@ fn a_launch_closed_while_its_machine_is_off_leaves_its_pilot_s_rail_too(cx: &mut
     until(&shell, cx, "its row leaves the pilot's rail", |cx| {
         !present(cx, live.clone().into())
     });
+}
+
+/// The workspace `server` made for its session `agent` and that workspace's branch, once made.
+fn workspace_there(server: &Machine, agent: &str) -> (String, String) {
+    eventually("its workspace on server", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": agent}))
+            .is_ok_and(|shown| shown["agent"]["workspace"].is_string())
+    });
+    let shown = server
+        .user
+        .call("agent.show", json!({"agent": agent}))
+        .unwrap();
+    let workspace = shown["agent"]["workspace"].as_str().unwrap().to_owned();
+    let branch = server
+        .user
+        .call("workspace.list", json!({"project": "app"}))
+        .unwrap()["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == workspace.as_str())
+        .unwrap()["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (workspace, branch)
+}
+
+/// `server`'s `app` on GitHub `acme/app`, as the fake `gh` answers it: its pull request #12 on
+/// `branch`, its one check failed, and the run 900 in progress; a round of the items reads them.
+fn red_pull_on(server: &Machine, branch: &str) {
+    let repo = server.user.path("work/app");
+    let remotes = server.user.git_output(&repo, &["remote"]);
+    let set = match remotes.lines().any(|remote| remote == "origin") {
+        true => "set-url",
+        false => "add",
+    };
+    server.user.git(
+        &repo,
+        &["remote", set, "origin", "git@github.com:acme/app.git"],
+    );
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories": [{"path": ".", "base": ["main"],
+                "forge": {"kind": "github", "repository": "acme/app"}}]}),
+        )
+        .unwrap();
+    server.user.gh_script(json!({
+        "pulls": {"acme/app": {branch: {
+            "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+            "headRefName": branch, "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12",
+            "author": {"login": "someone"}, "assignees": [], "labels": [],
+            "updatedAt": "2999-02-01T00:00:02Z",
+            "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "build",
+                "status": "COMPLETED", "conclusion": "FAILURE",
+                "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/build"}],
+            "comments": [], "reviews": [], "body": ""
+        }}},
+        "runs": {"acme/app": []},
+        "run_views": {"acme/app": {"900": {
+            "databaseId": 900, "workflowName": "CI", "status": "in_progress", "conclusion": "",
+            "url": "https://github.com/acme/app/actions/runs/900",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "headBranch": branch,
+            "jobs": [{"databaseId": 901, "name": "build", "status": "in_progress",
+                "conclusion": ""}]
+        }}}
+    }));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_leads(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
+    // On server, the led session waits for its pull request, then follows its run.
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
+            {"say": "Following the run."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let (workspace, branch) = workspace_there(&server, &agent);
+    red_pull_on(&server, &branch);
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    eventually("it follows its run on server", || {
+        server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .is_some_and(|subscriptions| {
+                subscriptions
+                    .iter()
+                    .any(|s| s["agent"] == agent.as_str() && s["source"] == "run")
+            })
+    });
+
+    let (shell, cx) = window(&pc, cx);
+    let row = elsewhere_id("server", &agent);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&pilot))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+
+    // Its row of Leads says what it would say were it of this machine, its machine's mark
+    // before its place: its workspace there and what it runs on, its pull request and its
+    // checks, the run it follows.
+    until(&shell, cx, "its run in its row of Leads", |cx| {
+        label(cx, lead_runs_id(&row)).as_deref() == Some("run 900")
+    });
+    let machine = label(cx, lead_machine_id(&row)).unwrap_or_default();
+    assert!(machine.contains("server"), "{machine}");
+    let place = label(cx, lead_place_id(&row)).unwrap_or_default();
+    assert!(place.starts_with(&workspace), "{place}");
+    assert_eq!(
+        label(cx, lead_pull_id(&row)).as_deref(),
+        Some("#12, checks failing")
+    );
+    // Its pilot's summary counts its red check, as one of this machine's.
+    assert_eq!(
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref(),
+        Some("leads 1 · 1 red check")
+    );
 }

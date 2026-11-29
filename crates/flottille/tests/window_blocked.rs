@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
+use flottille_window::leads::lead_waits_id;
 use flottille_window::link::Connect;
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
-    session_id, session_key_beside_id, session_place_id, session_waits_id,
+    session_id, session_key_beside_id, session_place_id, session_summary_id,
+    session_summary_part_id, session_waits_id,
 };
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -594,10 +596,8 @@ fn a_folded_project_shows_its_strongest_mark_and_a_blocked_session_never_needs_y
     assert_ne!(held, Some(AgentState::Blocked));
 }
 
-#[gpui_kit::test]
-fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user);
+/// A pilot at rest in `atlas` and the session it leads, blocked by Maya: their ids.
+fn a_blocked_led_session(user: &User) -> (String, String) {
     let lead = user
         .call(
             "agent.start",
@@ -621,21 +621,27 @@ fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
     let opened = user.received_requests("session/new").len();
     user.call("approval.approve", json!({"number": number}))
         .unwrap();
-    eventually("the led session", || agents(&user).len() == 2);
-    let led = agents(&user)
+    eventually("the led session", || agents(user).len() == 2);
+    let led = agents(user)
         .into_iter()
         .find(|agent| agent["led_by"] == lead.as_str())
         .unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let (url, authorization) = server_of(&user, opened);
-    eventually("its first turn", || line(&user, &led)["state"] == "idle");
-    eventually("its pilot at rest", || {
-        line(&user, &lead)["state"] == "idle"
-    });
+    let (url, authorization) = server_of(user, opened);
+    eventually("its first turn", || line(user, &led)["state"] == "idle");
+    eventually("its pilot at rest", || line(user, &lead)["state"] == "idle");
     let mcp = Mcp::initialize(&url, &authorization);
-    wait_for_maya(&user, &led, &mcp);
+    wait_for_maya(user, &led, &mcp);
+    (lead, led)
+}
+
+#[gpui_kit::test]
+fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    let (lead, led) = a_blocked_led_session(&user);
 
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the led row", |cx| {
@@ -1744,4 +1750,51 @@ fn the_window_draws_no_frame_at_rest_on_a_wait_under_its_pull_request_line(
     }
     let drawn = cx.update(|window, _| window.layout_stats().frames);
     assert_eq!((drawn, asked), (0, 0), "(frames drawn, frames asked)");
+}
+
+#[gpui_kit::test]
+fn a_pilot_s_summary_says_who_blocks_a_session_it_leads(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    let (lead, _led) = a_blocked_led_session(&user);
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, session_summary_id(&lead)).is_some()
+    });
+    settle(cx);
+
+    // Its summary names who the session it leads waits on, in a part of its own.
+    assert_eq!(
+        label(cx, session_summary_id(&lead)).as_deref(),
+        Some("leads 1 · 1 blocked by Maya")
+    );
+    assert_eq!(
+        label(cx, session_summary_part_id(&lead, "blocked")).as_deref(),
+        Some("1 blocked by Maya")
+    );
+}
+
+#[gpui_kit::test]
+fn a_blocked_led_session_s_leads_row_says_who_it_waits_on(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    let (lead, led) = a_blocked_led_session(&user);
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        label(cx, session_id(&lead)).is_some()
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    until(&shell, cx, "the led session's row of Leads", |cx| {
+        label(cx, lead_waits_id(&led)).is_some()
+    });
+    settle(cx);
+
+    // It waits on a person, not at work: its row says whom and for what, as its sidebar row.
+    assert_eq!(
+        label(cx, lead_waits_id(&led)).as_deref(),
+        Some("waits for Maya · review of #12")
+    );
 }
