@@ -172,6 +172,64 @@ fn a_led_session_on_another_machine_wakes_its_pilot_when_it_ends() {
     assert!(woken.contains("ended"), "{woken}");
 }
 
+/// One wake a turn (`docs/tools.md`): a plain turn that ended on a message to its pilot on
+/// another machine woke it with that message, and its end wakes it no more, as on one machine. The
+/// pilot's answer starts a turn that reports: the wake of that turn comes after the one the first
+/// turn would have sent, so the first turn's end is handled when it is there.
+#[test]
+fn a_plain_turn_that_wrote_to_its_pilot_across_wakes_it_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    // In Full, the session's message is let through on pc without a judge.
+    let (root, mcp) = pc.root("full");
+    // The session names its pilot as any session of another machine: once that machine listed it.
+    eventually("the pilot in server's list of pc's", || {
+        server
+            .user
+            .call("remote.sessions", json!({}))
+            .unwrap()
+            .to_string()
+            .contains(&root)
+    });
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [
+                {"mcp": {"tool": "session_send",
+                    "arguments": {"session": root, "text": "Which format, CSV or JSON?"}}},
+                {"say": "I asked my pilot."}]},
+            {"when": "CSV first.", "times": 1, "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": "Exported as CSV."}}},
+                {"say": "Exported as CSV."}]}
+        ]),
+    );
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    eventually("its message to the pilot", || {
+        delivered_there(&pc, &root, "session")
+            .iter()
+            .any(|body| body.contains("Which format, CSV or JSON?"))
+    });
+
+    done(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "CSV first."}),
+    ));
+
+    let ended = |pc: &Machine| delivered_there(pc, &root, "session-turn-ended");
+    eventually("the wake of its report", || {
+        ended(&pc)
+            .iter()
+            .any(|body| body.contains("Exported as CSV."))
+    });
+    let wakes = ended(&pc);
+    assert_eq!(wakes.len(), 1, "{wakes:#?}");
+}
+
 #[test]
 fn a_led_session_from_another_machine_is_led_by_its_pilot_there() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
