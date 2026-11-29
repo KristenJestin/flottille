@@ -530,6 +530,74 @@ fn opening_a_session_shows_its_page_while_it_loads(cx: &mut TestAppContext) {
     });
 }
 
+/// The window's frames until `check` holds, with no frame asked to say anything of the projects.
+fn until_any(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    const STEP: Duration = Duration::from_millis(25);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(STEP);
+        cx.executor().advance_clock(STEP);
+    }
+}
+
+/// The main area's loading veil, faded out: the page is known.
+const VEIL: &str = "main-skeleton";
+
+#[gpui_kit::test]
+fn hiding_every_project_ends_on_the_empty_page_not_a_loading_one(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+
+    cx.update(|window, cx| window.hover(flottille_window::tree::project_id("atlas"), cx));
+    frames(&shell, cx, 20);
+    cx.update(|window, cx| window.click(flottille_window::tree::project_options_id("atlas"), cx));
+    frames(&shell, cx, 20);
+    cx.update(|window, cx| window.click("project-hide-atlas", cx));
+    until_any(&shell, cx, "no project is shown", |cx| {
+        shell.read_with(cx, |s, _| s.selected().is_none())
+    });
+    until_any(
+        &shell,
+        cx,
+        "the page says there is none, not loading",
+        |cx| present(cx, EMPTY_PAGE) && !present(cx, VEIL),
+    );
+}
+
+#[gpui_kit::test]
+fn a_project_removed_while_its_page_is_open_lands_on_another(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    project(&user, "borealis");
+    let relay = Relay::default();
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "borealis", cx);
+
+    user.call("project.remove", json!({"name": "borealis"}))
+        .unwrap();
+    until(&shell, cx, "the page of the project left", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("atlas".into()))
+        }) && !present(cx, VEIL)
+    });
+}
+
 // Another machine's project: a hub, `pc` and `server`, the window on `pc` behind the relay.
 
 fn machine_user() -> User {
@@ -682,3 +750,28 @@ fn a_refusal_while_another_machine_s_page_is_shown_is_said_on_its_page(cx: &mut 
     );
 }
 
+#[gpui_kit::test]
+fn a_machine_that_loses_its_last_project_lands_on_this_machine_s(cx: &mut TestAppContext) {
+    let relay = Relay::default();
+    let (machines, shell, cx) = on_two_machines(&relay, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("site".into()), window, cx)
+    });
+    until(&shell, cx, "the server's page of site", |cx| {
+        shown(&shell, cx).as_deref() == Some("server") && present(cx, "place-picker")
+    });
+    frames(&shell, cx, 20);
+
+    machines
+        .2
+        .user
+        .call("project.remove", json!({"name": "site"}))
+        .unwrap();
+    until(&shell, cx, "this machine's first project", |cx| {
+        shown(&shell, cx).is_none()
+            && shell.read_with(cx, |s, _| {
+                s.selected() == Some(&Selection::Project("app".into()))
+            })
+            && !present(cx, VEIL)
+    });
+}

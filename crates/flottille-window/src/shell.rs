@@ -3498,6 +3498,53 @@ impl Shell {
         }
     }
 
+    /// Where the page of `selection`, a project that is gone, lands once its machine's projects
+    /// were read: the first project of the machine in front, else this machine's first (#1579).
+    /// `None`: nothing is read yet, or it is not a project's page.
+    fn landing(&self, selection: &Selection, cx: &App) -> Option<(Option<String>, String)> {
+        if !self.pages_shown()
+            || !self.main.read(cx).read()
+            || !matches!(selection, Selection::Project(_))
+        {
+            return None;
+        }
+        // Another machine's projects are known once its copy was read.
+        if let Some(front) = &self.front
+            && !self
+                .copies
+                .get(front)
+                .is_some_and(|copy| copy.read.is_some())
+        {
+            return None;
+        }
+        let shown = |name: &String| self.front.is_some() || !self.is_hidden(name);
+        let names: Vec<String> = self
+            .pages()
+            .projects
+            .iter()
+            .map(|p| p.name.clone())
+            .filter(shown)
+            .collect();
+        names
+            .first()
+            .cloned()
+            .map(|name| (self.front.clone(), name))
+            .or_else(|| self.first_shown().map(|name| (None, name)))
+    }
+
+    /// The page of the project `project` of `machine` opens.
+    fn land(
+        &mut self,
+        (machine, project): (Option<String>, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match machine == self.front {
+            true => self.select(Selection::Project(project), window, cx),
+            false => self.reach(machine, Selection::Project(project), window, cx),
+        }
+    }
+
     /// The first project of this machine's list that it does not hide.
     fn first_shown(&self) -> Option<String> {
         self.snapshot
@@ -3507,10 +3554,16 @@ impl Shell {
             .map(|p| p.name.clone())
     }
 
-    /// The page of `next` opens, or an empty one when there is none.
+    /// The page of `next` opens; none, this machine's first project's, or an empty one when it
+    /// has none.
     fn show_next(&mut self, next: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match next {
             Some(next) => self.select(Selection::Project(next), window, cx),
+            None if self.front.is_some()
+                && let Some(first) = self.first_shown() =>
+            {
+                self.land((None, first), window, cx)
+            }
             None => {
                 self.selected = None;
                 self.project_settings = None;
@@ -6273,9 +6326,6 @@ impl Shell {
             self.forms
                 .retain(|name, _| snapshot.projects.iter().any(|p| &p.name == name));
         }
-        let projects = !snapshot.projects.is_empty();
-        self.main
-            .update(cx, |main, cx| main.set_projects(projects, cx));
         let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
@@ -6345,6 +6395,12 @@ impl Shell {
             }
             Some(selection) => {
                 let page = self.page_of(&selection, cx);
+                // Gone, it is not left as a page that is not known (#1579).
+                if page == Page::Empty
+                    && let Some(to) = self.landing(&selection, cx)
+                {
+                    return self.land(to, window, cx);
+                }
                 if self.main.read(cx).page() != &page {
                     let forms = self.forms_for(&page, window, cx);
                     let session = self.session_for(&page, window, cx);
