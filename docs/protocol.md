@@ -1046,9 +1046,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 
 - `connection.list` answers `{"enabled", "error", "connections"}`: Connections' switch, why
   `extensions.toml` cannot be used, and each connection: those this machine declares, then all
-  machines' of the names it declares none of (`all` true for a name all machines share).
+  machines' of the names it declares none of (`all` true for a name all machines share,
+  `from_all` true for one all machines declare and this machine does not).
   `connection.edit` of one of all machines declares it here, as this machine's own;
-  `connection.remove` of one is `refused`.
+  `connection.remove` of a `from_all` one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
   enabled?}` declares
   one under `[[connections.server]]` of `extensions.toml`, checked key by key as the file is; `env`

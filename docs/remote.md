@@ -2211,6 +2211,9 @@ choice:
   clear is not shared. **Each machine signs in for itself**: no token, no vault value and no
   sign-in ever travels, and what each action may do (judged, asked, off) and what was reviewed stay
   each machine's. Taken away from all machines, it leaves each machine as a removed one does.
+- **On a machine, a connection all machines declare and it does not has no Remove** (#1516): its
+  row says `From all machines`, and it is taken away on All machines, or turned off there. Edited
+  there, it is that machine's own, which Remove then drops: all machines' applies again.
 - **The check for updates is shared, the channel is not**; a desktop theme's colours stay the
   machine's.
 
