@@ -501,7 +501,10 @@ pending requests.
   **An urgent note pinned for the agent answers the call early** (#1558): the run is detached as
   at the timeout (the answer says it is running, with its id, and its end is delivered, once),
   and the note goes in that answer, so the turn is kept and the 30 s fallback does not cancel it.
-  Another agent's note does not.
+  Another agent's note does not, nor a note too long for what the answer leaves of a result: that
+  one waits for the fallback, as before. Two run calls of the agent waiting at once are both woken
+  and usually both answer early, only one of them carrying the note; one that looks after the
+  other took it goes on waiting.
   A call its client gives up because Flottille cancelled its turn (to take a delivery that was
   not taken in time, a message sent at once, a compaction) leaves its run going, as the timeout
   does: its end is delivered, also when it ends as the call is given up. **The user's Stop on the

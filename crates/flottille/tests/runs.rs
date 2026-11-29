@@ -22,9 +22,11 @@ const CATALOGUE: &str = "\n[commands.ends]\nline = \"./ends.sh\"\n\
     [commands.pnpm-brief]\nline = \"./pnpm-brief.sh\"\n\
     [commands.pnpm-waits]\nline = \"./pnpm-waits.sh\"\n\
     [commands.seed]\nline = \"./seed.sh\"\n\
-    [commands.victim]\nline = \"./victim.sh\"\n";
+    [commands.victim]\nline = \"./victim.sh\"\n\
+    [commands.noisy]\nline = \"./noisy.sh\"\n\
+    [commands.loud]\nline = \"./loud.sh\"\n";
 
-const SCRIPTS: [(&str, &str); 7] = [
+const SCRIPTS: [(&str, &str); 9] = [
     // Outlives a call that waits 1 s, then fails with a coloured last line.
     (
         "ends.sh",
@@ -49,6 +51,19 @@ const SCRIPTS: [(&str, &str); 7] = [
     (
         "seed.sh",
         "#!/bin/sh\necho seeding\nwhile [ ! -f seeded ]; do sleep 0.1; done\necho seeded\n",
+    ),
+    // Writes 15 lines of 1,500 characters, then waits as the seed does: its answer is long.
+    (
+        "noisy.sh",
+        "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
+         head -c 1500 /dev/zero | tr '\\0' n; echo; done\n\
+         while [ ! -f seeded ]; do sleep 0.1; done\n",
+    ),
+    // Outlives a call that waits 1 s, its last lines 20 of 1,500 characters: its end is a long note.
+    (
+        "loud.sh",
+        "#!/bin/sh\nsleep 2\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+         head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
     ),
     // Says its pid, for a signal from outside Flottille.
     (
@@ -1936,4 +1951,41 @@ fn another_agent_s_note_does_not_answer_the_run_call() {
     );
     std::fs::write(workspace.join("seeded"), "").unwrap();
     assert!(the_call_s_answer(&user).contains("exited with code 0"));
+}
+
+/// A note that would not fit in what the waiting call's answer leaves of a result does not answer
+/// it early: the call goes on waiting, and the fallback handles the note as before (#1558).
+#[test]
+fn a_note_too_long_for_the_answer_leaves_the_run_call_waiting() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"mcp": {"tool": "run",
+            "arguments": {"task": "noisy", "timeout": 600}, "keyed": true,
+            "cancellable": true}}]}
+    ]}));
+    let (agent, mcp, _) = session(&user);
+    eventually("the noisy command to run", || {
+        !listed(&user, &agent).is_empty()
+    });
+    let loud = start(&mcp, "loud");
+    eventually("the loud command's end", || {
+        state_of(&user, &agent, &loud) == "exited"
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(
+        !user
+            .received()
+            .iter()
+            .any(|record| record["mcp"]["status"].is_u64()),
+        "the call answered for a note it has no room for"
+    );
+    user.call("test.advance", json!({"ms": 31_000})).unwrap();
+    eventually("the call given up", || {
+        user.received()
+            .iter()
+            .any(|record| record["mcp"]["cancelled"] == true)
+    });
+    let prompt = prompted(&user, &["[flottille:command-ended]", &loud]);
+    assert!(prompt.contains("exited with code 0"), "{prompt}");
 }

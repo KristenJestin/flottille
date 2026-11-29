@@ -742,11 +742,17 @@ pub async fn run(
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
     let ended = wait_for_end(daemon, &id);
+    // What the answer would leave of a result for notes, were it given now.
+    let room = || {
+        let answer = describe(daemon, &id, None, None, true);
+        crate::mcp::RESULT_LIMIT
+            .saturating_sub(services_said.chars().count() + answer.chars().count())
+    };
     // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
     // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
-    // has no one to answer: that end is delivered too. An urgent note for its agent answers the
-    // call early, the run detached as at its timeout, and the note goes in that answer: the turn
-    // is kept (#1558).
+    // has no one to answer: that end is delivered too. An urgent note for its agent that fits in
+    // the answer answers the call early, the run detached as at its timeout, and the note goes in
+    // that answer: the turn is kept (#1558).
     tokio::select! {
         biased;
         () = ended => {
@@ -760,7 +766,7 @@ pub async fn run(
                 tell_given_up(daemon, going).await;
             }
         }
-        () = deliveries::pinned_for(daemon, agent) => detach(daemon, &id),
+        () = deliveries::pinned_for(daemon, agent, room) => detach(daemon, &id),
     }
     let described = describe(daemon, &id, None, None, true);
     Outcome::Done(format!("{services_said}{described}"))
