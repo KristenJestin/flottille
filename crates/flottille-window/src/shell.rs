@@ -57,7 +57,7 @@ use crate::session::{Chose, Follow, Opened, Reply, SessionPage};
 use crate::session_link::PullRequest;
 use crate::settings::{Reveal, SettingsPage};
 use crate::tree::{Arranged, ArrangedGroup};
-use crate::tree::{BlockedNode, EndedNode, MachineNode, ProjectNode, SessionRow, Sidebar};
+use crate::tree::{EndedNode, MachineNode, ProjectNode, SessionRow, Sidebar};
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
@@ -280,8 +280,6 @@ pub struct Shell {
     grouped: bool,
     /// The "Ended" group at the bottom of the tree, made when a session first ends.
     ended: Option<Entity<EndedNode>>,
-    /// The "Blocked by others" group above it, made when a root is first blocked.
-    blocked: Option<Entity<BlockedNode>>,
     /// What the daemon keeps of what the sidebar has folded: read once at opening, which makes
     /// the nodes as they were left, then what was last written. `None` until it is read: nothing
     /// is written before, which would replace it with the defaults.
@@ -590,6 +588,7 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::VaultChanged
             | Update::ProgramSignIn { .. }
             | Update::SignIn { .. }
+            | Update::ShareRefused { .. }
             | Update::WorkspacesFolderChanged { .. }
             | Update::Extensions
             | Update::ServicesChanged
@@ -975,7 +974,6 @@ impl Shell {
             hidden: Vec::new(),
             grouped: false,
             ended: None,
-            blocked: None,
             kept: Folds::default(),
             kept_read: false,
             kept_asked: None,
@@ -3686,11 +3684,6 @@ impl Shell {
                 .as_ref()
                 .map(|group| group.read(cx).is_open())
                 .or(self.kept.ended),
-            blocked: self
-                .blocked
-                .as_ref()
-                .map(|group| group.read(cx).is_open())
-                .or(self.kept.blocked),
         }
     }
 
@@ -3744,11 +3737,6 @@ impl Shell {
     /// The "Ended" group at the bottom of the tree, once a session ended.
     pub fn ended(&self) -> Option<&Entity<EndedNode>> {
         self.ended.as_ref()
-    }
-
-    /// The "Blocked by others" group above "Ended", once a root was blocked.
-    pub fn blocked(&self) -> Option<&Entity<BlockedNode>> {
-        self.blocked.as_ref()
     }
 
     fn relayout(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3935,6 +3923,15 @@ impl Shell {
                     section.sign_in_said(&said, &name, why, cx)
                 });
             }
+            Update::ShareRefused {
+                name,
+                why,
+                answered,
+            } => gpui_design_system::toast(
+                Toast::failure(format!("{name} was not shared with all machines"))
+                    .detail(share_refused_detail(&why, answered)),
+                cx,
+            ),
             Update::ServicesChanged => {
                 if self.pages_shown() && self.main.read(cx).services_page().is_some() {
                     self.actions.send(Command::Services);
@@ -5898,6 +5895,10 @@ impl Shell {
             if row.read(cx).waits() != session.waits {
                 row.update(cx, |row, cx| row.set_waits(&session.waits, cx));
             }
+            let blocked = session.blocked.is_some();
+            if row.read(cx).is_blocked() != blocked {
+                row.update(cx, |row, cx| row.set_blocked(blocked, cx));
+            }
             if row.read(cx).commands() != session.commands {
                 row.update(cx, |row, cx| row.set_commands(session.commands, cx));
             }
@@ -5913,9 +5914,9 @@ impl Shell {
                     row.set_subject(session.subject.as_ref(), session.renamed, cx)
                 });
             }
-            // Ended or blocked apart, it sits among other projects' sessions: its row says whose
-            // it is, and the machine of one of another machine (#1280).
-            let scope = (session.ended || self.snapshot.blocked_apart(session)).then(|| {
+            // Ended, it sits among other projects' sessions: its row says whose it is, and the
+            // machine of one of another machine (#1280).
+            let scope = session.ended.then(|| {
                 match session.elsewhere.as_ref().filter(|there| !there.here) {
                     Some(there) => format!("{} on {}", session.project, there.machine),
                     None => session.project.clone(),
@@ -6005,7 +6006,7 @@ impl Shell {
                 let machine = machine.map(str::to_owned);
                 cx.new(|cx| ProjectNode::gone(name, machine, this, open, cx))
             });
-            let mark = AgentState::strongest(marks);
+            let mark = AgentState::strongest_held(marks);
             if !node.read(cx).holds(&rows, mark, cx) {
                 node.update(cx, |node, cx| node.set(rows, mark, cx));
             }
@@ -6091,7 +6092,7 @@ impl Shell {
                         let (name, machine) = key.clone();
                         cx.new(|cx| ProjectNode::new(name, Some(machine), this, open, cx))
                     });
-                    let mark = AgentState::strongest(marks);
+                    let mark = AgentState::strongest_held(marks);
                     if !node.read(cx).holds(&rows, mark, cx) {
                         node.update(cx, |node, cx| node.set(rows, mark, cx));
                     }
@@ -6176,7 +6177,7 @@ impl Shell {
                     let open = self.kept.projects.get(&name).copied().unwrap_or(true);
                     cx.new(|cx| ProjectNode::new(name, None, this, open, cx))
                 });
-                let mark = AgentState::strongest(marks);
+                let mark = AgentState::strongest_held(marks);
                 if !node.read(cx).holds(&rows, mark, cx) {
                     node.update(cx, |node, cx| node.set(rows, mark, cx));
                 }
@@ -6257,31 +6258,6 @@ impl Shell {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_ended(group, present, cx));
         }
-        // The roots blocked by someone else leave their projects for one folded group above it.
-        let mut blocked = snapshot.blocked_sessions();
-        blocked.retain(|session| !hidden.contains(&session.project));
-        let who = blocked_who(&blocked);
-        let mut marks = Vec::new();
-        let rows = self.session_rows(
-            blocked.iter().copied(),
-            &snapshot.homes,
-            &mut sessions,
-            &mut marks,
-            now,
-            cx,
-        );
-        let present = !rows.is_empty();
-        if self.blocked.is_none() && present {
-            let open = self.kept.blocked.unwrap_or(false);
-            self.blocked = Some(cx.new(|cx| BlockedNode::new(this.clone(), open, cx)));
-        }
-        if let Some(group) = self.blocked.clone() {
-            if !group.read(cx).holds(&rows, &who, cx) {
-                group.update(cx, |group, cx| group.set(rows, who, cx));
-            }
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.set_blocked(group, present, cx));
-        }
         self.say_unlisted(cx);
         match grouped {
             true => {
@@ -6354,7 +6330,7 @@ impl Shell {
             let (started_by, led_by) = (found.started_by.clone(), found.led_by.clone());
             page.update(cx, |page, cx| page.set_by(started_by, led_by, cx));
         }
-        // A session blocked by someone else, or no longer: its open page's banner says it.
+        // A session blocked by someone else, or no longer: its open page's Workspace section says it.
         if let Some(page) = self.session_page.clone()
             && let Some(found) = self.snapshot.session(page.read(cx).id())
             && page.read(cx).blocked() != found.blocked.as_ref()
@@ -8423,21 +8399,6 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
     )
 }
 
-/// Whom the blocked roots wait on, each once, in the order of their rows.
-fn blocked_who(sessions: &[&crate::model::Session]) -> Vec<String> {
-    let mut who: Vec<String> = Vec::new();
-    for name in sessions
-        .iter()
-        .filter_map(|session| session.blocked.as_ref())
-        .flat_map(|blocked| blocked.by.iter())
-    {
-        if !who.contains(name) {
-            who.push(name.clone());
-        }
-    }
-    who
-}
-
 /// The rows of a project's live sessions as the tree draws them: a session led by another of
 /// them sits right under its pilot's row, indented, while that row is unfolded; the others keep
 /// their order. Each row learns who leads it and how many it leads.
@@ -8587,5 +8548,38 @@ mod mark {
         let outline = MARK_SAIL_OUTLINE.to_string();
         assert_eq!(widths[..2], [outline.clone(), outline]);
         assert_eq!(widths[2], MARK_HULL_STROKE.to_string());
+    }
+}
+
+/// What the toast of a value of all machines the hub kept not says: one it did not answer for is
+/// likely kept at the next session, one it refused is not until what it said is fixed.
+fn share_refused_detail(why: &str, answered: bool) -> String {
+    if answered {
+        format!(
+            "The hub refused it: {why}. It stays on this machine: once that is fixed, change it \
+             again to share it."
+        )
+    } else {
+        format!(
+            "The hub did not keep it ({why}). It stays on this machine, sent again at the next \
+             session to the hub."
+        )
+    }
+}
+
+#[cfg(test)]
+mod share_refused_tests {
+    use super::share_refused_detail;
+
+    #[test]
+    fn a_refusal_says_what_to_do_and_a_hub_that_did_not_answer_says_it_is_sent_again() {
+        let refused = share_refused_detail("the hub cannot write", true);
+        assert!(refused.contains("change it again"), "{refused}");
+        assert!(!refused.contains("sent again"), "{refused}");
+        let silent = share_refused_detail("the hub did not answer in time", false);
+        assert!(
+            silent.contains("sent again at the next session"),
+            "{silent}"
+        );
     }
 }
