@@ -1831,24 +1831,32 @@ way in:
   its own `open <url>` on the same command line ("The browser is open", above), in the
   server's folder and with its environment, so on the **same browser session and namespace** as
   the server (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`). A connection reached by a URL,
-  or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **Between
-  the `open` and the `auth login`, Flottille looks at the sign-in form itself** (#1544): its own
-  `--json eval` on the same command line runs a script that lists the page's inputs and buttons
-  (their tag, type, name, id, autocomplete, label, form and whether they are shown, with a
-  selector naming each; it never reads what a field holds), and Flottille picks the first password
-  field shown, the username or email field before it in its form (said so by its type, its
-  autocomplete, its label or its name, else the nearest text field) and the submit button of that
-  form, and passes them as `--username-selector`, `--password-selector` and `--submit-selector`.
-  agent-browser's own search, by the names and ids it assumes, takes the first text field of the
-  page (a search box) when the form's username field has none of them. A page that lacks one of them (looked at again for 5
-  seconds, as a page's script may draw its form after the load) fails the login before anything is
-  asked of the vault, saying what it lacks and the page's host alone: `no password field on
-  <host>`, `no username or email field before the password field on <host>`, `no submit button in
-  the sign-in form on <host>`. A look that cannot run (an option of the user's refuses scripts)
-  leaves the search to agent-browser, as before. agent-browser asks the plugin before it looks
-  for any field, and says of a plugin that failed only "exited unsuccessfully": when nothing
-  reached the login's socket and the plugin left no reason, the error says that Flottille's
-  credential plugin ended without asking the login for the entry, and left no reason. **A login that
+  or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **Between the
+  `open` and the `auth login`, Flottille looks at the sign-in form itself** (#1544): its own `--json
+  eval` on the same command line runs a script that lists the page's inputs and buttons (their tag,
+  type, name, id, autocomplete, label, form and whether they are shown, with a selector naming each:
+  its path from `html`, one `<tag>:nth-child(<n>)` per step; it never reads what a field holds), and
+  Flottille picks the first password field shown, the username or email field before it in its form
+  (said so by its type, its autocomplete, its label or its name, else the text field nearest before
+  the password, which may be another field of the form, a code box) and the submit button of that
+  form, and passes them as `--username-selector`, `--password-selector` and `--submit-selector`. The
+  page can answer in place of the script: a selector that is not such a path, or whose last step is
+  not the field's tag, is no field. Each is given with a guard of its type (`[type="password"]` on
+  the password's, `:not([type="password"])` on the username's, the submit's type on the button's),
+  so a page that drew itself again between the look and the fill matches nothing rather than another
+  field, and the secret never goes into a field whose value a snapshot shows. agent-browser's own
+  search, by the names and ids it assumes, takes the first text field of the page (a search box)
+  when the form's username field has none of them. A page that lacks one of them (looked at again
+  for 5 seconds, as a page's script may draw its form after the load) fails the login before
+  anything is asked of the vault, saying what it lacks and the page's host alone: `no password field
+  on <host>`, `no username or email field before the password field on <host>`, `no submit button in
+  the sign-in form on <host>`. A sign-in in two steps (the username on one page, the password on the
+  next), a form in a frame or in a shadow root therefore says `no password field`. A look that
+  cannot run (an option of the user's refuses scripts) or does not end within 10 seconds leaves the
+  search to agent-browser, as before. agent-browser asks the plugin before it looks for any field,
+  and says of a plugin that failed only "exited unsuccessfully": when nothing reached the login's
+  socket and the plugin left no reason, the error says that Flottille's credential plugin ended
+  without asking the login for the entry, and left no reason. **A login that
   fails** (or runs out of time) is followed by Flottille's own `open <the entry's URL>`, on the same
   command line, folder, environment and session: the page is loaded afresh, so
   a secret typed into its form does not stay there (a browser does not restore a password field).
