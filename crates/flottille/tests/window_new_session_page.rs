@@ -1188,3 +1188,39 @@ fn two_starts_in_one_project_answered_out_of_order_each_land_on_their_page(
     );
     assert_ne!(second.read_with(cx, |page, _| page.id().to_owned()), atlas);
 }
+
+#[gpui_kit::test]
+fn a_refused_start_sent_anew_from_its_project_is_left_for_good(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.refuse("agent.start", Some("made-up failure"));
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Try the broken start", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page says it did not start", |cx| {
+        present(cx, "session-not-started")
+    });
+    let refused = session_page(&shell, cx).unwrap();
+
+    relay.refuse("agent.start", None);
+    relay.hold("agent.start");
+    back(&shell, cx);
+    until(&shell, cx, "the project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("atlas".into()))
+        })
+    });
+    frames(&shell, cx, 30);
+    cx.update(|window, cx| window.click("send", cx));
+    frames(&shell, cx, 2);
+    let page = session_page(&shell, cx).expect("the new start's page");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.standing().to_vec()),
+        vec![page],
+        "the refused page is not kept once its message was sent anew"
+    );
+    assert!(shell.read_with(cx, |s, _| !s.standing().contains(&refused)));
+    relay.release("agent.start");
+}

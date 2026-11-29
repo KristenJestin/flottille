@@ -7410,11 +7410,17 @@ impl Shell {
         }
     }
 
+    /// The pages that stand in for sessions asked and not started yet, oldest first.
+    pub fn standing(&self) -> &[Entity<SessionPage>] {
+        &self.standing
+    }
+
     /// A session is asked from the composer of `project` of `machine` (`None`: this one): the id
     /// of the page that stands in for it until the daemon answers, which the start carries and
     /// its answer says again (#1579). Asked again from the page of a start that was refused ("Try
     /// again"), that page waits again; from its project's page, a page of its own is to open
-    /// ([`Shell::starting`]); from anywhere else, none.
+    /// ([`Shell::starting`]), and those refused there before are left for good; from anywhere
+    /// else, none.
     pub fn stand_in(
         &mut self,
         project: &str,
@@ -7440,6 +7446,13 @@ impl Shell {
         {
             return None;
         }
+        // Sent anew, a start refused before is not one to come back to.
+        self.standing.retain(|page| {
+            let read = page.read(cx);
+            !(read.project() == project
+                && read.machine() == machine
+                && matches!(read.start(cx), Some(crate::loading::Start::Refused(_))))
+        });
         self.starts_made += 1;
         Some(format!("{STARTING}{}", self.starts_made))
     }
