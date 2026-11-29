@@ -31,8 +31,9 @@ use serde_json::{Value, json};
 
 use crate::link::{Emit, Remote};
 
-/// What the session tells the daemon of the values of all machines the hub open now does not keep
-/// (`crate::all_settings::kept_here`): no event of the daemon's, its name no method's.
+/// What the session tells the daemon of the values of all machines this machine shared that the
+/// hub open now does not keep (`crate::all_settings::kept_here`): no event of the daemon's, its
+/// name no method's.
 pub const KEPT_HERE: &str = "kept-here";
 /// The machine's hub, as it pinned it.
 pub const HUB_FILE: &str = "hub.json";
@@ -257,28 +258,39 @@ impl Control {
         if !changed.is_empty() {
             (self.emit)("settings.shared_changed", json!({"names": changed}));
         }
-        self.lacked_by_hub();
+        self.lacked_by_hub(members);
         self.give(members, &again, false);
         self.unshare(crate::shared::void(&hub, &self.key, members));
     }
 
-    /// The values this machine kept for all machines that the hub open now does not keep (shared
-    /// while the hub was out of reach, one of before them answering): never given, they leave the
-    /// values of all machines and become this machine's own, said to the user as the hub's
-    /// refusal (`crate::all_settings::kept_here`).
-    fn lacked_by_hub(&self) {
+    /// The values this machine shared for all machines that the hub open now does not keep
+    /// (shared while the hub was out of reach, one of before them answering): never given, each is
+    /// handed to the daemon, which keeps it as this machine's own (`crate::all_settings::kept_here`)
+    /// and only then takes it out of the values of all machines (`taken_here`). A value another
+    /// machine shared is that machine's to keep: left as it is.
+    fn lacked_by_hub(&self, members: &Members) {
         let Some(asker) = self.asker.borrow().clone().filter(Asker::takes_shared) else {
             return;
         };
-        let lacked = crate::shared::take_out(&self.folder, |name| !asker.keeps(name));
-        if lacked.is_empty() {
+        let Some(here) = members.by_machine(&self.key.public()) else {
             return;
-        }
-        let values: serde_json::Map<String, Value> = lacked
+        };
+        let lacked: crate::shared::Values = crate::shared::read(&self.folder)
             .into_iter()
-            .map(|(name, kept)| (name, Value::String(kept.value)))
+            .filter(|(name, kept)| !asker.keeps(name) && kept.request["machine"] == here.name)
             .collect();
-        (self.emit)(KEPT_HERE, json!({"values": values}));
+        if !lacked.is_empty() {
+            (self.emit)(KEPT_HERE, json!({"values": lacked}));
+        }
+    }
+
+    /// Takes the values `kept` (each a name and the time of the change kept) out of the values of
+    /// all machines, once this machine kept them as its own: a newer change of one stays.
+    pub(crate) fn taken_here(&self, kept: &[(String, u64)]) {
+        crate::shared::take_out(&self.folder, |name, value| {
+            kept.iter()
+                .any(|(kept, at)| kept == name && *at == value.at)
+        });
     }
 
     /// The hub's copies `void` dropped, as this machine asks a hub that takes it: a hub of before

@@ -55,7 +55,7 @@ pub const SHARED_SHADE: &str = "appearance.shade";
 const OWN_MARK: &str = "# This machine's own choices: a key left out follows all machines.\n";
 
 /// `$XDG_CONFIG_HOME/flottille/appearance.toml`.
-fn config(paths: &Paths) -> PathBuf {
+pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("appearance.toml")
 }
 

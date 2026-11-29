@@ -452,29 +452,89 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
     }
 }
 
-/// What the hub open now does not keep of the values this machine kept for all machines (shared
-/// while the hub was out of reach, one of before them answering): each becomes this machine's
-/// own, unless it holds its own already, and the user is told as of a refusal of the hub's.
-pub fn kept_here(daemon: &Arc<Daemon>, values: BTreeMap<String, String>) {
-    let names: Vec<String> = values.keys().cloned().collect();
-    let held = own(daemon, &values).map_or_else(|_| Vec::new(), |(own, _)| own);
+/// The values this machine shared for all machines that the hub open now does not keep (shared
+/// while the hub was out of reach, one of before them answering): each is what the same save
+/// makes of it online, this machine's own (an empty one drops this machine's own), unless the
+/// machine's own was changed after it was shared, which stays. Only once that is written does
+/// the value leave the values of all machines, and the user is told which value stays here (as
+/// `settings.share_refused`, `kept_here`); one that could not be written waits where it was.
+pub fn kept_here(daemon: &Arc<Daemon>, values: crate::shared::Values) {
+    // What takes them out, first: with none (a link going), nothing is written, and they wait.
+    let Some(control) = daemon
+        .link()
+        .and_then(Result::ok)
+        .and_then(|link| link.control.get().cloned())
+    else {
+        return;
+    };
+    let all: BTreeMap<String, String> = values
+        .iter()
+        .map(|(name, kept)| (name.clone(), kept.value.clone()))
+        .collect();
+    let held = own(daemon, &all).map_or_else(|_| Vec::new(), |(own, _)| own);
+    let mut kept = Vec::new();
     for (name, value) in &values {
-        if !held.contains(name)
-            && let Err(failure) = keep_here(daemon, name, value)
-        {
-            eprintln!(
+        let newer_here = held.contains(name)
+            && changed_here(&daemon.paths, name).is_some_and(|changed| changed > value.at);
+        let written = if newer_here {
+            Ok(())
+        } else if value.value.is_empty() {
+            use_all(daemon, name)
+        } else {
+            keep_here(daemon, name, &value.value)
+        };
+        match written {
+            Ok(()) => kept.push((name.clone(), value.at, newer_here)),
+            Err(failure) => eprintln!(
                 "flottille daemon: {name} is not kept on this machine: {}",
                 failure.message
-            );
+            ),
         }
     }
-    applied(daemon, &names);
-    for name in names {
-        let refused = json!({"name": name, "why": HUB_LACKS, "answered": true});
+    if kept.is_empty() {
+        return;
+    }
+    let taken: Vec<(String, u64)> = kept
+        .iter()
+        .map(|(name, at, _)| (name.clone(), *at))
+        .collect();
+    control.taken_here(&taken);
+    applied(
+        daemon,
+        &taken
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>(),
+    );
+    for (name, _, newer_here) in kept {
+        let stays = if newer_here { "own" } else { "shared" };
+        let refused = json!({"name": name, "why": HUB_LACKS, "answered": true, "kept_here": stays});
         if let Err(error) = daemon.emit("settings.share_refused", refused) {
             eprintln!("flottille daemon: settings.share_refused was not stored: {error}");
         }
     }
+}
+
+/// When this machine's own value of `name` last changed, in milliseconds since the Unix epoch:
+/// when the file that holds it was last written (with the other keys of the same file), none for
+/// a name `keep_here` writes nothing of, or a file that cannot be read.
+fn changed_here(paths: &flottille_core::paths::Paths, name: &str) -> Option<u64> {
+    let file = match name {
+        rules::SHARED => paths.rules(),
+        judge::SHARED => paths.judge(),
+        compaction::SHARED_GUIDANCE => compaction::guidance_file(paths),
+        results::SHARED_LIMIT | results::SHARED_UNCHANGED => results::config(paths),
+        appearance::SHARED_SHADE => appearance::config(paths),
+        name if TEXTS.contains(&name) => {
+            let (extension, part) = guidance_of(name)?;
+            extensions::guidance::file_of(paths, extension, part)
+        }
+        name if EXTENSION_SETTINGS.contains(&name) => extensions::file(paths),
+        _ => return None,
+    };
+    let changed = std::fs::metadata(file).and_then(|m| m.modified()).ok()?;
+    let since = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
 }
 
 /// Why a value the hub does not keep was not shared.

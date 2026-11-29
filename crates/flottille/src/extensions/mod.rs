@@ -440,7 +440,7 @@ pub fn migrate(store: &mut Store) -> flottille_core::Result<()> {
     Ok(())
 }
 
-fn file(paths: &Paths) -> std::path::PathBuf {
+pub(crate) fn file(paths: &Paths) -> std::path::PathBuf {
     paths.config.join("extensions.toml")
 }
 

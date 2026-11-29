@@ -39,7 +39,7 @@ pub fn is_id(run: &str) -> bool {
 }
 
 /// `$XDG_CONFIG_HOME/flottille/tool-results.toml`.
-fn config(paths: &Paths) -> PathBuf {
+pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
 }
 
