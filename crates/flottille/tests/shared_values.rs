@@ -14,6 +14,7 @@ use common::User;
 use flottille_link::DeviceKey;
 use remote::{Machine, TestHub, error_of, eventually, pair, pc_and_server_on, signed};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// A vault entry's secret, which never leaves its machine.
 const SECRET: &str = "vau1t-s3cret-Qm7Z";
@@ -830,6 +831,17 @@ fn rules_shared_through_a_hub_of_before_stay_this_machine_s_own() {
     assert_ne!(call(&server, "rules.show", json!({}))["source"], "all");
     assert!(shared(&pc)["all"].get("rules").is_none());
     assert!(!hub_copy(&hub).contains("\"rules\""));
+    // Never asked of the hub, so never refused by it: no toast of a refusal follows the answer.
+    let events = pc
+        .user
+        .watch(&["--after", "0"])
+        .within(Duration::from_secs(1));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["name"] == "settings.share_refused"),
+        "{events:?}"
+    );
     let kept = std::fs::read_to_string(pc.folder().join("shared.json")).unwrap_or_default();
     assert!(!kept.contains("\"rules\""), "{kept}");
 }
