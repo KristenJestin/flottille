@@ -1474,4 +1474,64 @@ mod tests {
             let _ = std::fs::remove_dir_all(root.join("on"));
         }
     }
+    #[test]
+    fn a_copy_outlives_its_file_replaced_while_the_command_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // A package update writes a file of `/etc/ssh/ssh_config.d` anew and renames it over the
+        // old one: the kernel takes away every mount on the old one, in every namespace, and a
+        // command that started before saw the new file as no one's (#1542). A folder the user
+        // cannot write plays root's.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("ssh_config.d");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        std::fs::write(folder.join("README"), "other\n").unwrap();
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        mode(0o555).unwrap();
+        let mut plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving(copy_of(&target, "read\n"))
+            .unwrap();
+        let go = temp.path().join("go");
+        let mut command = std::process::Command::new("python3");
+        command
+            .args([
+                "-c",
+                "import os, sys, time\n\
+                 print(open(sys.argv[1]).read(), end='', flush=True)\n\
+                 while not os.path.exists(sys.argv[2]):\n\
+                 \x20   time.sleep(0.05)\n\
+                 print(open(sys.argv[1]).read(), end='')\n\
+                 print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n",
+            ])
+            .arg(&target)
+            .arg(&go)
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: as in `landlock::confine`.
+        unsafe { command.pre_exec(move || plan.enter()) };
+        let mut child = command.spawn().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut first = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+        mode(0o755).unwrap();
+        std::fs::write(folder.join(".new"), "replaced\n").unwrap();
+        std::fs::rename(folder.join(".new"), &target).unwrap();
+        std::fs::write(folder.join("60-late.conf"), "late\n").unwrap();
+        mode(0o555).unwrap();
+        std::fs::write(&go, "").unwrap();
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+        child.wait().unwrap();
+        mode(0o755).unwrap();
+
+        assert_eq!(first, "read\n");
+        // The folder as the command started with it: its copy, its other files, none since.
+        assert_eq!(rest, "read\n['50-a.conf', 'README']\n");
+    }
 }
