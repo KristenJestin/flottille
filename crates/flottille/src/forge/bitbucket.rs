@@ -1693,6 +1693,47 @@ pub(super) async fn branch_exists(forge: &Forge, name: &str) -> Result<(), Strin
         .map(|_| ())
 }
 
+/// The path of a Data Center repository, for `bkt api`.
+fn dc_repository(forge: &Forge) -> String {
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    format!("/rest/api/1.0/projects/{owner}/repos/{name}")
+}
+
+/// Whether a Data Center repository has the branch `name`, among those the server lists as holding
+/// that text. A listing that fails, or is cut before the branch is seen, says nothing.
+pub(super) async fn dc_has_branch(forge: &Forge, name: &str) -> Result<bool, String> {
+    let context = Contexts::default().of(forge).await?;
+    let path = format!("{}/branches", dc_repository(forge));
+    let filter = format!("filterText={name}");
+    let (listed, cut) = dc_values_cut(&context, &path, ALL, &[&filter]).await?;
+    let found = listed.iter().any(|branch| branch["displayId"] == name);
+    match cut && !found {
+        true => Err(format!(
+            "{} lists too many branches to say whether it has {}",
+            forge.slug(),
+            masked(name)
+        )),
+        false => Ok(found),
+    }
+}
+
+/// The default branch of a repository, Cloud's `mainbranch` or Data Center's; none when it could
+/// not be read.
+pub(super) async fn default_branch(forge: &Forge) -> Option<String> {
+    let context = Contexts::default().of(forge).await.ok()?;
+    let (path, name) = match cloud(forge) {
+        true => (cloud_repository(forge), "/mainbranch/name"),
+        false => (
+            format!("{}/default-branch", dc_repository(forge)),
+            "/displayId",
+        ),
+    };
+    let said = json(&["api", &path, "--context", &context]).await.ok()?;
+    said.pointer(name)?.as_str().map(str::to_owned)
+}
+
 /// The base of the merged pull request of `branch`, from the repository itself.
 pub(super) async fn merged_into(forge: &Forge, branch: &str) -> Result<Option<String>, String> {
     let context = Contexts::default().of(forge).await?;

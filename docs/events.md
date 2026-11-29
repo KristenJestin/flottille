@@ -564,9 +564,9 @@ in it, or `workspace.rename_branch`), and the record took it ([`workspaces.md`](
 ### `workspace.base_changed`
 
 The base of one repository of the workspace moved: its pull request was moved onto another
-branch on the forge by the workspace's own `forge edit`, or its base branch was merged and
-deleted on the forge and the workspace goes where it went ([`forges.md`](forges.md), "A
-workspace's base").
+branch on the forge by the workspace's own `forge edit`, or its base branch is gone from the
+forge and the workspace goes where it went, else into the project's base branch
+([`forges.md`](forges.md), "A workspace's base").
 
 | Field | |
 |---|---|
