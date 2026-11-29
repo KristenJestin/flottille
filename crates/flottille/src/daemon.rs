@@ -409,7 +409,7 @@ pub(crate) fn start_link(
             return;
         }
         // Values of all machines the hub does not keep: this machine's own from now on.
-        if name == "settings.kept_here" {
+        if name == crate::hub_session::KEPT_HERE {
             let values = serde_json::from_value(data["values"].clone()).unwrap_or_default();
             crate::all_settings::kept_here(&daemon, values);
             return;

@@ -31,6 +31,9 @@ use serde_json::{Value, json};
 
 use crate::link::{Emit, Remote};
 
+/// What the session tells the daemon of the values of all machines the hub open now does not keep
+/// (`crate::all_settings::kept_here`): no event of the daemon's, its name no method's.
+pub const KEPT_HERE: &str = "kept-here";
 /// The machine's hub, as it pinned it.
 pub const HUB_FILE: &str = "hub.json";
 /// The longest a hub that cannot be reached waits before it is tried again.
@@ -275,7 +278,7 @@ impl Control {
             .into_iter()
             .map(|(name, kept)| (name, Value::String(kept.value)))
             .collect();
-        (self.emit)("settings.kept_here", json!({"values": values}));
+        (self.emit)(KEPT_HERE, json!({"values": values}));
     }
 
     /// The hub's copies `void` dropped, as this machine asks a hub that takes it: a hub of before
