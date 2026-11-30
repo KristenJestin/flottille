@@ -2757,7 +2757,10 @@ row of a session led from another machine.
   naming the machine (`forge show`, `subscription.list`, the window's rail): `forge unsubscribe`
   or the user's Cancel tell that machine, kept until it takes it, and its questions go to the user
   there; the following pauses after fifty `session_send` of the pilot with no message of the user
-  to the pilot, and resumes when the user writes to the pilot or resumes it. The user detaches it
+  to the pilot, and resumes when the user writes to the pilot, to the session (its machine tells
+  the pilot's, `user-wrote`, kept until it takes it, one waiting per launch at most, and the pilot
+  is delivered nothing: there the count starts again as for a session of that machine, #1551) or
+  resumes it. The user detaches it
   there as on one machine: its pilot is told (`detached`; the pilot of a handed session, which
   follows nothing, is told nothing), its following ends and the launch is
   the user's on both machines (no longer a row under its pilot, reached with a leave as any
