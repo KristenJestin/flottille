@@ -426,9 +426,7 @@ pub struct SessionPage {
     held: Option<String>,
     /// The last wait it had, which stays drawn while its line folds away.
     blocked_last: Option<crate::model::Blocked>,
-    /// The sessions it leads and its launches held for the user, its Leads section, and the rows
-    /// it was last given.
-    leads: crate::leads::Leads,
+    /// The sessions it leads, as its rail lists them, as it was last given them.
     led_lines: Vec<crate::leads::LedLine>,
     follow: Follow,
     layout: Layout,
@@ -710,7 +708,6 @@ impl SessionPage {
             blocked_last: None,
             key: String::new(),
             starting: None,
-            leads: crate::leads::Leads::default(),
             led_lines: Vec::new(),
         };
         page.key = page.opened.id.clone();
@@ -1339,19 +1336,15 @@ impl SessionPage {
         self.perform(Command::Detach { session, from }, cx);
     }
 
-    /// The rows of its Leads section, as it was last given them.
+    /// The sessions it leads, as it was last given them.
     pub fn led(&self) -> &[crate::leads::LedLine] {
         &self.led_lines
-    }
-
-    pub fn leads(&self) -> &crate::leads::Leads {
-        &self.leads
     }
 
     pub fn set_leads(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
         if self.led_lines != lines {
             self.led_lines = lines.clone();
-            self.leads.set(lines, cx);
+            self.rail.update(cx, |rail, cx| rail.set_led(lines, cx));
             cx.notify();
         }
     }
@@ -2959,7 +2952,6 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
-            .child(self.section(1, self.leads.section(self.shell.clone(), window, cx)))
             // The conversation gives up its room to the dock first, down to what it keeps: past
             // that the questions of the card scroll.
             .child(
@@ -7806,7 +7798,7 @@ fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
 }
 
 /// The height of a child's row in the rail, which the lines that tie it to its parent run over.
-const RAIL_ROW: f32 = 44.;
+pub(crate) const RAIL_ROW: f32 = 44.;
 
 /// The column of a row's context gauge, the same on every row so that the gauges line up.
 const GAUGE: Pixels = px(64.);
@@ -8043,6 +8035,9 @@ pub struct SessionRail {
     /// The sessions and children started on other machines the rail has drawn: one that is gone
     /// from the tree's launches folds away with its last words.
     remote_seen: HashMap<String, crate::model::RemoteAgent>,
+    /// The sessions the session leads: a row each among its Agents, but for those launched on
+    /// another machine, whose row is their launch's.
+    led: crate::leads::LedRows,
     /// The children started on other machines that ended with their report, as the rail last
     /// read them: each is an ended child of its parent, in its "N ended" (#1520).
     remote_ended: Vec<crate::model::RemoteAgent>,
@@ -8138,6 +8133,7 @@ impl SessionRail {
             gauges: HashMap::new(),
             last_runs: HashMap::new(),
             remote_seen: HashMap::new(),
+            led: crate::leads::LedRows::default(),
             remote_ended: Vec::new(),
             menu,
             linked: false,
@@ -8468,6 +8464,11 @@ impl SessionRail {
         cx.notify();
     }
 
+    fn set_led(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
+        self.led.set(lines, cx);
+        cx.notify();
+    }
+
     fn set_selected(&mut self, selected: String, cx: &mut Context<Self>) {
         if self.selected != selected {
             self.commands
@@ -8527,10 +8528,12 @@ impl SessionRail {
 /// The row of a session or a child this tree started on another machine, in the rail's Agents:
 /// its machine's icon in its colour, its title, and the machine and its state. A click brings
 /// that machine in front on it. It unfolds as it comes and folds away as it goes, and fades while
-/// its machine is off.
+/// its machine is off. A session it leads says there too what it waits for, in place of its state,
+/// and its failing pull request (`led`), as the row of one of this machine does.
 fn remote_row(
     remote: &crate::model::RemoteAgent,
     present: bool,
+    led: Option<crate::leads::Facts>,
     shell: Option<WeakEntity<Shell>>,
     window: &mut Window,
     cx: &mut App,
@@ -8538,6 +8541,46 @@ fn remote_row(
     let p = palette(cx);
     let id = format!("rail-remote-{}", remote.agent);
     let off = fade(format!("{id}-off"), remote.offline, HOVER, window, cx);
+    let (waits, ink, pull) = match led {
+        Some(led) => (led.waits, led.ink, led.pull),
+        None => (None, None, None),
+    };
+    // Its words take the ink of the mark of what it waits for, and give it back as it ends.
+    let asking = fade(format!("{id}-asks"), waits.is_some(), HOVER, window, cx);
+    let ink = ink.map_or(p.faint, |state| state.colors(&p).0);
+    let said = SharedString::from(format!(
+        "{} · {}",
+        remote.machine,
+        waits.as_deref().unwrap_or(&remote.state)
+    ));
+    let said_id = match waits {
+        Some(_) => crate::leads::led_waits_id(&remote.key),
+        None => ElementId::Name(format!("{id}-state").into()),
+    };
+    let shown = changed(
+        &ElementId::Name(format!("{id}-said").into()),
+        &said,
+        window,
+        cx,
+    );
+    let words = tipped_when_cut(
+        div()
+            .id(ElementId::Name(format!("{id}-words").into()))
+            .mono(11.)
+            .text_color(mix(p.faint, ink, asking))
+            .text_ellipsis()
+            .overflow_hidden()
+            .opacity(shown)
+            .child(said.clone()),
+        said.clone(),
+        window,
+        cx,
+    );
+    let state = div()
+        .id(said_id)
+        .aria_label(said)
+        .child(words)
+        .test_support();
     let (machine, agent) = (remote.machine.clone(), remote.agent.clone());
     let mark = crate::machines::mark(
         format!("{id}-mark"),
@@ -8575,23 +8618,21 @@ fn remote_row(
                 .whitespace_nowrap()
                 .child(
                     div()
-                        .medium()
-                        .text_size(px(13.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(remote.title.clone())),
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .medium()
+                                .text_size(px(13.))
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(SharedString::from(remote.title.clone())),
+                        )
+                        .children(pull),
                 )
-                .child(
-                    div()
-                        .mono(11.)
-                        .text_color(p.faint)
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(format!(
-                            "{} · {}",
-                            remote.machine, remote.state
-                        ))),
-                ),
+                .child(state),
         )
         .on_click(move |_, window, cx| {
             if let Some(shell) = &shell {
@@ -8759,7 +8800,7 @@ impl Render for SessionRail {
             Some(
                 div()
                     .pl(space::LG * depth as f32)
-                    .child(remote_row(found, true, shell.clone(), window, cx))
+                    .child(remote_row(found, true, None, shell.clone(), window, cx))
                     .into_any_element(),
             )
         };
@@ -9285,9 +9326,20 @@ impl Render for SessionRail {
         }
         let mut seen: Vec<_> = self.remote_seen.values().cloned().collect();
         seen.sort_by(|a, b| a.key.cmp(&b.key));
+        // The sessions it leads that have no such row: those of this machine, and every one of a
+        // session of another machine.
+        rows.extend(self.led.draw(&self.remote_seen, shell.clone(), window, cx));
         for found in seen {
             let here = live.iter().any(|now| now.key == found.key);
-            rows.push(remote_row(&found, here, shell.clone(), window, cx));
+            let led = self.led.facts(&found.key, window, cx);
+            rows.push(remote_row(
+                &found,
+                here,
+                Some(led),
+                shell.clone(),
+                window,
+                cx,
+            ));
         }
         let agents = div()
             .id("rail-agents")

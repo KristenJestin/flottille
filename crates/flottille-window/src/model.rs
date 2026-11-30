@@ -487,42 +487,14 @@ pub struct Session {
     pub subject: Option<Subject>,
     /// The user named it (Rename…): its title stays on its row's first line.
     pub renamed: bool,
-    /// The launches of led sessions its root asked that wait for the user's approval: each is a
-    /// row of its page's Leads until it starts, and needs the user in its summary.
-    pub held: Vec<HeldLaunch>,
-    /// The runs its root follows, by name (`run 900`), as its Leads row says them.
-    pub followed: Vec<String>,
+    /// How many launches of led sessions its root asked wait for the user's approval: each needs
+    /// the user in its summary.
+    pub held: usize,
 }
 
-/// A launch of a led session held for the user's approval, as its pilot's Leads says it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HeldLaunch {
-    /// The request's number.
-    pub number: u64,
-    /// The title the launch gives the session.
-    pub title: String,
-    /// The machine it starts on, when it is another one.
-    pub machine: Option<String>,
-    /// How many files it needs shared there first.
-    pub files: usize,
-}
-
-impl HeldLaunch {
-    /// A request of `approval.list` that is a held launch of a led session; `None` for another.
-    pub fn of(request: &Value) -> Option<HeldLaunch> {
-        let call = &request["call"];
-        (request["tool"] == "agent_launch" && call["kind"] == "led").then_some(())?;
-        let needs = crate::waiting::Needs::of(&call["needs"]);
-        Some(HeldLaunch {
-            number: request["number"].as_u64()?,
-            title: text(call, "title"),
-            machine: call["machine"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| needs.as_ref().map(|needs| needs.to.clone())),
-            files: needs.map_or(0, |needs| needs.files.len()),
-        })
-    }
+/// Whether a request of `approval.list` is a held launch of a led session.
+fn is_held_launch(request: &Value) -> bool {
+    request["tool"] == "agent_launch" && request["call"]["kind"] == "led"
 }
 
 /// Whom a session blocked by someone else waits on, what for and since when.
@@ -1168,14 +1140,16 @@ fn under_an_ended<'a>(
     false
 }
 
+/// What a session whose following is paused waits for: the user's next message, which resumes it.
+pub(crate) const PAUSED: &str = "paused, resumes when you write";
+
 /// What a row of another machine says as a row of this machine says it: its place, what it runs
-/// on, what it is about, the runs it follows and whom it waits on.
+/// on, what it is about and whom it waits on.
 #[derive(Default)]
 struct Carried {
     place: Option<String>,
     runs: String,
     subject: Option<Subject>,
-    followed: Vec<String>,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
 }
@@ -1204,7 +1178,7 @@ impl Carried {
 
 /// [`Carried`] of a session of another machine, read from that machine's line of it, what its
 /// tree follows and the sub-agents that follow it (its ghost, `remote.sessions`) by the very code
-/// that reads this machine's own (`Snapshot::build`), which gives a sub-agent's run to its session:
+/// that reads this machine's own (`Snapshot::build`):
 /// machines are one (`docs/remote.md`). Nothing while no ghost of it is held.
 fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
     let Some(listed) = listed.filter(|listed| listed.line.is_object()) else {
@@ -1236,7 +1210,6 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         place: session.place,
         runs: session.runs,
         subject: session.subject,
-        followed: session.followed,
     })
     .unwrap_or_default()
 }
@@ -1264,15 +1237,13 @@ impl Snapshot {
 
         // What each session waits on, for its row's words: the bell is the daemon's.
         let mut asks: Vec<(String, &'static str)> = Vec::new();
-        // The launches of led sessions each root asked, held for the user: rows of its Leads.
-        let mut held: HashMap<&str, Vec<HeldLaunch>> = HashMap::new();
+        // How many launches of led sessions each root asked are held for the user.
+        let mut held: HashMap<&str, usize> = HashMap::new();
         for request in list(answers.approvals, "requests") {
             let asker = request["agent"].as_str().unwrap_or_default();
             asks.push((root_of(&parents, asker).to_owned(), "a permission"));
-            if let Some(launch) = HeldLaunch::of(request) {
-                held.entry(root_of(&parents, asker))
-                    .or_default()
-                    .push(launch);
+            if is_held_launch(request) {
+                *held.entry(root_of(&parents, asker)).or_default() += 1;
             }
         }
         // An agent's request for a vault entry waits for the user as a held request does: its
@@ -1340,7 +1311,6 @@ impl Snapshot {
         };
         // What each of those roots waits for, in a few words: the first of its subscriptions.
         let mut waiting_for: HashMap<&str, (String, String)> = HashMap::new();
-        let mut followed: HashMap<&str, Vec<String>> = HashMap::new();
         for subscription in list(answers.subscriptions, "subscriptions") {
             let Some(agent) = subscription["agent"].as_str() else {
                 continue;
@@ -1368,13 +1338,6 @@ impl Snapshot {
                     Some(session) => name_of(session),
                     None => target["title"].as_str().unwrap_or_default().to_owned(),
                 });
-            if let Some(run) = &run {
-                let runs = followed.entry(root_of(&parents, agent)).or_default();
-                // A run followed twice, by its root and a sub-agent, is one run it follows.
-                if !runs.contains(run) {
-                    runs.push(run.clone());
-                }
-            }
             let paused = following.is_some() && subscription["paused"] == true;
             // What it waits for, said once: the tooltip puts "Waiting: " before it, the row's
             // line "waits for " (a wake is `wakes at`).
@@ -1388,10 +1351,7 @@ impl Snapshot {
                     (format!("Waiting: wake at {at}"), format!("wakes at {at}"))
                 }
                 // It waits for the user, not for the session: the two wrote to each other alone.
-                _ if paused => (
-                    "Waiting: paused, resumes when you write".to_owned(),
-                    "paused, resumes when you write".to_owned(),
-                ),
+                _ if paused => (format!("Waiting: {PAUSED}"), PAUSED.to_owned()),
                 _ if let Some(title) = following.filter(|title| !title.is_empty()) => {
                     (format!("Waiting: {title}"), format!("waits for {title}"))
                 }
@@ -1531,7 +1491,6 @@ impl Snapshot {
                     subject: Subject::of(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
-                    followed: followed.remove(id.as_str()).unwrap_or_default(),
                     id,
                 }
             })
@@ -1825,8 +1784,7 @@ impl Snapshot {
                 blocked,
                 subject: there.subject,
                 renamed: false,
-                held: Vec::new(),
-                followed: there.followed,
+                held: 0,
             });
         }
         self.elsewhere = added;
@@ -1967,8 +1925,7 @@ impl Snapshot {
                     blocked,
                     subject: there.subject,
                     renamed: false,
-                    held: Vec::new(),
-                    followed: there.followed,
+                    held: 0,
                 });
                 if !self
                     .projects
@@ -3892,22 +3849,15 @@ mod tests {
         assert_eq!(row.elsewhere.as_ref().unwrap().state, "needs you");
     }
 
-    /// `r1` of this machine leading `a1`, in the workspace `login`, `a1` asking for a permission
-    /// when `asks`, and following the run 900 as `follows` says, twice over when it says 2.
-    fn leading(asks: bool, follows: usize) -> Snapshot {
+    /// `r1` of this machine leading `a1`, `a1` asking for a permission when `asks`, and following
+    /// `follows`.
+    fn leading(asks: bool, follows: Value) -> Snapshot {
         let mut led = agent("a1", None, "idle", Some("login"));
         led["led_by"] = json!("r1");
         let approvals = match asks {
             true => json!({"requests": [{"agent": "a1", "number": 1, "tool": "run", "call": {}}]}),
             false => json!({}),
         };
-        let subscription = json!({"agent": "a1", "source": "run",
-            "target": {"forge": "github", "run": 900}});
-        let mut answers_subscriptions = Vec::new();
-        for _ in 0..follows {
-            answers_subscriptions.push(subscription.clone());
-        }
-        let subscriptions = json!({ "subscriptions": answers_subscriptions });
         let agents = json!({"agents": [agent("r1", None, "idle", None), led]});
         let needs: &[&str] = if asks { &["a1"] } else { &[] };
         Snapshot::build(Answers {
@@ -3920,55 +3870,62 @@ mod tests {
             questions: &HashMap::new(),
             briefs: &HashMap::new(),
             commands: &json!({"commands": []}),
-            subscriptions: &subscriptions,
+            subscriptions: &json!({ "subscriptions": follows }),
         })
     }
 
     #[test]
-    fn a_row_of_leads_says_what_the_session_needs_of_the_user() {
-        let snapshot = leading(true, 0);
-        let lines = crate::leads::led_lines("r1", &snapshot.sessions, &[], &[]);
+    fn a_led_row_says_what_the_session_needs_of_the_user() {
+        let snapshot = leading(true, json!([]));
+        let lines = crate::leads::led_lines("r1", &snapshot.sessions);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].waits, "needs you: a permission");
-        assert_eq!(lines[0].place, "login");
+        assert_eq!(lines[0].waits.as_deref(), Some("needs you: a permission"));
     }
 
     #[test]
-    fn a_row_of_leads_of_another_machine_says_what_its_ghost_says() {
+    fn a_led_row_says_a_following_paused_until_the_user_writes() {
+        let follows = json!([{"agent": "a1", "source": "session", "paused": true,
+            "target": {"session": "r1", "title": "Release"}}]);
+        let lines = crate::leads::led_lines("r1", &leading(false, follows).sessions);
+        assert_eq!(
+            lines[0].waits.as_deref(),
+            Some("paused, resumes when you write")
+        );
+    }
+
+    #[test]
+    fn a_led_row_says_no_wait_on_a_run() {
+        let follows = json!([{"agent": "a1", "source": "run",
+            "target": {"forge": "github", "run": 900}}]);
+        let snapshot = leading(false, follows);
+        assert_eq!(snapshot.session("a1").unwrap().waits, "waits for run 900");
+        let lines = crate::leads::led_lines("r1", &snapshot.sessions);
+        assert_eq!(lines[0].waits, None);
+    }
+
+    #[test]
+    fn a_led_row_of_another_machine_says_what_its_ghost_says() {
         let turn = Some("session-turn-ended");
         let mut machines = led_on_server("started", turn, Some("needs you"));
-        // Before its ghost: its place is its machine's `main`, its runs none.
-        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
+        // Before its ghost: nothing is known of a pull request.
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)]);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].place, "main");
-        assert_eq!(lines[0].pull, None);
-        assert!(lines[0].runs.is_empty());
+        assert_eq!(lines[0].failing, None);
         // What it needs is its state's words, never its mark's tooltip cut.
-        assert_eq!(lines[0].waits, "needs you");
-        // Its ghost holds its line and what its tree follows, as on its machine.
+        assert_eq!(lines[0].waits.as_deref(), Some("needs you"));
+        // Its ghost holds its line, as on its machine.
         let listed = machines.lists.machines[0]
             .1
             .iter_mut()
             .find(|listed| listed.id == "a1")
             .unwrap();
         listed.line = json!({"id": "a1", "workspace": "export",
-            "runs_on": {"model": "Fake Large 5.5", "effort": "high"},
             "subject": {"kind": "pull_request", "key": "#12", "title": "Export the report",
                 "from": "the workspace's branch",
                 "pull_request": {"key": "#12", "state": "open", "checks": "failing",
                     "url": "https://git.example/acme/app/pull/12"}}});
-        // The run it follows itself, and one its sub-agent follows.
-        listed.subscriptions = json!([
-            {"agent": "a1", "source": "run", "target": {"forge": "github", "run": 900},
-                "events": [], "expires_at": 600_000, "paused": false},
-            {"agent": "c1", "source": "run", "target": {"forge": "github", "run": 901},
-                "events": [], "expires_at": 600_000, "paused": false},
-        ]);
-        listed.sub_agents = json!([{"id": "c1", "parent": "a1"}]);
-        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
-        assert_eq!(lines[0].place, "export · Fake Large 5.5 · high");
-        assert_eq!(lines[0].pull.as_ref().map(|pull| pull.number), Some(12));
-        assert_eq!(lines[0].runs, ["run 900", "run 901"]);
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)]);
+        assert_eq!(lines[0].failing, Some(12));
     }
 
     #[test]
@@ -3982,7 +3939,7 @@ mod tests {
         )
         .with_elsewhere(&machines);
         assert_eq!(snapshot.elsewhere.len(), 1, "its row under its pilot");
-        assert!(crate::leads::led_lines("r1", &snapshot.elsewhere, &[], &[]).is_empty());
+        assert!(crate::leads::led_lines("r1", &snapshot.elsewhere).is_empty());
         assert!(
             !crate::leads::summaries(snapshot.sessions.iter().chain(&snapshot.elsewhere))
                 .contains_key("r1"),
@@ -3991,14 +3948,8 @@ mod tests {
     }
 
     #[test]
-    fn a_run_followed_twice_is_listed_once() {
-        let snapshot = leading(false, 2);
-        assert_eq!(snapshot.session("a1").unwrap().followed, ["run 900"]);
-    }
-
-    #[test]
     fn a_pilot_counts_a_red_check_from_the_tree_s_line() {
-        let mut snapshot = leading(false, 0);
+        let mut snapshot = leading(false, json!([]));
         let led = snapshot
             .sessions
             .iter_mut()

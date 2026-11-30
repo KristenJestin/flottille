@@ -1,104 +1,67 @@
-//! The Leads section of a pilot's page (`docs/design.md` §10, "A pilot sums up"): one row per
-//! session it leads, in launch order, with its mark, its ticket, its workspace (and its machine's
-//! icon when it is another machine), its model, its pull request and checks, its runs and what it
-//! waits for in the colour of its mark; a launch of the pilot's held for the user is a row until
-//! it starts. A click opens the session. Rows unfold, fold away and slide; their marks and words
-//! fade as they change.
+//! What the window says of the sessions a pilot leads (`docs/design.md` §10, "A pilot sums up"):
+//! the summary on its sidebar row, and one short row each among its Agents, in the rail of its
+//! page: the state mark, the session's own title, what it waits for when that is the user or
+//! someone named, and its pull request when its checks failed. A click opens the session. A
+//! session launched on another machine has its row there already, which takes the last two. Rows
+//! unfold, fold away and slide; what they say fades as it changes and folds away as it leaves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Icon, ListCard, ListRow, Listing, MachineMark, MarkSize, Type as _, changing, fade, icon,
-    palette, presence_of, section_label, space,
+    Icon, Item, Listing, Type as _, changed, fade, hoverable, icon, palette, presence, space,
+    tipped_when_cut,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-use crate::machines::shade;
-use crate::model::{HeldLaunch, Home, Session};
-use crate::session_link::PullRequest;
+use crate::model::Session;
+use crate::session::RAIL_ROW;
 use crate::shell::{Selection, Shell};
 use crate::state::{AgentState, StateIcon, Status};
 
-/// The section's title.
-pub const LEADS: &str = "Leads";
-
-/// The element id of the section, labelled `Leads 2`, its rows counted.
-pub fn leads_id() -> ElementId {
-    ElementId::Name("session-leads".into())
-}
-
-/// The element id of a row of Leads: `key` is the led session's row id, or `held-<number>` for a
-/// launch held for the user.
-pub fn lead_row_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-{key}").into())
+/// The element id of a led session's row among its pilot's Agents, labelled with its title; `key`
+/// is the led session's row id. A session of another machine launched from here keeps the row of
+/// its launch, which takes only what [`led_waits_id`] and [`led_pull_id`] name.
+pub fn led_row_id(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-{key}").into())
 }
 
 /// The element id of the place a row unfolds in, folds away from and slides in.
-pub fn lead_item_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-item-{key}").into())
+pub fn led_item_id(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-item-{key}").into())
 }
 
-/// The element id of a row's ticket key, its tag beside the title.
-pub fn lead_ticket_id(key: &str) -> ElementId {
-    ElementId::Name(format!("{}-tag-0", lead_row_id(key)).into())
+/// The element id of what a led session waits for, when that is the user or someone named.
+pub fn led_waits_id(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-waits-{key}").into())
 }
 
-/// The element id of a row's workspace and model: `login · Sonnet 5.5 · medium`.
-pub fn lead_place_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-place-{key}").into())
+/// The element id of a led session's pull request whose checks failed: `#12, checks failing`.
+pub fn led_pull_id(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-pull-{key}").into())
 }
 
-/// The element id of the mark of the machine a led session runs on, when it is another one,
-/// labelled with its name.
-pub fn lead_machine_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-machine-{key}").into())
-}
-
-/// The element id of a row's pull request and its checks: `#12, checks failing`.
-pub fn lead_pull_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-pull-{key}").into())
-}
-
-/// The element id of the runs a row's session follows: `run 900`.
-pub fn lead_runs_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-runs-{key}").into())
-}
-
-/// The element id of what a row's session waits for, in the colour of its mark.
-pub fn lead_waits_id(key: &str) -> ElementId {
-    ElementId::Name(format!("session-lead-waits-{key}").into())
-}
-
-/// One row of Leads.
+/// What a pilot's page says of one session it leads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LedLine {
-    /// The led session's row id, or `held-<number>`.
+    /// The led session's row id.
     pub key: String,
-    /// The session a click opens; none for a held launch.
-    pub session: Option<String>,
     /// Its state: `None` at rest.
     pub mark: Option<AgentState>,
-    /// The key of its ticket, beside the title.
-    pub ticket: Option<String>,
-    /// Its ticket's title, else its own.
+    /// Its own title.
     pub title: String,
-    /// Where it works and what it runs on: `login · Sonnet 5.5 · medium`, or for a held launch
-    /// `launch held on server · 2 files`.
-    pub place: String,
-    /// The machine it runs on, when it is another one.
-    pub machine: Option<Home>,
-    pub pull: Option<PullRequest>,
-    pub runs: Vec<String>,
-    /// What it waits for: `needs you: a permission`, `waits for run 900`, `working`, `at rest`.
-    pub waits: String,
+    /// What it waits for, when that is the user or someone named: `needs you: a permission`,
+    /// `waits for Maya · review of #12`.
+    pub waits: Option<String>,
+    /// The number of its pull request, while its checks failed.
+    pub failing: Option<u64>,
 }
 
-/// Whether `session` is one its pilot `pilot` leads, as its summary counts and its Leads lists:
+/// Whether `session` is one its pilot `pilot` leads, as its summary counts and its Agents list:
 /// live, and neither a child its tree launched on another machine nor one in another project,
 /// which sits among that project's rows and says who leads it there.
 fn led_by(session: &Session, pilot: &str) -> bool {
@@ -109,109 +72,45 @@ fn led_by(session: &Session, pilot: &str) -> bool {
         && !session.child
 }
 
-/// The rows of Leads of the pilot `pilot`: each live session it leads, in launch order, after
-/// its launches held for the user, which come first as the newest.
-pub fn led_lines<'a>(
-    pilot: &str,
-    sessions: impl IntoIterator<Item = &'a Session>,
-    held: &[HeldLaunch],
-    homes: &[Home],
-) -> Vec<LedLine> {
+/// The pull request of `session` whose checks failed, as its tree's line says it.
+fn failing(session: &Session) -> Option<u64> {
+    let pull = session.subject.as_ref()?.pull.as_ref()?;
+    (pull.mark.as_deref() == Some("failing")).then_some(pull.number)
+}
+
+/// What `session` waits for that the user can act on: the user themselves, or someone named. A
+/// wait for checks, a run, a timer or a quota says nothing here: its mark does.
+fn waits_on_someone(session: &Session) -> Option<String> {
+    match session.mark? {
+        AgentState::NeedsYou => Some(match session.needs {
+            Some(what) => format!("needs you: {what}"),
+            None => "needs you".to_owned(),
+        }),
+        // Whom it waits on, as its sidebar row's line says it.
+        AgentState::Blocked => session.blocked.as_ref().map(|blocked| blocked.line()),
+        AgentState::Waiting if session.waits == crate::model::PAUSED => Some(session.waits.clone()),
+        _ => None,
+    }
+}
+
+/// The sessions the pilot `pilot` leads, in launch order.
+pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session>) -> Vec<LedLine> {
     let mut led: Vec<&Session> = sessions.into_iter().filter(|s| led_by(s, pilot)).collect();
     led.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
     led.dedup_by(|a, b| a.id == b.id);
-    let held = held.iter().map(|launch| {
-        let mut place = match &launch.machine {
-            Some(machine) => format!("launch held on {machine}"),
-            None => "launch held".to_owned(),
-        };
-        match launch.files {
-            0 => {}
-            1 => place.push_str(" · 1 file"),
-            n => place.push_str(&format!(" · {n} files")),
-        }
-        LedLine {
-            key: format!("held-{}", launch.number),
-            session: None,
-            mark: Some(AgentState::NeedsYou),
-            ticket: None,
-            title: launch.title.clone(),
-            place,
-            machine: launch
-                .machine
-                .as_ref()
-                .and_then(|machine| homes.iter().find(|home| &home.machine == machine))
-                .cloned(),
-            pull: None,
-            runs: Vec::new(),
-            waits: "needs you: allow its launch".to_owned(),
-        }
-    });
-    let led = led.into_iter().map(|session| {
-        let subject = session.subject.as_ref().filter(|s| s.kind == "ticket");
-        let place = session.place.clone().unwrap_or_else(|| "main".to_owned());
-        let machine = session
-            .elsewhere
-            .as_ref()
-            .filter(|there| !there.here)
-            .map(|there| there.machine.as_str())
-            .or(session.tag.as_deref());
-        let waits = match session.mark {
-            Some(AgentState::NeedsYou) => match session.needs {
-                Some(what) => format!("needs you: {what}"),
-                None => "needs you".to_owned(),
-            },
-            Some(AgentState::Waiting) if !session.waits.is_empty() => session.waits.clone(),
-            Some(AgentState::Waiting) => "waits".to_owned(),
-            Some(AgentState::Running) => "working".to_owned(),
-            // Whom it waits on, as its row's line says it.
-            Some(AgentState::Blocked) => match &session.blocked {
-                Some(blocked) => blocked.line(),
-                None => "blocked".to_owned(),
-            },
-            Some(AgentState::Completed) => "done".to_owned(),
-            Some(AgentState::Idle) | None => "at rest".to_owned(),
-            Some(AgentState::Denied) => "denied".to_owned(),
-            Some(AgentState::Stopped) => "stopped".to_owned(),
-            Some(AgentState::Failed) => "failed".to_owned(),
-        };
-        LedLine {
+    led.into_iter()
+        .map(|session| LedLine {
             key: session.id.clone(),
-            session: Some(session.id.clone()),
             mark: session.mark,
-            ticket: subject.and_then(|s| s.key.clone()),
-            title: subject
-                .and_then(|s| s.title.clone())
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| session.title.clone()),
-            place: match session.runs.is_empty() {
-                true => place,
-                false => format!("{place} · {}", session.runs),
-            },
-            machine: machine
-                .and_then(|machine| homes.iter().find(|home| home.machine == machine))
-                .cloned()
-                .or_else(|| {
-                    machine.map(|machine| Home {
-                        machine: machine.to_owned(),
-                        here: false,
-                        icon: String::new(),
-                        colour: String::new(),
-                        state: String::new(),
-                        offline: false,
-                        project: String::new(),
-                    })
-                }),
-            pull: session.subject.as_ref().and_then(|s| s.pull.clone()),
-            runs: session.followed.clone(),
-            waits,
-        }
-    });
-    held.chain(led).collect()
+            title: session.title.clone(),
+            waits: waits_on_someone(session),
+            failing: failing(session),
+        })
+        .collect()
 }
 
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as
-/// every client says it (`flottille_core::leads`): the same sessions its Leads lists, wherever
+/// every client says it (`flottille_core::leads`): the same sessions its Agents list, wherever
 /// their rows sit, a check red when the pull request its line says has failing checks. A pilot
 /// that leads none has none.
 pub fn summaries<'a>(
@@ -237,11 +136,7 @@ pub fn summaries<'a>(
                 .iter()
                 .map(|session| flottille_core::leads::Led {
                     needs_you: session.mark == Some(AgentState::NeedsYou),
-                    red: session
-                        .subject
-                        .as_ref()
-                        .and_then(|subject| subject.pull.as_ref())
-                        .is_some_and(|pull| pull.mark.as_deref() == Some("failing")),
+                    red: failing(session).is_some(),
                     blocked_by: session
                         .blocked
                         .as_ref()
@@ -249,7 +144,7 @@ pub fn summaries<'a>(
                         .unwrap_or_default(),
                 })
                 .collect();
-            let summary = flottille_core::leads::summary(&counted, pilot.held.len())?;
+            let summary = flottille_core::leads::summary(&counted, pilot.held)?;
             Some((pilot.id.clone(), summary))
         })
         .collect()
@@ -262,35 +157,31 @@ pub fn summaries_of(
     summaries(snapshot.sessions.iter().chain(&snapshot.elsewhere))
 }
 
-/// How high the card of Leads grows before its rows scroll inside it: about four rows, so that
-/// a pilot leading many sessions leaves its conversation in view.
-const CARD_HEIGHT: f32 = 240.;
-
-/// What the section holds and draws: its rows as they come, fold and slide, the mark of each,
-/// which fades from a state to the next, and the last words of what fades out.
+/// What the rows of the led sessions hold: the rows as they come, fold and slide, the mark of
+/// each, which fades from a state to the next, and the last words of what folds away.
 #[derive(Default)]
-pub struct Leads {
+pub struct LedRows {
     rows: Listing<LedLine>,
     marks: HashMap<String, Entity<StateIcon>>,
     statuses: HashMap<String, Entity<Status>>,
-    shown: usize,
-    /// The last count it said, which its title keeps while the section folds away.
-    count_shown: usize,
-    /// The last runs each row said, drawn while they fade out.
-    runs_shown: HashMap<String, Vec<String>>,
-    scroll: ScrollHandle,
+    /// The last wait each row said, and the state whose ink it took.
+    asked: HashMap<String, (SharedString, AgentState)>,
+    /// The last failing pull request each row said.
+    failed: HashMap<String, u64>,
 }
 
-impl Leads {
-    /// How many rows it shows: the sessions led and the launches held.
-    pub fn len(&self) -> usize {
-        self.shown
-    }
+/// What a led session's row says beyond its title, the same on a row of its own and on the row of
+/// a launch on another machine.
+pub(crate) struct Facts {
+    /// What it waits for now.
+    pub waits: Option<SharedString>,
+    /// The state whose ink the last words take, which they keep as they leave.
+    pub ink: Option<AgentState>,
+    /// Its failing pull request, drawn while it unfolds and folds away.
+    pub pull: Option<AnyElement>,
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.shown == 0
-    }
-
+impl LedRows {
     /// Takes the rows as they are now: a new one unfolds, a missing one folds away, one that
     /// moved slides, and each mark goes to its new state.
     pub fn set<V: 'static>(&mut self, lines: Vec<LedLine>, cx: &mut Context<V>) {
@@ -310,13 +201,13 @@ impl Leads {
                     self.marks.insert(line.key.clone(), mark);
                 }
             }
-            if !line.runs.is_empty() {
-                self.runs_shown.insert(line.key.clone(), line.runs.clone());
+            if let Some(waits) = &line.waits {
+                self.asked
+                    .insert(line.key.clone(), (waits.clone().into(), state));
             }
-        }
-        self.shown = lines.len();
-        if self.shown > 0 {
-            self.count_shown = self.shown;
+            if let Some(number) = line.failing {
+                self.failed.insert(line.key.clone(), number);
+            }
         }
         let reduce = cx.reduce_motion();
         self.rows.sync(
@@ -325,237 +216,177 @@ impl Leads {
             reduce,
         );
         // A row gone for good takes its mark and its words with it.
-        let listed: std::collections::HashSet<String> =
-            self.rows.rows().map(|row| row.value.key.clone()).collect();
+        let listed: HashSet<String> = self.rows.rows().map(|row| row.key.to_owned()).collect();
         self.marks.retain(|key, _| listed.contains(key));
         self.statuses.retain(|key, _| listed.contains(key));
-        self.runs_shown.retain(|key, _| listed.contains(key));
+        self.asked.retain(|key, _| listed.contains(key));
+        self.failed.retain(|key, _| listed.contains(key));
     }
 
-    /// The section: its title with its count, then its card of rows, which scrolls past a few.
-    /// It unfolds when the pilot first leads something and folds away once it leads nothing,
-    /// its title saying the last count meanwhile.
-    pub fn section(
-        &self,
-        shell: WeakEntity<Shell>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    /// What the session `key` says beyond its title, while it is one the pilot leads.
+    pub(crate) fn facts(&self, key: &str, window: &mut Window, cx: &mut App) -> Facts {
+        let line = self
+            .rows
+            .rows()
+            .find(|row| row.key == key && !row.placement.is_gone())
+            .map(|row| row.value);
+        self.said(key, line, window, cx)
+    }
+
+    fn said(&self, key: &str, line: Option<&LedLine>, window: &mut Window, cx: &mut App) -> Facts {
+        let failing = line.and_then(|line| line.failing);
+        let t = fade(
+            ElementId::Name(format!("rail-led-pull-fade-{key}").into()),
+            failing.is_some(),
+            PANEL,
+            window,
+            cx,
+        );
         let p = palette(cx);
-        let present =
-            (self.shown > 0).then(|| SharedString::from(format!("{LEADS} {}", self.shown)));
-        let mut card = ListCard::new("session-leads-card").scrolling(&self.scroll, px(CARD_HEIGHT));
-        for listed in self.rows.rows() {
-            let line = listed.value;
-            let key = line.key.as_str();
-            let mark = self.marks.get(key).cloned();
-            let mut below = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(space::MD)
-                .text_size(px(11.5))
-                .text_color(p.faint);
-            let place = SharedString::from(line.place.clone());
-            let machine = line.machine.as_ref().map(|home| {
-                MachineMark::new(
-                    lead_machine_id(key),
-                    crate::glyphs::device(&home.icon),
-                    shade(&home.colour),
-                    home.presence(),
-                    home.said(),
-                )
-                .size(MarkSize::Small)
-            });
-            let glyph = icon(match line.session {
-                Some(_) => Icon::Branch,
-                None => Icon::Clock,
-            })
-            .size(px(11.))
-            .text_color(p.faint);
-            below = below.child(
+        let pull = failing
+            .or_else(|| self.failed.get(key).copied().filter(|_| t > 0.0))
+            .map(|number| {
                 div()
-                    .id(lead_place_id(key))
-                    .aria_label(place.clone())
+                    .id(led_pull_id(key))
+                    .aria_label(SharedString::from(format!("#{number}, checks failing")))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(space::XS)
+                    .max_w(px(80.) * t)
+                    .ml(space::XS * t)
+                    .opacity(t)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .mono(11.)
+                    .text_color(p.faint)
+                    .child(SharedString::from(format!("#{number}")))
+                    .child(icon(Icon::Close).size(px(11.)).text_color(p.fail))
+                    .test_support()
+                    .into_any_element()
+            });
+        Facts {
+            waits: line
+                .and_then(|line| line.waits.clone())
+                .map(SharedString::from),
+            ink: self.asked.get(key).map(|(_, state)| *state),
+            pull,
+        }
+    }
+
+    /// The rows, but those of `listed`, which the rail lists already as launches on other
+    /// machines.
+    pub(crate) fn draw<T>(
+        &self,
+        listed: &HashMap<String, T>,
+        shell: Option<WeakEntity<Shell>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let p = palette(cx);
+        let mut drawn = Vec::new();
+        for slot in self.rows.rows() {
+            let (key, line) = (slot.key, slot.value);
+            if listed.contains_key(key) {
+                continue;
+            }
+            let facts = self.said(key, Some(line), window, cx);
+            let title = SharedString::from(line.title.clone());
+            let title_id = ElementId::Name(format!("rail-led-title-{key}").into());
+            // A new title fades in over the old one.
+            let renamed = changed(&title_id, &title, window, cx);
+            let heading = tipped_when_cut(
+                div()
+                    .id(title_id)
+                    .flex_1()
                     .min_w_0()
-                    .children(machine)
-                    .child(glyph)
-                    .child(changing(
-                        ElementId::Name(format!("session-lead-place-change-{key}").into()),
-                        place,
-                        |place| {
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(place)
-                                .into_any_element()
-                        },
-                    ))
-                    .test_support(),
-            );
-            below = below.child(pull_words(line, &p));
-            // What it follows unfolds and fades in after the rest, its words fading as they
-            // change, and fades out once it follows nothing.
-            let following = fade(
-                ElementId::Name(format!("session-lead-runs-fade-{key}").into()),
-                !line.runs.is_empty(),
-                PANEL,
+                    .medium()
+                    .text_size(px(13.))
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .opacity(renamed)
+                    .child(title.clone()),
+                title.clone(),
                 window,
                 cx,
             );
-            let runs = match line.runs.is_empty() {
-                false => Some(line.runs.join(" · ")),
-                true => self
-                    .runs_shown
-                    .get(key)
-                    .filter(|_| following > 0.0)
-                    .map(|runs| runs.join(" · ")),
-            };
-            if let Some(runs) = runs {
-                let runs = SharedString::from(runs);
-                below = below.child(
+            // The line under the title is there only while there is something to do.
+            let waits = self.asked.get(key).map(|(last, state)| {
+                let said = facts.waits.clone().unwrap_or_else(|| last.clone());
+                let id = led_waits_id(key);
+                let shown = changed(&id, &said, window, cx);
+                let words = tipped_when_cut(
                     div()
-                        .id(lead_runs_id(key))
-                        .aria_label(runs.clone())
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .opacity(following)
-                        .child(icon(Icon::Running).size(px(11.)).text_color(p.faint))
-                        .child(changing(
-                            ElementId::Name(format!("session-lead-runs-change-{key}").into()),
-                            runs,
-                            |runs| div().child(runs).into_any_element(),
-                        ))
-                        .test_support(),
+                        .id(ElementId::Name(format!("rail-led-words-{key}").into()))
+                        .mono(11.)
+                        .text_color(state.colors(&p).0)
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .opacity(shown)
+                        .child(said.clone()),
+                    said.clone(),
+                    window,
+                    cx,
                 );
-            }
-            let ink = match line.mark {
-                Some(state) => state.colors(&p).0,
-                None => p.faint,
-            };
-            let waits = SharedString::from(line.waits.clone());
-            let trailing = changing(
-                ElementId::Name(format!("session-lead-waits-change-{key}").into()),
-                waits.clone(),
-                {
-                    let id = lead_waits_id(key);
-                    move |waits| {
-                        div()
-                            .id(id)
-                            .aria_label(waits.clone())
-                            .max_w(px(220.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .mono(11.5)
-                            .text_color(ink)
-                            .child(waits)
-                            .test_support()
-                            .into_any_element()
-                    }
-                },
+                div().id(id).aria_label(said).child(words).test_support()
+            });
+            let below = presence(
+                ElementId::Name(format!("rail-led-waits-block-{key}").into()),
+                facts.waits.is_some(),
+                div().children(waits),
             );
-            let mut row = ListRow::new(lead_row_id(key), SharedString::from(line.title.clone()))
-                .below(below)
-                .trailing(trailing);
-            if let Some(mark) = mark {
-                row = row.leading(mark);
-            }
-            if let Some(ticket) = &line.ticket {
-                row = row.tag(SharedString::from(ticket.clone()));
-            }
-            if let Some(session) = line.session.clone() {
-                let shell = shell.clone();
-                row = row.on_click(move |_, window, cx| {
-                    let session = session.clone();
-                    shell
-                        .update(cx, |shell, cx| {
-                            shell.open(Selection::Session(session), window, cx)
-                        })
-                        .ok();
-                });
-            }
-            card = card.item(lead_item_id(key), listed.placement, row);
-        }
-        // The count's words fade as it changes; while the section folds away, it says the last
-        // one, as `presence_of` hands back its last words (the kit's label needs the app, which
-        // the closure does not have).
-        let count = SharedString::from(format!("{LEADS} {}", self.count_shown));
-        let label = section_label(&count, cx).into_any_element();
-        let title = changing("session-leads-count", count, move |_| label).into_any_element();
-        presence_of("session-leads-presence", present, move |said| {
-            div()
-                .id(leads_id())
-                .aria_label(said)
-                .flex()
-                .flex_col()
-                .px(space::XL)
-                .py(space::SM)
-                .child(title)
-                .child(card)
-                .test_support()
-                .into_any_element()
-        })
-        .into_any_element()
-    }
-}
-
-/// A row's pull request and its checks, `#12, checks failing`, or that it has none yet; its
-/// words fade as they change.
-fn pull_words(line: &LedLine, p: &gpui_design_system::Palette) -> AnyElement {
-    let key = line.key.as_str();
-    let (said, number, mark, ink) = match &line.pull {
-        Some(pull) => {
-            let (mark, ink, checks) = match pull.mark.as_deref() {
-                Some("passing") => (Some(Icon::Check), p.ok, ", checks passing"),
-                Some("failing") => (Some(Icon::Close), p.fail, ", checks failing"),
-                Some("stopped") => (Some(Icon::Close), p.faint, ", checks stopped"),
-                Some(_) => (Some(Icon::Running), p.run, ", checks pending"),
-                None => (None, p.faint, ""),
-            };
-            (
-                format!("#{}{checks}", pull.number),
-                format!("#{}", pull.number),
-                mark,
-                ink,
-            )
-        }
-        None if line.session.is_some() => (
-            "no pull request yet".to_owned(),
-            "no pull request yet".to_owned(),
-            None,
-            p.faint,
-        ),
-        None => (
-            "no session yet".to_owned(),
-            "no session yet".to_owned(),
-            None,
-            p.faint,
-        ),
-    };
-    let said = SharedString::from(said);
-    let id = lead_pull_id(key);
-    changing(
-        ElementId::Name(format!("session-lead-pull-change-{key}").into()),
-        said.clone(),
-        move |said| {
-            div()
-                .id(id)
-                .aria_label(said)
+            let (shell, session) = (shell.clone(), key.to_owned());
+            let row = div()
+                .id(ElementId::Name(format!("rail-led-row-{key}").into()))
+                .w_full()
+                .h(px(RAIL_ROW))
                 .flex()
                 .items_center()
-                .gap(space::XS)
-                .child(SharedString::from(number))
-                .children(mark.map(|mark| icon(mark).size(px(11.)).text_color(ink)))
-                .test_support()
-                .into_any_element()
-        },
-    )
-    .into_any_element()
+                .gap(space::SM)
+                .pl(space::SM)
+                .pr(space::XS)
+                .rounded(px(8.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .w(px(16.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .children(self.marks.get(key).cloned()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(heading)
+                                .children(facts.pull),
+                        )
+                        .child(below),
+                )
+                .on_click(move |_, window, cx| {
+                    if let Some(shell) = &shell {
+                        let session = session.clone();
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.open(Selection::Session(session), window, cx)
+                            })
+                            .ok();
+                    }
+                });
+            let named = div()
+                .id(led_row_id(key))
+                .aria_label(title)
+                .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
+                .test_support();
+            drawn.push(Item::new(led_item_id(key), slot.placement, named).into_any_element());
+        }
+        drawn
+    }
 }

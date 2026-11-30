@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
-use flottille_window::leads::lead_waits_id;
+use flottille_window::leads::led_waits_id;
 use flottille_window::link::Connect;
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
@@ -1795,7 +1795,7 @@ fn a_blocked_led_session_s_row_of_agents_says_who_it_waits_on(cx: &mut TestAppCo
     });
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&lead), cx));
-    let waits = gpui_kit::ElementId::Name(format!("rail-led-waits-{led}").into());
+    let waits = led_waits_id(&led);
     until(
         &shell,
         cx,

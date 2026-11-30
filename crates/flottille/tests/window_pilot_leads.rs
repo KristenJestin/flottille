@@ -1,9 +1,9 @@
-//! A pilot sums up and lists the sessions it leads (#1452): its row's second line says the summary
-//! of `flottille_core::leads` and its led rows are folded by default; its page's Leads section
-//! lists each led session with its ticket, workspace, pull request, checks and runs, and a launch
-//! of its own held for the user is a row until it starts. On GPUI's test platform in front of a
-//! real daemon whose agents are the fake ACP agent and whose forge is the fake `gh`. No window
-//! opens on a screen.
+//! A pilot sums up the sessions it leads (#1452): its row's second line says the summary of
+//! `flottille_core::leads` and its led rows are folded by default. Its page has no section of its
+//! own for them (#1610): each has a short row among its Agents, in the rail, which says what the
+//! user can act on, and a launch held for the user is its card in "Waiting for you". On GPUI's
+//! test platform in front of a real daemon whose agents are the fake ACP agent and whose forge is
+//! the fake `gh`. No window opens on a screen.
 
 use crate::common;
 use crate::kit_common;
@@ -13,12 +13,8 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
-use flottille_window::leads::{
-    Leads, LedLine, lead_item_id, lead_place_id, lead_pull_id, lead_row_id, lead_runs_id,
-    lead_ticket_id, lead_waits_id, leads_id,
-};
+use flottille_window::leads::{led_item_id, led_pull_id, led_row_id, led_waits_id};
 use flottille_window::link::Connect;
-use flottille_window::session_link::PullRequest;
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
     SessionRow, session_id, session_place_id, session_summary_id, session_summary_part_id,
@@ -63,21 +59,6 @@ fn user(turns: Value) -> User {
         .with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({ "turns": turns }));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    user
-}
-
-/// A user whose fake agent runs `turns` and offers two models, `fake-small` and `fake-large`.
-fn user_with_models(turns: Value) -> User {
-    let user = user(json!([]));
-    user.fake_script(json!({
-        "models": ["fake-small", "fake-large"],
-        "model_rows": {
-            "fake-small": {"name": "Fake Small 5.5"},
-            "fake-large": {"name": "Fake Large 5.5"}
-        },
-        "efforts": ["low", "medium", "high"],
-        "turns": turns
-    }));
     user
 }
 
@@ -480,151 +461,6 @@ fn opacities(id: &ElementId, cx: &mut VisualTestContext) -> Vec<f32> {
     seen_at
 }
 
-#[gpui_kit::test]
-fn the_pilot_s_page_lists_each_led_session_with_ticket_workspace_pull_request_checks_and_runs(
-    cx: &mut TestAppContext,
-) {
-    let user = user_with_models(json!([
-        {"when": "lead the login work", "do": [
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Login", "brief": "Fix the login form", "kind": "led",
-                    "workspace": "login", "model": "fake-large", "effort": "high"}}},
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Notes", "brief": "Write the release notes",
-                    "kind": "led"}}}]},
-        {"when": "Fix the login form", "do": [
-            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "repository": "api",
-                "run": 900}}},
-            {"say": "Following the run."}]},
-        {"when": "Write the release notes", "do": [{"hang": true}]}
-    ]));
-    app(&user);
-    forge(&user);
-    user.call(
-        "workspace.link_ticket",
-        json!({"project": "app", "name": "login", "ticket": "#5"}),
-    )
-    .unwrap();
-    let lead = user
-        .call(
-            "agent.start",
-            json!({"project": "app", "message": "lead the login work"}),
-        )
-        .unwrap()["agent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // Both launches are held: the user allows them in the order they were asked.
-    eventually("both launches are held", || requests(&user).len() == 2);
-    let mut numbers: Vec<u64> = requests(&user)
-        .iter()
-        .map(|r| r["number"].as_u64().unwrap())
-        .collect();
-    numbers.sort();
-    let led = allow(&user, &lead, numbers[0]);
-    user.call("approval.approve", json!({"number": numbers[1]}))
-        .unwrap();
-    eventually("the second led session exists", || {
-        agents(&user).iter().filter(|a| a["led_by"] == lead).count() == 2
-    });
-    let notes = agents(&user)
-        .into_iter()
-        .find(|a| a["led_by"] == lead && a["id"] != led)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the pilot's row", |cx| {
-        present(cx, session_id(&lead))
-    });
-    open(&shell, &lead, cx);
-
-    until(
-        &shell,
-        cx,
-        "the led session's row of Leads, its run followed",
-        |cx| label(cx, lead_runs_id(&led)).as_deref() == Some("run 900"),
-    );
-    until(&shell, cx, "its pull request", |cx| {
-        label(cx, lead_pull_id(&led)).as_deref() == Some("#12, checks failing")
-    });
-    until(&shell, cx, "it waits for its run", |cx| {
-        label(cx, lead_waits_id(&led)).as_deref() == Some("waits for run 900")
-    });
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 2"));
-    // Its ticket, key and title; its workspace and what it runs on.
-    assert_eq!(
-        label(cx, lead_row_id(&led)).as_deref(),
-        Some("The login fails")
-    );
-    assert_eq!(label(cx, lead_ticket_id(&led)).as_deref(), Some("#5"));
-    assert_eq!(
-        label(cx, lead_place_id(&led)).as_deref(),
-        Some("login · Fake Large 5.5 · high")
-    );
-    // The other, working in the project's folder, with no pull request yet.
-    until(&shell, cx, "the second led session works", |cx| {
-        label(cx, lead_waits_id(&notes)).as_deref() == Some("working")
-    });
-    assert_eq!(
-        label(cx, lead_pull_id(&notes)).as_deref(),
-        Some("no pull request yet")
-    );
-    // In launch order.
-    settle(cx);
-    let (first, second) = cx.update(|window, _| {
-        (
-            found(window, lead_row_id(&led)).bounds(),
-            found(window, lead_row_id(&notes)).bounds(),
-        )
-    });
-    assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
-    // The pilot's row counts its red check.
-    until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 2 · 1 red check")
-    });
-    // Leads comes under the header, before the conversation.
-    let (header, section) = cx.update(|window, _| {
-        (
-            found(window, "session-header".to_owned()).bounds(),
-            found(window, leads_id()).bounds(),
-        )
-    });
-    assert!(
-        header.bottom() <= section.top() + px(1.),
-        "{header:?} {section:?}"
-    );
-
-    // A click opens the led session.
-    settle(cx);
-    cx.update(|window, cx| window.click(lead_row_id(&led), cx));
-    until(&shell, cx, "the led session's page", |cx| {
-        shell
-            .read_with(cx, |s, cx| {
-                s.main()
-                    .read(cx)
-                    .session_page()
-                    .map(|page| page.read(cx).id().to_owned())
-            })
-            .as_deref()
-            == Some(led.as_str())
-    });
-}
-
-/// The element ids of a led session's row among its pilot's Agents, in the rail.
-fn led_row(key: &str) -> ElementId {
-    ElementId::Name(format!("rail-led-{key}").into())
-}
-
-fn led_waits(key: &str) -> ElementId {
-    ElementId::Name(format!("rail-led-waits-{key}").into())
-}
-
-fn led_pull(key: &str) -> ElementId {
-    ElementId::Name(format!("rail-led-pull-{key}").into())
-}
-
 /// The title the sidebar's row of `session` holds: the session's own.
 fn titled(shell: &Entity<Shell>, session: &str, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, cx| {
@@ -657,19 +493,22 @@ fn the_agents_panel_has_a_row_for_each_session_the_pilot_leads(cx: &mut TestAppC
     });
     open(&shell, &lead, cx);
     until(&shell, cx, "the led session among its Agents", |cx| {
-        present(cx, led_row(&led))
+        present(cx, led_row_id(&led))
     });
     settle(cx);
 
     // Its own title, as the sidebar holds it, and nothing more while there is nothing to do.
-    assert_eq!(label(cx, led_row(&led)), titled(&shell, &led, cx));
-    assert_eq!(label(cx, led_row(&led)).as_deref(), Some("Write the docs"));
-    assert!(!present(cx, led_waits(&led)), "no state word");
-    assert!(!present(cx, led_pull(&led)), "no absent pull request");
+    assert_eq!(label(cx, led_row_id(&led)), titled(&shell, &led, cx));
+    assert_eq!(
+        label(cx, led_row_id(&led)).as_deref(),
+        Some("Write the docs")
+    );
+    assert!(!present(cx, led_waits_id(&led)), "no state word");
+    assert!(!present(cx, led_pull_id(&led)), "no absent pull request");
     let (agents, row) = cx.update(|window, _| {
         (
             found(window, "rail-agents".to_owned()).bounds(),
-            found(window, led_row(&led)).bounds(),
+            found(window, led_row_id(&led)).bounds(),
         )
     });
     assert!(
@@ -678,7 +517,7 @@ fn the_agents_panel_has_a_row_for_each_session_the_pilot_leads(cx: &mut TestAppC
     );
 
     // A click opens it.
-    cx.update(|window, cx| window.click(led_row(&led), cx));
+    cx.update(|window, cx| window.click(led_row_id(&led), cx));
     until(&shell, cx, "the led session's page", |cx| {
         shell
             .read_with(cx, |s, cx| {
@@ -707,7 +546,7 @@ fn a_led_row_of_the_agents_panel_says_it_needs_the_user(cx: &mut TestAppContext)
     });
     open(&shell, &lead, cx);
     until(&shell, cx, "its row says it needs the user", |cx| {
-        label(cx, led_waits(&led)).is_some_and(|said| said.starts_with("needs you"))
+        label(cx, led_waits_id(&led)).is_some_and(|said| said.starts_with("needs you"))
     });
 }
 
@@ -770,26 +609,26 @@ fn a_led_row_of_the_agents_panel_says_its_failing_pull_request(cx: &mut TestAppC
     });
     open(&shell, &lead, cx);
     until(&shell, cx, "its failing pull request on its row", |cx| {
-        label(cx, led_pull(&led)).as_deref() == Some("#12, checks failing")
+        label(cx, led_pull_id(&led)).as_deref() == Some("#12, checks failing")
     });
     until(&shell, cx, "the other led session's row", |cx| {
-        present(cx, led_row(&notes))
+        present(cx, led_row_id(&notes))
     });
     settle(cx);
 
     // Its own title, not its ticket's; waiting for a run is no wait on a person.
     assert_eq!(
-        label(cx, led_row(&led)).as_deref(),
+        label(cx, led_row_id(&led)).as_deref(),
         Some("Fix the login form")
     );
-    assert!(!present(cx, led_waits(&led)));
-    assert!(!present(cx, led_waits(&notes)), "working is not said");
-    assert!(!present(cx, led_pull(&notes)));
+    assert!(!present(cx, led_waits_id(&led)));
+    assert!(!present(cx, led_waits_id(&notes)), "working is not said");
+    assert!(!present(cx, led_pull_id(&notes)));
     // In launch order.
     let (first, second) = cx.update(|window, _| {
         (
-            found(window, led_row(&led)).bounds(),
-            found(window, led_row(&notes)).bounds(),
+            found(window, led_row_id(&led)).bounds(),
+            found(window, led_row_id(&notes)).bounds(),
         )
     });
     assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
@@ -813,12 +652,12 @@ fn a_held_launch_waits_for_the_user_in_the_rail_until_its_session_takes_a_row(
         present(cx, card.clone())
     });
     assert!(present(cx, "rail-waiting"));
-    assert!(!present(cx, led_row(&format!("held-{number}"))));
+    assert!(!present(cx, led_row_id(&format!("held-{number}"))));
 
     // Allowed, it starts: its session takes a row among the Agents.
     let led = allow(&user, &lead, number);
     until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_row(&led))
+        present(cx, led_row_id(&led))
     });
 }
 
@@ -841,8 +680,12 @@ fn heights(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> Vec<f32> {
 }
 
 #[gpui_kit::test]
-fn a_held_launch_is_a_row_of_leads_until_it_starts(cx: &mut TestAppContext) {
-    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+fn a_led_row_unfolds_and_what_it_asks_folds_away(cx: &mut TestAppContext) {
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
+    ]));
     atlas(&user);
     let (lead, number) = pilot(&user, "atlas", DOCS);
     let (shell, cx) = window(&user, cx);
@@ -850,49 +693,41 @@ fn a_held_launch_is_a_row_of_leads_until_it_starts(cx: &mut TestAppContext) {
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
-
-    let held = format!("held-{number}");
-    until(&shell, cx, "the held launch's row", |cx| {
-        label(cx, lead_row_id(&held)).as_deref() == Some("Docs")
-    });
     settle(cx);
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 1"));
-    assert_eq!(
-        label(cx, lead_place_id(&held)).as_deref(),
-        Some("launch held")
-    );
-    assert_eq!(
-        label(cx, lead_waits_id(&held)).as_deref(),
-        Some("needs you: allow its launch")
-    );
-    let item = lead_item_id(&held);
-    let full = cx.update(|window, _| f32::from(found(window, item.clone()).bounds().size.height));
 
-    // Allowed, it starts: its row folds away and the session's unfolds.
+    // Its session starts: its row unfolds among the Agents.
     let led = allow(&user, &lead, number);
     until(&shell, cx, "the led session's row", |cx| {
-        present(cx, lead_row_id(&led))
+        present(cx, led_item_id(&led))
     });
-    let going = heights(cx, &item);
+    let coming = heights(cx, &led_item_id(&led));
+    let full = *coming.last().unwrap();
     assert!(
-        going.iter().any(|&h| h > 0.0 && h < full),
-        "the held row folds away: {going:?}"
+        full > 0.0 && coming.iter().any(|&h| h > 0.0 && h < full),
+        "the row unfolds: {coming:?}"
     );
-    assert_eq!(*going.last().unwrap(), 0.0, "it ends gone: {going:?}");
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 1"));
-    // The session's row says its title as the sidebar does: the first line of its brief.
-    assert_eq!(
-        label(cx, lead_row_id(&led)).as_deref(),
-        Some("Write the docs")
-    );
+
+    // It asks the user for a launch, which they allow: the words fold away, never leave at once.
+    until(&shell, cx, "its row says it needs the user", |cx| {
+        present(cx, led_waits_id(&led))
+    });
+    settle(cx);
+    let asked = requests(&user)[0]["number"].as_u64().unwrap();
+    user.call("approval.approve", json!({"number": asked}))
+        .unwrap();
+    until(&shell, cx, "nothing needs the user any more", |cx| {
+        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+    });
+    let going = drawn(led_waits_id(&led), cx);
     assert!(
-        cx.update(|window, _| found(window, lead_item_id(&led)).bounds().size.height) > px(0.),
-        "the session's row unfolded"
+        going.first() == Some(&true),
+        "the words fold away: {going:?}"
     );
+    assert!(going.last() == Some(&false), "then leave: {going:?}");
 }
 
 #[gpui_kit::test]
-fn the_summary_counts_the_red_check_its_leads_row_shows(cx: &mut TestAppContext) {
+fn the_summary_counts_the_red_check_its_led_row_shows(cx: &mut TestAppContext) {
     let user = user(json!([
         {"when": "lead the login work", "do": [{"mcp": {"tool": "agent_launch",
             "arguments": {"title": "Login", "brief": "Fix the login form", "kind": "led",
@@ -928,181 +763,21 @@ fn the_summary_counts_the_red_check_its_leads_row_shows(cx: &mut TestAppContext)
         std::thread::sleep(Duration::from_millis(25));
     }
     open(&shell, &lead, cx);
-    until(&shell, cx, "the led session's row of Leads", |cx| {
-        present(cx, lead_pull_id(&led))
+    until(&shell, cx, "the led session's row", |cx| {
+        present(cx, led_row_id(&led))
     });
     settle(cx);
-    // What the pilot counts is what its Leads row says, as every client's summary.
-    assert_eq!(
-        label(cx, lead_pull_id(&led)).as_deref(),
-        Some("no pull request yet")
-    );
+    // What the pilot counts is what its row among the Agents says, as every client's summary.
+    assert!(!present(cx, led_pull_id(&led)));
     assert_eq!(
         label(cx, session_summary_id(&lead)).as_deref(),
         Some("leads 1")
     );
 }
 
-#[gpui_kit::test]
-fn a_pilot_leading_many_sessions_keeps_its_conversation_in_view(cx: &mut TestAppContext) {
-    // Eight launches of led sessions, each held for the user: eight rows of Leads.
-    let launches: Vec<Value> = (1..=8)
-        .map(|n| {
-            json!({"mcp": {"tool": "agent_launch", "arguments": {"title": format!("Part {n}"),
-                "brief": format!("Write part {n}"), "kind": "led"}}})
-        })
-        .collect();
-    let user = user(json!([{"when": "begin the parts", "do": launches}]));
-    atlas(&user);
-    let lead = user
-        .call(
-            "agent.start",
-            json!({"project": "atlas", "message": "begin the parts"}),
-        )
-        .unwrap()["agent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    eventually("the eight launches are held", || requests(&user).len() == 8);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the pilot's row", |cx| {
-        present(cx, session_id(&lead))
-    });
-    open(&shell, &lead, cx);
-    until(&shell, cx, "the eight rows of Leads", |cx| {
-        label(cx, leads_id()).as_deref() == Some("Leads 8")
-    });
-    settle(cx);
-
-    // The card scrolls past a few rows: the conversation, between it and the composer, keeps
-    // most of the page, and the composer stays in the window.
-    let (leads, composer) = cx.update(|window, _| {
-        (
-            found(window, leads_id()).bounds(),
-            found(window, "reply".to_owned()).bounds(),
-        )
-    });
-    // Its title and the card, capped at about four rows of the eight.
-    assert!(leads.size.height <= px(340.), "{leads:?}");
-    assert!(
-        composer.top() - leads.bottom() >= px(250.),
-        "the conversation stays in view: {leads:?} {composer:?}"
-    );
-    assert!(composer.bottom() <= px(800.), "{composer:?}");
-}
-
-/// The Leads section of a page, alone, on a page as wide as a narrow window's.
-struct LeadsView(Leads);
-
-impl Render for LeadsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(640.))
-            .child(self.0.section(WeakEntity::new_invalid(), window, cx))
-    }
-}
-
-/// A row of Leads of the session `k1`, working in `place`.
-fn line(place: &str, pull: Option<u64>, runs: &[&str]) -> LedLine {
-    LedLine {
-        key: "k1".into(),
-        session: Some("k1".into()),
-        mark: Some(AgentState::Running),
-        ticket: None,
-        title: "Docs".into(),
-        place: place.into(),
-        machine: None,
-        pull: pull.map(|number| PullRequest {
-            repository: "api".into(),
-            number,
-            state: "open".into(),
-            mark: None,
-            url: String::new(),
-        }),
-        runs: runs.iter().map(|run| run.to_string()).collect(),
-        waits: "working".into(),
-    }
-}
-
-fn leads_view(
-    lines: Vec<LedLine>,
-    cx: &mut TestAppContext,
-) -> (Entity<LeadsView>, &mut VisualTestContext) {
-    kit_common::init(cx, kit_common::Desktop::new(false).env());
-    let (view, cx) = cx.add_window_view(|_, _| LeadsView(Leads::default()));
-    set_lines(&view, lines, cx);
-    settle(cx);
-    (view, cx)
-}
-
-fn set_lines(view: &Entity<LeadsView>, lines: Vec<LedLine>, cx: &mut VisualTestContext) {
-    view.update(cx, |view, cx| {
-        view.0.set(lines, cx);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.simulate_next_frame(cx));
-}
-
 /// Whether the opacities of a fade went partway and ended whole.
 fn faded(fading: &[f32]) -> bool {
     fading.iter().any(|&o| o > 0.0 && o < 1.0) && fading.last() == Some(&1.0)
-}
-
-#[gpui_kit::test]
-fn the_words_of_a_row_of_leads_fade_as_they_change(cx: &mut TestAppContext) {
-    let (view, cx) = leads_view(vec![line("login · Fake Small 5.5", None, &["run 900"])], cx);
-    let id = |name: &str| ElementId::Name(format!("session-lead-{name}-change-k1").into());
-
-    // What it runs on changes.
-    set_lines(
-        &view,
-        vec![line("login · Fake Large 5.5", None, &["run 900"])],
-        cx,
-    );
-    let fading = opacities(&id("place"), cx);
-    assert!(faded(&fading), "the place and model fade: {fading:?}");
-    assert_eq!(
-        label(cx, lead_place_id("k1")).as_deref(),
-        Some("login · Fake Large 5.5")
-    );
-
-    // Its pull request comes.
-    set_lines(
-        &view,
-        vec![line("login · Fake Large 5.5", Some(12), &["run 900"])],
-        cx,
-    );
-    let fading = opacities(&id("pull"), cx);
-    assert!(faded(&fading), "the pull request's words fade: {fading:?}");
-    assert_eq!(label(cx, lead_pull_id("k1")).as_deref(), Some("#12"));
-
-    // It follows another run.
-    set_lines(
-        &view,
-        vec![line(
-            "login · Fake Large 5.5",
-            Some(12),
-            &["run 900", "run 901"],
-        )],
-        cx,
-    );
-    let fading = opacities(&id("runs"), cx);
-    assert!(faded(&fading), "the runs fade: {fading:?}");
-    assert_eq!(
-        label(cx, lead_runs_id("k1")).as_deref(),
-        Some("run 900 · run 901")
-    );
-
-    // It stops following them: the runs fade out rather than leave at once.
-    set_lines(
-        &view,
-        vec![line("login · Fake Large 5.5", Some(12), &[])],
-        cx,
-    );
-    let going = drawn(lead_runs_id("k1"), cx);
-    assert!(going.first() == Some(&true), "the runs fade out: {going:?}");
-    assert!(going.last() == Some(&false), "then leave: {going:?}");
 }
 
 /// Whether the element `id` is drawn, frame after frame of 16 ms.
@@ -1116,37 +791,6 @@ fn drawn(id: impl Into<ElementId>, cx: &mut VisualTestContext) -> Vec<bool> {
         drawn.push(present(cx, id.clone()));
     }
     drawn
-}
-
-#[gpui_kit::test]
-fn the_leads_title_keeps_its_count_while_it_folds_away(cx: &mut TestAppContext) {
-    let (view, cx) = leads_view(vec![line("login", None, &[])], cx);
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 1"));
-
-    // A second row: the count's words fade to the new one.
-    let mut second = line("main", None, &[]);
-    second.key = "k2".into();
-    second.session = Some("k2".into());
-    set_lines(&view, vec![line("login", None, &[]), second], cx);
-    let fading = opacities(&ElementId::Name("session-leads-count".into()), cx);
-    assert!(faded(&fading), "the count fades: {fading:?}");
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 2"));
-
-    // It leads nothing any more: the section folds away saying what it last said.
-    set_lines(&view, Vec::new(), cx);
-    let mut said = Vec::new();
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        said.extend(label(cx, leads_id()));
-    }
-    assert!(!said.is_empty(), "it folds away, not at once");
-    assert!(
-        said.iter().all(|said| said == "Leads 2"),
-        "never a count of nothing: {said:?}"
-    );
-    assert!(!present(cx, leads_id()), "then it is gone");
 }
 
 /// A row of the sidebar alone, as wide as the sidebar.
@@ -1222,41 +866,4 @@ fn a_pilot_s_waits_fade_out_as_its_summary_comes(cx: &mut TestAppContext) {
         "the waits fade out: {going:?}"
     );
     assert!(going.last() == Some(&false), "then leave: {going:?}");
-}
-
-#[gpui_kit::test]
-fn the_title_and_ticket_of_a_row_of_leads_fade_as_they_come(cx: &mut TestAppContext) {
-    let (view, cx) = leads_view(vec![line("login", None, &[])], cx);
-
-    // Its ticket is read: its title and its key take the row's first line, fading in.
-    let mut ticket = line("login", None, &[]);
-    ticket.title = "The login fails".into();
-    ticket.ticket = Some("#5".into());
-    set_lines(&view, vec![ticket], cx);
-    let mut widths = Vec::new();
-    let mut fading = vec![seen(ElementId::Name("session-lead-k1-title".into())).unwrap_or(0.0)];
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        fading.push(seen(ElementId::Name("session-lead-k1-title".into())).unwrap_or(0.0));
-        // The room it unfolds in, which clips it while it moves; its own once it rests.
-        widths.push(cx.update(|window, _| {
-            let id = lead_ticket_id("k1");
-            window
-                .try_find(ElementId::Name("session-lead-k1-tag-0-slot".into()))
-                .or_else(|| window.try_find(id))
-                .map_or(0.0, |found| f32::from(found.bounds().size.width))
-        }));
-    }
-    assert!(faded(&fading), "the title fades: {fading:?}");
-    let whole = *widths.last().unwrap();
-    assert!(
-        whole > 0.0 && widths.iter().any(|&w| w > 0.0 && w < whole),
-        "the ticket's key unfolds: {widths:?}"
-    );
-    assert_eq!(
-        label(cx, lead_row_id("k1")).as_deref(),
-        Some("The login fails")
-    );
 }
