@@ -2463,7 +2463,7 @@ fn deliveries_of(machine: &Machine, pattern: &str) -> i64 {
 }
 
 /// `server`'s daemon stopped, `change` made to its store, and started again.
-fn changed_while_stopped(server: &Machine, change: &str) {
+pub(crate) fn changed_while_stopped(server: &Machine, change: &str) {
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     {

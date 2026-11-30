@@ -50,7 +50,7 @@ fn night_lead(pc_role: &str) -> (crate::remote_launch::TestHub, Machine, Machine
 }
 
 /// [`night_lead`], the server being `server`'s machine.
-fn night_lead_of(
+pub(crate) fn night_lead_of(
     pc_role: &str,
     server: User,
 ) -> (crate::remote_launch::TestHub, Machine, Machine, String) {
@@ -1446,7 +1446,7 @@ fn an_answer_nothing_awaits_holds_back_nothing_kept_behind_it() {
 
 /// The tools of an agent as `agent.show` gives them, by Flottille's names (its provider's prefix
 /// left out), sorted.
-fn tools_of(agent: &Value) -> Vec<String> {
+pub(crate) fn tools_of(agent: &Value) -> Vec<String> {
     let mut tools: Vec<String> = agent["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("no tools: {agent:#}"))
@@ -1474,7 +1474,7 @@ fn a_stand_in_has_every_tool_of_its_caller() {
 
 /// A call of `tool` with `arguments` by `caller` of pc, its tree `tree` in `mode`, aimed at the
 /// session `night`, carrying the tools of `carried`.
-fn forged_tool_call(
+pub(crate) fn forged_tool_call(
     caller: &str,
     night: &str,
     tree: &str,
