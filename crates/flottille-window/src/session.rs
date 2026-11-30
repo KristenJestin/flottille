@@ -1700,7 +1700,12 @@ impl SessionPage {
         if !again {
             self.pages += 1;
         }
-        self.relink();
+        // Only the page before the oldest event shown is read, beside the link.
+        let oldest = self.conversation.read(cx).oldest();
+        match (&self.link, oldest) {
+            (Some(link), Some(before)) => link.earlier(before),
+            _ => self.relink(),
+        }
         cx.notify();
     }
 
@@ -1856,35 +1861,24 @@ impl SessionPage {
                 for event in &events {
                     self.cache_news(event, cx);
                 }
-                let root = self.shown == self.opened.id;
-                // The requests another agent of the tree asked are not in this one's events:
-                // each is placed at the time it was asked.
-                let placed = match root {
-                    true => self
-                        .requests
-                        .values()
-                        .map(|r| (r.created_at, r.number))
-                        .collect(),
-                    false => Vec::new(),
-                };
-                let launched_before = earlier && self.has_children();
-                let follow = self.pages == 1;
-                let (conversation, this) = (self.conversation.clone(), &*self);
-                conversation.update(cx, |view, cx| {
-                    let read = Read {
-                        events: &events,
-                        earlier,
-                        placed,
-                        launched_before,
-                        follow,
-                    };
-                    view.rebuild(read, this, cx)
-                });
-                self.refresh_conversation(cx);
-                self.sync_command_cards(cx);
-                self.note_activity(cx);
-                self.fetch_pictures(cx);
+                self.fold(events, earlier, cx);
                 self.shown_started(false, cx);
+            }
+            SessionUpdate::Earlier { events, earlier } => {
+                // What newer events decided stands.
+                let known = self.decisions.clone();
+                for event in &events {
+                    self.note_decision(event);
+                }
+                self.decisions.extend(known);
+                let mut events = events;
+                let shown = self.conversation.update(cx, |view, _| view.take_events());
+                events.extend(shown);
+                self.fold(events, earlier, cx);
+            }
+            SessionUpdate::EarlierFailed(why) => {
+                self.conversation
+                    .update(cx, |view, cx| view.load_failed(why, cx));
             }
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
@@ -1907,6 +1901,9 @@ impl SessionPage {
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
+                    if event.seq > view.model.last_seq() {
+                        view.events.push(event.clone());
+                    }
                     let changes = view.model.apply(&event);
                     view.changed(&changes, this, cx);
                 });
@@ -1973,6 +1970,44 @@ impl SessionPage {
                 options.update(cx, |options, cx| options.refused(reason, cx));
             }
         }
+    }
+
+    /// Makes the shown conversation's rows from its events read, oldest first: what the page
+    /// opened on, or an earlier page with the events shown after it.
+    fn fold(
+        &mut self,
+        events: Vec<flottille_protocol::Event>,
+        earlier: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.shown == self.opened.id;
+        // The requests another agent of the tree asked are not in this one's events:
+        // each is placed at the time it was asked.
+        let placed = match root {
+            true => self
+                .requests
+                .values()
+                .map(|r| (r.created_at, r.number))
+                .collect(),
+            false => Vec::new(),
+        };
+        let launched_before = earlier && self.has_children();
+        let follow = self.pages == 1;
+        let (conversation, this) = (self.conversation.clone(), &*self);
+        conversation.update(cx, |view, cx| {
+            let read = Read {
+                events,
+                earlier,
+                placed,
+                launched_before,
+                follow,
+            };
+            view.rebuild(read, this, cx)
+        });
+        self.refresh_conversation(cx);
+        self.sync_command_cards(cx);
+        self.note_activity(cx);
+        self.fetch_pictures(cx);
     }
 
     /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
@@ -3156,8 +3191,8 @@ impl SessionPage {
 }
 
 /// What a link read of the shown agent's conversation, to make its rows again.
-struct Read<'a> {
-    events: &'a [flottille_protocol::Event],
+struct Read {
+    events: Vec<flottille_protocol::Event>,
     /// Older events were left out.
     earlier: bool,
     /// The requests that reached the user, each `(when it was asked, its number)`.
@@ -3177,6 +3212,9 @@ pub struct ConversationView {
     page: WeakEntity<SessionPage>,
     id: String,
     model: Conversation,
+    /// The events folded into the model, oldest first: a page of earlier events is folded in
+    /// front of them, none read again.
+    events: Vec<flottille_protocol::Event>,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
     /// brought up to date when those change.
@@ -3329,6 +3367,7 @@ impl ConversationView {
             page,
             id: id.to_owned(),
             model,
+            events: Vec::new(),
             rows: Vec::new(),
             specials: Vec::new(),
             earlier: false,
@@ -3810,6 +3849,16 @@ impl ConversationView {
         self.earlier
     }
 
+    /// The number of the oldest event shown: the page before it is the one to read.
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.events.first().map(|event| event.seq)
+    }
+
+    /// The events folded, for a page of earlier events to be folded in front of them.
+    fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
+        std::mem::take(&mut self.events)
+    }
+
     /// The user scrolled the list: a page of earlier events is asked when what is left above
     /// is about a window's worth. Only a scroll of the user's gets here, never the list
     /// opening on its end nor the jump back to it.
@@ -4049,14 +4098,24 @@ impl ConversationView {
     fn rebuild(&mut self, read: Read, page: &SessionPage, cx: &mut Context<Self>) {
         // A page of earlier events keeps the user where they were reading.
         let anchor = (!read.follow).then(|| self.anchor()).flatten();
+        // The rows shown stay as they are below an earlier page: only new blocks get a row.
+        let mut kept = HashMap::new();
+        if !read.follow {
+            for (at, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+                if !self.in_place.contains_key(&at) {
+                    kept.insert(self.key_of(at), row);
+                }
+            }
+        }
         let had_head = self.head() == 1;
         self.loading
             .update(cx, |loading, cx| loading.set(Opening::Read, cx));
         self.model = self.model.restarted();
         self.model.place_approvals(read.placed);
-        for event in read.events {
+        for event in &read.events {
             self.model.apply(event);
         }
+        self.events = read.events;
         if read.launched_before {
             self.model.prepend_sub_agents();
         }
@@ -4112,7 +4171,11 @@ impl ConversationView {
         }
         self.pending.retain(|shown| shown.motion.target() == 1.0);
         for at in 0..self.model.blocks().len() {
-            self.add_row(at, page, cx);
+            let block = &self.model.blocks()[at];
+            let row = kept
+                .remove(&self.key_of(at))
+                .filter(|row: &Entity<Row>| *row.read(cx).block == *block);
+            self.add_row(at, row, page, cx);
             self.more[at] = self.rows[at].read(cx).more_pieces().len();
             self.place(at);
         }
@@ -4161,7 +4224,25 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn add_row(&mut self, at: usize, page: &SessionPage, cx: &mut Context<Self>) {
+    /// What names the block `at` whatever page of the history was read first: the number of its
+    /// event, and how many blocks before it that event made.
+    fn key_of(&self, at: usize) -> (u64, usize) {
+        let seq = self.model.seq_of(at);
+        let same = (0..at)
+            .rev()
+            .take_while(|&before| self.model.seq_of(before) == seq)
+            .count();
+        (seq, same)
+    }
+
+    /// Gives the block `at` its row: the one it had when it is the same block, else a new one.
+    fn add_row(
+        &mut self,
+        at: usize,
+        kept: Option<Entity<Row>>,
+        page: &SessionPage,
+        cx: &mut Context<Self>,
+    ) {
         let block = self.model.blocks()[at].clone();
         if matches!(
             block,
@@ -4175,9 +4256,15 @@ impl ConversationView {
         if matches!(block, Block::Question { .. }) {
             page.ask_dock.update(cx, |_, cx| cx.notify());
         }
+        let when = self.model.at(at);
+        if let Some(row) = kept {
+            row.update(cx, |row, cx| row.moved(at, when, cx));
+            self.rows.push(row);
+            self.more.push(0);
+            return;
+        }
         let me = self.model.me().to_owned();
         let root = self.id == page.id();
-        let when = self.model.at(at);
         let row = Row::view(at, block, when, me, root, page, self.page.clone(), cx);
         self.rows.push(row);
         self.more.push(0);
@@ -4223,7 +4310,7 @@ impl ConversationView {
                             self.in_place.insert(at, key);
                         }
                         None => {
-                            self.add_row(at, page, cx);
+                            self.add_row(at, None, page, cx);
                             if sent.is_none() && self.holds(at, page, cx) {
                                 self.held.insert(at);
                             }
@@ -4336,11 +4423,7 @@ impl ConversationView {
         }
         // Named by its event, not its index: a page of earlier events shifts the indices, and
         // what is read must not enter again.
-        let seq = self.model.seq_of(at);
-        let same = (0..at)
-            .rev()
-            .take_while(|&before| self.model.seq_of(before) == seq)
-            .count();
+        let (seq, same) = self.key_of(at);
         enter(
             ElementId::Name(format!("enter-row-{}-{seq}-{same}", self.id).into()),
             0,
@@ -5092,6 +5175,13 @@ impl Row {
             .animate(if failed { 1.0 } else { 0.0 }, PANEL, now, reduce);
         sent.sending
             .animate(if failed { 0.0 } else { 1.0 }, PANEL, now, reduce);
+        cx.notify();
+    }
+
+    /// Its block is the same, at another index: older blocks came in before it.
+    fn moved(&mut self, at: usize, when: Option<u64>, cx: &mut Context<Self>) {
+        self.at = at;
+        self.when = when;
         cx.notify();
     }
 
