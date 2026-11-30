@@ -2283,6 +2283,7 @@ mod tests {
             pilot_elsewhere: None,
             line: Value::Null,
             subscriptions: Value::Null,
+            sub_agents: Value::Null,
         }
     }
 

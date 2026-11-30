@@ -4074,6 +4074,7 @@ impl Shell {
                                 pilot_elsewhere: None,
                                 line: serde_json::Value::Null,
                                 subscriptions: serde_json::Value::Null,
+                                sub_agents: serde_json::Value::Null,
                             },
                         ));
                         row
