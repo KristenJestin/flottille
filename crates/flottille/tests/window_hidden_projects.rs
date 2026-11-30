@@ -10,7 +10,11 @@ use crate::common;
 use crate::remote::{Machine, pc_and_server_on};
 use crate::window_notifications::{self as notified, BRIEF};
 
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -88,12 +92,20 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_on(user, Arc::new(user.connector()), cx)
+}
+
+/// The window of `user`, which reaches its daemon by `connect`.
+fn window_on<'a>(
+    user: &User,
+    connect: Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: Connect = Arc::new(user.connector());
     let device = Some(Device::in_folder(user.path("state/flottille/remote")));
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
@@ -575,6 +587,165 @@ fn a_project_shown_again_folds_its_own_row_away_from_a_list_of_two(cx: &mut Test
     );
 }
 
+/// Holds the daemon's answers to one method until it is opened: what the daemon did is done,
+/// the window does not know it yet.
+#[derive(Clone)]
+struct Held {
+    method: &'static str,
+    open: Arc<(Mutex<bool>, Condvar)>,
+    /// How many answers reached the hold.
+    waiting: Arc<AtomicUsize>,
+    /// How many connections the window closed: it has the answer it asked for.
+    taken: Arc<AtomicUsize>,
+}
+
+impl Held {
+    fn closed(method: &'static str) -> Held {
+        Held {
+            method,
+            open: Arc::default(),
+            waiting: Arc::default(),
+            taken: Arc::default(),
+        }
+    }
+
+    fn open(&self) {
+        *self.open.0.lock().unwrap() = true;
+        self.open.1.notify_all();
+    }
+
+    fn pass(&self) {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let mut open = self.open.0.lock().unwrap();
+        while !*open {
+            open = self.open.1.wait(open).unwrap();
+        }
+    }
+}
+
+/// The window's connection to the daemon of `user`, through a relay that holds the answers
+/// `holds` name. Any other request goes through as it is.
+fn held_back(user: &User, holds: &[&Held]) -> Connect {
+    let real = user.connector();
+    let holds: Vec<Held> = holds.iter().map(|held| (*held).clone()).collect();
+    Arc::new(move || {
+        let daemon = real()?;
+        let (window, mut relay) = UnixStream::pair()?;
+        let asked: Arc<OnceLock<Held>> = Arc::default();
+        let (mut to_daemon, mut from_daemon, mut to_window) =
+            (daemon.try_clone()?, daemon, relay.try_clone()?);
+        let (asks, holds) = (asked.clone(), holds.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            while let Ok(n @ 1..) = relay.read(&mut buf) {
+                let said = String::from_utf8_lossy(&buf[..n]);
+                if let Some(held) = holds
+                    .iter()
+                    .find(|held| said.contains(&format!("\"{}\"", held.method)))
+                {
+                    asks.set(held.clone()).ok();
+                }
+                if to_daemon.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            if let Some(held) = asks.get() {
+                held.taken.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = to_daemon.shutdown(Shutdown::Write);
+        });
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            while let Ok(n @ 1..) = from_daemon.read(&mut buf) {
+                if let Some(held) = asked.get() {
+                    held.pass();
+                }
+                if to_window.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to_window.shutdown(Shutdown::Both);
+        });
+        Ok(window)
+    })
+}
+
+// #1571: the read of the hidden projects Settings makes may answer after the user's click.
+
+#[gpui_kit::test]
+fn an_older_read_of_the_hidden_projects_never_undoes_a_show(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "alpha", "");
+    add(&user, "bravo", "");
+    add(&user, "charlie", "");
+    user.call("project.hide", json!({"name": "bravo"})).unwrap();
+    user.call("project.hide", json!({"name": "charlie"}))
+        .unwrap();
+    // The read answers after the click, and before the daemon's answer to the click.
+    let read = Held::closed("project.hidden");
+    let show = Held::closed("project.unhide");
+    let (shell, cx) = window_on(&user, held_back(&user, &[&read, &show]), cx);
+    until(&shell, cx, "the row", |cx| present(cx, project_id("alpha")));
+    settle(&shell, cx);
+    general_settings(&shell, cx);
+    until(&shell, cx, "the daemon answered the read", |_| {
+        read.waiting.load(Ordering::SeqCst) > 0
+    });
+    let row = gpui_kit::ElementId::from("hidden-project-item-bravo");
+    let full = height(cx, row.clone());
+
+    cx.update(|window, cx| window.click("hidden-project-show-bravo", cx));
+    let folding = heights_over(&shell, cx, &row, 40);
+    folds_away(&folding, full, "the row of bravo in Settings");
+    until(&shell, cx, "the daemon answered the click", |_| {
+        show.waiting.load(Ordering::SeqCst) > 0
+    });
+
+    let mut after = Vec::new();
+    let mut watch = |cx: &mut VisualTestContext| {
+        for _ in 0..40 {
+            step(&shell, FRAME, cx);
+            after.push(height(cx, row.clone()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    read.open();
+    until(&shell, cx, "the window has the older read", |_| {
+        read.taken.load(Ordering::SeqCst) > 0
+    });
+    watch(cx);
+    show.open();
+    until(&shell, cx, "the answer to the click is said", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.toasts()
+                .read(cx)
+                .toasts()
+                .any(|toast| toast.title() == "Shown again")
+        })
+    });
+    watch(cx);
+
+    assert!(
+        after.iter().all(|h| *h == 0.),
+        "the row folded once and stays folded: {after:?}"
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.hidden_projects().to_vec()),
+        ["charlie"]
+    );
+
+    // A read sent after the click is believed: another client hides one meanwhile.
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("alpha".into()), window, cx)
+    });
+    settle(&shell, cx);
+    user.call("project.hide", json!({"name": "alpha"})).unwrap();
+    general_settings(&shell, cx);
+    until(&shell, cx, "the new read is believed", |cx| {
+        present(cx, "hidden-project-row-alpha")
+    });
+}
+
 #[gpui_kit::test]
 fn a_project_hidden_while_settings_is_open_unfolds_in_the_list_and_the_empty_line_folds(
     cx: &mut TestAppContext,
@@ -607,7 +778,7 @@ fn a_project_hidden_while_settings_is_open_unfolds_in_the_list_and_the_empty_lin
 
 #[gpui_kit::test]
 fn a_hide_the_daemon_refuses_brings_the_row_back_and_says_so(cx: &mut TestAppContext) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     let user = user();
     add(&user, "alpha", "");
     add(&user, "bravo", "");
