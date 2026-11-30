@@ -10,7 +10,7 @@
 //! it recorded of the launch: a delivery only for the agent that launched it, a call only from
 //! that agent, for the session it started.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,6 +175,41 @@ impl Drop for Sent {
 static SENDING: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 /// Told whenever a kept message is sent, or the sending to a machine stops (`before_live`).
 static SENT: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The machines that could not take what is kept for them now, until it is sent again (`retry`).
+static BACKING_OFF: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// How long a live call waits at most for what was kept before it (`before_live`). A machine that
+/// takes its messages answers each in well under a second, so a full backlog (`MOST_KEPT`) is sent
+/// within it; a sending that lasts longer is stuck, and a call is not held for ever behind it: it
+/// goes as it would with nothing kept.
+const LIVE_WAIT: Duration = Duration::from_secs(60);
+
+/// Whether a test plays a short `LIVE_WAIT`, of a second: in a test build, while the file
+/// `FLOTTILLE_TEST_SHORT_LIVE_WAIT_FILE` names exists.
+fn playing_short_live_wait() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SHORT_LIVE_WAIT_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+}
+
+/// The sending to a machine while it runs: it leaves `SENDING` however it ends, a panic included,
+/// so that no live call waits on a sending that is gone.
+struct Sender {
+    machine: String,
+    left: bool,
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        if !self.left {
+            SENDING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.machine);
+        }
+        SENT.notify_waiters();
+    }
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -1060,8 +1095,10 @@ pub(crate) fn closing(daemon: &Daemon) -> std::collections::HashSet<(String, Str
 /// Sends what is kept for `machine` again in a while: it could not take it now.
 fn retry(daemon: &Arc<Daemon>, machine: &str) {
     let (daemon, machine) = (Arc::downgrade(daemon), machine.to_owned());
+    BACKING_OFF.lock().unwrap().insert(machine.clone());
     tokio::spawn(async move {
         tokio::time::sleep(RETRY).await;
+        BACKING_OFF.lock().unwrap().remove(&machine);
         if let Some(daemon) = daemon.upgrade() {
             send_kept(&daemon, &machine);
         }
@@ -1081,14 +1118,19 @@ pub(crate) fn send_kept(daemon: &Arc<Daemon>, machine: &str) {
     }
     let (daemon, machine) = (daemon.clone(), machine.to_owned());
     tokio::spawn(async move {
+        let mut sender = Sender {
+            machine,
+            left: false,
+        };
         loop {
-            send_each(&daemon, &machine).await;
+            send_each(&daemon, &sender.machine).await;
             let mut sending = SENDING.lock().unwrap();
-            match sending.get_mut(&machine) {
+            match sending.get_mut(&sender.machine) {
                 Some(again) if *again => *again = false,
                 _ => {
-                    sending.remove(&machine);
-                    SENT.notify_waiters();
+                    // Left under the lock: one kept meanwhile starts a sending of its own.
+                    sending.remove(&sender.machine);
+                    sender.left = true;
                     return;
                 }
             }
@@ -1099,9 +1141,27 @@ pub(crate) fn send_kept(daemon: &Arc<Daemon>, machine: &str) {
 /// Waits until what was kept for `machine` before now is sent, while it is being sent: a live
 /// call to that machine never overtakes a message kept before it on the one link, as the user's
 /// message to a led session never comes after the session's write back to its pilot (#1600).
-/// What is kept later is not waited for; nor is what that machine cannot take now (`later`) or
-/// what waits for a link: the sending stops, and the call goes as it would.
+/// What is kept later is not waited for; nor is what that machine cannot take now (`later`), whose
+/// time to be sent again is kept, or what waits for a link: the sending stops, and the call goes
+/// as it would. Nor is a sending that lasts beyond `LIVE_WAIT`.
 async fn before_live(daemon: &Arc<Daemon>, machine: &str) {
+    let wait = match playing_short_live_wait() {
+        true => Duration::from_secs(1),
+        false => LIVE_WAIT,
+    };
+    if tokio::time::timeout(wait, after_kept(daemon, machine))
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "flottille daemon: what is kept for another machine is still not sent after {}s: a \
+             call to it goes without waiting more",
+            wait.as_secs()
+        );
+    }
+}
+
+async fn after_kept(daemon: &Arc<Daemon>, machine: &str) {
     let kept = |daemon: &Daemon| {
         daemon
             .read(|store| store.outgoing(Some(machine)))
@@ -1110,7 +1170,9 @@ async fn before_live(daemon: &Arc<Daemon>, machine: &str) {
     let Some(last) = kept(daemon).last().map(|outgoing| outgoing.seq) else {
         return;
     };
-    send_kept(daemon, machine);
+    if !BACKING_OFF.lock().unwrap().contains(machine) {
+        send_kept(daemon, machine);
+    }
     loop {
         let sent = SENT.notified();
         tokio::pin!(sent);
