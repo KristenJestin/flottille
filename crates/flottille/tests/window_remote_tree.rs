@@ -1767,6 +1767,8 @@ fn a_led_session_of_another_machine_says_what_it_needs_on_its_row_of_agents(
         label(cx, state.clone()).is_some_and(|said| said == "server · needs you")
     });
     assert!(!present(cx, led_waits_id(&row)));
+    // A row of its own drawn before the page knew the launch's has folded away.
+    settle(&shell, cx);
     assert!(!present(cx, led_row_id(&row)));
 }
 
