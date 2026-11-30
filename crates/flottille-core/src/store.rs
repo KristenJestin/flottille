@@ -1112,6 +1112,12 @@ const MIGRATIONS: &[&str] = &[
     -- so, never only that it stopped. `NULL` for any other end, and for a run stopped before.
     ALTER TABLE runs ADD COLUMN stopped_by TEXT;
 ",
+    "
+    -- What a finding is about (`bug`, `friction`, `idea`), those kept before all bugs, and the
+    -- task the agent was doing each time, which a friction or an idea says.
+    ALTER TABLE findings ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug';
+    ALTER TABLE finding_occurrences ADD COLUMN task TEXT;
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -5377,14 +5383,15 @@ impl Store {
     /// Keeps a new finding with its first occurrence: its id.
     pub fn add_finding(
         &mut self,
+        kind: finding::Kind,
         title: &str,
         expected: &str,
         first: &finding::NewOccurrence,
     ) -> Result<u64> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT INTO findings (title, expected) VALUES (?1, ?2)",
-            params![title, expected],
+            "INSERT INTO findings (kind, title, expected) VALUES (?1, ?2, ?3)",
+            params![kind.name(), title, expected],
         )?;
         let id = transaction.last_insert_rowid() as u64;
         add_occurrence_row(&transaction, id, first)?;
@@ -5418,7 +5425,7 @@ impl Store {
     pub fn findings(&self) -> Result<Vec<Finding>> {
         let mut found = self
             .connection
-            .prepare("SELECT id, title, expected, filed FROM findings ORDER BY id")?;
+            .prepare("SELECT id, title, expected, filed, kind FROM findings ORDER BY id")?;
         let mut all: Vec<Finding> = found
             .query_map([], |row| {
                 Ok(Finding {
@@ -5429,12 +5436,14 @@ impl Store {
                     first_at: 0,
                     last_at: 0,
                     filed: row.get(3)?,
+                    // Only a kind's own name is ever written.
+                    kind: finding::Kind::of(&row.get::<_, String>(4)?).unwrap_or_default(),
                     occurrences: Vec::new(),
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
         let mut rows = self.connection.prepare(
-            "SELECT finding, id, at, session, called, happened, differs \
+            "SELECT finding, id, at, session, called, happened, differs, task \
              FROM finding_occurrences ORDER BY id",
         )?;
         let occurrences = rows.query_map([], |row| {
@@ -5447,6 +5456,7 @@ impl Store {
                     called: row.get(4)?,
                     happened: row.get(5)?,
                     differs: row.get(6)?,
+                    task: row.get(7)?,
                 },
             ))
         })?;
@@ -6172,15 +6182,16 @@ fn add_occurrence_row(
     occurrence: &finding::NewOccurrence,
 ) -> Result<u64> {
     connection.execute(
-        "INSERT INTO finding_occurrences (finding, at, session, called, happened, differs) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO finding_occurrences (finding, at, session, called, happened, differs, task) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             finding,
             occurrence.at,
             occurrence.session,
             occurrence.called,
             occurrence.happened,
-            occurrence.differs
+            occurrence.differs,
+            occurrence.task
         ],
     )?;
     Ok(connection.last_insert_rowid() as u64)
