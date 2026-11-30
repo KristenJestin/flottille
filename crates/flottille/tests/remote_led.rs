@@ -1196,12 +1196,10 @@ fn the_pilot_of_another_machine_calls_review_there_as_a_pilot_of_that_machine() 
         assert!(!answer.to_string().contains(LED_ONLY), "{answer:#}");
     }
     let started = started[0].as_ref().unwrap();
-    assert!(
-        matches!(started["outcome"].as_str(), Some("ok" | "refused")),
-        "{started}"
-    );
-    assert!(!reviews_of(&server, &session).is_empty());
-    let _ = child;
+    assert_eq!(started["outcome"], "ok", "{started}");
+    let all = reviews_of(&server, &session);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(reviews_of(&server, &child).is_empty());
 }
 
 #[test]

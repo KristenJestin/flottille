@@ -576,7 +576,7 @@ fn a_removal_there_is_judged_as_a_removal_of_that_machine_s_own_agent() {
     );
     // Held for the user there, as the removal of a workspace another session works in is.
     let second = answers[1].clone().unwrap();
-    assert_ne!(second["outcome"], "ok", "{second:#}");
+    assert_eq!(second["outcome"], "held", "{second:#}");
     assert!(folder_of(&agent).exists());
     assert!(folder_of(&handed_agent).exists());
 }
