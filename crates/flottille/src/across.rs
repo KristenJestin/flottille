@@ -1467,9 +1467,12 @@ pub(crate) async fn serve_call(
 }
 
 /// Whether `call` is the close a machine sends of the tree of a session or child its agent
-/// started here, when that agent ends (`keep_stop`): an `agent_stop` that says why.
+/// started here, when that agent ends (`keep_stop`): an `agent_stop` that says why, and carries no
+/// tools. Every agent's call carries its caller's tools (`call_of`), which its arguments cannot
+/// change: an agent's `agent_stop` that says why is still its call, judged by the gate.
 fn closes(call: &Call) -> bool {
     call.tool == "agent_stop"
+        && call.tools.is_empty()
         && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|args| {
             matches!(
                 args["why"].as_str(),
