@@ -3079,14 +3079,15 @@ impl Store {
         } else {
             self.connection.execute(
                 "UPDATE agents SET title = ?2, project = ?3, gate_mode = ?4, brief = ?5, \
-                 updated_at = ?6 WHERE id = ?1",
+                 updated_at = ?6, tools = ?7 WHERE id = ?1",
                 params![
                     agent.id,
                     agent.title,
                     agent.project,
                     agent.gate_mode.as_str(),
                     agent.brief,
-                    now_ms()
+                    now_ms(),
+                    serde_json::to_string(&agent.tools)?,
                 ],
             )?;
         }

@@ -1764,17 +1764,21 @@ fn base64url(bytes: &[u8]) -> String {
 /// The agent's tools that this server serves, in the agent's order: the agent holds them as its
 /// provider names them.
 fn served(provider: &Provider, tools: &[String]) -> Vec<&'static str> {
-    tools
-        .iter()
-        .filter_map(|tool| definition(provider.tool_of(tool)?))
+    named(tools.iter().filter_map(|tool| provider.tool_of(tool)))
+}
+
+/// The tools of `names` this machine serves, by Flottille's names: those of a caller of another
+/// machine, the others no tool here.
+pub(crate) fn named<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    names
+        .filter_map(definition)
         .map(|definition| definition.name)
         .collect()
 }
 
 /// The grant of an agent's process: its tools that are served, in its order, and its place.
 pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
-    // A caller of another machine has no process here: the tools of the tree that address a
-    // session, as it was given them.
+    // A caller of another machine has no process here: the tools its caller has.
     if crate::across::is_stand_in(&agent.id) {
         return Ok(crate::across::stand_in_grant(daemon, agent));
     }

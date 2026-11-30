@@ -1467,7 +1467,7 @@ pub(crate) async fn serve_call(
         Err(refused) => Err(refused),
         // A session its agent did not start: served as a call of this machine's agents is.
         Ok(daemon) if call.launch.is_empty() && call.tool != "approval_answer" => {
-            session_call(&daemon, &remote, &from, *call, None, false, None).await
+            session_call(&daemon, &remote, &from, *call, None, None).await
         }
         // The removal of the workspace of a session or child its agent started here: judged by
         // the same gate and done by the same tool as one of this machine's agents' removals.
@@ -1480,7 +1480,7 @@ pub(crate) async fn serve_call(
         // The review of a session its agent leads here: served as the same call of a pilot of
         // this machine, and only that review.
         Ok(daemon) if call.tool == REVIEW => match led_review(&daemon, &remote, &from, &call) {
-            Ok(()) => session_call(&daemon, &remote, &from, *call, None, true, None).await,
+            Ok(()) => session_call(&daemon, &remote, &from, *call, None, None).await,
             Err(refused) => Err(refused),
         },
         // A read of a session or child its agent started here: served by the same tool as one it
@@ -1488,7 +1488,7 @@ pub(crate) async fn serve_call(
         Ok(daemon) if READS.contains(&call.tool.as_str()) => {
             match own_launch(&daemon, &remote, &from, &call) {
                 Ok(launch) => {
-                    session_call(&daemon, &remote, &from, *call, launch.agent, false, None).await
+                    session_call(&daemon, &remote, &from, *call, launch.agent, None).await
                 }
                 Err(refused) => Err(refused),
             }
@@ -2566,22 +2566,6 @@ pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 
-/// The tools of the tree that address a session, as a caller of another machine is given them:
-/// those #1250 names, and no other. A tool added to the tree later reaches no caller of another
-/// machine until it is written here. (`approval_answer` keeps its own path, `called`.)
-const STAND_IN_TOOLS: [&str; 5] = [
-    "session_read",
-    "session_send",
-    "agent_status",
-    "agent_send",
-    "agent_stop",
-];
-
-/// The tools of the tree that address a session, as a caller of another machine is given them.
-pub(crate) fn stand_in_tools() -> Vec<&'static str> {
-    STAND_IN_TOOLS.to_vec()
-}
-
 /// The tools `agent` has, by Flottille's names, as its call or its launch carries them to another
 /// machine: its stand-in there has them all (`docs/remote.md`, "Machines are one").
 pub(crate) fn carried(daemon: &Daemon, agent: &Agent) -> Vec<String> {
@@ -2634,16 +2618,16 @@ fn project_nowhere(nowhere: &std::path::Path, name: &str) -> flottille_core::pro
     project
 }
 
-/// The grant of a caller of another machine stood in for here: the tools of the tree that
-/// address a session, in its project here when this machine has one of that name, in a place
-/// that does not exist otherwise (it reaches no file).
+/// The grant of a caller of another machine stood in for here: every tool of its caller, in its
+/// project here when this machine has one of that name, in a place that does not exist otherwise
+/// (it reaches no file).
 pub(crate) fn stand_in_grant(daemon: &Daemon, agent: &Agent) -> crate::mcp::Grant {
     let project = crate::projects::load_project(daemon, &agent.project)
         .unwrap_or_else(|_| project_nowhere(&no_place(daemon), &agent.project));
     crate::mcp::Grant {
         agent: agent.id.clone(),
         epoch: agent.epoch,
-        tools: stand_in_tools(),
+        tools: crate::mcp::named(agent.tools.iter().map(String::as_str)),
         place: crate::place::Place::main(&project, project.folder.clone()),
         launched: false,
         reads: None,
@@ -2664,7 +2648,8 @@ fn one_line(text: &str, most: usize) -> bool {
 }
 
 /// The agent of the machine `machine` (named `name`) that `call` comes from, stood in for here:
-/// kept, its title, project and mode as the call says them now.
+/// kept, its title, project, mode and tools as the call says them now. A machine of before sends
+/// no tools: its caller has the one it calls.
 fn stand_in(
     daemon: &Daemon,
     call: &Call,
@@ -2672,6 +2657,10 @@ fn stand_in(
     name: &str,
     mode: flottille_core::agent::GateMode,
 ) -> Result<Agent, Refused> {
+    let tools = match call.tools.is_empty() {
+        true => std::slice::from_ref(&call.tool),
+        false => &call.tools[..],
+    };
     let agent = stand_in_agent(
         daemon,
         format!("{}@{machine}", call.caller),
@@ -2679,6 +2668,7 @@ fn stand_in(
         &call.title,
         name,
         mode,
+        tools,
     );
     keep_stand_in(daemon, &agent, name)
 }
@@ -2703,7 +2693,9 @@ pub(crate) fn pilot_stand_in(
             Err(error) => Err(error.to_string()),
         };
     }
-    let agent = stand_in_agent(daemon, id, project, "", name, mode);
+    let tools: Vec<String> =
+        serde_json::from_value(launch.asked["asked"]["tools"].clone()).unwrap_or_default();
+    let agent = stand_in_agent(daemon, id, project, "", name, mode, &tools);
     match keep_stand_in(daemon, &agent, name) {
         Ok(agent) => Ok(agent.id),
         Err(Refused::Never(why) | Refused::Now(why)) => Err(why),
@@ -2735,6 +2727,7 @@ fn stand_in_agent(
     title: &str,
     name: &str,
     mode: flottille_core::agent::GateMode,
+    tools: &[String],
 ) -> Agent {
     let now = now_ms();
     Agent {
@@ -2757,9 +2750,10 @@ fn stand_in_agent(
         native_id: None,
         agent_version: None,
         instructions: String::new(),
-        tools: stand_in_tools()
-            .iter()
-            .map(|tool| (*tool).to_owned())
+        // Its caller's tools this machine has, by their names here.
+        tools: crate::mcp::named(tools.iter().map(String::as_str))
+            .into_iter()
+            .map(str::to_owned)
             .collect(),
         parent: None,
         depth: 0,
@@ -2804,8 +2798,7 @@ fn stand_in_cap(name: &str) -> String {
 /// judge and the same tool, the caller stood in for by an agent of its own (`stand_in`), in its
 /// tree's mode. A `viewer` device's agents only read.
 /// `reads`: the session or child of this machine the caller started, which it reads as its
-/// starter (`Grant::reads`). `review`: the call is the review of the session it leads here
-/// (`led_review`), the one call for which it is given the review tool. `removes`: the launch
+/// starter (`Grant::reads`). `removes`: the launch
 /// whose workspace the call removes, its commits sent back once the call is found to be one this
 /// machine plays, before it is played.
 async fn session_call(
@@ -2814,7 +2807,6 @@ async fn session_call(
     from: &PublicKey,
     call: Call,
     reads: Option<String>,
-    review: bool,
     removes: Option<&Launch>,
 ) -> Result<Value, Refused> {
     let name = remote
@@ -2851,16 +2843,7 @@ async fn session_call(
             .to_owned()
             .into());
     }
-    let tools: Vec<&'static str> = stand_in_tools()
-        .into_iter()
-        .chain(review.then_some(REVIEW))
-        .chain(removes.map(|_| REMOVES))
-        .collect();
-    let tool = tools
-        .iter()
-        .copied()
-        .find(|tool| *tool == call.tool)
-        .ok_or_else(|| format!("{:?} is not a tool another machine calls", call.tool))?;
+    let tool = call.tool.as_str();
     let args: Value = serde_json::from_str(&call.arguments)
         .ok()
         .filter(Value::is_object)
@@ -2896,7 +2879,6 @@ async fn session_call(
         None => (
             crate::mcp::Grant {
                 reads,
-                tools,
                 ..stand_in_grant(daemon, &agent)
             },
             call.id.clone(),
@@ -2984,7 +2966,7 @@ async fn removal(
             )}));
         }
     };
-    let answer = session_call(daemon, remote, from, call, None, false, Some(launch)).await?;
+    let answer = session_call(daemon, remote, from, call, None, Some(launch)).await?;
     eprintln!(
         "flottille daemon: the removal of workspace {} of project {}, asked by agent {caller} of \
          {name}: {}",
@@ -3039,7 +3021,7 @@ pub(crate) fn removal_grant(
     Ok(crate::mcp::Grant {
         agent: agent.id.clone(),
         epoch: agent.epoch,
-        tools: stand_in_tools().into_iter().chain([REMOVES]).collect(),
+        tools: crate::mcp::named(agent.tools.iter().map(String::as_str)),
         place: crate::place::Place::main(&project, project.folder.clone()),
         launched: false,
         reads: None,
@@ -4079,8 +4061,15 @@ mod tests {
 
     /// A session `id`, led by the stand-in `pilot`, in `state`.
     fn led_by(daemon: &Daemon, id: &str, pilot: &str, state: flottille_core::agent::AgentState) {
-        let mut session =
-            stand_in_agent(daemon, id.into(), "app", "", "laptop", Default::default());
+        let mut session = stand_in_agent(
+            daemon,
+            id.into(),
+            "app",
+            "",
+            "laptop",
+            Default::default(),
+            &[],
+        );
         session.launched_by = Some(pilot.to_owned());
         session.led = true;
         session.state = state;
@@ -4106,6 +4095,7 @@ mod tests {
                 "",
                 "laptop",
                 Default::default(),
+                &[],
             );
             keep_stand_in(&daemon, &pilot, "laptop").ok().unwrap();
             led_by(&daemon, &format!("old-{name}"), &pilot.id, Ended);
@@ -4118,6 +4108,7 @@ mod tests {
                 "",
                 "laptop",
                 Default::default(),
+                &[],
             );
             keep_stand_in(&daemon, &pilot, "laptop").ok().unwrap();
             led_by(&daemon, &format!("s{n}"), &pilot.id, Idle);
@@ -4231,6 +4222,7 @@ mod tests {
                         "",
                         "laptop",
                         Default::default(),
+                        &[],
                     );
                     session.launched_by = Some(pilot);
                     session.led = true;
@@ -4257,22 +4249,6 @@ mod tests {
             !daemon
                 .read(|store| store.stand_in_fits("probe@aa", MOST_STAND_INS))
                 .unwrap()
-        );
-    }
-
-    #[test]
-    fn a_caller_of_another_machine_is_given_only_the_session_tools_the_issue_names() {
-        // A tool of the tree added later reaches no caller of another machine until it is
-        // written here.
-        assert_eq!(
-            stand_in_tools(),
-            [
-                "session_read",
-                "session_send",
-                "agent_status",
-                "agent_send",
-                "agent_stop"
-            ]
         );
     }
 

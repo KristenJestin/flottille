@@ -1521,7 +1521,7 @@ fn every_action_crosses_through_its_local_method() {
     );
 
     let answer = answers[0].clone().unwrap();
-    assert_eq!(answer["outcome"], "done", "{answer:#}");
+    assert_eq!(answer["outcome"], "ok", "{answer:#}");
     assert_eq!(answer["text"], here.text, "{answer:#}");
 }
 
@@ -1549,7 +1549,7 @@ fn a_controller_stays_bounded_by_its_role() {
     );
 
     let answer = answers[0].clone().unwrap();
-    assert_eq!(answer["outcome"], "done", "{answer:#}");
+    assert_eq!(answer["outcome"], "ok", "{answer:#}");
     let stand_in = server.agent(&format!("{root}@{pc_hex}"));
     assert_eq!(stand_in["gate_mode"], "auto", "{stand_in:#}");
     assert_eq!(tools_of(&stand_in), tools_of(&caller), "{stand_in:#}");
