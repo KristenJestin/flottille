@@ -1652,8 +1652,9 @@ was removed on 2026-11-21).
   other than it, and the window puts the row under that agent's only when that machine lists it,
   never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
   `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
-  what its line says of its place, what it runs on and what it is about (`id`, `workspace`,
-  `runs_on`, `subject`, as that machine's `agent.list` gives them), what its tree follows (the
+  what its line says of its place, what it runs on, what it is about and whom it waits on (`id`,
+  `workspace`, `runs_on`, `subject`, `blocked`, as that machine's `agent.list` gives them, `on`
+  included; a machine of before leaves `blocked` out), what its tree follows (the
   first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
   `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
   the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
