@@ -2166,7 +2166,7 @@ project `project` names), a session that ended and an empty text.
   pause.
 - **One wake a turn**: a turn of the session whose last call wrote to its pilot with
   `session_send`, and that neither asked, reported nor made a request for the user, does not wake
-  it again at its end: that message woke it. A turn that went on after its message (more calls, a
+  it again at its end: that message woke it, its pilot of this machine or of another alike (#1554). A turn that went on after its message (more calls, a
   question, a report) wakes it at its end as any other (#1540); the wake of a turn carries that turn's last message only (`(no message
   this turn)` when it said nothing), and says it asked when it did in that turn, or when a question
   of an earlier turn, cancelled to take a delivery, was not said yet.

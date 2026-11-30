@@ -259,10 +259,10 @@ pub fn paused(daemon: &Daemon, starter: &str, session: &str) -> bool {
         .any(|s| s.seen["paused"] == true)
 }
 
-/// The two sessions of a following wrote to each other once more (`session_send`, from either;
-/// `answered` when the session wrote to its starter, said by when): at the fiftieth with no message
-/// of the user's in either, the following pauses and the user's inbox says so.
-pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: bool) {
+/// The two sessions of a following wrote to each other once more (`session_send`, from either):
+/// at the fiftieth with no message of the user's in either, the following pauses and the user's
+/// inbox says so.
+pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str) {
     let _counting = COUNTING.lock().unwrap();
     let Some(subscription) = following(daemon, starter, Some(session)).pop() else {
         return;
@@ -270,14 +270,10 @@ pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: b
     let count = subscription.seen["exchanges"].as_u64().unwrap_or(0) + 1;
     let paused = subscription.seen["paused"] == true;
     let pausing = !paused && count >= EXCHANGES;
-    let answered = match answered {
-        true => json!(now_ms()),
-        false => subscription.seen["answered"].clone(),
-    };
     store_seen(
         daemon,
         &subscription,
-        json!({"exchanges": count, "paused": paused || pausing, "answered": answered}),
+        json!({"exchanges": count, "paused": paused || pausing}),
     );
     if pausing {
         // A session led on another machine: its questions go to the user there meanwhile.
@@ -309,11 +305,10 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
     if !paused && subscription.seen["exchanges"].as_u64().unwrap_or(0) == 0 {
         return;
     }
-    let answered = subscription.seen["answered"].clone();
     store_seen(
         daemon,
         subscription,
-        json!({"exchanges": 0, "paused": false, "answered": answered}),
+        json!({"exchanges": 0, "paused": false}),
     );
     if paused {
         if let (true, Some(session)) = (
@@ -356,7 +351,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             .unwrap_or((0, 0))
     };
     let seq_of = |name: &str| last_of(name).0;
-    let (prompted, prompted_at) = last_of("agent.prompted");
+    let prompted = seq_of("agent.prompted");
     let before = daemon.read(|store| store.last_seq()).unwrap_or(0);
     // The questions to its pilot that still wait and no wake said yet: those of this turn, and
     // those of a turn that ended without a wake (one cancelled to take a delivery).
@@ -390,22 +385,23 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         .ok()
         .and_then(|events| events.into_iter().next())
         .filter(|event| event.seq > prompted);
+    // Any pilot, of this machine or of another, named by its agent id only, so the recorded
+    // argument says whom: one rule for both (docs/remote.md, "Machines are one").
+    let woken_already = |pilot: &str| {
+        plain
+            && last_call.as_ref().is_some_and(|call| {
+                call.data["tool"] == "session_send"
+                    && call.data["outcome"] == "ok"
+                    && call.data["arguments"]["session"] == pilot
+            })
+    };
     let woken: Vec<Subscription> = leads
         .into_iter()
-        .filter(|s| {
-            let wrote_last = s.seen["answered"].as_u64().is_some_and(|answered| {
-                answered >= prompted_at
-                    && last_call.as_ref().is_some_and(|call| {
-                        call.data["tool"] == "session_send"
-                            && call.data["outcome"] == "ok"
-                            // Named by its agent id only, so the recorded argument says whom.
-                            && call.data["arguments"]["session"] == s.agent.as_str()
-                            && call.at >= answered
-                    })
-            });
-            !(plain && wrote_last)
-        })
+        .filter(|s| !woken_already(&s.agent))
         .collect();
+    let remote = remote
+        && !crate::across::caller_of(daemon, session, "led")
+            .is_some_and(|pilot| woken_already(&pilot));
     if woken.is_empty() && !remote {
         return;
     }
