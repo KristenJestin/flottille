@@ -1302,6 +1302,14 @@ fn delivered(
                 .into(),
         );
     }
+    // What the user or a parent of this machine says is never another machine's to say.
+    if ["user", "parent"].contains(&deliver.kind.as_str()) {
+        return Err(format!(
+            "a delivery of kind {} is said by the user or a parent here, never by another machine",
+            deliver.kind
+        )
+        .into());
+    }
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
     }
