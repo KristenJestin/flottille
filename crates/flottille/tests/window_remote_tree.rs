@@ -2163,3 +2163,63 @@ fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_
         Some("leads 1 · 1 red check")
     );
 }
+
+#[gpui_kit::test]
+fn a_led_session_on_another_machine_says_the_run_its_sub_agent_follows(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
+    // On server, the led session hands the run to a sub-agent, which alone follows it.
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                "title": "Watcher", "brief": "Watch the CI of the export."}}},
+            {"say": "A sub-agent watches the CI."}
+        ]},
+        {"when": "Watch the CI of the export.", "times": 1, "do": [
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
+            {"say": "Following the run."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let (_workspace, branch) = workspace_there(&server, &agent);
+    red_pull_on(&server, &branch);
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    eventually("its sub-agent follows the run on server", || {
+        server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .is_some_and(|subscriptions| {
+                subscriptions
+                    .iter()
+                    .any(|s| s["agent"] != agent.as_str() && s["source"] == "run")
+            })
+    });
+    let tree = server
+        .user
+        .call("subscription.list", json!({"tree": agent}))
+        .unwrap();
+    assert!(
+        tree["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["agent"] != agent.as_str() || s["source"] != "run"),
+        "the led session follows no run itself: {tree}"
+    );
+
+    let (shell, cx) = window(&pc, cx);
+    let row = elsewhere_id("server", &agent);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&pilot))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+
+    // Its row of Leads says the run its sub-agent follows, as one of this machine's does.
+    until(
+        &shell,
+        cx,
+        "its sub-agent's run in its row of Leads",
+        |cx| label(cx, lead_runs_id(&row)).as_deref() == Some("run 900"),
+    );
+}
