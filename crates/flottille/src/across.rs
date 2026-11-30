@@ -1347,6 +1347,15 @@ fn delivered(
         )
         .into());
     }
+    // Nor what this machine's daemon alone makes for its own agents.
+    if deliveries::OWN_DAEMON_KINDS.contains(&deliver.kind.as_str()) {
+        return Err(format!(
+            "a delivery of kind {} is made by this machine's daemon for its own agent, never by \
+             another machine",
+            deliver.kind
+        )
+        .into());
+    }
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
     }
