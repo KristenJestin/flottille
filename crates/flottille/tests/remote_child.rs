@@ -858,3 +858,30 @@ fn a_led_session_of_another_machine_ended_and_kept_survives_the_sweep() {
         .clone();
     assert_eq!(listed, true);
 }
+
+#[test]
+fn a_child_launched_across_has_its_parent_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The export tests are written."}}}
+        ]}]),
+    );
+    let (child, _launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let caller = pc.agents()[0]["id"].as_str().unwrap().to_owned();
+    let key: String = pc
+        .key()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    // Its parent is its caller, stood in for there, as a child here has its parent.
+    let shown = server.agent(&child);
+    assert_eq!(shown["parent"], format!("{caller}@{key}"), "{shown:#}");
+    assert_eq!(shown["depth"], 1, "{shown:#}");
+    // What it tells that parent crosses back to the caller's machine.
+    answered(&server, "Your report went to your parent");
+    prompted(&pc, "The export tests are written.");
+}

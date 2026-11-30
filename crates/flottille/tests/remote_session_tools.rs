@@ -1443,3 +1443,114 @@ fn an_answer_nothing_awaits_holds_back_nothing_kept_behind_it() {
     prompted(&pc, "was approved by the user");
     assert_eq!(prompts_with(&pc, "was approved by the user"), 1);
 }
+
+/// The tools of an agent as `agent.show` gives them, by Flottille's names (its provider's prefix
+/// left out), sorted.
+fn tools_of(agent: &Value) -> Vec<String> {
+    let mut tools: Vec<String> = agent["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no tools: {agent:#}"))
+        .iter()
+        .map(|tool| {
+            let tool = tool.as_str().unwrap();
+            tool.rsplit("__").next().unwrap_or(tool).to_owned()
+        })
+        .collect();
+    tools.sort();
+    tools
+}
+
+#[test]
+fn a_stand_in_has_every_tool_of_its_caller() {
+    let (_hub, pc, server, _night) = night_lead("runner");
+    let (root, mcp) = pc.root("auto");
+
+    done(&mcp.call("session_read", json!({"session": NIGHT})));
+
+    let stand_in = server.agent(&format!("{root}@{}", hex_of(&pc)));
+    let caller = pc.agent(&root);
+    assert_eq!(tools_of(&stand_in), tools_of(&caller), "{stand_in:#}");
+}
+
+/// A call of `tool` with `arguments` by `caller` of pc, its tree `tree` in `mode`, aimed at the
+/// session `night`, carrying the tools of `carried`.
+fn forged_tool_call(
+    caller: &str,
+    night: &str,
+    tree: &str,
+    mode: &str,
+    tool: &str,
+    arguments: Value,
+    carried: &Value,
+) -> MachineMessage {
+    MachineMessage::Call(Box::new(Call {
+        id: format!("call-{caller}-{tool}"),
+        tool: tool.into(),
+        arguments: arguments.to_string(),
+        tools: tools_of(carried),
+        ..match forged_call(caller, night, tree, mode) {
+            MachineMessage::Call(call) => *call,
+            _ => unreachable!(),
+        }
+    }))
+}
+
+#[test]
+fn every_action_crosses_through_its_local_method() {
+    let (_hub, pc, server, night) = night_lead("runner");
+    let (root, _mcp) = pc.root("auto");
+    let caller = pc.agent(&root);
+    let (_local, local) = server.root("auto");
+    let key = pc.stand_in();
+
+    // A tool no list of what may cross names: answered there as the same call of an agent of
+    // that machine.
+    let here = local.call("workspace", json!({"action": "list"}));
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![forged_tool_call(
+            &root,
+            &night,
+            &root,
+            "auto",
+            "workspace",
+            json!({"action": "list"}),
+            &caller,
+        )],
+    );
+
+    let answer = answers[0].clone().unwrap();
+    assert_eq!(answer["outcome"], "done", "{answer:#}");
+    assert_eq!(answer["text"], here.text, "{answer:#}");
+}
+
+#[test]
+fn a_controller_stays_bounded_by_its_role() {
+    let (_hub, pc, server, night) = night_lead("controller");
+    let (root, _mcp) = pc.root("full");
+    let caller = pc.agent(&root);
+    let pc_hex = hex_of(&pc);
+    let key = pc.stand_in();
+
+    // Every tool of its caller, its tree in Full: the call crosses, and is judged in Auto.
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![forged_tool_call(
+            &root,
+            &night,
+            &root,
+            "full",
+            "workspace",
+            json!({"action": "list"}),
+            &caller,
+        )],
+    );
+
+    let answer = answers[0].clone().unwrap();
+    assert_eq!(answer["outcome"], "done", "{answer:#}");
+    let stand_in = server.agent(&format!("{root}@{pc_hex}"));
+    assert_eq!(stand_in["gate_mode"], "auto", "{stand_in:#}");
+    assert_eq!(tools_of(&stand_in), tools_of(&caller), "{stand_in:#}");
+}
