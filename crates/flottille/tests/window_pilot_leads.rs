@@ -612,6 +612,216 @@ fn the_pilot_s_page_lists_each_led_session_with_ticket_workspace_pull_request_ch
     });
 }
 
+/// The element ids of a led session's row among its pilot's Agents, in the rail.
+fn led_row(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-{key}").into())
+}
+
+fn led_waits(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-waits-{key}").into())
+}
+
+fn led_pull(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-pull-{key}").into())
+}
+
+/// The title the sidebar's row of `session` holds: the session's own.
+fn titled(shell: &Entity<Shell>, session: &str, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, cx| {
+        s.session(session)
+            .map(|row| row.read(cx).title().to_owned())
+    })
+}
+
+#[gpui_kit::test]
+fn the_pilot_s_page_has_no_leads_section(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, _led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+    });
+    open(&shell, &lead, cx);
+    settle(cx);
+
+    assert!(!present(cx, ElementId::Name("session-leads".into())));
+}
+
+#[gpui_kit::test]
+fn the_agents_panel_has_a_row_for_each_session_the_pilot_leads(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "the led session among its Agents", |cx| {
+        present(cx, led_row(&led))
+    });
+    settle(cx);
+
+    // Its own title, as the sidebar holds it, and nothing more while there is nothing to do.
+    assert_eq!(label(cx, led_row(&led)), titled(&shell, &led, cx));
+    assert_eq!(label(cx, led_row(&led)).as_deref(), Some("Write the docs"));
+    assert!(!present(cx, led_waits(&led)), "no state word");
+    assert!(!present(cx, led_pull(&led)), "no absent pull request");
+    let (agents, row) = cx.update(|window, _| {
+        (
+            found(window, "rail-agents".to_owned()).bounds(),
+            found(window, led_row(&led)).bounds(),
+        )
+    });
+    assert!(
+        row.top() >= agents.top() && row.bottom() <= agents.bottom(),
+        "{agents:?} {row:?}"
+    );
+
+    // A click opens it.
+    cx.update(|window, cx| window.click(led_row(&led), cx));
+    until(&shell, cx, "the led session's page", |cx| {
+        shell
+            .read_with(cx, |s, cx| {
+                s.main()
+                    .read(cx)
+                    .session_page()
+                    .map(|page| page.read(cx).id().to_owned())
+            })
+            .as_deref()
+            == Some(led.as_str())
+    });
+}
+
+#[gpui_kit::test]
+fn a_led_row_of_the_agents_panel_says_it_needs_the_user(cx: &mut TestAppContext) {
+    // The led session asks the user to allow a launch of its own.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
+    ]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's summary says it needs you", |cx| {
+        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 needs you")
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "its row says it needs the user", |cx| {
+        label(cx, led_waits(&led)).is_some_and(|said| said.starts_with("needs you"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_led_row_of_the_agents_panel_says_its_failing_pull_request(cx: &mut TestAppContext) {
+    let user = user(json!([
+        {"when": "lead the login work", "do": [
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Login", "brief": "Fix the login form", "kind": "led",
+                    "workspace": "login"}}},
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Notes", "brief": "Write the release notes",
+                    "kind": "led"}}}]},
+        {"when": "Fix the login form", "do": [
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "repository": "api",
+                "run": 900}}},
+            {"say": "Following the run."}
+        ]},
+        {"when": "Write the release notes", "do": [{"hang": true}]}
+    ]));
+    app(&user);
+    forge(&user);
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login", "ticket": "#5"}),
+    )
+    .unwrap();
+    let lead = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "lead the login work"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Both launches are held: the user allows them in the order they were asked.
+    eventually("both launches are held", || requests(&user).len() == 2);
+    let mut numbers: Vec<u64> = requests(&user)
+        .iter()
+        .map(|r| r["number"].as_u64().unwrap())
+        .collect();
+    numbers.sort();
+    let led = allow(&user, &lead, numbers[0]);
+    user.call("approval.approve", json!({"number": numbers[1]}))
+        .unwrap();
+    eventually("the second led session exists", || {
+        agents(&user).iter().filter(|a| a["led_by"] == lead).count() == 2
+    });
+    let notes = agents(&user)
+        .into_iter()
+        .find(|a| a["led_by"] == lead && a["id"] != led)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "its failing pull request on its row", |cx| {
+        label(cx, led_pull(&led)).as_deref() == Some("#12, checks failing")
+    });
+    until(&shell, cx, "the other led session's row", |cx| {
+        present(cx, led_row(&notes))
+    });
+    settle(cx);
+
+    // Its own title, not its ticket's; waiting for a run is no wait on a person.
+    assert_eq!(
+        label(cx, led_row(&led)).as_deref(),
+        Some("Fix the login form")
+    );
+    assert!(!present(cx, led_waits(&led)));
+    assert!(!present(cx, led_waits(&notes)), "working is not said");
+    assert!(!present(cx, led_pull(&notes)));
+    // In launch order.
+    let (first, second) = cx.update(|window, _| {
+        (
+            found(window, led_row(&led)).bounds(),
+            found(window, led_row(&notes)).bounds(),
+        )
+    });
+    assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
+}
+
+#[gpui_kit::test]
+fn a_held_launch_waits_for_the_user_in_the_rail_until_its_session_takes_a_row(
+    cx: &mut TestAppContext,
+) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    atlas(&user);
+    let (lead, number) = pilot(&user, "atlas", DOCS);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    // It is no session yet: the user is asked in "Waiting for you", with no row among the Agents.
+    let card = ElementId::Name(format!("approval-title-{number}").into());
+    until(&shell, cx, "the held launch's card", |cx| {
+        present(cx, card.clone())
+    });
+    assert!(present(cx, "rail-waiting"));
+    assert!(!present(cx, led_row(&format!("held-{number}"))));
+
+    // Allowed, it starts: its session takes a row among the Agents.
+    let led = allow(&user, &lead, number);
+    until(&shell, cx, "the led session's row", |cx| {
+        present(cx, led_row(&led))
+    });
+}
+
 /// The heights the element `id` is drawn at, one frame of 16 ms after another, while the window
 /// asks for frames: none once it is gone.
 fn heights(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> Vec<f32> {

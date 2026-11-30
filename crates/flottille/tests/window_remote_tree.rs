@@ -2092,7 +2092,7 @@ fn red_pull_on(server: &Machine, branch: &str) {
 }
 
 #[gpui_kit::test]
-fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_leads(
+fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agents(
     cx: &mut TestAppContext,
 ) {
     let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
@@ -2144,18 +2144,10 @@ fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
 
-    // Its row of Leads says what it would say were it of this machine, its machine's mark
-    // before its place: its workspace there and what it runs on, its pull request and its
-    // checks, the run it follows.
-    until(&shell, cx, "its run in its row of Leads", |cx| {
-        label(cx, lead_runs_id(&row)).as_deref() == Some("run 900")
-    });
-    let machine = label(cx, lead_machine_id(&row)).unwrap_or_default();
-    assert!(machine.contains("server"), "{machine}");
-    let place = label(cx, lead_place_id(&row)).unwrap_or_default();
-    assert!(place.starts_with(&workspace), "{place}");
-    until(&shell, cx, "its pull request in its row of Leads", |cx| {
-        label(cx, lead_pull_id(&row)).as_deref() == Some("#12, checks failing")
+    // Its row among the Agents says the failing pull request, as one of this machine's does.
+    let pull = gpui_kit::ElementId::Name(format!("rail-led-pull-{row}").into());
+    until(&shell, cx, "its failing pull request on its row", |cx| {
+        label(cx, pull.clone()).as_deref() == Some("#12, checks failing")
     });
     // Its pilot's summary counts its red check, as one of this machine's.
     assert_eq!(

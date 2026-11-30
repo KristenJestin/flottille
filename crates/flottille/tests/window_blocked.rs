@@ -1784,7 +1784,7 @@ fn a_pilot_s_summary_says_who_blocks_a_session_it_leads(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_blocked_led_session_s_leads_row_says_who_it_waits_on(cx: &mut TestAppContext) {
+fn a_blocked_led_session_s_row_of_agents_says_who_it_waits_on(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (lead, led) = a_blocked_led_session(&user);
@@ -1795,14 +1795,18 @@ fn a_blocked_led_session_s_leads_row_says_who_it_waits_on(cx: &mut TestAppContex
     });
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&lead), cx));
-    until(&shell, cx, "the led session's row of Leads", |cx| {
-        label(cx, lead_waits_id(&led)).is_some()
-    });
+    let waits = gpui_kit::ElementId::Name(format!("rail-led-waits-{led}").into());
+    until(
+        &shell,
+        cx,
+        "the led session's wait among the Agents",
+        |cx| label(cx, waits.clone()).is_some(),
+    );
     settle(cx);
 
-    // It waits on a person, not at work: its row says whom and for what, as its sidebar row.
+    // It waits on a person: its row says whom and for what, as its sidebar row.
     assert_eq!(
-        label(cx, lead_waits_id(&led)).as_deref(),
+        label(cx, waits).as_deref(),
         Some("waits for Maya · review of #12")
     );
 }
