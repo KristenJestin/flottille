@@ -109,6 +109,8 @@ mod window_sidebar;
 mod window_sign_in;
 #[path = "../window_switcher.rs"]
 mod window_switcher;
+#[path = "../window_this_machine_behind.rs"]
+mod window_this_machine_behind;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]
