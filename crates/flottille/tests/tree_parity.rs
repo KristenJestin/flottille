@@ -1129,6 +1129,67 @@ fn a_paused_launcher_refuses_a_write_back_as_on_one_machine() {
     });
 }
 
+/// The root writes fifty times to the session it leads, which never writes back nor hears the
+/// user: the following pauses. The user then writes to that session where it runs, asking it to
+/// write back: the following resumes, and its `session_send` reaches the root.
+fn the_user_s_message_resumes_the_following(topology: Topology) {
+    let play = Play::new(topology, "auto", json!([]));
+    script(
+        play.there(),
+        json!([{"when": "Write back now", "times": 1, "do": [{"mcp": {"tool": "session_send",
+            "arguments": {"session": play.root, "text": "The export is half done."}}}]}]),
+    );
+    let (_, session) = play.started("led");
+    play.idle(&session);
+    for _ in 0..50 {
+        let answer = play.mcp.call(
+            "session_send",
+            json!({"session": session, "text": "Go on."}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+    }
+    // The following is the root's, on pc, wherever the session runs.
+    eventually("the following paused", || {
+        play.pc
+            .user
+            .call("subscription.list", json!({}))
+            .unwrap()
+            .to_string()
+            .contains("\"paused\":true")
+    });
+    play.there()
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Write back now"}),
+        )
+        .unwrap();
+    eventually("the session's answer to its session_send", || {
+        !play.tool_answers().is_empty()
+    });
+    let answers = play.tool_answers();
+    assert!(
+        answers[0].contains("Sent to"),
+        "{answers:#?}\n{}",
+        play.pc.log()
+    );
+    eventually("the write back reached the root", || {
+        play.root_deliveries()
+            .iter()
+            .any(|delivery| delivery.contains("The export is half done."))
+    });
+}
+
+#[test]
+fn a_user_s_message_to_a_led_session_across_resumes_its_launcher_s_following() {
+    the_user_s_message_resumes_the_following(Topology::Across);
+}
+
+#[test]
+fn a_paused_following_on_one_machine_resumes_on_the_user_s_message() {
+    the_user_s_message_resumes_the_following(Topology::Here);
+}
+
 /// A led session the user detached writes to its former launcher with `session_send`: it is the
 /// user's alone, so it needs a leave there as any other session does, on one machine as on two.
 #[test]
