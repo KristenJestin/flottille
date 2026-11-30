@@ -8130,13 +8130,40 @@ mod tests {
         assert!(runs.iter().all(|r| r.output.is_empty()), "{runs:?}");
         // Dismissed from the list of commands, it ran all the same.
         assert_eq!(ids(runs), ["r2", "r1"]);
-        assert_eq!(ids(store.task_runs("app", "test", 0, 1).unwrap()), ["r2"]);
+        // The limit is of the ended ones: a running run is always read.
+        assert_eq!(
+            ids(store.task_runs("app", "test", 0, 1).unwrap()),
+            ["r2", "r1"]
+        );
+        assert_eq!(ids(store.task_runs("app", "test", 0, 0).unwrap()), ["r2"]);
         let later = now_ms() + 60_000;
         assert_eq!(
             ids(store.task_runs("app", "test", later, 5).unwrap()),
             ["r2"]
         );
         assert!(store.task_runs("app", "build", 0, 5).unwrap().is_empty());
+        let going = store.running_task_runs("app").unwrap();
+        assert_eq!(ids(going), ["r2"]);
+    }
+
+    #[test]
+    fn the_runs_of_a_task_are_read_by_their_index_and_never_with_their_output() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!TASK_RUN_COLUMNS.contains("output"), "{TASK_RUN_COLUMNS}");
+        let plan: Vec<String> = store
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE project = 'app' AND name = 'test'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("runs_by_task")),
+            "{plan:?}"
+        );
     }
 
     #[test]
