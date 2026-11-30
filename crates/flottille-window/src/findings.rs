@@ -23,6 +23,8 @@ use crate::session::said_at;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     pub id: u64,
+    /// `Bug`, `Friction` or `Idea`, as its chip says it.
+    pub kind: &'static str,
     pub title: String,
     pub count: usize,
     pub first_at: u64,
@@ -41,6 +43,12 @@ impl Finding {
             .filter_map(|finding| {
                 Some(Finding {
                     id: finding["id"].as_u64()?,
+                    // A daemon of before the kinds names none: its findings are bugs.
+                    kind: match finding["kind"].as_str() {
+                        Some("friction") => "Friction",
+                        Some("idea") => "Idea",
+                        _ => "Bug",
+                    },
                     title: finding["title"].as_str()?.to_owned(),
                     count: finding["count"].as_u64()? as usize,
                     first_at: finding["first_at"].as_u64().unwrap_or_default(),
@@ -49,7 +57,7 @@ impl Finding {
                 })
             })
             .collect();
-        // The open ones first, as `flottille developer reports` lists them, the newest first.
+        // The open ones first, the newest first.
         all.sort_by_key(|finding| (finding.filed.is_some(), std::cmp::Reverse(finding.id)));
         all
     }
@@ -96,6 +104,7 @@ pub fn row(finding: &Finding, menu: Option<Entity<Menu>>, cx: &App) -> ListRow {
         SharedString::from(finding.title.clone()),
     )
     .leading(icon(Icon::Warning).size(px(14.)).text_color(p.faint))
+    .tag(finding.kind)
     .below(facts);
     match menu {
         Some(menu) => row.more(menu),
