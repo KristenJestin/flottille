@@ -4517,6 +4517,23 @@ mod tests {
     }
 
     #[test]
+    fn a_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
+        for said in [
+            "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It ran in main until 14:02: what it changed may have changed under you.",
+        ] {
+            let answer = format!(
+                "{said}\nrun 1a2b: seed (`./seed.sh`) exited with code 0 after 1.0 s\n\
+                 (lines 1-1 of 1)\nseeded"
+            );
+            let card = command_card(&answer).expect("a command's card");
+            assert_eq!(card.run, "1a2b");
+            assert_eq!(card.lines, ["seeded"]);
+        }
+        assert!(command_card("It runs now in the terminal.").is_none());
+    }
+
+    #[test]
     fn a_retried_step_keeps_its_refusal_and_its_reason() {
         let (_, calls) = summed(&[
             ended(1, "a", "session_title", Some(TWO_WORDS), "refused"),
