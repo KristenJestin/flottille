@@ -759,6 +759,15 @@ fn a_led_row_folds_away_as_the_row_of_its_launch_arrives(cx: &mut TestAppContext
     until(&shell, cx, "the led session's row", |cx| {
         present(cx, led_row_id(&led))
     });
+    // A launch's row is listed once the page knows the tree its caller is of.
+    until(&shell, cx, "the page's tree", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).tree().iter().any(|a| a.id == lead))
+        })
+    });
     settle(cx);
     let item = led_item_id(&led);
     let full = cx.update(|window, _| f32::from(found(window, item.clone()).bounds().size.height));
@@ -778,12 +787,9 @@ fn a_led_row_folds_away_as_the_row_of_its_launch_arrives(cx: &mut TestAppContext
             colour: "grey".into(),
             offline: false,
             ended: false,
-        }]))
-    });
-    shell.update(cx, |shell, cx| {
-        let page = shell.main().read(cx).session_page().cloned().unwrap();
-        let rail = page.read(cx).rail().clone();
-        rail.update(cx, |_, cx| cx.notify());
+        }]));
+        // As the window does when it shares them.
+        cx.refresh_windows();
     });
     let going = heights(cx, &item);
     assert!(
