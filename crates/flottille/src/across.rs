@@ -194,6 +194,17 @@ pub(crate) fn remote_child(daemon: &Daemon, agent: &Agent) -> bool {
         && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "child")
 }
 
+/// The parent of `agent`: the one it records, or, for a child an agent of another machine
+/// launched here and stored before it had its parent here, that agent stood in for here.
+pub(crate) fn parent_of(daemon: &Daemon, agent: &Agent) -> Option<String> {
+    if agent.parent.is_some() {
+        return agent.parent.clone();
+    }
+    launch_here(daemon, &agent.id)
+        .filter(|launch| launch.kind == "child")
+        .map(|launch| format!("{}@{}", launch.caller, launch.machine))
+}
+
 /// Whether `agent` is a session an agent of another machine leads.
 pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
     agent.parent_here().is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")

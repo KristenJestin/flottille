@@ -111,7 +111,7 @@ pub fn named(agent: &Agent) -> String {
 fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     match daemon.read(|store| store.agent(id)) {
         Ok(Some(agent))
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && !crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Ok(agent)
@@ -1052,7 +1052,9 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             return Err(refused(format!(
                 "refused: {id} is one of your children: they are written to with agent_send"
             )));
@@ -1709,14 +1711,16 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         ))),
         // The agents an extension launched under the caller are the extension's, not its children.
         Some(agent)
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Err(refused(format!(
                 "refused: {id} is not one of your children: agent_status lists them"
             )))
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             Ok(Stopped::Child(agent))
         }
         Some(agent) if agent.id == caller.id => Err(refused(format!(
