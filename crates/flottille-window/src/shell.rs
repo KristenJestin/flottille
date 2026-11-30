@@ -5890,20 +5890,11 @@ impl Shell {
         self.sessions.values().cloned().collect()
     }
 
-    /// The rows of the Leads section of the session `id`: the sessions it leads, here and on
-    /// other machines, and its launches held for the user.
+    /// The sessions the session `id` leads, here and on other machines, as its page's Agents
+    /// list them.
     fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
         let read = &self.snapshot;
-        let held = read
-            .session(id)
-            .map(|session| session.held.as_slice())
-            .unwrap_or_default();
-        crate::leads::led_lines(
-            id,
-            read.sessions.iter().chain(read.elsewhere.iter()),
-            held,
-            &read.homes,
-        )
+        crate::leads::led_lines(id, read.sessions.iter().chain(read.elsewhere.iter()))
     }
 
     /// The pull request of a session: the daemon's, with what it is about, else the one of the
@@ -6422,7 +6413,7 @@ impl Shell {
             let subject = found.subject.clone();
             page.update(cx, |page, cx| page.set_subject(subject, cx));
         }
-        // What the sessions the open one leads do changed: its Leads says it. A session of
+        // What the sessions the open one leads do changed: its Agents say it. A session of
         // another machine is known here by its row's id, its page by its id there.
         if let Some(page) = self.session_page.clone() {
             let agent = page.read(cx).id().to_owned();
@@ -8598,7 +8589,7 @@ fn nested(
             row.update(cx, |row, cx| row.set_leads(led.len(), cx));
         }
         // What it says of them, from the tree's lines as every client's (`leads::summaries`):
-        // the same sessions its page's Leads lists, wherever their rows sit.
+        // the same sessions its page's Agents list, wherever their rows sit.
         let summary = summaries.get(&live[at].id).cloned();
         if row.read(cx).summary() != summary.as_deref() {
             row.update(cx, |row, cx| row.set_summary(summary, cx));

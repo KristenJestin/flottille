@@ -16,10 +16,7 @@ use flottille_core::protocol::Event;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
-use flottille_window::leads::{
-    lead_machine_id, lead_place_id, lead_pull_id, lead_row_id, lead_runs_id, lead_waits_id,
-    leads_id,
-};
+use flottille_window::leads::{led_pull_id, led_row_id, led_waits_id};
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
 use flottille_window::project::{SessionLine, session_end_id, session_menu_id, session_row_id};
@@ -399,7 +396,7 @@ fn opening_it_shows_that_machine_s_page_of_it(cx: &mut TestAppContext) {
         })
     });
     // The page arrives: its header and its composer enter, one after the other.
-    for section in ["0", "2"] {
+    for section in ["0", "1"] {
         let id = gpui_kit::ElementId::Name(format!("session-section-{agent}-{section}").into());
         assert!(present(cx, id), "section {section} enters");
     }
@@ -1741,16 +1738,20 @@ fn mark_all_read_marks_read_on_the_other_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_led_session_of_another_machine_says_its_machine_in_leads(cx: &mut TestAppContext) {
+fn a_led_session_of_another_machine_says_what_it_needs_on_its_row_of_agents(
+    cx: &mut TestAppContext,
+) {
     let (_hub, pc, server) = pc_and_server();
+    // On server, the led session asks the user for a launch of its own.
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "handed",
+                "title": "Proofs", "brief": "Proofread the export."}}}
+        ]}
+    ]}));
     let (pilot, mcp) = root(&pc, "auto");
     let agent = led_on_server(&mcp);
-    eventually("the session runs on server", || {
-        server
-            .user
-            .call("agent.show", json!({"agent": agent}))
-            .is_ok()
-    });
+
     let (shell, cx) = window(&pc, cx);
     let row = elsewhere_id("server", &agent);
     until(&shell, cx, "the pilot's row", |cx| {
@@ -1759,18 +1760,20 @@ fn a_led_session_of_another_machine_says_its_machine_in_leads(cx: &mut TestAppCo
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
 
-    // Its row of Leads names the machine by its mark, before its place.
-    until(&shell, cx, "the machine of its row of Leads", |cx| {
-        present(cx, lead_machine_id(&row))
+    // The row of its launch says it, its machine first, and it has no second row. Nothing says
+    // here what it needs, so its state's words are all there is: they are not said again.
+    let state = gpui_kit::ElementId::Name(format!("rail-remote-{agent}-state").into());
+    until(&shell, cx, "what it needs on its row", |cx| {
+        label(cx, state.clone()).is_some_and(|said| said == "server · needs you")
     });
-    let machine = label(cx, lead_machine_id(&row)).unwrap_or_default();
-    assert!(machine.contains("server"), "{machine}");
-    let waits = label(cx, lead_waits_id(&row)).unwrap_or_default();
-    assert!(!waits.contains("on server"), "{waits}");
+    assert!(!present(cx, led_waits_id(&row)));
+    // A row of its own drawn before the page knew the launch's has folded away.
+    settle(&shell, cx);
+    assert!(!present(cx, led_row_id(&row)));
 }
 
 #[gpui_kit::test]
-fn a_pilot_of_another_machine_keeps_its_leads_as_the_window_polls(cx: &mut TestAppContext) {
+fn a_pilot_of_another_machine_keeps_its_led_rows_as_the_window_polls(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     // A pilot the user started on server, which leads a session there.
     let repo = server.user.path("work/app");
@@ -1818,15 +1821,15 @@ fn a_pilot_of_another_machine_keeps_its_leads_as_the_window_polls(cx: &mut TestA
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
-    until(&shell, cx, "the led session's row of Leads", |cx| {
-        present(cx, lead_row_id(&led))
+    until(&shell, cx, "the led session's row among the Agents", |cx| {
+        present(cx, led_row_id(&led))
     });
 
     // Something changes on this machine: the window reads its sessions again.
     pc.user
         .call("agent.run", json!({"project": "app", "message": "hello"}))
         .unwrap();
-    // Each poll reads the lists again: the page's Leads keeps its row, at every step.
+    // Each poll reads the lists again: the page's Agents keep its row, at every step.
     let rows = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             s.main()
@@ -1844,10 +1847,10 @@ fn a_pilot_of_another_machine_keeps_its_leads_as_the_window_polls(cx: &mut TestA
         cx.run_until_parked();
         let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-        assert_eq!(rows(cx), 1, "the led session's row of Leads stays");
+        assert_eq!(rows(cx), 1, "the led session's row stays");
         assert_eq!(asked, 0, "nothing moves on the page at rest");
     }
-    assert_eq!(label(cx, leads_id()).as_deref(), Some("Leads 1"));
+    assert!(present(cx, led_row_id(&led)));
 }
 
 #[gpui_kit::test]
@@ -2092,7 +2095,7 @@ fn red_pull_on(server: &Machine, branch: &str) {
 }
 
 #[gpui_kit::test]
-fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_leads(
+fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agents(
     cx: &mut TestAppContext,
 ) {
     let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
@@ -2144,82 +2147,14 @@ fn a_led_session_on_another_machine_says_its_workspace_pull_request_and_runs_in_
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
 
-    // Its row of Leads says what it would say were it of this machine, its machine's mark
-    // before its place: its workspace there and what it runs on, its pull request and its
-    // checks, the run it follows.
-    until(&shell, cx, "its run in its row of Leads", |cx| {
-        label(cx, lead_runs_id(&row)).as_deref() == Some("run 900")
-    });
-    let machine = label(cx, lead_machine_id(&row)).unwrap_or_default();
-    assert!(machine.contains("server"), "{machine}");
-    let place = label(cx, lead_place_id(&row)).unwrap_or_default();
-    assert!(place.starts_with(&workspace), "{place}");
-    until(&shell, cx, "its pull request in its row of Leads", |cx| {
-        label(cx, lead_pull_id(&row)).as_deref() == Some("#12, checks failing")
+    // Its row among the Agents says the failing pull request, as one of this machine's does.
+    let pull = led_pull_id(&row);
+    until(&shell, cx, "its failing pull request on its row", |cx| {
+        label(cx, pull.clone()).as_deref() == Some("#12, checks failing")
     });
     // Its pilot's summary counts its red check, as one of this machine's.
     assert_eq!(
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref(),
         Some("leads 1 · 1 red check")
-    );
-}
-
-#[gpui_kit::test]
-fn a_led_session_on_another_machine_says_the_run_its_sub_agent_follows(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
-    // On server, the led session hands the run to a sub-agent, which alone follows it.
-    server.user.fake_script(json!({"turns": [
-        {"when": "Finish the export of the report.", "times": 1, "do": [
-            {"hold": "release"},
-            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
-                "title": "Watcher", "brief": "Watch the CI of the export."}}},
-            {"say": "A sub-agent watches the CI."}
-        ]},
-        {"when": "Watch the CI of the export.", "times": 1, "do": [
-            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
-            {"say": "Following the run."}
-        ]}
-    ]}));
-    let (pilot, mcp) = root(&pc, "auto");
-    let agent = led_on_server(&mcp);
-    let (_workspace, branch) = workspace_there(&server, &agent);
-    red_pull_on(&server, &branch);
-    std::fs::write(server.user.path("fake/release"), "").unwrap();
-    eventually("its sub-agent follows the run on server", || {
-        server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
-            .as_array()
-            .is_some_and(|subscriptions| {
-                subscriptions
-                    .iter()
-                    .any(|s| s["agent"] != agent.as_str() && s["source"] == "run")
-            })
-    });
-    let tree = server
-        .user
-        .call("subscription.list", json!({"tree": agent}))
-        .unwrap();
-    assert!(
-        tree["subscriptions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|s| s["agent"] != agent.as_str() || s["source"] != "run"),
-        "the led session follows no run itself: {tree}"
-    );
-
-    let (shell, cx) = window(&pc, cx);
-    let row = elsewhere_id("server", &agent);
-    until(&shell, cx, "the pilot's row", |cx| {
-        present(cx, session_id(&pilot))
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click(session_id(&pilot), cx));
-
-    // Its row of Leads says the run its sub-agent follows, as one of this machine's does.
-    until(
-        &shell,
-        cx,
-        "its sub-agent's run in its row of Leads",
-        |cx| label(cx, lead_runs_id(&row)).as_deref() == Some("run 900"),
     );
 }

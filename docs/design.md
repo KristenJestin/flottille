@@ -1300,30 +1300,31 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   request its pilot hears, #1305: a question, a vault entry, a call held, a connection), its own
   launches of a led session held for the user's approval counted there too; those whose pull
   request's checks ended red; those blocked by someone else, with who (`blocked` of the tree's
-  line, #1451). It counts the sessions its Leads lists, wherever their rows sit (another machine's
+  line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
   check is the pull request its tree's line says, never one a page of this window happened to
   read. A part with a zero is not said. A pilot that leads nothing has no summary and its
   row says what it is about, as any session's. The summary unfolds and fades in after the place
   when it first leads a session, its words fade as they change, and it folds away once it leads
   none.
-  **Its page lists them in a Leads section**, under the header, before the conversation, titled `Leads` with the count: one row per live session it leads, in
-  launch order, after its launches held for the user: its state mark, its ticket (the key as a
-  tag, its title, else the session's title), its workspace with the mark of its machine when it is
-  another machine, and what it runs on, its pull request with its checks' mark (`no pull request
-  yet`), the runs it follows, and what it waits for in the colour of its mark (`needs you: a
-  permission`, `waits for run 900`, `waits for Maya · review of #12` as its row says it when it is
-  blocked, `working`, `at rest`). A launch of the pilot's held for the user is a row (`launch held
-  on server · 2 files`, `needs you: allow its launch`, `no session yet`) until it starts, when the
-  session's row takes its place. A click on a session's row opens it. A session of another
-  machine says what it would say on this machine, its machine's mark before its place: its place,
-  model, pull request and runs are read from its ghost, by the code that reads this machine's
-  (`docs/remote.md`, "Machines are one"). Past about four rows the card scrolls inside its frame,
-  so that a pilot leading many sessions keeps its conversation in view. The section unfolds with
-  its first row and folds away with its last, its title saying its last count
-  meanwhile; it enters with the page, staggered; its rows unfold, fold away and slide, their marks
-  and their words (title, place and model, pull request, runs, what it waits for, the count) fade
-  as they change, a ticket's key unfolding beside the title, the runs fading in and out, and a row's hover fades over `HOVER`. Its page's header says "led by <pilot>", and a line above its composer says
+  **Its page lists them among its Agents**, in the rail, and nowhere else (#1610: no section of the
+  page repeats the panel): after the session's own tree of agents, one short row per live session it
+  leads, in launch order: its state mark and its own title, on one line, cut; under it, only while
+  there is something the user can act on, what it waits for when that is the user or someone named,
+  in the ink of its mark (`needs you: a permission`, `waits for Maya · review of #12` as its row
+  says it when it is blocked, `paused, resumes when you write`; a need of the user that nothing here
+  names, as a session of another machine's, has no words, its mark says it); at the right of the
+  title, only while its checks failed, its pull request's number with a cross (`#12`). No state
+  word, no absent pull request, no ticket, workspace, model or effort: the session's own page says
+  them. A click opens it. A session launched on another machine keeps the one row of its launch (its
+  machine's icon and name), which says those two the same way, what it waits for taking the place of
+  its state (its state's words alone, such as `needs you`, stay as its state); the pilot's own page
+  says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
+  from its ghost by the code that reads this machine's. A launch held for the user has no row until
+  it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a
+  row that its launch's row comes to replace folding away as any other; the mark, the title and the
+  words fade as they change, the words fold away as they leave, the pull request unfolds and folds
+  away beside the title, and a row's hover fades over `HOVER`. A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
   ellipsis, in emphasis, never wrapped into the sentence). The row's "⋯" menu of a
@@ -1719,7 +1720,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   it sends the commands' instructions with the message as it was written (a `/word` that names none
   is sent as text); the message and the queued message show what the user typed, each command as
   the same chip, and nothing of what the agent received (`agent read --json` keeps it); the header says the session's title and its place,
-  and no state; a rail with, from its top, the session's tree of agents (each row with the share
+  and no state; a rail with, from its top, the session's tree of agents and the sessions it leads (above, "A pilot sums up"; each agent's row with the share
   of its context the agent used, a percentage beside a thin bar, at the right of the name's line so that the second line has the whole row's width and is cut, with its whole text in a tooltip, only when it cannot fit; the session's own
   agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, unfolded while it runs and folded once it is done; the composer's bar does not say
   it; under the composer's field, one picker says the provider (not changeable), the model and the
@@ -1959,13 +1960,18 @@ nothing built, in [`extensions.md`](extensions.md).
 
 ## 14. Defaults taken, to confirm
 
-- A pilot's summary and its Leads (#1452): a red check is a led session's pull request whose
-  checks failed, as its tree's line says it; a run it follows that ends red is not counted yet
-  (the window learns its end only as the following closes; #1494 has the tree's line say a
-  followed run's conclusion). A session it leads in another project sits among that project's
-  rows and is counted in neither. Leads shows while the pilot has a launch held for the user even
-  when it leads nothing yet (the held row is the only one), and the summary only once it leads a
-  session.
+- A pilot's summary and the sessions it leads (#1452, #1610): a red check is a led session's pull
+  request whose checks failed, as its tree's line says it; a run it follows that ends red is not
+  counted yet (the window learns its end only as the following closes; #1494 has the tree's line
+  say a followed run's conclusion). A session it leads in another project sits among that
+  project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
+  only once it leads a session; a launch held for the user before that is said by its card and by
+  the row's mark.
+- The Leads section is gone from a pilot's page (#1610): the Agents panel lists the sessions led,
+  one short row each. A session led on this machine had no row there before: it has one now, saying
+  only what the user can act on; the one list of everything a session launched is #1537. A
+  following paused until the user writes counts as a wait on the user. A wait on checks, a run, a
+  timer, a quota or another session is said by the row's mark and the sidebar, not on this row.
 - Two machines that dialled each other at once let the link they do not keep go rather than cut
   it (#1491, `docs/remote.md`): it stays open a second at the least (GRACE), so that what the
   other sent on it before it chose too is turned away or served, and ten at the most, while a
