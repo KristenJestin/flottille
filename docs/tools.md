@@ -547,9 +547,10 @@ pending requests.
     workspace fix-142-login: what it changes may change under you until it ends.`
   - `tasks` `list` adds to a task's line only what runs now in another workspace: `; running now
     in workspace fix-142-login for session "Login retries" since 14:02` (`for the user`).
-  - `run` of a task says that line before its answer when another workspace runs it now; when one
-    ran it and it ended less than 10 minutes before the call: `It ran in workspace
-    fix-142-login until 14:02: what it changed may have changed under you.`
+  - `run` of a task says that line before `run <id>: …` (after what it says of the services it
+    started) when another workspace runs it now; when one ran it and it ended less than 10
+    minutes before the call: `It ran in workspace fix-142-login until 14:02: what it changed may
+    have changed under you.`
   - Not among them: a `line` run, even one equal to a task's, a setup step's, and the runs of a
     session forgotten for good, which go with it.
 - **Only the agent that started a run** reads or stops it: `refused: X is not a run this agent

@@ -740,7 +740,7 @@ pub async fn run(
     if serve {
         detach(daemon, &id);
         let described = describe(daemon, &id, None, None, true);
-        return Outcome::Done(format!("{}{services_said}{described}", said_elsewhere()));
+        return Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()));
     }
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
@@ -772,7 +772,7 @@ pub async fn run(
         () = deliveries::pinned_for(daemon, agent, room) => detach(daemon, &id),
     }
     let described = describe(daemon, &id, None, None, true);
-    Outcome::Done(format!("{}{services_said}{described}", said_elsewhere()))
+    Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()))
 }
 
 /// A task the user runs from the window, in the project folder (`main`): a run of no agent's,
