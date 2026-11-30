@@ -776,7 +776,7 @@ pub fn move_base(
     );
     let sessions = daemon.read(|store| store.live_agents()).unwrap_or_default();
     for agent in sessions.iter().filter(|agent| {
-        agent.parent.is_none()
+        agent.parent_here().is_none()
             && agent.project == workspace.project
             && agent.workspace.as_deref() == Some(workspace.name.as_str())
     }) {

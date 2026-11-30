@@ -217,12 +217,13 @@ fn launch_here(daemon: &Daemon, agent: &str) -> Option<Launch> {
 /// Whether `agent` is a child an agent of another machine launched here: it reports to that
 /// parent as a child does to one here.
 pub(crate) fn remote_child(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "child")
+    agent.parent_here().is_none()
+        && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "child")
 }
 
 /// Whether `agent` is a session an agent of another machine leads.
 pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
+    agent.parent_here().is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
 }
 
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
@@ -245,7 +246,7 @@ pub(crate) fn starter(
     agent: &Agent,
     kind: &str,
 ) -> Option<Result<String, String>> {
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         return None;
     }
     let launch = launch_here(daemon, &agent.id).filter(|launch| launch.kind == kind)?;
@@ -259,7 +260,7 @@ pub(crate) fn starter(
 
 /// The id of the agent of another machine that started `agent` here as a `kind`, linked or not.
 pub(crate) fn caller_of(daemon: &Daemon, agent: &Agent, kind: &str) -> Option<String> {
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         return None;
     }
     launch_here(daemon, &agent.id)
@@ -2673,9 +2674,10 @@ fn stand_in(
     keep_stand_in(daemon, &agent, name)
 }
 
-/// The pilot of the led session `launch` starts here, an agent of another machine: stood in for
-/// here (`<caller>@<machine's key>`), so that the session records who leads it as one led on this
-/// machine does. Kept as it is when it called here before: its title is the one its calls said.
+/// The caller of `launch`, an agent of another machine, the pilot of the session or the parent of
+/// the child it starts here: stood in for here (`<caller>@<machine's key>`), so that what it
+/// starts records who started it as one started on this machine does. Kept as it is when it
+/// called here before: its title is the one its calls said.
 pub(crate) fn pilot_stand_in(
     daemon: &Daemon,
     launch: &Launch,

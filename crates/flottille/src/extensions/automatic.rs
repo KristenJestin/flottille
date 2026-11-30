@@ -155,7 +155,7 @@ pub fn events(daemon: &Daemon, project: &str, subject: &str) -> Vec<String> {
 /// child nor an extension's agent, which have a parent, nor a child an agent of another machine
 /// launched, which has none here and is below the root.
 fn is_session(agent: &Agent) -> bool {
-    agent.parent.is_none() && agent.depth == 0 && !agent.state.is_final()
+    agent.parent_here().is_none() && agent.depth == 0 && !agent.state.is_final()
 }
 
 /// The sessions working in the workspace `workspace` of `project`.

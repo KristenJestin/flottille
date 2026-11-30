@@ -1159,7 +1159,7 @@ fn ask_goes(daemon: &Daemon, agent: &str) -> String {
             "Yours goes to the agent that leads your session from another machine, which answers \
              with session_send; while that machine is off, to the user, in their inbox."
         }
-        Some(agent) if agent.parent.is_some() => {
+        Some(agent) if agent.parent_here().is_some() => {
             "Yours goes to your parent, the agent that launched you, which answers with \
              [flottille:parent]: what you need from it goes here."
         }
@@ -1821,7 +1821,7 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         provider,
         project,
         // A child an agent of another machine launched has no parent here, and is at depth 1.
-        agent.parent.is_none() && agent.depth == 0,
+        agent.parent_here().is_none() && agent.depth == 0,
         agent.depth,
         crate::vault::listed_to(daemon, project),
         crate::extensions::launched(daemon, &agent.id)

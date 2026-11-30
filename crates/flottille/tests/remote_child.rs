@@ -141,7 +141,7 @@ fn a_child_stored_at_depth_zero_before_the_upgrade_is_a_child_after_a_restart() 
     off(&server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, tools = json_insert(tools, '$[#]', \
+        "UPDATE agents SET parent = NULL, depth = 0, tools = json_insert(tools, '$[#]', \
          'mcp__flottille__session_send') WHERE id = ?1",
         [&child],
     )
@@ -589,8 +589,11 @@ fn a_remote_child_stored_by_an_older_release_is_put_above_its_local_children() {
         .to_owned();
     off(&server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
-    db.execute("UPDATE agents SET depth = 0 WHERE id = ?1", [&child])
-        .unwrap();
+    db.execute(
+        "UPDATE agents SET parent = NULL, depth = 0 WHERE id = ?1",
+        [&child],
+    )
+    .unwrap();
     db.execute(
         "UPDATE agents SET parent = ?1, depth = 1 WHERE id = ?2",
         [&child, &grandchild],
@@ -746,8 +749,8 @@ fn kept_before_the_upgrade(pc: &Machine, server: &Machine) -> (String, String) {
     off(server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, reopens = 1, native_id = coalesce(native_id, 'kept-child') \
-         WHERE id = ?1",
+        "UPDATE agents SET parent = NULL, depth = 0, reopens = 1, \
+         native_id = coalesce(native_id, 'kept-child') WHERE id = ?1",
         [&child],
     )
     .unwrap();
@@ -833,8 +836,8 @@ fn a_led_session_of_another_machine_ended_and_kept_survives_the_sweep() {
     // The child as a release of before kept it: a sweep that forgot it has run.
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, reopens = 1, native_id = coalesce(native_id, 'kept-child') \
-         WHERE id = ?1",
+        "UPDATE agents SET parent = NULL, depth = 0, reopens = 1, \
+         native_id = coalesce(native_id, 'kept-child') WHERE id = ?1",
         [&child],
     )
     .unwrap();

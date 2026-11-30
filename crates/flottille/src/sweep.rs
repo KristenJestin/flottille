@@ -86,7 +86,7 @@ fn forget_runs(daemon: &Daemon) {
             for id in with_runs {
                 let mut at = store.agent(&id)?;
                 while let Some(agent) = at {
-                    match &agent.parent {
+                    match agent.parent_here() {
                         Some(parent) => at = store.agent(parent)?,
                         None => {
                             if agent.state.is_final() && !tree::keeps_session(&agent) {

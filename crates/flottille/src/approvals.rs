@@ -58,8 +58,8 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
         // told, or gives it to the user while it is off.
         .and_then(|agent| {
             agent
-                .parent
-                .clone()
+                .parent_here()
+                .map(str::to_owned)
                 .or_else(|| crate::across::caller_of(daemon, &agent, "child"))
         })
         .unwrap_or_else(|| approval::USER.to_owned())

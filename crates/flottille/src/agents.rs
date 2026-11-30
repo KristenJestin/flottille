@@ -588,7 +588,7 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
         .read(|store| store.agent(id))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no agent {id}")))?;
     // A child's mode is its root's: what it stored is not used.
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         agent.gate_mode = crate::judge::mode(daemon, id);
     }
     Ok(agent)
@@ -596,7 +596,7 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
 
 /// A child belongs to its parent: only its parent writes to it, and it stops with its root.
 fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
-    let Some(parent) = &agent.parent else {
+    let Some(parent) = agent.parent_here() else {
         return Ok(());
     };
     let root = tree::root_of(daemon, &agent.id);
@@ -928,7 +928,6 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             preparing: false,
             role,
             parent: None,
-            remote_parent_depth: None,
             title: None,
             brief: message.text.clone(),
             provider: asked.provider,
@@ -967,11 +966,9 @@ pub struct New {
     /// Its workspace may still be preparing: the agent is sent nothing until it is ready.
     pub preparing: bool,
     pub role: &'static Role,
-    /// Its parent, with the parent's depth; `None` for a root.
+    /// Its parent, with the parent's depth; `None` for a root. A child an agent of another
+    /// machine launched has that agent, stood in for here, at its depth there.
     pub parent: Option<(String, u32)>,
-    /// For a child an agent of another machine launched, that agent's depth there: it has no
-    /// parent here, and is a child all the same (`docs/remote.md`, "A tree across machines").
-    pub remote_parent_depth: Option<u32>,
     pub title: Option<String>,
     pub brief: String,
     /// Its provider, model and effort as asked: each checked, and the defaults taken for those
@@ -1100,19 +1097,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         },
     )?;
     let now = now_ms();
-    let depth = match (
-        new.parent.as_ref().map(|(_, depth)| *depth),
-        new.remote_parent_depth,
-    ) {
-        (Some(depth), _) | (None, Some(depth)) => depth + 1,
-        (None, None) => 0,
-    };
+    let depth = new.parent.as_ref().map_or(0, |(_, depth)| depth + 1);
     let at_depth_limit = depth >= DEPTH_LIMIT;
     let tools = tools_of(
         daemon,
         provider,
         project,
-        // Only a root is at depth 0: a child of another machine's agent has no parent here.
         depth == 0,
         depth,
         crate::vault::listed_to(daemon, project),
