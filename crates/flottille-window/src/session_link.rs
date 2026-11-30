@@ -451,6 +451,14 @@ pub enum SessionUpdate {
     },
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
+    /// The page of the shown agent's events before those shown, oldest first
+    /// ([`SessionLink::earlier`]); `earlier` when older ones remain.
+    Earlier {
+        events: Vec<Event>,
+        earlier: bool,
+    },
+    /// The page asked by [`SessionLink::earlier`] could not be read, with why.
+    EarlierFailed(String),
     /// An event of the shown agent, as it comes.
     Live(Event),
     /// The requests an agent of the session asked that reached the user, pending or decided,
@@ -503,6 +511,9 @@ pub struct SessionLink {
     stream: Arc<Mutex<Option<UnixStream>>>,
     /// The command whose output the link reads, about once a second.
     watched: Arc<Mutex<Option<String>>>,
+    connect: Connect,
+    updates: Updates,
+    shown: String,
 }
 
 impl SessionLink {
@@ -515,6 +526,44 @@ impl SessionLink {
     pub fn watch(&self, run: Option<String>) {
         *self.watched.lock().unwrap() = run;
     }
+
+    /// Reads the page of the shown agent's events numbered before `before`, the oldest shown,
+    /// and sends it as [`SessionUpdate::Earlier`]. It is read beside the link, whose own
+    /// connection waits on the events: the link goes on, and nothing read is read again.
+    pub fn earlier(&self, before: u64) {
+        let (connect, updates) = (self.connect.clone(), self.updates.clone());
+        let (token, stop, shown) = (self.token, self.stop.clone(), self.shown.clone());
+        let read = move || {
+            let mut conn =
+                Conn::new(connect().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            read_page(&mut conn, &shown, before)
+        };
+        std::thread::Builder::new()
+            .name("flottille-earlier".into())
+            .spawn(move || {
+                let update = match read() {
+                    Ok((events, earlier)) => SessionUpdate::Earlier { events, earlier },
+                    Err(why) => SessionUpdate::EarlierFailed(why),
+                };
+                if !stop.load(Ordering::SeqCst) {
+                    let _ = updates.unbounded_send(Update::Session { token, update });
+                }
+            })
+            .expect("a thread for an earlier page");
+    }
+}
+
+/// The page of `agent`'s events numbered before `before`, oldest first, as the daemon pages
+/// them; whether older ones remain.
+fn read_page(conn: &mut Conn, agent: &str, before: u64) -> Result<(Vec<Event>, bool), String> {
+    let shown = conn.request("agent.show", json!({"agent": agent, "before": before}))?;
+    let page = shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| serde_json::from_value(e.clone()).ok())
+        .collect();
+    Ok((page, shown["more"] == true))
 }
 
 impl Drop for SessionLink {
@@ -629,12 +678,13 @@ pub fn spawn(
     let stop = Arc::new(AtomicBool::new(false));
     let stream = Arc::new(Mutex::new(None));
     let watched = Arc::new(Mutex::new(None));
+    let updates = updates.into();
     let link = Link {
-        connect,
-        updates: updates.into(),
+        connect: connect.clone(),
+        updates: updates.clone(),
         token,
         root,
-        shown,
+        shown: shown.clone(),
         place,
         pages: pages.max(1),
         ghost,
@@ -651,6 +701,9 @@ pub fn spawn(
         stop,
         stream,
         watched,
+        connect,
+        updates,
+        shown,
     }
 }
 
@@ -1006,15 +1059,8 @@ impl Link {
         let mut before = after.saturating_add(1);
         let mut earlier = false;
         for _ in 0..self.pages {
-            let shown =
-                conn.request("agent.show", json!({"agent": self.shown, "before": before}))?;
-            let page: Vec<Event> = shown["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| serde_json::from_value(e.clone()).ok())
-                .collect();
-            earlier = shown["more"] == true;
+            let (page, more) = read_page(conn, &self.shown, before)?;
+            earlier = more;
             before = page.first().map_or(before, |e| e.seq);
             events.splice(0..0, page);
             if !earlier {
