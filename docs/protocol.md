@@ -1618,8 +1618,9 @@ was removed on 2026-11-21).
   never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
   `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
   what its line says of its place, what it runs on and what it is about (`id`, `workspace`,
-  `runs_on`, `subject`, as that machine's `agent.list` gives them), what its tree follows as
-  its `subscription.list {tree}` does and the sub-agents those are of, with those between them and
+  `runs_on`, `subject`, as that machine's `agent.list` gives them), what its tree follows (the
+  first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
+  `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
   the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
   there is no ghost of it; never its
   conversation. The event `remote.sessions {name}` says that a machine's list changed.

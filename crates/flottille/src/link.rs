@@ -1268,14 +1268,19 @@ pub(crate) fn try_sessions_of(
     Ok(flottille_link::SessionList { sessions })
 }
 
+/// The most subscriptions a listed session carries of its tree, the first as `subscription.list`
+/// gives them: a tree follows one thing per session it leads, pull request or run it waits for, a
+/// few dozens for a busy pilot, and a list of [`flottille_link::MOST_SESSIONS`] stays bounded.
+const MOST_FOLLOWED: usize = 100;
+
 /// Each session of another machine's list with what its ghost holds of its line and of what its
 /// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
 /// `subscription.list` say them: its row there says its place, its subject and its runs from them,
 /// as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
-/// fields of its line that say them are carried: who leads it there (a stand-in of this machine's
-/// pilot) stays the list's to say. Of its tree, only the sub-agents that follow something, and
-/// those between them and it, so that the window finds whose each subscription is. One with no
-/// ghost yet has none of the three.
+/// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
+/// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
+/// between them and it, so that the window finds whose each subscription is. One with no ghost
+/// yet has none of the three.
 fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
     for session in sessions {
         let Some(id) = session["id"].as_str().map(str::to_owned) else {
@@ -1291,12 +1296,30 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
         let Some(line) = tree().find(|agent| agent["id"] == id.as_str()) else {
             continue;
         };
-        let subscriptions = view["subscriptions"].clone();
+        let subscriptions: Vec<Value> = view["subscriptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MOST_FOLLOWED)
+            .map(|subscription| {
+                only(
+                    subscription,
+                    &[
+                        "agent",
+                        "source",
+                        "target",
+                        "events",
+                        "expires_at",
+                        "paused",
+                    ],
+                )
+            })
+            .collect();
         let parents: HashMap<&str, &str> = tree()
             .filter_map(|agent| Some((agent["id"].as_str()?, agent["parent"].as_str()?)))
             .collect();
         let mut sub_agents = BTreeMap::new();
-        for subscription in subscriptions.as_array().into_iter().flatten() {
+        for subscription in &subscriptions {
             let mut agent = subscription["agent"].as_str().unwrap_or_default();
             while let Some(parent) = parents.get(agent) {
                 if sub_agents.insert(agent.to_owned(), *parent).is_some() {
@@ -1305,17 +1328,22 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 agent = parent;
             }
         }
-        session["line"] = ["id", "workspace", "runs_on", "subject"]
-            .into_iter()
-            .map(|field| (field.to_owned(), line[field].clone()))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
+        session["line"] = only(line, &["id", "workspace", "runs_on", "subject"]);
         session["sub_agents"] = sub_agents
             .into_iter()
             .map(|(id, parent)| json!({"id": id, "parent": parent}))
             .collect();
-        session["subscriptions"] = subscriptions;
+        session["subscriptions"] = subscriptions.into();
     }
+}
+
+/// The fields `fields` of `value`, alone.
+fn only(value: &Value, fields: &[&str]) -> Value {
+    fields
+        .iter()
+        .map(|field| ((*field).to_owned(), value[*field].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
