@@ -2384,6 +2384,28 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The runs of the task `name` of the project, whoever started them, dismissed ones included:
+    /// those running and those that ended at `since` or later, the newest started first, `limit`
+    /// at most. None holds its output: what reads them says nothing of it.
+    pub fn task_runs(
+        &self,
+        project: &str,
+        name: &str,
+        since: u64,
+        limit: usize,
+    ) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, agent, name, line, folder, state, exit_code, signal, started_at, \
+             ended_at, '', dismissed, project, ready, url, url_error, workspace \
+             FROM runs \
+             WHERE name = ?2 AND (state = 'running' OR ended_at >= ?3) AND project = ?1 \
+             ORDER BY started_at DESC, id DESC LIMIT ?4",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = statement.query_map(params![project, name, since, limit], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents that have runs, ended or not, or a cut tool result kept.
     pub fn agents_with_runs(&self) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare_cached(
@@ -8102,6 +8124,19 @@ mod tests {
             .unwrap();
         assert_eq!(ids(store.user_runs_of("app", 30, 100).unwrap()), ["r2"]);
         assert!(store.agents_with_runs().unwrap().is_empty());
+
+        // A task's runs: those running, and those ended since a time, newest first.
+        let runs = store.task_runs("app", "test", 0, 5).unwrap();
+        assert!(runs.iter().all(|r| r.output.is_empty()), "{runs:?}");
+        // Dismissed from the list of commands, it ran all the same.
+        assert_eq!(ids(runs), ["r2", "r1"]);
+        assert_eq!(ids(store.task_runs("app", "test", 0, 1).unwrap()), ["r2"]);
+        let later = now_ms() + 60_000;
+        assert_eq!(
+            ids(store.task_runs("app", "test", later, 5).unwrap()),
+            ["r2"]
+        );
+        assert!(store.task_runs("app", "build", 0, 5).unwrap().is_empty());
     }
 
     #[test]
