@@ -1169,13 +1169,37 @@ fn under_an_ended<'a>(
 }
 
 /// What a row of another machine says as a row of this machine says it: its place, what it runs
-/// on, what it is about and the runs it follows.
+/// on, what it is about, the runs it follows and whom it waits on.
 #[derive(Default)]
 struct Carried {
     place: Option<String>,
     runs: String,
     subject: Option<Subject>,
     followed: Vec<String>,
+    /// While it waits on someone else: whom, and its mark's words and its row's line of it.
+    blocked: Option<(Blocked, String, String)>,
+}
+
+impl Carried {
+    /// The mark of a row of another machine whose machine is `online`, given its `mark` and its
+    /// mark's words `said` as its list says them: blocked by someone else when its ghost says so
+    /// and it neither runs nor needs the user, as `Snapshot::build` marks a row of this machine,
+    /// with its line (`waits`). An off machine's row says only that it is off.
+    fn mark(
+        &mut self,
+        online: bool,
+        mark: Option<AgentState>,
+        said: String,
+    ) -> (Option<AgentState>, String, String, Option<Blocked>) {
+        match self.blocked.take() {
+            Some((blocked, said, waits))
+                if online && matches!(mark, None | Some(AgentState::Waiting)) =>
+            {
+                (Some(AgentState::Blocked), said, waits, Some(blocked))
+            }
+            _ => (mark, said, String::new(), None),
+        }
+    }
 }
 
 /// [`Carried`] of a session of another machine, read from that machine's line of it, what its
@@ -1206,6 +1230,9 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
     .into_iter()
     .find(|session| session.id == listed.id)
     .map(|session| Carried {
+        blocked: session
+            .blocked
+            .map(|blocked| (blocked, session.mark_said, session.waits)),
         place: session.place,
         runs: session.runs,
         subject: session.subject,
@@ -1737,7 +1764,7 @@ impl Snapshot {
                 machines.machine(&launched.machine),
                 machines.listed(launched),
             );
-            let there = carried(machines.listed(launched));
+            let mut there = carried(machines.listed(launched));
             let said = |words: &str| {
                 format!(
                     "{}{} on {}",
@@ -1746,6 +1773,11 @@ impl Snapshot {
                     launched.machine
                 )
             };
+            let online = machines
+                .machine(&launched.machine)
+                .is_none_or(crate::machines::Machine::online);
+            let (mark, mark_said, waits, blocked) =
+                there.mark(online, mark, mark.map(|_| said(&state)).unwrap_or_default());
             added.push(Session {
                 id: elsewhere_id(&launched.machine, &launched.agent),
                 project: pilot.project.clone(),
@@ -1755,8 +1787,8 @@ impl Snapshot {
                     false => launched.title.clone(),
                 },
                 mark,
-                mark_said: mark.map(|_| said(&state)).unwrap_or_default(),
-                waits: String::new(),
+                mark_said,
+                waits,
                 needs: None,
                 agents: 1,
                 live: 1,
@@ -1790,7 +1822,7 @@ impl Snapshot {
                 tag: None,
                 child_of: None,
                 child: launched.kind == "child",
-                blocked: None,
+                blocked,
                 subject: there.subject,
                 renamed: false,
                 held: Vec::new(),
@@ -1861,7 +1893,15 @@ impl Snapshot {
                     Some(machine) => machine.state_words(),
                     None => session.state.clone(),
                 };
-                let there = carried(Some(session));
+                let mut there = carried(Some(session));
+                let said = mark
+                    .map(|_| {
+                        let mut said = session.state.clone();
+                        said[..1].make_ascii_uppercase();
+                        said
+                    })
+                    .unwrap_or_default();
+                let (mark, mark_said, waits, blocked) = there.mark(off.is_none(), mark, said);
                 added.push(Session {
                     id: elsewhere_id(name, &session.id),
                     project: session.project.clone(),
@@ -1871,14 +1911,8 @@ impl Snapshot {
                         false => session.title.clone(),
                     },
                     mark,
-                    mark_said: mark
-                        .map(|_| {
-                            let mut said = session.state.clone();
-                            said[..1].make_ascii_uppercase();
-                            said
-                        })
-                        .unwrap_or_default(),
-                    waits: String::new(),
+                    mark_said,
+                    waits,
                     needs: None,
                     agents: 1,
                     live: 1,
@@ -1930,7 +1964,7 @@ impl Snapshot {
                     tag: machine.map(str::to_owned),
                     child_of: None,
                     child: false,
-                    blocked: None,
+                    blocked,
                     subject: there.subject,
                     renamed: false,
                     held: Vec::new(),
