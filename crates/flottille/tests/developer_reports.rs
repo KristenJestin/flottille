@@ -316,3 +316,228 @@ fn a_finding_marked_filed_keeps_the_issue_address_and_leaves_the_open_findings()
         "{text}"
     );
 }
+
+/// What `services report` is given for a new friction.
+fn friction(title: &str) -> Value {
+    json!({"action": "report", "kind": "friction", "title": title,
+        "task": "Checking which tickets of the project are still open.",
+        "called": "tickets {\"action\": \"show\"}, once for each ticket",
+        "expected": "the state of every ticket in the list",
+        "happened": "five calls, one ticket each"})
+}
+
+/// What `services report` is given for a new idea.
+fn idea(title: &str) -> Value {
+    json!({"action": "report", "kind": "idea", "title": title,
+        "task": "Renaming a function used across the repository.",
+        "called": "search, then fs_edit on each file",
+        "expected": "one call that renames it everywhere",
+        "happened": "edited nine files one by one"})
+}
+
+#[test]
+fn a_friction_is_filed_with_what_the_agent_had_to_do_instead() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (agent, mcp) = session(&user);
+
+    // The listed tool says the kinds and asks the task, and its guide says when.
+    let (url, authorization) = server_of(&user, 0);
+    let tools = Mcp::initialize(&url, &authorization).tools();
+    let services = tools.iter().find(|t| t["name"] == "services").unwrap();
+    let fields = &services["inputSchema"]["properties"];
+    assert_eq!(fields["kind"]["enum"], json!(["bug", "friction", "idea"]));
+    assert_eq!(fields["task"]["type"], "string");
+    let guide = services["description"].as_str().unwrap();
+    for words in [
+        "friction",
+        "idea",
+        "just did",
+        "never a wish list",
+        "one per need",
+    ] {
+        assert!(guide.contains(words), "{words}: {guide}");
+    }
+
+    report(&mcp, friction("Tickets are shown one call at a time"));
+
+    let all = findings(&user);
+    assert_eq!(all.len(), 1, "{all:?}");
+    let finding = &all[0];
+    assert_eq!(finding["kind"], "friction");
+    assert_eq!(finding["expected"], "the state of every ticket in the list");
+    let first = &finding["occurrences"][0];
+    assert_eq!(first["session"], agent.as_str());
+    assert_eq!(first["happened"], "five calls, one ticket each");
+    assert_eq!(
+        first["task"],
+        "Checking which tickets of the project are still open."
+    );
+
+    // Without its task, nothing is kept: a friction is judged against a real need.
+    let mut taskless = friction("Another cost");
+    taskless.as_object_mut().unwrap().remove("task");
+    let refused = report_refused(&mcp, taskless);
+    assert!(refused.contains("task"), "{refused}");
+    assert_eq!(findings(&user).len(), 1);
+}
+
+#[test]
+fn an_idea_is_filed_with_the_task_it_would_have_helped() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    let mut leaky = idea("A rename across files");
+    leaky["task"] = json!(format!("Replacing {TOKEN} everywhere."));
+
+    report(&mcp, leaky);
+
+    let all = findings(&user);
+    assert_eq!(all[0]["kind"], "idea");
+    let task = all[0]["occurrences"][0]["task"].as_str().unwrap();
+    // The task is masked as every text of a finding.
+    assert!(task.starts_with("Replacing "), "{task}");
+    assert!(!task.contains(TOKEN), "{task}");
+
+    let mut taskless = idea("A tool to move a file");
+    taskless["task"] = json!("  ");
+    let refused = report_refused(&mcp, taskless);
+    assert!(refused.contains("task"), "{refused}");
+    let unknown = report_refused(
+        &mcp,
+        json!({"action": "report", "kind": "wish", "title": "x", "called": "x",
+            "expected": "x", "happened": "x"}),
+    );
+    assert!(unknown.contains("friction"), "{unknown}");
+    assert_eq!(findings(&user).len(), 1);
+}
+
+#[test]
+fn a_report_with_no_kind_is_a_bug() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+
+    report(&mcp, bug("Tickets list answers empty"));
+
+    let all = findings(&user);
+    assert_eq!(all[0]["kind"], "bug");
+    assert_eq!(all[0]["occurrences"][0]["task"], Value::Null);
+}
+
+#[test]
+fn find_reports_finds_ideas_and_frictions_too() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    report(&mcp, bug("Tickets list answers empty"));
+    report(&mcp, friction("Tickets are shown one call at a time"));
+    report(&mcp, idea("A rename across files"));
+
+    let found = report(&mcp, json!({"action": "find_reports", "query": "tickets"}));
+    assert!(
+        found.contains("#1 bug: Tickets list answers empty"),
+        "{found}"
+    );
+    assert!(
+        found.contains("#2 friction: Tickets are shown one call at a time"),
+        "{found}"
+    );
+    // The words of the task are searched with the rest.
+    let found = report(
+        &mcp,
+        json!({"action": "find_reports", "query": "renaming function"}),
+    );
+    assert!(found.contains("#3 idea: A rename across files"), "{found}");
+}
+
+#[test]
+fn an_occurrence_counts_an_idea_met_again() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    report(&mcp, idea("A rename across files"));
+    let again = json!({"action": "report", "finding": 1,
+        "called": "search, then fs_edit", "happened": "edited four files by hand"});
+
+    let refused = report_refused(&mcp, again.clone());
+    assert!(refused.contains("task"), "{refused}");
+    let mut with_task = again.clone();
+    with_task["task"] = json!("Renaming a field of a record.");
+    report(&mcp, with_task.clone());
+    // The kind is the finding's: an occurrence does not say one.
+    let mut kinded = with_task;
+    kinded["kind"] = json!("bug");
+    let refused = report_refused(&mcp, kinded);
+    assert!(refused.contains("kind"), "{refused}");
+
+    let all = findings(&user);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["kind"], "idea");
+    assert_eq!(all[0]["count"], 2);
+    assert_eq!(
+        all[0]["occurrences"][1]["task"],
+        "Renaming a field of a record."
+    );
+}
+
+#[test]
+fn the_export_carries_the_kind_of_each_finding() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    report(&mcp, bug("Tickets list answers empty"));
+    report(&mcp, friction("Tickets are shown one call at a time"));
+    report(&mcp, idea("A rename across files"));
+
+    developer(&user, &["reports", "--export"]);
+
+    let file = user.path("state/flottille/findings.json");
+    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let kinds: Vec<&str> = exported["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["kind"].as_str().unwrap_or("none"))
+        .collect();
+    assert_eq!(kinds, ["bug", "friction", "idea"]);
+}
+
+#[test]
+fn developer_reports_lists_bugs_first_then_frictions_then_ideas() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    report(&mcp, idea("A rename across files"));
+    report(&mcp, friction("Tickets are shown one call at a time"));
+    report(&mcp, bug("Tickets list answers empty"));
+    report(&mcp, bug("A refusal that makes no sense"));
+    // A filed bug comes after the open ones of its kind, before the frictions.
+    developer(
+        &user,
+        &[
+            "reports",
+            "filed",
+            "3",
+            "https://example.com/acme/app/issues/12",
+        ],
+    );
+
+    let text = developer(&user, &["reports"]);
+
+    let heads: Vec<&str> = text.lines().filter(|line| line.starts_with('#')).collect();
+    let starts = [
+        "#4 bug: A refusal",
+        "#3 bug: Tickets list",
+        "#2 friction: Tickets are shown",
+        "#1 idea: A rename",
+    ];
+    assert_eq!(heads.len(), starts.len(), "{text}");
+    for (head, start) in heads.iter().zip(starts) {
+        assert!(head.starts_with(start), "{head} / {start}: {text}");
+    }
+    assert!(
+        text.contains("task: Renaming a function used across the repository."),
+        "{text}"
+    );
+}

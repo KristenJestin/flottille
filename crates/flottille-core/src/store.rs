@@ -6912,6 +6912,44 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_kept_before_the_kinds_is_a_bug_and_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        // The schema just before the migration that keeps a finding's kind, wherever it sits.
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug'"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        old.execute_batch(
+            "INSERT INTO findings (title, expected, filed) VALUES \
+             ('Empty list', 'tickets', NULL), ('Odd refusal', 'a write', 'issue 12');
+             INSERT INTO finding_occurrences (finding, at, session, called, happened, differs) \
+             VALUES (1, 100, 'a1', 'tickets list', 'empty', NULL), \
+             (1, 200, 'a2', 'tickets list', 'empty again', 'after a retry'), \
+             (2, 300, 'a1', 'fs_write', 'refused', NULL);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let all = serde_json::to_value(store.findings().unwrap()).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        assert_eq!(all[0]["kind"], "bug");
+        assert_eq!(all[1]["kind"], "bug");
+        assert_eq!(all[1]["filed"], "issue 12");
+        assert_eq!(all[0]["count"], 2);
+        assert_eq!(all[0]["occurrences"][1]["differs"], "after a retry");
+        assert_eq!(all[0]["occurrences"][1]["task"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn a_store_of_the_previous_schema_takes_when_each_workspace_was_ready_from_its_events() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("flottille.db");
