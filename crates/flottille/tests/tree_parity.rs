@@ -1210,6 +1210,69 @@ fn a_write_back_right_after_the_user_s_message_across_is_never_refused_as_paused
     the_user_s_message_resumes_the_following(Topology::Across, true);
 }
 
+/// What is kept for the launcher's machine never moves (held there for good): the session's write
+/// back waits for it a while, then goes as it would have (#1600), refused as paused here.
+#[test]
+fn a_write_back_behind_a_backlog_that_never_moves_goes_after_a_while() {
+    let play = Play::new(Topology::Across, "auto", json!([]));
+    script(
+        play.there(),
+        json!([{"when": "Write back now", "times": 1, "do": [{"mcp": {"tool": "session_send",
+            "arguments": {"session": play.root, "text": "The export is half done."}}}]}]),
+    );
+    let (_, session) = play.started("led");
+    play.idle(&session);
+    std::fs::write(play.pc.user.path("slow-deliver"), "").unwrap();
+    std::fs::write(play.server.user.path("short-live-wait"), "").unwrap();
+    play.server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Write back now"}),
+        )
+        .unwrap();
+    soon(|| !play.tool_answers().is_empty());
+    let answers = play.tool_answers();
+    std::fs::remove_file(play.pc.user.path("slow-deliver")).unwrap();
+    assert_eq!(answers.len(), 1, "{answers:#?}\n{}", play.server.log());
+}
+
+/// The launcher's machine takes what is kept for it later (it is stopping): the session's write
+/// backs, live calls, send none of it again before its time (#1600).
+#[test]
+fn write_backs_while_the_launcher_s_machine_takes_kept_messages_later_send_them_no_sooner() {
+    let play = Play::new(Topology::Across, "auto", json!([]));
+    let write_back = json!({"mcp": {"tool": "session_send",
+        "arguments": {"session": play.root, "text": "The export is half done."}}});
+    script(
+        play.there(),
+        json!([{"when": "Write back now", "times": 1,
+            "do": [write_back, write_back, write_back]}]),
+    );
+    let (_, session) = play.started("led");
+    play.idle(&session);
+    std::fs::write(play.pc.user.path("stopping"), "").unwrap();
+    play.server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Write back now"}),
+        )
+        .unwrap();
+    let calls = "a call from another machine is taken later";
+    eventually("the three write backs answered later", || {
+        play.pc.log().matches(calls).count() >= 3
+    });
+    let log = play.pc.log();
+    std::fs::remove_file(play.pc.user.path("stopping")).unwrap();
+    let mut answered = log.match_indices(calls).map(|(at, _)| at);
+    let (first, third) = (answered.next().unwrap(), answered.nth(1).unwrap());
+    let sent = log[first..third]
+        .matches("a delivery from another machine is taken later")
+        .count();
+    assert_eq!(sent, 0, "{log}");
+}
+
 /// A led session the user detached writes to its former launcher with `session_send`: it is the
 /// user's alone, so it needs a leave there as any other session does, on one machine as on two.
 #[test]
