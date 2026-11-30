@@ -1533,7 +1533,61 @@ fn a_controller_stays_bounded_by_its_role() {
     let pc_hex = hex_of(&pc);
     let key = pc.stand_in();
 
-    // Every tool of its caller, its tree in Full: the call crosses, and is judged in Auto.
+    // It drives without running: what runs, writes or pushes is refused before any gate, whatever
+    // tools its call carries, its tree in Full.
+    let call = |tool: &str, arguments: Value| {
+        forged_tool_call(&root, &night, &root, "full", tool, arguments, &caller)
+    };
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![
+            call("run", json!({"command": "touch ran"})),
+            call("fs_write", json!({"path": "wrote.txt", "content": "x\n"})),
+            call("session_read", json!({"session": night})),
+            call(
+                "session_send",
+                json!({"session": night, "text": "The CSV export is merged."}),
+            ),
+        ],
+    );
+
+    for refused in &answers[..2] {
+        let answer = refused.clone().unwrap();
+        assert_eq!(answer["outcome"], "refused", "{answer:#}");
+        assert!(
+            answer["text"]
+                .as_str()
+                .unwrap()
+                .contains("pc may only drive"),
+            "{answer:#}"
+        );
+    }
+    for driven in &answers[2..] {
+        let answer = driven.clone().unwrap();
+        assert_ne!(answer["outcome"], "refused", "{answer:#}");
+    }
+    let folder = server.folder();
+    assert!(!folder.join("ran").exists());
+    assert!(!folder.join("wrote.txt").exists());
+    // Its stand-in holds only the tools its role allows, judged in Auto.
+    let stand_in = server.agent(&format!("{root}@{pc_hex}"));
+    assert_eq!(stand_in["gate_mode"], "auto", "{stand_in:#}");
+    let tools = tools_of(&stand_in);
+    assert!(tools.contains(&"session_send".to_owned()), "{tools:?}");
+    for tool in ["run", "fs_write", "forge", "workspace"] {
+        assert!(!tools.contains(&tool.to_owned()), "{tool}: {tools:?}");
+    }
+}
+
+#[test]
+fn an_agent_s_stop_that_says_why_goes_through_the_gate() {
+    let (_hub, pc, server, night) = night_lead("runner");
+    let (root, _mcp) = pc.root("auto");
+    let caller = pc.agent(&root);
+    let key = pc.stand_in();
+
+    // An agent's own arguments can say what the daemon's close says: they are still its call.
     let answers = sent_with(
         &key,
         &server,
@@ -1541,16 +1595,15 @@ fn a_controller_stays_bounded_by_its_role() {
             &root,
             &night,
             &root,
-            "full",
-            "workspace",
-            json!({"action": "list"}),
+            "auto",
+            "agent_stop",
+            json!({"agent_id": night, "why": "pilot-ended"}),
             &caller,
         )],
     );
 
     let answer = answers[0].clone().unwrap();
-    assert_eq!(answer["outcome"], "ok", "{answer:#}");
-    let stand_in = server.agent(&format!("{root}@{pc_hex}"));
-    assert_eq!(stand_in["gate_mode"], "auto", "{stand_in:#}");
-    assert_eq!(tools_of(&stand_in), tools_of(&caller), "{stand_in:#}");
+    assert_eq!(answer["outcome"], "held", "{answer:#}");
+    assert_eq!(server.requests().len(), 1, "{:#?}", server.requests());
+    assert_eq!(server.agent(&night)["state"], "idle");
 }
