@@ -15,6 +15,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::leads::{led_item_id, led_pull_id, led_row_id, led_waits_id};
 use flottille_window::link::Connect;
+use flottille_window::model::{RemoteAgent, RemoteAgents};
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
     SessionRow, session_id, session_place_id, session_summary_id, session_summary_part_id,
@@ -23,7 +24,7 @@ use flottille_window::tree::{
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::seen;
 use gpui_design_system::toggle_id;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, WeakEntity, Window, div, px, size,
@@ -481,6 +482,24 @@ fn the_pilot_s_page_has_no_leads_section(cx: &mut TestAppContext) {
     settle(cx);
 
     assert!(!present(cx, ElementId::Name("session-leads".into())));
+    // Nor does anything on the page say the section's title, under whatever id.
+    let said: Vec<String> = cx.update(|window, _| {
+        window
+            .elements()
+            .iter()
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect()
+    });
+    assert!(
+        said.iter().any(|label| label == "Write the docs"),
+        "the page's words are read: {said:?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|label| label.starts_with("Leads") || label.starts_with("LEADS")),
+        "{said:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -724,6 +743,55 @@ fn a_led_row_unfolds_and_what_it_asks_folds_away(cx: &mut TestAppContext) {
         "the words fold away: {going:?}"
     );
     assert!(going.last() == Some(&false), "then leave: {going:?}");
+}
+
+/// The launch row of another machine can arrive after the led row was drawn: the led row folds
+/// away as the launch row takes its place, never leaves at once.
+#[gpui_kit::test]
+fn a_led_row_folds_away_as_the_row_of_its_launch_arrives(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "the led session's row", |cx| {
+        present(cx, led_row_id(&led))
+    });
+    settle(cx);
+    let item = led_item_id(&led);
+    let full = cx.update(|window, _| f32::from(found(window, item.clone()).bounds().size.height));
+
+    // The launch's row of that same session comes, with no more poll: the lines stay as they are.
+    cx.update(|_, cx| {
+        cx.set_global(RemoteAgents(vec![RemoteAgent {
+            key: led.clone(),
+            machine: "server".into(),
+            agent: "a1".into(),
+            caller: lead.clone(),
+            kind: "led".into(),
+            title: "Write the docs".into(),
+            state: "running".into(),
+            mark: AgentState::Running,
+            icon: "desktop".into(),
+            colour: "grey".into(),
+            offline: false,
+            ended: false,
+        }]))
+    });
+    shell.update(cx, |shell, cx| {
+        let page = shell.main().read(cx).session_page().cloned().unwrap();
+        let rail = page.read(cx).rail().clone();
+        rail.update(cx, |_, cx| cx.notify());
+    });
+    let going = heights(cx, &item);
+    assert!(
+        going.iter().any(|&h| h > 0.0 && h < full),
+        "the row folds away: {going:?} of {full}"
+    );
+    assert_eq!(going.last(), Some(&0.0), "then is gone: {going:?}");
+    assert!(present(cx, "rail-remote-a1"), "the launch's row is there");
 }
 
 #[gpui_kit::test]

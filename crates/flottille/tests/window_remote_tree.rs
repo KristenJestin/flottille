@@ -396,7 +396,7 @@ fn opening_it_shows_that_machine_s_page_of_it(cx: &mut TestAppContext) {
         })
     });
     // The page arrives: its header and its composer enter, one after the other.
-    for section in ["0", "2"] {
+    for section in ["0", "1"] {
         let id = gpui_kit::ElementId::Name(format!("session-section-{agent}-{section}").into());
         assert!(present(cx, id), "section {section} enters");
     }
@@ -1760,10 +1760,13 @@ fn a_led_session_of_another_machine_says_what_it_needs_on_its_row_of_agents(
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
 
-    // The row of its launch says it, its machine first, and it has no second row.
+    // The row of its launch says it, its machine first, and it has no second row. Nothing says
+    // here what it needs, so its state's words are all there is: they are not said again.
+    let state = gpui_kit::ElementId::Name(format!("rail-remote-{agent}-state").into());
     until(&shell, cx, "what it needs on its row", |cx| {
-        label(cx, led_waits_id(&row)).is_some_and(|said| said.starts_with("server · needs you"))
+        label(cx, state.clone()).is_some_and(|said| said == "server · needs you")
     });
+    assert!(!present(cx, led_waits_id(&row)));
     assert!(!present(cx, led_row_id(&row)));
 }
 

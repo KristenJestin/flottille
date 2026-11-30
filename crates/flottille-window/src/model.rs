@@ -3883,6 +3883,16 @@ mod tests {
     }
 
     #[test]
+    fn a_led_row_with_nothing_said_of_what_it_needs_says_no_words() {
+        let mut snapshot = leading(true, json!([]));
+        let led = snapshot.sessions.iter_mut().find(|s| s.id == "a1").unwrap();
+        led.needs = None;
+        let lines = crate::leads::led_lines("r1", &snapshot.sessions);
+        assert_eq!(lines[0].mark, Some(AgentState::NeedsYou));
+        assert_eq!(lines[0].waits, None);
+    }
+
+    #[test]
     fn a_led_row_says_a_following_paused_until_the_user_writes() {
         let follows = json!([{"agent": "a1", "source": "session", "paused": true,
             "target": {"session": "r1", "title": "Release"}}]);
@@ -3911,8 +3921,9 @@ mod tests {
         let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)]);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].failing, None);
-        // What it needs is its state's words, never its mark's tooltip cut.
-        assert_eq!(lines[0].waits.as_deref(), Some("needs you"));
+        // Nothing says here what it needs: its mark says it, and no words say it again.
+        assert_eq!(lines[0].mark, Some(AgentState::NeedsYou));
+        assert_eq!(lines[0].waits, None);
         // Its ghost holds its line, as on its machine.
         let listed = machines.lists.machines[0]
             .1
