@@ -198,7 +198,8 @@ pub fn run(
         .into());
     }
     let binary = binary()?;
-    // Asked again, and the lock held over the rename: the download left time for a daemon to start.
+    // Asked again, and the lock held over the rename: the download left time for a daemon to start,
+    // and one still stopping when first asked no longer listens but holds its lock.
     if let Some(_none_starts) = daemon::keep_from_starting(paths)? {
         let version = replace(paths, &binary, &name, &archive)?;
         // What was staged is older than what is installed now, or the same.
@@ -207,8 +208,9 @@ pub fn run(
     } else {
         let staged = stage_instead(&binary, &name, &archive)?;
         println!(
-            "Flottille was started while the build downloaded: {staged} is staged beside {} \
-             instead, applied at the next start of the daemon (`{} daemon stop` ends this one).",
+            "Flottille is running (its daemon holds its lock): {staged} is staged beside {} \
+             instead, applied at the next start of the daemon (`{} daemon stop` ends one that \
+             runs on).",
             binary.display(),
             program::name()
         );
@@ -847,17 +849,18 @@ fn put_staged(
     Ok(())
 }
 
-/// What a plain update does with its checked archive when a daemon started while it downloaded:
-/// stages it, as `--stage` does. A build that is not newer is applied by no start: it is refused.
+/// What a plain update does with its checked archive when a daemon holds its lock: stages it, as
+/// `--stage` does. A build that is not newer is applied by no start: it is refused.
 fn stage_instead(binary: &Path, name: &str, archive: &[u8]) -> Result<Version> {
     let version = version_of(name).ok_or("the release holds no archive of Flottille")?;
     let this = Version::parse(VERSION)?;
     if version == this || is_older(&version, &this) {
         return Err(format!(
-            "Flottille was started while {version} downloaded, and it is not newer than this \
-             {this}, so it cannot wait for the next start: nothing was replaced. Close its window, \
-             stop it with `{} daemon stop`, then update again.",
-            program::name()
+            "Flottille is running (its daemon holds its lock): nothing was replaced, as \
+             {version} is not newer than this {this} and so cannot be staged. An open window \
+             starts Flottille again after `{name} daemon stop`: close its window, stop it with \
+             `{name} daemon stop`, then update again.",
+            name = program::name()
         )
         .into());
     }

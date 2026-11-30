@@ -1070,6 +1070,10 @@ fn an_update_while_the_daemon_runs_never_replaces_the_running_file() {
     assert_eq!(user.status()["pid"], status["pid"]);
     runs_from(&status, &binary);
     let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        said.contains("Flottille is running (its daemon holds its lock)"),
+        "{output:?}"
+    );
     assert!(said.contains("applied at the next start"), "{output:?}");
     assert!(said.contains("daemon stop"), "{output:?}");
     assert_eq!(
@@ -1098,6 +1102,7 @@ fn a_forced_older_build_is_not_installed_over_a_daemon_started_meanwhile() {
     assert!(!output.status.success(), "{output:?}");
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("nothing was replaced"), "{output:?}");
+    assert!(said.contains("close its window"), "{output:?}");
     assert!(said.contains("daemon stop"), "{output:?}");
     assert_eq!(sha256(&binary), before);
     assert!(!staging(&binary).exists());

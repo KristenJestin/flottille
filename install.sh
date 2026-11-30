@@ -107,12 +107,17 @@ daemon_runs() {
 }
 
 # Renames $1 over the binary $2 unless the daemon runs (3 then), holding its lock meanwhile, so
-# that none starts in between: it would go on from a file that is gone.
+# that none starts in between: it would go on from a file that is gone. 4 when flock fails for
+# another reason than a lock that is held.
 place() {
   lock=${XDG_RUNTIME_DIR:-}/flottille/daemon.lock
   if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$lock" ] && command -v flock >/dev/null 2>&1; then
     (
-      flock -n 9 || exit 3
+      locked=0
+      flock -n 9 || locked=$?
+      # 1 is flock's answer for a lock another holds.
+      [ "$locked" != 1 ] || exit 3
+      [ "$locked" = 0 ] || exit 4
       mv -f "$1" "$2"
     ) 9<"$lock"
   else
@@ -290,6 +295,7 @@ main() {
   if [ "$status" != 0 ]; then
     rm -f "$bin/.flottille.new"
     [ "$status" != 3 ] || fail "Flottille's daemon was started during the download: nothing was installed. Close its window, stop it with \`flottille daemon stop\`, then install again."
+    [ "$status" != 4 ] || fail "flock could not lock $lock: nothing was installed."
     fail "cannot write $bin/flottille"
   fi
   ln -sfn flottille "$bin/flot"

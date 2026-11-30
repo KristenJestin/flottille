@@ -600,9 +600,10 @@ is the old one or the new one, never half of one.
   (its agents stop with it). A daemon left running would go on from a file that is gone, and
   could not start an agent's process, which is this binary too. **It asks again once downloaded**,
   holding the daemon's lock over the rename so that none starts in between: an open window starts
-  Flottille again a moment after `daemon stop`. A daemon started meanwhile gets the build
-  **staged** instead (below), and is told so; a build that is not newer (`--force`) cannot wait for
-  a next start, and replaces nothing. A client that starts a daemon
+  Flottille again a moment after `daemon stop`. When a daemon holds the lock then (one started
+  meanwhile, or one still stopping), the build is **staged** instead (below), and the command says
+  so; a build that is not newer (`--force`) cannot be staged: nothing is replaced, and it says to
+  close the window, stop the daemon and update again. A client that starts a daemon
   later from a binary replaced while it ran (the window left open) starts it from the new file
   at that path, not from the deleted one.
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
