@@ -1253,7 +1253,9 @@ one row per connection, its plug, its name, the version accepted as a tag, one l
 (`On · 12 actions`, `Waiting for its first review`, `Waiting for a review of your edit`,
 `Stopped: new version, review it`, `Signed out: sign in again`, `Failing: …`, `Off`) and a "⋯"
 menu (Edit, Review, Turn off or Turn on, **Sign in** for a URL, Remove…, which asks in a
-confirmation). A click on a row edits it. **Sign in** asks `connection.login` and opens the address
+confirmation). One that all machines declare and this machine does not has no Remove…, and says
+`From all machines` under its row (`docs/remote.md`, "Settings for all machines"). A click on a row
+edits it. **Sign in** asks `connection.login` and opens the address
 it answers with the system's default handler; meanwhile the row says `Signing in: finish it in
 your browser`, and a toast says how it ended (`Signed in to notes`, or why not), as it says a
 connection signed out or whose tokens were not saved.

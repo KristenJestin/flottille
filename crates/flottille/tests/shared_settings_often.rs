@@ -12,6 +12,7 @@ use crate::remote;
 use std::path::PathBuf;
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use remote::{Machine, TestHub, error_of, eventually, pc_and_server_on, signed};
 use serde_json::{Value, json};
 
@@ -402,6 +403,217 @@ fn a_model_a_machine_lacks_is_ignored_there_and_said() {
     assert_eq!(next["provider"], first["provider"]);
 }
 
+/// All machines' choice of a model no machine of the test offers.
+const LACKED: &str = r#"{"provider":"claude","model":"elsewhere-huge"}"#;
+
+/// `line` appended to the file `file` of the user's.
+fn append(user: &User, file: &str, line: &str) {
+    let file = user.path(file);
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(line);
+    std::fs::write(file, text).unwrap();
+}
+
+/// Waits until the machine knows the models its agents offer, which a model it lacks is told by.
+fn knows_its_models(machine: &Machine) {
+    eventually("the machine knows its models", || {
+        call(machine, "provider.list", json!({}))["providers"][0]["models"].is_array()
+    });
+}
+
+/// Waits until the machine says it ignores all machines' value `name` for the model it lacks.
+fn ignores(machine: &Machine, name: &str) {
+    eventually("the machine says the model it lacks", || {
+        shared(machine)["ignored"][name]
+            .as_str()
+            .is_some_and(|why| why.contains("elsewhere-huge"))
+    });
+}
+
+/// The prompts a fake agent of its own (the judge, the compactor) was given.
+fn asked(received: Vec<Value>) -> usize {
+    received
+        .iter()
+        .filter(|entry| entry["received"]["method"] == "session/prompt")
+        .count()
+}
+
+#[test]
+fn a_shared_judge_model_this_machine_lacks_is_ignored() {
+    // The server's own judge is one Flottille picked, which all machines' choice stands over.
+    let server_user = user().with_judge(json!([
+        {"say": r#"{"verdict":"allow","reason":"It fits the task."}"#}
+    ]));
+    append(
+        &server_user,
+        "config/flottille/providers.toml",
+        "picked = true\n",
+    );
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), server_user);
+    project(&server);
+    let opened = server.user.received_requests("session/new").len();
+    let agent = started(&server)["id"].as_str().unwrap().to_owned();
+    knows_its_models(&server);
+    share(&pc, "pc", json!({"judge": LACKED}));
+    ignores(&server, "judge");
+    let notes = server.user.path("home/notes.txt");
+    std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+    std::fs::write(&notes, "made-up notes\n").unwrap();
+
+    // Reading outside the project is the judge's to decide, in the session's Auto mode.
+    let (url, authorization) = server_of(&server.user, opened);
+    let read = Mcp::initialize(&url, &authorization).call("fs_read", json!({"path": notes}));
+
+    assert!(read.text.contains("made-up notes"), "{}", read.text);
+    assert_eq!(asked(server.user.judge_received()), 1);
+    let shown = call(&server, "agent.show", json!({"agent": agent}));
+    let served = shown["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|event| event["name"] == "agent.tool_served")
+        .unwrap();
+    assert_eq!(served["data"]["judgement"]["by"], "opencode", "{served}");
+}
+
+#[test]
+fn a_shared_compactor_model_this_machine_lacks_is_ignored() {
+    let details = "the form posts to the API and shows its errors. ".repeat(60);
+    // The server's own compactor is one Flottille picked, which all machines' stands over.
+    let server_user = user().with_compactor(
+        json!([{"say": "## Goal\nAdd the login page.\n## Next steps\nWire the form."}]),
+        "",
+    );
+    append(
+        &server_user,
+        "config/flottille/compaction.toml",
+        "picked = true\n",
+    );
+    server_user.fake_script(json!({"models": ["fake-small", "fake-large"], "turns": [
+        {"when": "FULL", "times": 1, "do": [{"say": details},
+            {"usage": {"used": 150_000, "size": 200_000}}]},
+        {"when": "", "do": [{"say": "ready"}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), server_user);
+    project(&server);
+    started(&server);
+    knows_its_models(&server);
+    share(&pc, "pc", json!({"compactor": LACKED}));
+    ignores(&server, "compactor");
+
+    let full = call(
+        &server,
+        "agent.start",
+        json!({"project": "app", "message": "add the login page FULL"}),
+    );
+    let agent = full["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the first turn's end", || {
+        call(&server, "agent.show", json!({"agent": agent}))["agent"]["state"] == "idle"
+    });
+
+    // A compactor Flottille picked compacts when asked: none of itself.
+    call(&server, "agent.compact", json!({"agent": agent}));
+
+    eventually("this machine's own compactor compacts", || {
+        call(&server, "agent.show", json!({"agent": agent}))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.compacted")
+    });
+    assert_eq!(asked(server.user.compactor_received()), 1);
+}
+
+#[test]
+fn a_shared_review_model_this_machine_lacks_is_ignored() {
+    let server_user = user();
+    server_user.fake_script(json!({"models": ["fake-small", "fake-large"], "turns": [
+        {"when": "of the change of workspace", "do": [{"hang": true}]},
+        {"when": "The change, in each repository", "do": [{"hang": true}]},
+        {"when": "", "do": [{"say": "ready"}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), server_user);
+    project(&server);
+    call(
+        &server,
+        "extension.set",
+        json!({"name": "review", "enabled": true}),
+    );
+    let workspace = ready_workspace(&server, "w");
+    std::fs::write(workspace.join("login.rs"), "pub fn login() {}\n").unwrap();
+    server.user.git(&workspace, &["add", "."]);
+    server
+        .user
+        .git(&workspace, &["commit", "--quiet", "-m", "login"]);
+    let session = call(
+        &server,
+        "agent.run",
+        json!({"project": "app", "workspace": "w", "message": "build the login"}),
+    )["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    knows_its_models(&server);
+    share(&pc, "pc", json!({"review.bugs_model": LACKED}));
+    ignores(&server, "review.bugs_model");
+
+    call(&server, "review.start", json!({"agent": session}));
+    let pilot = pilot(&server.user);
+    let answer = pilot.call("review", json!({"action": "run_pass", "pass": "bugs"}));
+
+    assert!(!answer.error, "{}", answer.text);
+    let pass = answer
+        .text
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .find(|word| word.len() == 12)
+        .unwrap_or_else(|| panic!("no agent: {}", answer.text));
+    let shown = call(&server, "agent.show", json!({"agent": pass}));
+    assert_ne!(
+        shown["agent"]["chosen"]["model"], "elsewhere-huge",
+        "{shown}"
+    );
+}
+
+/// The MCP session of the review's pilot, once it is opened.
+fn pilot(user: &User) -> Mcp {
+    let mut found = None;
+    eventually("the review's pilot", || {
+        found = user
+            .received_requests("session/new")
+            .into_iter()
+            .find(|opened| {
+                opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"][2]
+                    .as_str()
+                    .is_some_and(|said| said.contains("You are the pilot of a review"))
+            });
+        found.is_some()
+    });
+    let server = &found.unwrap()["params"]["mcpServers"][0];
+    Mcp::initialize(
+        server["url"].as_str().unwrap(),
+        server["headers"][0]["value"].as_str().unwrap(),
+    )
+}
+
+/// The ready workspace `name` of `app`: its folder.
+fn ready_workspace(machine: &Machine, name: &str) -> PathBuf {
+    let made = call(
+        machine,
+        "workspace.create",
+        json!({"project": "app", "name": name}),
+    );
+    eventually("the workspace is ready", || {
+        call(
+            machine,
+            "workspace.show",
+            json!({"project": "app", "name": name}),
+        )["state"]
+            == "ready"
+    });
+    PathBuf::from(made["folder"].as_str().unwrap())
+}
+
 #[test]
 fn an_https_connection_is_declared_on_each_machine_and_no_token_travels() {
     let (hub, pc, server) = two();
@@ -558,6 +770,79 @@ fn a_value_a_machine_could_not_set_is_refused_before_it_is_sealed() {
         assert!(!why.is_empty(), "{wrong}");
     }
     assert!(hub_copy(&hub) == "[]", "{}", hub_copy(&hub));
+}
+
+#[test]
+fn a_shared_workspaces_folder_that_leaves_home_or_has_no_slash_is_refused() {
+    let (hub, pc, _server) = two();
+
+    for wrong in ["~/../etc/<project>", "~", "~<project>", "~other/<project>"] {
+        let why = refused(&pc, json!({"workspaces_folder": wrong}));
+        assert!(why.contains("~/"), "{wrong}: {why}");
+    }
+    assert_eq!(hub_copy(&hub), "[]");
+}
+
+#[test]
+fn a_workspace_is_made_in_the_shared_folder_template() {
+    let (_hub, pc, server) = two();
+    project(&server);
+    share(&pc, "pc", json!({"workspaces_folder": TEMPLATE}));
+    eventually("the server follows", || {
+        call(&server, "workspaces_folder.show", json!({}))["path"] == TEMPLATE
+    });
+
+    let folder = ready_workspace(&server, "w");
+
+    let root = server.user.path("home/work/app-ws");
+    assert_eq!(folder, root.join("w"));
+    assert!(folder.join("README.md").is_file(), "{}", folder.display());
+}
+
+/// Review's setting `key` as `extension.list` says it.
+fn review_setting(machine: &Machine, key: &str) -> Value {
+    let listed = call(machine, "extension.list", json!({}));
+    listed["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|extension| extension["name"] == "review")
+        .unwrap()["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == key)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_review_model_from_all_machines_is_not_set_on_a_machine() {
+    let (_hub, pc, server) = two();
+    let large = r#"{"provider":"claude","model":"fake-large"}"#;
+    share(&pc, "pc", json!({"review.spec_model": large}));
+    eventually("the server follows", || {
+        setting(&server, "spec_model")["model"] == "fake-large"
+    });
+
+    let followed = review_setting(&server, "spec_model");
+    assert_eq!(followed["set"], false, "{followed}");
+    assert_eq!(followed["source"], "all", "{followed}");
+    let unset = review_setting(&server, "bugs_model");
+    assert_eq!(unset["set"], false, "{unset}");
+    assert_eq!(unset["source"], "default", "{unset}");
+
+    call(
+        &server,
+        "extension.set",
+        json!({"name": "review", "settings":
+            {"spec_model": {"provider": "claude", "model": "fake-small"}}}),
+    );
+
+    let own = review_setting(&server, "spec_model");
+    assert_eq!(own["set"], true, "{own}");
+    assert_eq!(own["source"], "global", "{own}");
+    assert_eq!(own["value"]["model"], "fake-small", "{own}");
 }
 
 #[test]

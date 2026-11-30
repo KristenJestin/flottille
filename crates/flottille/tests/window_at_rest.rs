@@ -2957,3 +2957,79 @@ fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut Te
         "All machines' last sections: (frames drawn, frames asked)"
     );
 }
+
+/// #1516: a connection of all machines on Connections' page (its tag drawn), then All machines
+/// saying which connection it does not offer, each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let shared = json!([{"name": "almanac", "about": "Notes of the team.",
+        "url": "https://almanac.invalid/mcp"}]);
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest-connections",
+        "pc",
+        "settings.share",
+        json!({"values": {"connections": shared.to_string()}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    // The entry's name only: no secret is anywhere in this test.
+    pc.user
+        .call(
+            "connection.add",
+            json!({"name": "tracker", "about": "Tickets.", "url": "https://tracker.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "entry": "tracker-token"}]}),
+        )
+        .unwrap();
+    pc.user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-features", cx));
+    until(&shell, cx, "Connections is a row", |cx| {
+        cx.update(|window, _| window.try_find("features-connections").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("features-connections", cx));
+    until(&shell, cx, "the shared connection says so", |cx| {
+        cx.update(|window, _| window.try_find("connection-from-all-almanac").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "Connections: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    until(&shell, cx, "what is not offered is said", |cx| {
+        cx.update(|window, _| window.try_find("all-connections-kept").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines: (frames drawn, frames asked)"
+    );
+}

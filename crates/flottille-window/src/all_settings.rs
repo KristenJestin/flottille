@@ -209,6 +209,13 @@ pub const CHANNEL_STAYS: &str = "The update channel stays this machine's.";
 /// What All machines says when none of this machine's connections can be shared.
 pub const NO_CONNECTION: &str = "No https:// connection of this machine can be shared: add one \
                                  that names no vault entry.";
+/// Why All machines does not offer the connections `names`, which name a vault entry.
+pub fn names_an_entry(names: &str) -> String {
+    format!(
+        "Not offered: {names}. A connection that names a vault entry is not shared with all \
+         machines: a vault entry stays on its own machine."
+    )
+}
 
 /// The choice of a model that shares nothing.
 const OWN: &str = "own";
@@ -242,6 +249,8 @@ pub struct Shown {
     /// Where a change of all machines went: `sent`, `later` or `old-hub`.
     pub hub: Option<String>,
     pub connections: Vec<Shareable>,
+    /// This machine's `https://` connections left out of them for the vault entry they name.
+    pub naming_an_entry: Vec<String>,
     /// Flottille's default of the guidance and the rest, by name: what All machines shows of a
     /// value no machine shared.
     pub defaults: BTreeMap<String, String>,
@@ -290,6 +299,15 @@ impl Shown {
             }
         }
         shareable.sort_by(|a, b| a.name.cmp(&b.name));
+        let naming_an_entry = connections["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|listed| is_https(listed) && names_a_vault_entry(listed))
+            .filter_map(|listed| listed["name"].as_str())
+            .filter(|name| shareable.iter().all(|shared| shared.name != *name))
+            .map(str::to_owned)
+            .collect();
         Shown {
             all,
             own: shared["own"]
@@ -302,6 +320,7 @@ impl Shown {
             ignored: texts(&shared["ignored"]).unwrap_or_default(),
             hub: shared["hub"].as_str().map(str::to_owned),
             connections: shareable,
+            naming_an_entry,
             defaults: texts(&shared["defaults"]).unwrap_or_default(),
             unsaved: shared["unsaved"].as_str().map(str::to_owned),
             kept_here: shared["kept_here"]
@@ -358,15 +377,26 @@ fn capitalized(word: &str) -> String {
         .unwrap_or_default()
 }
 
+fn is_https(listed: &Value) -> bool {
+    listed["url"]
+        .as_str()
+        .is_some_and(|url| url.starts_with("https://"))
+}
+
+/// Whether a listed connection names a vault entry, in its requests or its program's variables.
+fn names_a_vault_entry(listed: &Value) -> bool {
+    ["env", "headers", "secrets"]
+        .iter()
+        .any(|key| !listed[key].is_null())
+}
+
 /// A listed connection that may be shared: reached over `https://`, naming no vault entry, with
 /// nothing wrong in its address. Its declaration is the listing's keys alone.
 fn shareable(listed: &Value) -> Option<Shareable> {
     let name = listed["name"].as_str()?.to_owned();
     let url = listed["url"].as_str()?.to_owned();
-    let named = ["env", "headers", "secrets", "command"]
-        .iter()
-        .any(|key| !listed[key].is_null());
-    if !url.starts_with("https://") || named || !listed["url_fault"].is_null() {
+    let of_this_machine = names_a_vault_entry(listed) || !listed["command"].is_null();
+    if !is_https(listed) || of_this_machine || !listed["url_fault"].is_null() {
         return None;
     }
     let declaration: Map<String, Value> = [
@@ -1370,6 +1400,22 @@ impl AllSettings {
             card = card.child(Item::new(id, placement, switch).gap(space::MD));
         }
         let none = EmptyLine::new("all-connections-none", Icon::Lucide("plug"), NO_CONNECTION);
+        let kept = (!shown.naming_an_entry.is_empty())
+            .then(|| SharedString::from(names_an_entry(&shown.naming_an_entry.join(", "))));
+        let mute = palette(cx).mute;
+        // Said where the user shares them: it unfolds with the first one and folds away with
+        // the last.
+        let kept = presence_of("all-connections-kept-block", kept, move |said| {
+            div()
+                .id("all-connections-kept")
+                .aria_label(said.clone())
+                .pt(space::SM)
+                .text_size(px(12.5))
+                .text_color(mute)
+                .child(said)
+                .test_support()
+                .into_any_element()
+        });
         div()
             .flex()
             .flex_col()
@@ -1380,9 +1426,10 @@ impl AllSettings {
             ))
             .child(presence(
                 "all-connections-none-block",
-                shown.connections.is_empty(),
+                shown.connections.is_empty() && shown.naming_an_entry.is_empty(),
                 none,
             ))
+            .child(kept)
             .into_any_element()
     }
 }
