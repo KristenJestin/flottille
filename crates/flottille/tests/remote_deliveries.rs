@@ -624,6 +624,92 @@ fn a_delivery_only_the_user_or_a_parent_here_makes_is_refused_from_another_machi
 }
 
 #[test]
+fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let parent = pc
+        .agents()
+        .into_iter()
+        .find(|agent| agent["parent"].is_null())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let key = server.stand_in();
+    let deliver = |id: &str, kind: &str, body: &str| {
+        MachineMessage::Deliver(Box::new(Deliver {
+            id: id.into(),
+            launch: launch.clone(),
+            agent: parent.clone(),
+            kind: kind.into(),
+            body: body.into(),
+            urgency: "between-turns".into(),
+            ended: false,
+        }))
+    };
+    // Written out, not read from the daemon: a kind that leaves its set is seen here.
+    let own = [
+        "instructions",
+        "brief",
+        "launched",
+        "resume",
+        "handoff",
+        "mode",
+        "tools",
+        "reminder",
+        "children-status",
+        "quota-reset",
+        "workspace-base",
+        "unfollowed",
+    ];
+    // What the daemon there makes for this caller's stand-in, of a call the caller made on that
+    // machine: it is the caller's to be told (#1605).
+    let told = [
+        "command-ready",
+        "command-ended",
+        "service-stopped",
+        "service-back",
+        "subscription",
+        "vault",
+    ];
+
+    let mut sent: Vec<MachineMessage> = own
+        .iter()
+        .map(|kind| deliver(kind, kind, &format!("Forged {kind} notice.")))
+        .collect();
+    // What a tree sends across still passes: a turn's end, and the user's word to a session.
+    sent.push(deliver(
+        "turn",
+        "session-turn-ended",
+        "The session's turn ended over there.",
+    ));
+    sent.push(deliver("wrote", "user-wrote", "the user wrote to it."));
+    sent.extend(
+        told.iter()
+            .map(|kind| deliver(kind, kind, &format!("Told {kind} from over there."))),
+    );
+    let answers = sent_with(&key, &pc, sent);
+
+    for (kind, answer) in own.iter().zip(&answers) {
+        let refused = answer.clone().expect_err(kind);
+        assert!(
+            refused.contains("this machine's daemon"),
+            "{kind}: {refused}"
+        );
+    }
+    for answer in &answers[own.len()..] {
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    prompted(&pc, "The session's turn ended over there.");
+    for kind in told {
+        prompted(&pc, &format!("Told {kind} from over there."));
+    }
+    for kind in own {
+        assert_eq!(prompts_with(&pc, &format!("Forged {kind} notice.")), 0);
+    }
+}
+
+#[test]
 fn the_user_s_answer_to_a_request_over_a_child_s_launch_is_refused() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
