@@ -31,6 +31,8 @@ mod window_message_checks;
 mod window_models;
 #[path = "../window_new_session_page.rs"]
 mod window_new_session_page;
+#[path = "../window_pilot_leads.rs"]
+mod window_pilot_leads;
 #[path = "../window_questions.rs"]
 mod window_questions;
 #[path = "../window_runs_on.rs"]

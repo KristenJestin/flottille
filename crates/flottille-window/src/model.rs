@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -434,6 +434,9 @@ pub struct Session {
     /// What a waiting session waits for, in a few words, for its row's second line:
     /// `waits for checks of #1`, `out of quota until 13:00`; empty unless it waits.
     pub waits: String,
+    /// What it needs of the user, when its mark says it does and this machine knows what:
+    /// `a permission`, `a question`.
+    pub needs: Option<&'static str>,
     /// How many agents its tree holds, the root included.
     pub agents: usize,
     /// How many of them have not ended: what ending the session ends.
@@ -475,12 +478,51 @@ pub struct Session {
     /// Its root is a child an agent of another machine launched here, that agent by name
     /// (`agent b1 of pc`): only that agent writes to it, never the user.
     pub child_of: Option<String>,
+    /// A child its pilot's tree launched on another machine: its row sits under its pilot's, but
+    /// it is no session its pilot leads.
+    pub child: bool,
     /// At rest, it waits on a person, as the daemon derives it (`blocked`); `None` otherwise.
     pub blocked: Option<Blocked>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
     /// The user named it (Rename…): its title stays on its row's first line.
     pub renamed: bool,
+    /// The launches of led sessions its root asked that wait for the user's approval: each is a
+    /// row of its page's Leads until it starts, and needs the user in its summary.
+    pub held: Vec<HeldLaunch>,
+    /// The runs its root follows, by name (`run 900`), as its Leads row says them.
+    pub followed: Vec<String>,
+}
+
+/// A launch of a led session held for the user's approval, as its pilot's Leads says it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldLaunch {
+    /// The request's number.
+    pub number: u64,
+    /// The title the launch gives the session.
+    pub title: String,
+    /// The machine it starts on, when it is another one.
+    pub machine: Option<String>,
+    /// How many files it needs shared there first.
+    pub files: usize,
+}
+
+impl HeldLaunch {
+    /// A request of `approval.list` that is a held launch of a led session; `None` for another.
+    pub fn of(request: &Value) -> Option<HeldLaunch> {
+        let call = &request["call"];
+        (request["tool"] == "agent_launch" && call["kind"] == "led").then_some(())?;
+        let needs = crate::waiting::Needs::of(&call["needs"]);
+        Some(HeldLaunch {
+            number: request["number"].as_u64()?,
+            title: text(call, "title"),
+            machine: call["machine"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| needs.as_ref().map(|needs| needs.to.clone())),
+            files: needs.map_or(0, |needs| needs.files.len()),
+        })
+    }
 }
 
 /// Whom a session blocked by someone else waits on, what for and since when.
@@ -1126,6 +1168,52 @@ fn under_an_ended<'a>(
     false
 }
 
+/// What a row of another machine says as a row of this machine says it: its place, what it runs
+/// on, what it is about and the runs it follows.
+#[derive(Default)]
+struct Carried {
+    place: Option<String>,
+    runs: String,
+    subject: Option<Subject>,
+    followed: Vec<String>,
+}
+
+/// [`Carried`] of a session of another machine, read from that machine's line of it, what its
+/// tree follows and the sub-agents that follow it (its ghost, `remote.sessions`) by the very code
+/// that reads this machine's own (`Snapshot::build`), which gives a sub-agent's run to its session:
+/// machines are one (`docs/remote.md`). Nothing while no ghost of it is held.
+fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
+    let Some(listed) = listed.filter(|listed| listed.line.is_object()) else {
+        return Carried::default();
+    };
+    let empty = json!({});
+    let agents: Vec<&Value> = std::iter::once(&listed.line)
+        .chain(listed.sub_agents.as_array().into_iter().flatten())
+        .collect();
+    Snapshot::build(Answers {
+        projects: &empty,
+        workspaces: &empty,
+        agents: &json!({"agents": agents}),
+        approvals: &empty,
+        vault_asks: &empty,
+        needs_user: &HashSet::new(),
+        briefs: &HashMap::new(),
+        questions: &HashMap::new(),
+        commands: &empty,
+        subscriptions: &json!({"subscriptions": listed.subscriptions}),
+    })
+    .sessions
+    .into_iter()
+    .find(|session| session.id == listed.id)
+    .map(|session| Carried {
+        place: session.place,
+        runs: session.runs,
+        subject: session.subject,
+        followed: session.followed,
+    })
+    .unwrap_or_default()
+}
+
 impl Snapshot {
     /// What waits for the user is the daemon's to say, as `flottille status` shows it:
     ///
@@ -1149,9 +1237,16 @@ impl Snapshot {
 
         // What each session waits on, for its row's words: the bell is the daemon's.
         let mut asks: Vec<(String, &'static str)> = Vec::new();
+        // The launches of led sessions each root asked, held for the user: rows of its Leads.
+        let mut held: HashMap<&str, Vec<HeldLaunch>> = HashMap::new();
         for request in list(answers.approvals, "requests") {
             let asker = request["agent"].as_str().unwrap_or_default();
             asks.push((root_of(&parents, asker).to_owned(), "a permission"));
+            if let Some(launch) = HeldLaunch::of(request) {
+                held.entry(root_of(&parents, asker))
+                    .or_default()
+                    .push(launch);
+            }
         }
         // An agent's request for a vault entry waits for the user as a held request does: its
         // session's row says it, the card being in the rail's "Waiting for you".
@@ -1218,6 +1313,7 @@ impl Snapshot {
         };
         // What each of those roots waits for, in a few words: the first of its subscriptions.
         let mut waiting_for: HashMap<&str, (String, String)> = HashMap::new();
+        let mut followed: HashMap<&str, Vec<String>> = HashMap::new();
         for subscription in list(answers.subscriptions, "subscriptions") {
             let Some(agent) = subscription["agent"].as_str() else {
                 continue;
@@ -1245,6 +1341,13 @@ impl Snapshot {
                     Some(session) => name_of(session),
                     None => target["title"].as_str().unwrap_or_default().to_owned(),
                 });
+            if let Some(run) = &run {
+                let runs = followed.entry(root_of(&parents, agent)).or_default();
+                // A run followed twice, by its root and a sub-agent, is one run it follows.
+                if !runs.contains(run) {
+                    runs.push(run.clone());
+                }
+            }
             let paused = following.is_some() && subscription["paused"] == true;
             // What it waits for, said once: the tooltip puts "Waiting: " before it, the row's
             // line "waits for " (a wake is `wakes at`).
@@ -1349,12 +1452,20 @@ impl Snapshot {
                         None => "Needs you".to_owned(),
                     },
                 };
+                let needs = match mark {
+                    Some(AgentState::NeedsYou) => asks
+                        .iter()
+                        .find(|(session, _)| *session == id)
+                        .map(|(_, what)| *what),
+                    _ => None,
+                };
                 Session {
                     title: session_title(agent, &id, answers.briefs.get(&id)),
                     project: text(agent, "project"),
                     place: agent["workspace"].as_str().map(str::to_owned),
                     mark,
                     mark_said,
+                    needs,
                     waits,
                     agents: size.max(1),
                     live,
@@ -1388,9 +1499,12 @@ impl Snapshot {
                     elsewhere: None,
                     tag: None,
                     child_of: child_of(agent),
+                    child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
                     subject: Subject::of(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
+                    held: held.remove(id.as_str()).unwrap_or_default(),
+                    followed: followed.remove(id.as_str()).unwrap_or_default(),
                     id,
                 }
             })
@@ -1623,6 +1737,7 @@ impl Snapshot {
                 machines.machine(&launched.machine),
                 machines.listed(launched),
             );
+            let there = carried(machines.listed(launched));
             let said = |words: &str| {
                 format!(
                     "{}{} on {}",
@@ -1634,7 +1749,7 @@ impl Snapshot {
             added.push(Session {
                 id: elsewhere_id(&launched.machine, &launched.agent),
                 project: pilot.project.clone(),
-                place: None,
+                place: there.place,
                 title: match launched.title.is_empty() {
                     true => format!("agent {}", launched.agent),
                     false => launched.title.clone(),
@@ -1642,6 +1757,7 @@ impl Snapshot {
                 mark,
                 mark_said: mark.map(|_| said(&state)).unwrap_or_default(),
                 waits: String::new(),
+                needs: None,
                 agents: 1,
                 live: 1,
                 resumable: false,
@@ -1653,7 +1769,7 @@ impl Snapshot {
                 commands: 0,
                 started_by: None,
                 led_by: Some(pilot.title.clone()),
-                runs: String::new(),
+                runs: there.runs,
                 pilot: Some(root),
                 led_from_elsewhere: false,
                 elsewhere: Some(Elsewhere {
@@ -1673,9 +1789,12 @@ impl Snapshot {
                 }),
                 tag: None,
                 child_of: None,
+                child: launched.kind == "child",
                 blocked: None,
-                subject: None,
+                subject: there.subject,
                 renamed: false,
+                held: Vec::new(),
+                followed: there.followed,
             });
         }
         self.elsewhere = added;
@@ -1742,10 +1861,11 @@ impl Snapshot {
                     Some(machine) => machine.state_words(),
                     None => session.state.clone(),
                 };
+                let there = carried(Some(session));
                 added.push(Session {
                     id: elsewhere_id(name, &session.id),
                     project: session.project.clone(),
-                    place: None,
+                    place: there.place,
                     title: match session.title.is_empty() {
                         true => format!("agent {}", session.id),
                         false => session.title.clone(),
@@ -1759,6 +1879,7 @@ impl Snapshot {
                         })
                         .unwrap_or_default(),
                     waits: String::new(),
+                    needs: None,
                     agents: 1,
                     live: 1,
                     resumable: false,
@@ -1770,7 +1891,7 @@ impl Snapshot {
                     commands: 0,
                     started_by: None,
                     led_by: None,
-                    runs: String::new(),
+                    runs: there.runs,
                     pilot: session
                         .pilot
                         .as_deref()
@@ -1808,9 +1929,12 @@ impl Snapshot {
                     }),
                     tag: machine.map(str::to_owned),
                     child_of: None,
+                    child: false,
                     blocked: None,
-                    subject: None,
+                    subject: there.subject,
                     renamed: false,
+                    held: Vec::new(),
+                    followed: there.followed,
                 });
                 if !self
                     .projects
@@ -2157,6 +2281,9 @@ mod tests {
             created_at: 1,
             pilot: None,
             pilot_elsewhere: None,
+            line: Value::Null,
+            subscriptions: Value::Null,
+            sub_agents: Value::Null,
         }
     }
 
@@ -3729,5 +3856,126 @@ mod tests {
         assert_eq!(row.mark, Some(AgentState::NeedsYou));
         assert_eq!(row.mark_said, "Needs you on server");
         assert_eq!(row.elsewhere.as_ref().unwrap().state, "needs you");
+    }
+
+    /// `r1` of this machine leading `a1`, in the workspace `login`, `a1` asking for a permission
+    /// when `asks`, and following the run 900 as `follows` says, twice over when it says 2.
+    fn leading(asks: bool, follows: usize) -> Snapshot {
+        let mut led = agent("a1", None, "idle", Some("login"));
+        led["led_by"] = json!("r1");
+        let approvals = match asks {
+            true => json!({"requests": [{"agent": "a1", "number": 1, "tool": "run", "call": {}}]}),
+            false => json!({}),
+        };
+        let subscription = json!({"agent": "a1", "source": "run",
+            "target": {"forge": "github", "run": 900}});
+        let mut answers_subscriptions = Vec::new();
+        for _ in 0..follows {
+            answers_subscriptions.push(subscription.clone());
+        }
+        let subscriptions = json!({ "subscriptions": answers_subscriptions });
+        let agents = json!({"agents": [agent("r1", None, "idle", None), led]});
+        let needs: &[&str] = if asks { &["a1"] } else { &[] };
+        Snapshot::build(Answers {
+            projects: &json!({"projects": [{"name": "app", "folder": "/work/app"}]}),
+            workspaces: &json!({"workspaces": [{"project": "app", "name": "login"}]}),
+            agents: &agents,
+            approvals: &approvals,
+            vault_asks: &json!({"asks": []}),
+            needs_user: &needs.iter().map(|id| id.to_string()).collect(),
+            questions: &HashMap::new(),
+            briefs: &HashMap::new(),
+            commands: &json!({"commands": []}),
+            subscriptions: &subscriptions,
+        })
+    }
+
+    #[test]
+    fn a_row_of_leads_says_what_the_session_needs_of_the_user() {
+        let snapshot = leading(true, 0);
+        let lines = crate::leads::led_lines("r1", &snapshot.sessions, &[], &[]);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].waits, "needs you: a permission");
+        assert_eq!(lines[0].place, "login");
+    }
+
+    #[test]
+    fn a_row_of_leads_of_another_machine_says_what_its_ghost_says() {
+        let turn = Some("session-turn-ended");
+        let mut machines = led_on_server("started", turn, Some("needs you"));
+        // Before its ghost: its place is its machine's `main`, its runs none.
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].place, "main");
+        assert_eq!(lines[0].pull, None);
+        assert!(lines[0].runs.is_empty());
+        // What it needs is its state's words, never its mark's tooltip cut.
+        assert_eq!(lines[0].waits, "needs you");
+        // Its ghost holds its line and what its tree follows, as on its machine.
+        let listed = machines.lists.machines[0]
+            .1
+            .iter_mut()
+            .find(|listed| listed.id == "a1")
+            .unwrap();
+        listed.line = json!({"id": "a1", "workspace": "export",
+            "runs_on": {"model": "Fake Large 5.5", "effort": "high"},
+            "subject": {"kind": "pull_request", "key": "#12", "title": "Export the report",
+                "from": "the workspace's branch",
+                "pull_request": {"key": "#12", "state": "open", "checks": "failing",
+                    "url": "https://git.example/acme/app/pull/12"}}});
+        // The run it follows itself, and one its sub-agent follows.
+        listed.subscriptions = json!([
+            {"agent": "a1", "source": "run", "target": {"forge": "github", "run": 900},
+                "events": [], "expires_at": 600_000, "paused": false},
+            {"agent": "c1", "source": "run", "target": {"forge": "github", "run": 901},
+                "events": [], "expires_at": 600_000, "paused": false},
+        ]);
+        listed.sub_agents = json!([{"id": "c1", "parent": "a1"}]);
+        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
+        assert_eq!(lines[0].place, "export · Fake Large 5.5 · high");
+        assert_eq!(lines[0].pull.as_ref().map(|pull| pull.number), Some(12));
+        assert_eq!(lines[0].runs, ["run 900", "run 901"]);
+    }
+
+    #[test]
+    fn a_child_launched_on_another_machine_is_no_session_its_pilot_leads() {
+        let mut machines = led_on_server("started", None, Some("running"));
+        machines.launches[0].kind = "child".into();
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({}),
+            &[],
+        )
+        .with_elsewhere(&machines);
+        assert_eq!(snapshot.elsewhere.len(), 1, "its row under its pilot");
+        assert!(crate::leads::led_lines("r1", &snapshot.elsewhere, &[], &[]).is_empty());
+        assert!(
+            !crate::leads::summaries(snapshot.sessions.iter().chain(&snapshot.elsewhere))
+                .contains_key("r1"),
+            "its pilot sums up nothing"
+        );
+    }
+
+    #[test]
+    fn a_run_followed_twice_is_listed_once() {
+        let snapshot = leading(false, 2);
+        assert_eq!(snapshot.session("a1").unwrap().followed, ["run 900"]);
+    }
+
+    #[test]
+    fn a_pilot_counts_a_red_check_from_the_tree_s_line() {
+        let mut snapshot = leading(false, 0);
+        let led = snapshot
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == "a1")
+            .unwrap();
+        led.subject = Subject::of(&json!({"kind": "ticket", "key": "#5",
+            "pull_request": {"key": "#12", "checks": "failing"}}));
+        let summaries = crate::leads::summaries(snapshot.sessions.iter());
+        assert_eq!(
+            flottille_core::leads::words(&summaries["r1"]),
+            "leads 1 · 1 red check"
+        );
     }
 }

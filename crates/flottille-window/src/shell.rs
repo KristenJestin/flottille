@@ -2924,11 +2924,15 @@ impl Shell {
         // A session of another machine is known here by its row: its id there is its page's.
         let agent = self.agent_of(id);
         let subject = self.snapshot.session(id).and_then(|s| s.subject.clone());
+        let led = self.led_lines_of(id);
         if let Some(open) = self.session_page.clone()
             && open.read(cx).id() == agent
         {
             if open.read(cx).subject() != subject.as_ref() {
                 open.update(cx, |open, cx| open.set_subject(subject, cx));
+            }
+            if open.read(cx).led() != led.as_slice() {
+                open.update(cx, |open, cx| open.set_leads(led, cx));
             }
             open.update(cx, |open, cx| {
                 open.set_title(title, cx);
@@ -2950,6 +2954,9 @@ impl Shell {
         if let Some(kept) = self.kept_pages.get(id).cloned() {
             if kept.read(cx).subject() != subject.as_ref() {
                 kept.update(cx, |kept, cx| kept.set_subject(subject, cx));
+            }
+            if kept.read(cx).led() != led.as_slice() {
+                kept.update(cx, |kept, cx| kept.set_leads(led, cx));
             }
             kept.update(cx, |kept, cx| kept.set_title(title, cx));
             self.chose_on(&kept, id, cx);
@@ -3034,6 +3041,7 @@ impl Shell {
         page.update(cx, |page, cx| {
             page.set_providers(&providers, cx);
             page.set_subject(subject, cx);
+            page.set_leads(led, cx);
             page.set_blocked(blocked, cx);
         });
         let left = self.session_page.clone();
@@ -3297,7 +3305,8 @@ impl Shell {
                 }
             })
             .unzip();
-        let rows = nested(&live, &rows, cx);
+        let summaries = crate::leads::summaries_of(&self.snapshot);
+        let rows = nested(&live, &rows, &summaries, cx);
         node.update(cx, |node, cx| node.set_rows(rows, cx));
     }
 
@@ -4078,6 +4087,9 @@ impl Shell {
                                 created_at: now_ms(),
                                 pilot: None,
                                 pilot_elsewhere: None,
+                                line: serde_json::Value::Null,
+                                subscriptions: serde_json::Value::Null,
+                                sub_agents: serde_json::Value::Null,
                             },
                         ));
                         row
@@ -5863,6 +5875,27 @@ impl Shell {
         }
     }
 
+    /// The rows of the sidebar's sessions, every one it holds.
+    pub fn session_row_list(&self) -> Vec<Entity<SessionRow>> {
+        self.sessions.values().cloned().collect()
+    }
+
+    /// The rows of the Leads section of the session `id`: the sessions it leads, here and on
+    /// other machines, and its launches held for the user.
+    fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
+        let read = &self.snapshot;
+        let held = read
+            .session(id)
+            .map(|session| session.held.as_slice())
+            .unwrap_or_default();
+        crate::leads::led_lines(
+            id,
+            read.sessions.iter().chain(read.elsewhere.iter()),
+            held,
+            &read.homes,
+        )
+    }
+
     /// The pull request of a session: the daemon's, with what it is about, else the one of the
     /// place it works in, when a project page read it. A session of another machine's list says
     /// its own machine's.
@@ -6021,7 +6054,7 @@ impl Shell {
                 now,
                 cx,
             );
-            let rows = nested(&live, &rows, cx);
+            let rows = nested(&live, &rows, &crate::leads::summaries_of(snapshot), cx);
             let key = (gone.name.clone(), machine.map(str::to_owned));
             let node = self.gone.remove(&key).unwrap_or_else(|| {
                 let this = this.clone();
@@ -6110,7 +6143,7 @@ impl Shell {
                         now,
                         cx,
                     );
-                    let rows = nested(&live, &rows, cx);
+                    let rows = nested(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                     let key = (project.name.clone(), home.machine.clone());
                     let node = self.machine_projects.remove(&key).unwrap_or_else(|| {
                         let this = this.clone();
@@ -6203,7 +6236,7 @@ impl Shell {
                     now,
                     cx,
                 );
-                let rows = nested(&live, &rows, cx);
+                let rows = nested(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                 let node = self.projects.remove(&project.name).unwrap_or_else(|| {
                     let name = project.name.clone();
                     let this = this.clone();
@@ -6378,6 +6411,19 @@ impl Shell {
         {
             let subject = found.subject.clone();
             page.update(cx, |page, cx| page.set_subject(subject, cx));
+        }
+        // What the sessions the open one leads do changed: its Leads says it. A session of
+        // another machine is known here by its row's id, its page by its id there.
+        if let Some(page) = self.session_page.clone() {
+            let agent = page.read(cx).id().to_owned();
+            let id = match &self.selected {
+                Some(Selection::Session(row)) if self.agent_of(row) == agent => row.clone(),
+                _ => agent,
+            };
+            let led = self.led_lines_of(&id);
+            if page.read(cx).led() != led.as_slice() {
+                page.update(cx, |page, cx| page.set_leads(led, cx));
+            }
         }
         // The sessions on other machines are found there, not here: they are not in `sessions`.
         let read = self.snapshot.clone();
@@ -8477,6 +8523,7 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
 fn nested(
     live: &[&crate::model::Session],
     rows: &[Entity<SessionRow>],
+    summaries: &HashMap<String, Vec<flottille_core::leads::Part>>,
     cx: &mut Context<Shell>,
 ) -> Vec<Entity<SessionRow>> {
     // The place of each session's pilot among them, when it is one of them.
@@ -8539,6 +8586,12 @@ fn nested(
             .collect();
         if row.read(cx).leads() != led.len() {
             row.update(cx, |row, cx| row.set_leads(led.len(), cx));
+        }
+        // What it says of them, from the tree's lines as every client's (`leads::summaries`):
+        // the same sessions its page's Leads lists, wherever their rows sit.
+        let summary = summaries.get(&live[at].id).cloned();
+        if row.read(cx).summary() != summary.as_deref() {
+            row.update(cx, |row, cx| row.set_summary(summary, cx));
         }
         // Folded, the row shows what the sessions it hides ask of the user.
         let hidden = match row.read(cx).is_open() {
