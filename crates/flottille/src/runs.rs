@@ -2452,15 +2452,16 @@ fn told(daemon: &Daemon, run: Run) -> Told {
     }
 }
 
-/// The runs of the task in the place's project: those running and those that ended at `since`
-/// or later, the newest started first.
+/// The runs of the task in the place's project: those running and the `limit` last started of
+/// those that ended at `since` or later, the newest started first.
 fn task_runs(
     daemon: &Daemon,
     place: &Place,
     task: &str,
     since: u64,
+    limit: usize,
 ) -> flottille_core::Result<Vec<Told>> {
-    let runs = daemon.read(|store| store.task_runs(&place.project, task, since, usize::MAX))?;
+    let runs = daemon.read(|store| store.task_runs(&place.project, task, since, limit))?;
     Ok(runs.into_iter().map(|run| told(daemon, run)).collect())
 }
 
@@ -2561,7 +2562,8 @@ pub(crate) fn history_said(
     place: &Place,
     task: &str,
 ) -> flottille_core::Result<String> {
-    let runs = task_runs(daemon, place, task, now_ms().saturating_sub(HISTORY_MS))?;
+    let since = now_ms().saturating_sub(HISTORY_MS);
+    let runs = task_runs(daemon, place, task, since, HISTORY_RUNS)?;
     let mut text = String::new();
     if let Some(said) = elsewhere(place, &runs, false) {
         text.push_str(&format!("\n{said}"));
@@ -2589,8 +2591,8 @@ pub(crate) fn running_elsewhere(
     place: &Place,
 ) -> flottille_core::Result<BTreeMap<String, String>> {
     let mut said: BTreeMap<String, String> = BTreeMap::new();
-    for run in daemon.read(Store::running_runs)? {
-        let Some(task) = run.name.clone().filter(|_| run.project == place.project) else {
+    for run in daemon.read(|store| store.running_task_runs(&place.project))? {
+        let Some(task) = run.name.clone() else {
             continue;
         };
         let told = told(daemon, run);
@@ -2613,7 +2615,9 @@ fn elsewhere_before(daemon: &Daemon, place: &Place, task: Option<&str>, from: u6
     let Some(task) = task else {
         return String::new();
     };
-    let runs = match task_runs(daemon, place, task, from.saturating_sub(RECENT_MS)) {
+    // Every one that ended lately: each workspace is said once, with the last end of its runs.
+    let since = from.saturating_sub(RECENT_MS);
+    let runs = match task_runs(daemon, place, task, since, usize::MAX) {
         Ok(runs) => runs,
         // The run goes on all the same: its answer is not lost for what it says of others.
         Err(error) => {
