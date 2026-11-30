@@ -946,7 +946,11 @@ impl Shell {
         .detach();
         let mut shell = Self {
             seen,
-            restart: Arc::new(restart_flottille),
+            restart: Arc::new(|| {
+                restart_flottille(Err(std::io::Error::other(
+                    "the window was given no program",
+                )))
+            }),
             build: None,
             reexecuted: false,
             reopen: None,
@@ -5776,6 +5780,12 @@ impl Shell {
             .update(cx, |section, cx| section.set_whats_new(since, cx));
     }
 
+    /// The program "Restart Flottille" runs `daemon stop` with: what the binary gives; a window
+    /// given none cannot restart it.
+    pub fn set_program(&mut self, program: crate::Program) {
+        self.restart = Arc::new(move || restart_flottille(program()));
+    }
+
     /// What "Restart Flottille" runs, in place of `flottille daemon stop`.
     pub fn set_restart(&mut self, restart: Arc<dyn Fn() + Send + Sync>) {
         self.restart = restart;
@@ -7887,10 +7897,10 @@ impl TopBar {
 /// How often the window looks whether "Restart Flottille" ended.
 const RESTART_POLL: Duration = Duration::from_millis(100);
 
-/// `flottille daemon stop`, by the program the window runs in: it ends a Flottille that does not
-/// answer.
-fn restart_flottille() {
-    let stopped = std::env::current_exe().and_then(|program| {
+/// `flottille daemon stop`, by `program`, the one the window runs in: it ends a Flottille that does
+/// not answer.
+fn restart_flottille(program: std::io::Result<std::path::PathBuf>) {
+    let stopped = program.and_then(|program| {
         std::process::Command::new(program)
             .args(["daemon", "stop"])
             .stdin(std::process::Stdio::null())

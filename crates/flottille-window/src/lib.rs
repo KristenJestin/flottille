@@ -129,18 +129,22 @@ pub use instance::Instance;
 pub use link::Connect;
 pub use shell::Shell;
 
-/// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
-/// starting it when nobody listens. The window comes to the front when `instance` is asked to
-/// raise it (`instance.rs`).
+/// The program the window runs Flottille's own commands with, asked when one is run. The binary
+/// gives it: a file an update replaced cannot be started by the name the system then gives it.
+pub type Program = std::sync::Arc<dyn Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync>;
+
 /// What the binary tells the window of itself: its `--version`, how it starts again from the
-/// binary that replaced it, and the page to open first.
+/// binary that replaced it, the program it runs its commands with, and the page to open first.
 pub struct Build {
     pub full: String,
     pub reexec: shell::Reexec,
+    pub program: Program,
     pub open: Option<String>,
 }
 
-/// The window, its requests on `connect`, signed with `device` for the user's other machines.
+/// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
+/// starting it when nobody listens; its requests are signed with `device` for the user's other
+/// machines. The window comes to the front when `instance` is asked to raise it (`instance.rs`).
 pub fn run(
     connect: Connect,
     device: Option<device::Device>,
@@ -171,6 +175,7 @@ pub fn run(
                 let shell = cx.new(|cx| {
                     let mut shell = Shell::new(connect, device, window, cx);
                     shell.set_build(build.full, build.reexec);
+                    shell.set_program(build.program);
                     if let Some(page) = &build.open {
                         shell.reopen(page);
                     }
