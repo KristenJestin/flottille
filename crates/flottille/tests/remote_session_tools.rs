@@ -1587,7 +1587,8 @@ fn an_agent_s_stop_that_says_why_goes_through_the_gate() {
     let caller = pc.agent(&root);
     let key = pc.stand_in();
 
-    // An agent's own arguments can say what the daemon's close says: they are still its call.
+    // An agent's own arguments can say what the daemon's close says: they are still its call,
+    // never the close.
     let answers = sent_with(
         &key,
         &server,
@@ -1602,8 +1603,17 @@ fn an_agent_s_stop_that_says_why_goes_through_the_gate() {
         )],
     );
 
+    // Answered by the local tool, as the same call of an agent of that machine is: `why` is no
+    // argument of `agent_stop`.
     let answer = answers[0].clone().unwrap();
-    assert_eq!(answer["outcome"], "held", "{answer:#}");
-    assert_eq!(server.requests().len(), 1, "{:#?}", server.requests());
+    assert_eq!(answer["outcome"], "refused", "{answer:#}");
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .contains("the arguments do not fit agent_stop"),
+        "{answer:#}"
+    );
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
     assert_eq!(server.agent(&night)["state"], "idle");
 }
