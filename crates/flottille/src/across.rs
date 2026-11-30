@@ -1465,6 +1465,9 @@ fn delivered(
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
     }
+    if deliver.launch == STOOD_IN {
+        return delivered_stood_in(daemon, &machine, &deliver);
+    }
     let launch = daemon
         .read(|store| store.launches("out", Some(&machine), LaunchFilter::Named(&deliver.launch)))
         .map_err(|error| Refused::Now(error.to_string()))?
@@ -1488,15 +1491,7 @@ fn delivered(
         )
         .into());
     }
-    if ![approval::URGENT, approval::BETWEEN_TURNS].contains(&deliver.urgency.as_str()) {
-        return Err(format!("there is no urgency {:?}", deliver.urgency).into());
-    }
-    let length = deliver.body.chars().count();
-    if length > LONGEST {
-        return Err(
-            format!("a delivery is {LONGEST} characters at most, this one {length}").into(),
-        );
-    }
+    fits(&deliver)?;
     // Its id never starts with the launch's name: the answer is not what the session said
     // (`Store::launches_shown`).
     let id = match decided {
@@ -1529,27 +1524,7 @@ fn delivered(
         }
         return Ok(json!({}));
     }
-    // An agent removed since is no one to deliver to: dropped, not kept in the queue.
-    let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
-        format!(
-            "there is no agent {} on this machine",
-            deliver.agent.chars().take(64).collect::<String>()
-        )
-    })?;
-    let body = delivered_body(daemon, &agent, &deliver.body);
-    // The user's answer there rings no one, as here: it is read with what wakes the lead next.
-    match deliver.kind == crate::subscriptions::REQUEST_ANSWERED {
-        true => deliveries::queue(daemon, &deliver.agent, &deliver.kind, Some(id), &body),
-        false => deliveries::deliver(
-            daemon,
-            &deliver.agent,
-            &deliver.kind,
-            Some(id),
-            &body,
-            &deliver.urgency,
-        ),
-    }
-    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    stored(daemon, &deliver, id)?;
     if decided {
         let state = match deliver.ended {
             true => "refused",
@@ -1598,6 +1573,70 @@ fn delivered(
             })
             .map_err(|error| Refused::Now(error.to_string()))?;
     }
+    Ok(json!({}))
+}
+
+/// Refused: a delivery of an urgency there is none of, or longer than a link carries.
+fn fits(deliver: &Deliver) -> Result<(), Refused> {
+    if ![approval::URGENT, approval::BETWEEN_TURNS].contains(&deliver.urgency.as_str()) {
+        return Err(format!("there is no urgency {:?}", deliver.urgency).into());
+    }
+    let length = deliver.body.chars().count();
+    if length > LONGEST {
+        return Err(
+            format!("a delivery is {LONGEST} characters at most, this one {length}").into(),
+        );
+    }
+    Ok(())
+}
+
+/// Stores `deliver` under `id` for its agent of this machine, masked here, and wakes it as a
+/// delivery made here would.
+fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Refused> {
+    // An agent removed since is no one to deliver to: dropped, not kept in the queue.
+    let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
+        format!(
+            "there is no agent {} on this machine",
+            deliver.agent.chars().take(64).collect::<String>()
+        )
+    })?;
+    let body = delivered_body(daemon, &agent, &deliver.body);
+    // The user's answer there rings no one, as here: it is read with what wakes the lead next.
+    match deliver.kind == crate::subscriptions::REQUEST_ANSWERED {
+        true => deliveries::queue(daemon, &deliver.agent, &deliver.kind, Some(id), &body),
+        false => deliveries::deliver(
+            daemon,
+            &deliver.agent,
+            &deliver.kind,
+            Some(id),
+            &body,
+            &deliver.urgency,
+        ),
+    }
+    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    Ok(())
+}
+
+/// What the daemon of the machine of key `machine` delivered to the stand-in there of an agent of
+/// this machine, after a call that agent made there (its run, its subscription, its vault ask):
+/// delivered to that agent as it is delivered here, once. The answer of a request comes by its
+/// own route (`request-<n>`), which knows the agent waits for it.
+fn delivered_stood_in(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    deliver: &Deliver,
+) -> Result<Value, Refused> {
+    if deliver.kind == "approval" {
+        return Err(
+            "the answer of a request of another machine names its request"
+                .to_owned()
+                .into(),
+        );
+    }
+    fits(deliver)?;
+    // The sender's ids are its own: another machine's may be the same.
+    let from: String = machine.chars().take(12).collect();
+    stored(daemon, deliver, format!("{STOOD_IN}-{from}-{}", deliver.id))?;
     Ok(json!({}))
 }
 
@@ -3514,6 +3553,65 @@ fn left_out(text: &str) -> Option<usize> {
     Some(text.len() - rest.len())
 }
 
+/// The route of what this machine delivers to the stand-in here of a caller of another machine,
+/// which no launch started: the caller is told there (`to_caller`).
+const STOOD_IN: &str = "stand-in";
+
+/// What is queued for `stand_in`, the full stand-in here of a caller of another machine, taken
+/// and kept for that machine, which delivers it to the caller as it would a delivery of its own:
+/// a stand-in is never woken here, its caller is. Masked here when it was stored, and cut to what
+/// a link carries.
+pub(crate) fn to_caller(daemon: &Arc<Daemon>, stand_in: &str) {
+    let Some((caller, machine)) = stand_in.split_once('@') else {
+        return;
+    };
+    let queued = daemon
+        .read(|store| store.deliveries(stand_in, "queued"))
+        .unwrap_or_default();
+    if queued.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
+    // Taken in one write: two rings at once never send one twice.
+    let moved = daemon
+        .write(|store| store.move_deliveries(stand_in, &ids, "queued", "sent", "across"))
+        .unwrap_or_default();
+    let name = daemon
+        .read(|store| store.agent(stand_in))
+        .ok()
+        .flatten()
+        .and_then(|agent| agent.brief)
+        .unwrap_or_else(|| "another machine".to_owned());
+    for delivery in queued.iter().filter(|d| moved.contains(&d.id)) {
+        // The stand-in's id names the caller's machine, which a link does not carry.
+        let id = format!(
+            "{}-{}",
+            delivery.kind,
+            flottille_core::agent::new_id().unwrap_or_default()
+        );
+        let message = MachineMessage::Deliver(Box::new(Deliver {
+            id: id.clone(),
+            launch: STOOD_IN.to_owned(),
+            agent: caller.to_owned(),
+            kind: delivery.kind.clone(),
+            body: crate::mcp::cut(&delivery.body, LONGEST),
+            urgency: delivery.urgency.clone(),
+            ended: false,
+        }));
+        if let Err(why) = keep(daemon, machine, STOOD_IN, &name, id, &message, false, false) {
+            eprintln!(
+                "flottille daemon: a {} for {name} is dropped: {why}",
+                delivery.kind
+            );
+            let outgoing = outgoing(machine, STOOD_IN, &name, String::new(), &message, false);
+            let _ = daemon.emit(
+                "remote.delivery_dropped",
+                dropped(daemon, &outgoing, None, Some(&why)),
+            );
+        }
+    }
+}
+
 /// The answer of request `request`, held for the user of this machine, of a caller of another
 /// machine stood in for here: kept for that machine, and delivered there to the agent that
 /// called, as an `approval` delivery is on one machine. True when the request was such a caller's.
@@ -3538,6 +3636,16 @@ pub(crate) fn answer_back(daemon: &Arc<Daemon>, request: &Request, body: &str) -
         urgency: approval::URGENT.to_owned(),
         ended: false,
     }));
+    // Sent by its own route: never again with what is queued for the stand-in (`to_caller`).
+    let _ = daemon.write(|store| {
+        store.move_deliveries(
+            &request.agent,
+            std::slice::from_ref(&id),
+            "queued",
+            "sent",
+            "across",
+        )
+    });
     // The user decided once: kept beyond the most as a launch's approval is (#1385), and past the
     // ceiling, or when the store cannot keep it, dropped with its inbox entry, never silently.
     if let Err(why) = keep(daemon, machine, &launch, &name, id, &message, false, true) {

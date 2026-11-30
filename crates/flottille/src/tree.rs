@@ -2883,30 +2883,7 @@ async fn remind_once(daemon: &Arc<Daemon>, session: &Agent) {
             named(session)
         ),
     };
-    // A pilot of another machine is told there; its stand-in keeps the reminder, never rung, so
-    // that it is told once as ever.
-    if crate::across::is_stand_in(pilot) {
-        let marked = deliveries::deliver(
-            daemon,
-            pilot,
-            LED_INTEGRATED,
-            Some(id),
-            &text,
-            approval::BETWEEN_TURNS,
-        );
-        if marked.is_some() {
-            crate::across::tell(
-                daemon,
-                &session.id,
-                LED_INTEGRATED,
-                &text,
-                approval::BETWEEN_TURNS,
-                false,
-                false,
-            );
-        }
-        return;
-    }
+    // A pilot of another machine is told there, through its stand-in here.
     deliveries::deliver(
         daemon,
         pilot,

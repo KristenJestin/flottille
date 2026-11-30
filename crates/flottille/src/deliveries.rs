@@ -412,9 +412,11 @@ pub fn deliver_answer(
 }
 
 /// Wakes the agent for what is queued: mid-turn, an urgent delivery is pinned as a note and a
-/// redirect cancels the turn; between turns, its task pumps them.
+/// redirect cancels the turn; between turns, its task pumps them. A caller of another machine
+/// stood in for here is woken on its machine, which is sent what is queued for its stand-in.
 pub fn ring(daemon: &Arc<Daemon>, agent: &str) {
     if crate::across::is_stand_in(agent) {
+        crate::across::to_caller(daemon, agent);
         return;
     }
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
