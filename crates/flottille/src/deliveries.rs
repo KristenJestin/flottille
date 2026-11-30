@@ -216,7 +216,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     let from_pilot = |id: &str| {
         pilot
             .as_ref()
-            .is_some_and(|pilot| id.starts_with(&format!("session-{pilot}-")))
+            .is_some_and(|pilot| crate::tree::written_by(id, pilot))
     };
     let answering = found.waiting_on_answer
         && taken

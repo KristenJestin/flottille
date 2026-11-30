@@ -3329,9 +3329,7 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         taken
             .iter()
             .filter(|delivery| {
-                to != "pilot"
-                    || pilot
-                        .is_some_and(|pilot| delivery.id.starts_with(&format!("session-{pilot}-")))
+                to != "pilot" || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
             })
             .filter(|delivery| {
                 question::answered_ask(&delivery.id).is_none_or(|asked| asked == seq)
@@ -3361,6 +3359,12 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
                 "questions": question::of(&event.data)})
         })
         .collect())
+}
+
+/// Whether the delivery `id` is a `session_send` of `pilot`: of it here, or of it on another
+/// machine through its stand-in here (`<pilot>@<machine's key>`).
+pub fn written_by(id: &str, pilot: &str) -> bool {
+    id.starts_with(&format!("session-{pilot}-")) || id.starts_with(&format!("session-{pilot}@"))
 }
 
 /// The id of a delivery that answers the ask of `seq` alone (`agent.answer`).

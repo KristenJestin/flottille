@@ -54,12 +54,13 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        // A child an agent of another machine launched: that agent holds it, whose machine is
-        // told, or gives it to the user while it is off.
+        // A child an agent of another machine launched: that agent, stood in for here, holds it,
+        // whose machine is told, or gives it to the user while it is off. One stored before it had
+        // its parent here is held by that agent's id.
         .and_then(|agent| {
             agent
-                .parent_here()
-                .map(str::to_owned)
+                .parent
+                .clone()
                 .or_else(|| crate::across::caller_of(daemon, &agent, "child"))
         })
         .unwrap_or_else(|| approval::USER.to_owned())
@@ -448,15 +449,15 @@ async fn performed(
         Ok(agent) => agent,
         Err(why) => return not_executed(why),
     };
-    // A caller of another machine removes only the workspace made for the launch it asked the
-    // removal for, in that workspace's project: the grant its removal was asked with.
-    let grant = match crate::across::is_stand_in(&agent.id) && tool == "workspace" {
-        true => crate::across::removal_grant(
+    // A caller of another machine is given the grant its call was played with.
+    let grant = match crate::across::is_stand_in(&agent.id) {
+        true => Ok(crate::across::stand_in_grant_for(
             daemon,
             &agent,
-            &request.arguments,
             crate::across::removal_launch(request.call_key.as_deref()),
-        ),
+            tool,
+            &request.arguments,
+        )),
         false => mcp::grant_of(daemon, &agent),
     };
     let grant = match grant {

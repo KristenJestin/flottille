@@ -956,7 +956,7 @@ fn own_read(
 }
 
 #[test]
-fn a_read_of_a_session_it_started_from_an_older_daemon_is_refused_saying_to_update_it() {
+fn a_read_of_a_session_it_started_from_an_older_daemon_takes_its_launch_s_project() {
     let (_hub, pc, server, root, _mcp, led, launch) = started_on_server("led");
     let key = pc.stand_in();
 
@@ -974,9 +974,9 @@ fn a_read_of_a_session_it_started_from_an_older_daemon_is_refused_saying_to_upda
         )],
     );
 
-    let refused = answers[0].clone().unwrap_err();
-    assert!(refused.contains("daemon of pc"), "{refused}");
-    assert!(refused.contains("needs updating"), "{refused}");
+    // Its project, mode and tree are its launch's, as the launch recorded them.
+    let read = answers[0].clone().unwrap();
+    assert_eq!(read["outcome"], "ok", "{read:#}");
 }
 
 #[test]
