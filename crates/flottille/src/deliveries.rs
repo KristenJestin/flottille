@@ -804,7 +804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stand_in_is_never_rung_nor_given_a_note_mid_turn() {
+    async fn a_working_stand_in_is_never_given_a_note() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
         let mut stand_in = crate::daemon::tests::an_agent("c0@aa");

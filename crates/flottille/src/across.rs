@@ -1466,7 +1466,7 @@ fn delivered(
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
     }
     if deliver.launch == STOOD_IN {
-        return delivered_stood_in(daemon, &machine, &deliver);
+        return delivered_stood_in(daemon, remote.role_of(from), &machine, &deliver);
     }
     let launch = daemon
         .read(|store| store.launches("out", Some(&machine), LaunchFilter::Named(&deliver.launch)))
@@ -1623,9 +1623,26 @@ fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Ref
 /// own route (`request-<n>`), which knows the agent waits for it.
 fn delivered_stood_in(
     daemon: &Arc<Daemon>,
+    role: Option<flottille_link::Role>,
     machine: &str,
     deliver: &Deliver,
 ) -> Result<Value, Refused> {
+    // Only a runner runs agents: only its stand-ins run, subscribe or ask the vault.
+    if role != Some(flottille_link::Role::Runner) {
+        return Err(
+            "only a runner's machine delivers what followed a call of an agent of this one"
+                .to_owned()
+                .into(),
+        );
+    }
+    // A stand-in here is told on its own machine, by the machine that holds it: never relayed.
+    if is_stand_in(&deliver.agent) {
+        return Err(format!(
+            "there is no agent {} on this machine",
+            deliver.agent.chars().take(64).collect::<String>()
+        )
+        .into());
+    }
     if deliver.kind == "approval" {
         return Err(
             "the answer of a request of another machine names its request"
@@ -3565,9 +3582,16 @@ pub(crate) fn to_caller(daemon: &Arc<Daemon>, stand_in: &str) {
     let Some((caller, machine)) = stand_in.split_once('@') else {
         return;
     };
-    let queued = daemon
+    // An approval goes by its own route (`answer_back`), and what this machine's daemon alone
+    // makes for its own agents the caller's machine would refuse: both stay here.
+    let queued: Vec<_> = daemon
         .read(|store| store.deliveries(stand_in, "queued"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| {
+            d.kind != "approval" && !deliveries::OWN_DAEMON_KINDS.contains(&d.kind.as_str())
+        })
+        .collect();
     if queued.is_empty() {
         return;
     }
