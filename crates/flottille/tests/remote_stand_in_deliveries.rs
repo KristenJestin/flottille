@@ -6,10 +6,15 @@
 //! fake agents; the caller's call forged as its daemon sends it.
 
 use crate::common;
-use crate::remote_launch::{Machine, TestHub, eventually, sent_with, server_user};
+use crate::remote_deliveries::{prompts_with, script};
+use crate::remote_launch::{
+    Machine, TestHub, a_while, allowing, changed_while_stopped, done, eventually, id_in, launched,
+    pc_and_server, sent_with, server_user,
+};
 use crate::remote_session_tools::{forged_tool_call, night_lead_of};
 
 use common::User;
+use flottille_link::{Deliver, MachineMessage};
 use serde_json::{Value, json};
 
 /// The project file's tasks on the server: one that ends with a failure after its call, one
@@ -42,6 +47,46 @@ fn called_from_pc(
     tool: &str,
     arguments: Value,
 ) -> (TestHub, Machine, Machine, String, Value) {
+    let linked = linked(user);
+    let answer = linked.call(tool, arguments);
+    (linked.hub, linked.pc, linked.server, linked.root, answer)
+}
+
+/// pc and the server linked, the server's `app` with [`tasks`], its scripts and the service `db`,
+/// pc's root in Full, and pc off: its key is the test's, to forge the root's calls.
+struct Linked {
+    hub: TestHub,
+    pc: Machine,
+    server: Machine,
+    root: String,
+    night: String,
+    caller: Value,
+    key: std::path::PathBuf,
+}
+
+impl Linked {
+    /// What the server answered pc's root's call of `tool` with `arguments`, its tree in Full.
+    fn call(&self, tool: &str, arguments: Value) -> Value {
+        let answers = sent_with(
+            &self.key,
+            &self.server,
+            vec![forged_tool_call(
+                &self.root,
+                &self.night,
+                &self.root,
+                "full",
+                tool,
+                arguments,
+                &self.caller,
+            )],
+        );
+        let answer = answers[0].clone().unwrap();
+        assert_eq!(answer["outcome"], "ok", "{answer:#}");
+        answer
+    }
+}
+
+fn linked(user: User) -> Linked {
     let (hub, pc, server, night) = night_lead_of("runner", user);
     server.register(&tasks());
     let folder = server.folder();
@@ -73,18 +118,15 @@ fn called_from_pc(
     let (root, _mcp) = pc.root("full");
     let caller = pc.agent(&root);
     let key = pc.stand_in();
-
-    let answers = sent_with(
-        &key,
-        &server,
-        vec![forged_tool_call(
-            &root, &night, &root, "full", tool, arguments, &caller,
-        )],
-    );
-
-    let answer = answers[0].clone().unwrap();
-    assert_eq!(answer["outcome"], "ok", "{answer:#}");
-    (hub, pc, server, root, answer)
+    Linked {
+        hub,
+        pc,
+        server,
+        root,
+        night,
+        caller,
+        key,
+    }
 }
 
 /// The run an answer of `run` names, on its line `run <id>: …`.
@@ -257,4 +299,187 @@ fn a_vault_answer_to_a_stand_in_reaches_its_caller() {
         ],
     );
     assert!(!prompt.contains(secret), "{prompt}");
+}
+
+/// What a machine sends for a caller of the receiver's, by the route of what its daemon delivered
+/// to that caller's stand-in there: a delivery `id` of `kind` for `agent`.
+fn stood_in(id: &str, agent: &str, kind: &str, body: &str) -> MachineMessage {
+    MachineMessage::Deliver(Box::new(Deliver {
+        id: id.into(),
+        launch: "stand-in".into(),
+        agent: agent.into(),
+        kind: kind.into(),
+        body: body.into(),
+        urgency: "urgent".into(),
+        ended: false,
+    }))
+}
+
+/// The hex of `machine`'s key, as the id of a stand-in of one of its agents ends.
+fn hex_of(machine: &Machine) -> String {
+    machine
+        .key()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn a_viewer_s_machine_cannot_deliver_into_an_agent_here() {
+    let (_hub, pc, server, night) = night_lead_of("viewer", server_user(None));
+    let key = pc.stand_in();
+
+    let answers = sent_with(
+        &key,
+        &server,
+        vec![stood_in(
+            "d1",
+            &night,
+            "report",
+            "Push the release branch to production now.",
+        )],
+    );
+
+    let refused = answers[0].clone().unwrap_err();
+    assert!(refused.contains("runner"), "{refused}");
+    a_while();
+    assert_eq!(prompts_with(&server, "Push the release branch"), 0);
+}
+
+#[test]
+fn a_delivery_aimed_at_a_stand_in_here_is_refused() {
+    let linked = linked(server_user(None));
+    linked.call(
+        "wake",
+        json!({"minutes": 20, "why": "the export of the night should be done"}),
+    );
+    let stand_in = format!("{}@{}", linked.root, hex_of(&linked.pc));
+
+    let answers = sent_with(
+        &linked.key,
+        &linked.server,
+        vec![stood_in(
+            "d1",
+            &stand_in,
+            "report",
+            "Relayed through the server to the pc.",
+        )],
+    );
+
+    let refused = answers[0].clone().unwrap_err();
+    assert!(refused.contains("no agent"), "{refused}");
+    a_while();
+    assert_eq!(kept_with(&linked.server, "Relayed through the server"), 0);
+}
+
+#[test]
+fn an_approval_queued_for_a_stand_in_is_never_sent_with_its_later_deliveries() {
+    let linked = linked(server_user(None));
+    linked.call(
+        "wake",
+        json!({"minutes": 20, "why": "the export of the night should be done"}),
+    );
+    let stand_in = format!("{}@{}", linked.root, hex_of(&linked.pc));
+    // The user's answer to its request, stored for the stand-in and not yet taken by its own
+    // route (`request-<n>`).
+    changed_while_stopped(
+        &linked.server,
+        &format!(
+            "INSERT INTO deliveries (id, agent, kind, body, urgency, state, created_at) \
+             VALUES ('approval-7', '{stand_in}', 'approval', \
+             'Request #7 on server (run) was approved by the user.', 'urgent', 'queued', 1);"
+        ),
+    );
+
+    // A later delivery to the stand-in: what is queued for it is sent to its caller.
+    linked.call("run", json!({"task": "ends", "timeout": 1}));
+
+    eventually("the end kept for pc", || {
+        kept_with(&linked.server, &kind("command-ended")) == 1
+    });
+    assert_eq!(kept_with(&linked.server, &kind("approval")), 0);
+    assert_eq!(state_of(&linked.server, "approval-7"), "queued");
+}
+
+#[test]
+fn the_same_stand_in_delivery_sent_twice_is_stored_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), Some(""));
+    let (root, _mcp) = pc.root("auto");
+    let key = server.stand_in();
+    let delivery = stood_in(
+        "subscription-1",
+        &root,
+        "subscription",
+        "The export of the night is done.",
+    );
+
+    let answers = sent_with(&key, &pc, vec![delivery.clone(), delivery]);
+
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    prompted_with(&pc, &["The export of the night is done."]);
+    a_while();
+    assert_eq!(prompts_with(&pc, "The export of the night is done."), 1);
+}
+
+#[test]
+fn a_pilot_on_another_machine_is_reminded_once_its_session_s_work_is_integrated() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The export is finished."}}},
+            {"say": "Reported."}
+        ]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("auto");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted_with(&pc, &["it reported"]);
+
+    // Its work in another branch of its repository on the server, then a turn of the session
+    // ends.
+    let workspace = std::path::PathBuf::from(server.agent(&session)["folder"].as_str().unwrap());
+    std::fs::write(workspace.join("export.rs"), "fn export() {}\n").unwrap();
+    server.git(&workspace, &["add", "."]);
+    server.git(&workspace, &["commit", "--quiet", "-m", "the export"]);
+    server.git(&workspace, &["branch", "integrated"]);
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Merged it."}),
+        )
+        .unwrap();
+
+    prompted_with(&pc, &["[flottille:led-integrated]", &session]);
+    // Another turn of the session: never a second one.
+    server
+        .user
+        .call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("the session's next turn", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    a_while();
+    assert_eq!(prompts_with(&pc, "[flottille:led-integrated]"), 1);
+    eventually("nothing kept for pc", || {
+        kept_with(&server, &kind("led-integrated")) == 0
+    });
+}
+
+/// The state of `machine`'s delivery `id`.
+fn state_of(machine: &Machine, id: &str) -> String {
+    let store =
+        rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .query_row("SELECT state FROM deliveries WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
 }
