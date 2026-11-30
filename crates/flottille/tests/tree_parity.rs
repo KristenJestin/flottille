@@ -1131,8 +1131,9 @@ fn a_paused_launcher_refuses_a_write_back_as_on_one_machine() {
 
 /// The root writes fifty times to the session it leads, which never writes back nor hears the
 /// user: the following pauses. The user then writes to that session where it runs, asking it to
-/// write back: the following resumes, and its `session_send` reaches the root.
-fn the_user_s_message_resumes_the_following(topology: Topology) {
+/// write back: the following resumes, and its `session_send` reaches the root. `held`: what pc is
+/// sent to keep is slow to be taken there, as behind a backlog, while the session writes back.
+fn the_user_s_message_resumes_the_following(topology: Topology, held: bool) {
     let play = Play::new(topology, "auto", json!([]));
     script(
         play.there(),
@@ -1157,6 +1158,10 @@ fn the_user_s_message_resumes_the_following(topology: Topology) {
             .to_string()
             .contains("\"paused\":true")
     });
+    let slow = play.pc.user.path("slow-deliver");
+    if held {
+        std::fs::write(&slow, "").unwrap();
+    }
     play.there()
         .user
         .call(
@@ -1164,6 +1169,14 @@ fn the_user_s_message_resumes_the_following(topology: Topology) {
             json!({"agent": session, "message": "Write back now"}),
         )
         .unwrap();
+    if held {
+        // The write back is answered only once what was kept for pc before it is taken there.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while play.tool_answers().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_file(&slow).unwrap();
+    }
     eventually("the session's answer to its session_send", || {
         !play.tool_answers().is_empty()
     });
@@ -1182,12 +1195,19 @@ fn the_user_s_message_resumes_the_following(topology: Topology) {
 
 #[test]
 fn a_user_s_message_to_a_led_session_across_resumes_its_launcher_s_following() {
-    the_user_s_message_resumes_the_following(Topology::Across);
+    the_user_s_message_resumes_the_following(Topology::Across, false);
 }
 
 #[test]
 fn a_paused_following_on_one_machine_resumes_on_the_user_s_message() {
-    the_user_s_message_resumes_the_following(Topology::Here);
+    the_user_s_message_resumes_the_following(Topology::Here, false);
+}
+
+/// The user's message across is kept, and taken by the launcher's machine behind what waits there:
+/// the session's write back, a live call, never overtakes it to be refused as paused (#1600).
+#[test]
+fn a_write_back_right_after_the_user_s_message_across_is_never_refused_as_paused() {
+    the_user_s_message_resumes_the_following(Topology::Across, true);
 }
 
 /// A led session the user detached writes to its former launcher with `session_send`: it is the

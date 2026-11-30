@@ -115,6 +115,14 @@ pub(crate) fn playing_slow_call() -> bool {
             .is_some_and(|file| std::path::Path::new(&file).exists())
 }
 
+/// Whether a test plays a machine slow to take a delivery another machine kept for it, as behind a
+/// backlog: in a test build, while the file `FLOTTILLE_TEST_SLOW_DELIVER_FILE` names exists.
+fn playing_slow_deliver() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_DELIVER_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+}
+
 /// The calls of this machine's agents sent to another machine whose answer is not back yet, by
 /// that machine's key and the caller, each with how many: the answer of a request held there may
 /// come before the call's own answer, which says what is awaited.
@@ -1318,6 +1326,9 @@ pub(crate) async fn serve_deliver(
     received: Received,
     deliver: Box<Deliver>,
 ) {
+    while playing_slow_deliver() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let answer = serving(&remote).and_then(|daemon| delivered(&daemon, &remote, &from, *deliver));
     received.answer(answer_of(answer, "a delivery"));
 }
