@@ -2404,7 +2404,6 @@ pub(crate) fn stand_in_grant(daemon: &Daemon, agent: &Agent) -> crate::mcp::Gran
         tools: crate::mcp::named(agent.tools.iter().map(String::as_str)),
         place: crate::place::Place::main(&project, project.folder.clone()),
         launched: false,
-        reads: None,
     }
 }
 

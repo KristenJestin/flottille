@@ -1233,9 +1233,6 @@ pub struct Grant {
     pub place: Place,
     /// The agent is a root another agent started for the user: it starts none without the user.
     pub launched: bool,
-    /// A caller of another machine stood in for here, reading the session or child it started
-    /// here (`across::serve_call`): that agent, read without a leave, its child as its parent.
-    pub reads: Option<String>,
 }
 
 /// What a tool did.
@@ -1806,7 +1803,6 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
         tools,
         place,
         launched: crate::launches::launched(daemon, agent),
-        reads: None,
     })
 }
 
@@ -4727,7 +4723,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         }
     }
 
