@@ -1857,6 +1857,11 @@ fn sent_after_approval(body: &str) -> Option<(u64, String, Option<String>)> {
 pub fn command_card(text: &str) -> Option<CommandCard> {
     // A note pinned on the result is not part of it.
     let text = text.split(NOTE_START).next().unwrap_or(text).trim();
+    // Nor what the agent is told of the task's runs elsewhere, before it (`runs.rs`).
+    let text = match text.split_once('\n') {
+        Some((said, answer)) if said_elsewhere(said) => answer,
+        _ => text,
+    };
     let (run, rest) = text.strip_prefix("run ")?.split_once(": ")?;
     let (header, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let open = header.find('`')?;
@@ -1892,6 +1897,11 @@ pub fn command_card(text: &str) -> Option<CommandCard> {
         lines: lines.map(str::to_owned).collect(),
         allowed_by: None,
     })
+}
+
+/// Whether a line is the daemon's of a task another workspace runs or ran (`runs.rs`).
+fn said_elsewhere(line: &str) -> bool {
+    line.starts_with("It runs now in ") || line.starts_with("It ran in ")
 }
 
 /// How a command is, as the daemon says it (`runs.rs`, `state_text`).
