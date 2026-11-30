@@ -4120,6 +4120,23 @@ impl Store {
         }))
     }
 
+    /// The view of each ghost of the machine of key `machine` that has one, by its session: what
+    /// that machine's window shows of its tree, read without its events.
+    pub fn ghost_views(&self, machine: &str) -> Result<Vec<(String, Value)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session, view FROM ghosts WHERE machine = ?1 AND view IS NOT NULL \
+             ORDER BY session",
+        )?;
+        let rows = statement.query_map(params![machine], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (session, view) = row?;
+            Ok((session, serde_json::from_str(&view)?))
+        })
+        .collect()
+    }
+
     /// The last event this machine holds of each ghost of the machine of key `machine`: where
     /// each catches up from.
     pub fn ghost_cursors(&self, machine: &str) -> Result<Vec<(String, u64)>> {
@@ -10677,6 +10694,32 @@ mod tests {
 
     fn ghost_event(seq: u64) -> Value {
         json!({"seq": seq, "at": seq, "name": "agent.message", "data": {"agent": "s1"}})
+    }
+
+    #[test]
+    fn the_views_of_a_machine_s_ghosts_are_read_without_their_events() {
+        let mut store = Store::open_in_memory().unwrap();
+        let events = [ghost_event(1)];
+        let view = json!({"tree": [{"agent": {"id": "s1", "workspace": "login"}}]});
+        for (machine, session, view) in [
+            ("aa", "s1", Some(&view)),
+            ("aa", "s2", None),
+            ("bb", "s3", Some(&view)),
+        ] {
+            let part = GhostPart {
+                session,
+                events: &events,
+                view,
+                ..GhostPart::default()
+            };
+            store.keep_ghost(machine, &part, 1, 10, 10).unwrap();
+        }
+        // Those of the machine asked, a ghost with no view yet left out.
+        assert_eq!(
+            store.ghost_views("aa").unwrap(),
+            [("s1".to_owned(), view.clone())]
+        );
+        assert!(store.ghost_views("cc").unwrap().is_empty());
     }
 
     #[test]

@@ -1528,11 +1528,14 @@ fn list(daemon: &Daemon) -> Value {
                 .settings
                 .iter()
                 .map(|setting| {
-                    let value = own
-                        .settings
-                        .get(setting.key)
-                        .cloned()
-                        .or_else(|| shared_setting(&daemon.paths, extension, setting.key));
+                    // Where it comes from, in the words of a guidance's `source`.
+                    let (value, source) = match own.settings.get(setting.key) {
+                        Some(value) => (Some(value.clone()), "global"),
+                        None => match shared_setting(&daemon.paths, extension, setting.key) {
+                            Some(value) => (Some(value), "all"),
+                            None => (None, "default"),
+                        },
+                    };
                     json!({
                         "default": default_says(daemon, &ready, setting.kind),
                         "key": setting.key,
@@ -1540,7 +1543,8 @@ fn list(daemon: &Daemon) -> Value {
                         "hint": setting.hint,
                         "kind": kind_word(setting.kind),
                         "per_project": setting.per_project,
-                        "set": value.is_some(),
+                        "set": source == "global",
+                        "source": source,
                         "value": value.unwrap_or_else(|| default_of(setting.kind)),
                     })
                 })

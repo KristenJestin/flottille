@@ -75,8 +75,9 @@ mod tests {
         assert_eq!(of(exe, Started::ByAnother), path);
     }
 
-    /// The places of the crate that ask the standard library for this program without [`own`],
-    /// and why each may: none starts a process that talks to this one from it.
+    /// The places of the program's two crates (this one and the window's) that ask the standard
+    /// library for this program without [`own`], and why each may: none starts a process that
+    /// talks to this one from it.
     const NOT_STARTED: [(&str, usize, &str); 5] = [
         ("program.rs", 1, "`own` itself"),
         (
@@ -91,7 +92,7 @@ mod tests {
         ),
         (
             "update.rs",
-            3,
+            2,
             "the file an update replaces, started by no one",
         ),
         (
@@ -121,10 +122,9 @@ mod tests {
             }
         }
         let mut found = Vec::new();
-        read(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
+        let this = Path::new(env!("CARGO_MANIFEST_DIR"));
+        read(&this.join("src"), &mut found);
+        read(&this.join("../flottille-window/src"), &mut found);
         found.sort();
         let mut allowed: Vec<(String, usize)> = NOT_STARTED
             .iter()

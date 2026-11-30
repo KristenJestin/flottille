@@ -768,6 +768,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 flottille_window::Build {
                     full: VERSION.to_owned(),
                     reexec: std::sync::Arc::new(window_again),
+                    program: std::sync::Arc::new(|| program::own(program::Started::Here)),
                     open,
                 },
             );

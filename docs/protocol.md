@@ -990,9 +990,10 @@ is off globally, the projects' switches kept.
   cannot be used (`null` when it can; the extension is then off), `guidance` whether it has one
   (`<name>.show`, below), `guidance_parts` the parts of that guidance (Review's
   `["spec", "bugs", "standards", "security"]`, `[]` for none), `commands` the words of its composer commands (`["review"]`),
-  `settings` each `{"key", "label", "hint", "kind", "per_project", "value", "set", "default"}` with its
-  global value (its default when not `set`; all machines' value, with `set` true, for one of
-  Review's models this machine sets none of), `kind` being `"language"`, `"model"` (a slot,
+  `settings` each `{"key", "label", "hint", "kind", "per_project", "value", "set", "source",
+  "default"}` with its global value, `source` saying where it comes from (`global` this machine's
+  own, the only case `set` is true; `all` all machines', for a setting they share and this machine
+  sets none of; `default`), `kind` being `"language"`, `"model"` (a slot,
   `{"provider", "model"?, "effort"?}`, `null` for the extension's own choice), `"switch"` (`true` or
   `false`, the setting's default when none is set: `false` for Review's `auto_on_pull_request`,
   `true` for its `agents_start`), `{"subset": [...]}`
@@ -1046,9 +1047,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 
 - `connection.list` answers `{"enabled", "error", "connections"}`: Connections' switch, why
   `extensions.toml` cannot be used, and each connection: those this machine declares, then all
-  machines' of the names it declares none of (`all` true for a name all machines share).
+  machines' of the names it declares none of (`all` true for a name all machines share,
+  `from_all` true for one all machines declare and this machine does not).
   `connection.edit` of one of all machines declares it here, as this machine's own;
-  `connection.remove` of one is `refused`.
+  `connection.remove` of a `from_all` one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
   enabled?}` declares
   one under `[[connections.server]]` of `extensions.toml`, checked key by key as the file is; `env`
@@ -1648,7 +1650,15 @@ was removed on 2026-11-21).
   machine's name and the agent's id there, as the session's machine said it (`pilots`), or
   `null`: said only of a session of that machine's own list and only naming a member machine
   other than it, and the window puts the row under that agent's only when that machine lists it,
-  never under a session of this machine (`docs/remote.md`, "One list of every machine"); never its
+  never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
+  `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
+  what its line says of its place, what it runs on, what it is about and whom it waits on (`id`,
+  `workspace`, `runs_on`, `subject`, `blocked`, as that machine's `agent.list` gives them, `on`
+  included; a machine of before leaves `blocked` out), what its tree follows (the
+  first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
+  `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
+  the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
+  there is no ghost of it; never its
   conversation. The event `remote.sessions {name}` says that a machine's list changed.
   Between machines of two builds: `sessions` keeps its closed shape (a field a machine of before
   does not know makes it refuse the whole list), what is new beside it travels as a message of its
@@ -1657,13 +1667,13 @@ was removed on 2026-11-21).
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
   this machine's store alone, that machine on or off: `{"events": [event…], "more", "view":
-  {"tree", "requests", "asks"} | null, "last": seq | null}`, `events` its last ones (2000 at most,
-  oldest first) as that machine's `agent.show` gives them, numbered there, `more` whether it has
-  earlier ones (read there by `agent.show {before}`), `view` what that machine's `agent.tree`
-  (`agents`), `approval.list {tree}` (`requests`) and `vault.asks` (its tree's `asks`) last
-  answered, `last` the number of its last event, from which that machine's `events.watch {after}`
-  follows it. `not-found` when this machine keeps none of it. It is read only: nothing of it is
-  written by a client.
+  {"tree", "requests", "asks", "subscriptions"} | null, "last": seq | null}`, `events` its last
+  ones (2000 at most, oldest first) as that machine's `agent.show` gives them, numbered there,
+  `more` whether it has earlier ones (read there by `agent.show {before}`), `view` what that
+  machine's `agent.tree` (`agents`), `approval.list {tree}` (`requests`), `vault.asks` (its tree's
+  `asks`) and `subscription.list {tree}` (`subscriptions`) last answered, `last` the number of its
+  last event, from which that machine's `events.watch {after}` follows it. `not-found` when this
+  machine keeps none of it. It is read only: nothing of it is written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is
   `agent.stop {agent}` for that machine, signed by the client with the device key as any request
   for another machine. This machine stores it before it sends it, sends it once that machine is

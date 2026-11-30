@@ -1139,6 +1139,11 @@ pub fn shared_changed(daemon: &Arc<Daemon>) {
     });
 }
 
+/// Whether this machine declares nothing of the connection `name` it runs: all machines' alone.
+fn from_all_alone(paths: &Paths, name: &str) -> bool {
+    own_declarations(paths).is_ok_and(|own| own.iter().all(|declaration| declaration.name != name))
+}
+
 /// What this machine runs with: its own declarations, and all machines' of the names it declares
 /// none of; nothing when its file cannot be read.
 fn declarations(paths: &Paths) -> std::result::Result<Vec<Declaration>, String> {
@@ -2488,6 +2493,8 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
     entry["tool"] = json!(declaration.tool());
     // All machines share a connection of this name; this machine runs its own when it differs.
     entry["all"] = json!(shared_names(&daemon.paths).contains(&declaration.name));
+    // Declared by all machines alone: nothing here removes it.
+    entry["from_all"] = json!(from_all_alone(&daemon.paths, &declaration.name));
     entry["state"] = json!(state.word());
     entry["review_due"] = json!(
         matches!(state, State::Awaiting | State::CutOff)
@@ -2884,9 +2891,7 @@ async fn remove_if(
 ) -> std::result::Result<Value, Failure> {
     let name = named(&params)?;
     declaration(&daemon.paths, &name)?;
-    if own_declarations(&daemon.paths)
-        .is_ok_and(|own| own.iter().all(|declaration| declaration.name != name))
-    {
+    if from_all_alone(&daemon.paths, &name) {
         return Err(Failure::refused(format!(
             "the connection {name} is all machines': take it away on All machines, or turn it \
              off here"

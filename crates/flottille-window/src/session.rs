@@ -426,6 +426,10 @@ pub struct SessionPage {
     held: Option<String>,
     /// The last wait it had, which stays drawn while its line folds away.
     blocked_last: Option<crate::model::Blocked>,
+    /// The sessions it leads and its launches held for the user, its Leads section, and the rows
+    /// it was last given.
+    leads: crate::leads::Leads,
+    led_lines: Vec<crate::leads::LedLine>,
     follow: Follow,
     layout: Layout,
     /// It waits on a person, at rest (`blocked`): the Workspace section says who, what and since
@@ -706,6 +710,8 @@ impl SessionPage {
             blocked_last: None,
             key: String::new(),
             starting: None,
+            leads: crate::leads::Leads::default(),
+            led_lines: Vec::new(),
         };
         page.key = page.opened.id.clone();
         page
@@ -1331,6 +1337,23 @@ impl SessionPage {
         };
         let session = self.opened.id.clone();
         self.perform(Command::Detach { session, from }, cx);
+    }
+
+    /// The rows of its Leads section, as it was last given them.
+    pub fn led(&self) -> &[crate::leads::LedLine] {
+        &self.led_lines
+    }
+
+    pub fn leads(&self) -> &crate::leads::Leads {
+        &self.leads
+    }
+
+    pub fn set_leads(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
+        if self.led_lines != lines {
+            self.led_lines = lines.clone();
+            self.leads.set(lines, cx);
+            cx.notify();
+        }
     }
 
     /// Whom it waits on, as the daemon derives it now: the Workspace section's line unfolds,
@@ -2901,6 +2924,7 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
+            .child(self.section(1, self.leads.section(self.shell.clone(), window, cx)))
             // The conversation gives up its room to the dock first, down to what it keeps: past
             // that the questions of the card scroll.
             .child(
@@ -2954,7 +2978,7 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
-            .child(self.section(1, dock))
+            .child(self.section(2, dock))
             .test_support();
         div()
             .id("session-page")

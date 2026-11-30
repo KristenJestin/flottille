@@ -262,6 +262,7 @@ fn until(
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        common::unfold_pilots(shell, cx);
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
@@ -865,6 +866,58 @@ fn a_folded_lead_and_the_ended_group_stay_as_they_were(
     assert!(shell.read_with(cx, |s, cx| s.ended().unwrap().read(cx).is_open()));
 }
 
+#[gpui_kit::test]
+fn a_lead_the_user_unfolded_opens_unfolded_in_the_next_window(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "app");
+    let (lead, led) = lead_and_led(&user, "app");
+
+    let (shell, cx) = window(&user, first);
+    until_as_left(&shell, cx, "the lead's row, folded by default", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+    });
+    settle(cx);
+    assert!(
+        cx.update(|window, _| window.try_find(session_id(&led)).is_none()),
+        "folded by default"
+    );
+    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
+    settle(cx);
+    eventually("the daemon keeps the unfold", || {
+        sidebar(&user)["leads"][&lead] == true
+    });
+
+    let (shell, cx) = window(&user, second);
+    until_as_left(&shell, cx, "the led row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&led)).is_some())
+    });
+    assert!(shell.read_with(cx, |s, cx| s.session(&lead).unwrap().read(cx).is_open()));
+}
+
+/// [`until`], leaving the leads as the window has them: nothing unfolds one for the user.
+fn until_as_left(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// A connection to the daemon that holds back the window's read of its rows (`project.list`) while
 /// `closed` is set: the window knows what the daemon keeps of the sidebar, and has no rows yet.
 /// `asked` says the read was held.
@@ -1056,6 +1109,7 @@ fn the_restored_sidebar_draws_no_animation_at_opening(
     let (mut seen, mut ended) = (0, 0);
     while seen < 40 || ended < 40 {
         shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        common::unfold_pilots(&shell, cx);
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.update(|window, cx| window.simulate_next_frame(cx));

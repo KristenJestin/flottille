@@ -791,3 +791,41 @@ fn an_alpha_build_shows_its_branch_and_offers_stable_or_beta(cx: &mut TestAppCon
         "the branch goes with the alpha: {kept}"
     );
 }
+
+/// #1582: the update replaced the `flottille` file while the window runs: Restart runs
+/// `daemon stop` with the program the binary gives the window (`program::own`), on the file that
+/// can be started, never by the name `current_exe` then has (`… (deleted)`; the guard of
+/// `program.rs` keeps that call out of the window).
+#[gpui_kit::test]
+fn the_window_restarts_flottille_after_the_binary_was_replaced(cx: &mut TestAppContext) {
+    let user = User::new();
+    let folder = tempfile::tempdir().unwrap();
+    let installed = folder.path().join("flottille");
+    let ran = folder.path().join("ran");
+    // A test install: a stand-in that notes what it was run with, then replaced as an update does.
+    let build = |path: &Path, name: &str| {
+        std::fs::write(
+            path,
+            format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    };
+    build(&installed, "old");
+    let new = folder.path().join("flottille.new");
+    build(&new, "new");
+    let (shell, cx) = window(&user, cx);
+    let program = installed.clone();
+    shell.update(cx, |shell, _| {
+        shell.set_program(Arc::new(move || Ok(program.clone())))
+    });
+    std::fs::rename(&new, &installed).unwrap();
+
+    shell.update(cx, |shell, cx| shell.restart(cx));
+
+    until(&shell, cx, "Restart ran the installed program", |_| {
+        std::fs::read_to_string(&ran).is_ok_and(|said| said.ends_with('\n'))
+    });
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "new daemon stop\n");
+}
