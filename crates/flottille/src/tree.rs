@@ -3113,7 +3113,9 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "titled_by": agent.titled_by,
         "project": agent.project,
         "workspace": agent.workspace,
-        "parent": agent.parent,
+        // A list holds this machine's tree: a child of another machine's agent is a root of it,
+        // its parent there said by `launched_from` (`agent.show` names its stand-in).
+        "parent": agent.parent_here(),
         "launched_by": agent.launched_by,
         // The agent that leads it (`docs/tools.md`, "Sessions an agent starts"); `null` for a
         // session handed to the user.
