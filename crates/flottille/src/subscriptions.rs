@@ -288,7 +288,8 @@ pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str) {
 }
 
 /// The user wrote to a session: the count of the followings it is in (as the followed, or as the
-/// starter) starts again, and a paused one resumes.
+/// starter) starts again, and a paused one resumes. A session led from another machine has its
+/// following there: that machine is told, and does the same.
 pub fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
     let _counting = COUNTING.lock().unwrap();
     for subscription in all(daemon)
@@ -297,6 +298,7 @@ pub fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
     {
         reset(daemon, &subscription);
     }
+    crate::across::user_wrote(daemon, agent);
 }
 
 /// The count of the following starts again and, paused, it resumes: `session.following_resumed`.

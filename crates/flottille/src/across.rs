@@ -39,6 +39,12 @@ pub(crate) const DETACHED: &str = "detached";
 /// here (`on`, `paused` or `ended`): no agent's tool, its daemon's.
 const FOLLOWING: &str = "following";
 
+/// The kind of the delivery that tells a pilot of another machine the user wrote to the session
+/// it leads here: there, where its following is, the count starts again and a paused following
+/// resumes, as `subscriptions::user_wrote` does for a session led on one machine. Nothing is
+/// delivered to the pilot.
+const USER_WROTE: &str = "user-wrote";
+
 /// The longest body of a delivery or text of a call another machine sends, in characters.
 const LONGEST: usize = 64_000;
 
@@ -670,6 +676,37 @@ pub(crate) fn tell_plain_turn_end(
         }),
     );
     true
+}
+
+/// The user wrote to `agent`, a session an agent of another machine leads here: that machine is
+/// told, where the following is, one waiting at most per launch (`USER_WROTE`).
+pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
+    let Some(launch) = launch_here(daemon, agent)
+        .filter(|launch| launch.kind == "led" && launch.asked["following"] != "ended")
+    else {
+        return;
+    };
+    let prefix = format!("{USER_WROTE}-{}-", launch.launch);
+    let id = format!(
+        "{prefix}{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let body = format!("the user wrote to the session agent {agent} you lead.");
+    let latest = |_: Vec<String>| body.clone();
+    kept_replacing(
+        daemon,
+        &launch,
+        Some(id),
+        USER_WROTE,
+        &body,
+        approval::BETWEEN_TURNS,
+        false,
+        false,
+        Some(&Replacing {
+            prefix: &prefix,
+            merged: &latest,
+        }),
+    );
 }
 
 /// Tells the agent of another machine that asked the held `launch` the user's answer here, as a
@@ -1366,6 +1403,16 @@ fn delivered(
             )
             .into()),
         };
+    }
+    // The user wrote to the session there: its following here starts its count again, and
+    // resumes, by the code that does it for a session of this machine.
+    if deliver.kind == USER_WROTE {
+        if launch.kind == "led"
+            && let Some(session) = &launch.agent
+        {
+            crate::subscriptions::user_wrote(daemon, session);
+        }
+        return Ok(json!({}));
     }
     // An agent removed since is no one to deliver to: dropped, not kept in the queue.
     let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
