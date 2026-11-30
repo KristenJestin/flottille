@@ -360,9 +360,8 @@ fn a_hidden_project_comes_back_from_settings(cx: &mut TestAppContext) {
     );
 
     cx.update(|window, cx| window.click("hidden-project-show-bravo", cx));
-    // The window asks the daemon from a thread of its own, and an older read of the list that
-    // answers after the click is put right by the daemon's answer to the click: the state is
-    // looked at once the daemon has forgotten it.
+    // The window asks the daemon from a thread of its own: the state is looked at once the
+    // daemon has forgotten it.
     until(&shell, cx, "the daemon forgot it", |_| {
         hidden(&user).is_empty()
     });
