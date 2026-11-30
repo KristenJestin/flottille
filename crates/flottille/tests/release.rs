@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -2382,6 +2382,57 @@ fn install_sh_refuses_while_a_daemon_runs_and_says_to_stop_it_first() {
         .output()
         .unwrap();
     assert!(output.status.success(), "once stopped: {output:?}");
+}
+
+/// #1582: the daemon started while the archive downloads (an open window reconnects at once after
+/// `daemon stop`): `install.sh` renames nothing over the binary it runs from.
+#[test]
+fn install_sh_installs_nothing_over_a_daemon_started_during_its_download() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    three_channels(&releases, programs.path());
+    let user = User::new();
+    let installed = user.path("home/.local/bin/flottille");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::write(&installed, "the build installed before").unwrap();
+    let archive = "/download/v0.4.0/flottille-0.4.0-x86_64-linux.tar.gz";
+    let hold = releases.hold(archive);
+    let install = Command::new("sh")
+        .arg(tool("install.sh"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", user.path("home"))
+        .env("XDG_RUNTIME_DIR", user.path("runtime"))
+        .env("FLOTTILLE_RELEASES", releases.api())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !releases.asked.lock().unwrap().iter().any(|p| p == archive) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing was downloaded"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    user.status();
+    hold.release();
+    let output = install.wait_with_output().unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("nothing was installed"), "{output:?}");
+    assert!(said.contains("`flottille daemon stop`"), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&installed).unwrap(),
+        "the build installed before"
+    );
+    let left: Vec<String> = std::fs::read_dir(installed.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["flottille"]);
 }
 
 #[test]

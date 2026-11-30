@@ -1010,3 +1010,100 @@ fn the_window_s_choice_of_channel_is_stable_or_beta_only() {
     // A request that asks for nothing is not one.
     assert!(user.call("update.set", json!({})).is_err());
 }
+
+/// Waits until `path` was asked of the server: the command is past its first look for a daemon
+/// and downloads.
+fn asked_for(releases: &Releases, path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !requests(releases).iter().any(|asked| asked == path) {
+        assert!(Instant::now() < deadline, "{path} was never asked for");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn archive_of(version: &str) -> String {
+    format!("/download/v{version}/flottille-{version}-x86_64-linux.tar.gz")
+}
+
+/// `flottille <args>` through `binary` with no daemon running, a daemon started from the binary
+/// while it downloads `version` (an open window reconnects at once after `daemon stop`): its
+/// output and the daemon's status.
+fn updated_while_a_daemon_starts(
+    user: &User,
+    releases: &Releases,
+    binary: &Path,
+    version: &str,
+    args: &[&str],
+) -> (std::process::Output, Value) {
+    let hold = releases.hold(&archive_of(version));
+    let update = user
+        .command_through(binary, args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    asked_for(releases, &archive_of(version));
+    let status = start_through(user, binary);
+    runs_from(&status, binary);
+    hold.release();
+    (update.wait_with_output().unwrap(), status)
+}
+
+/// #1582: a daemon started while the update downloads: the build is staged, not renamed over the
+/// file the daemon runs from, and the next start applies it.
+#[test]
+fn an_update_while_the_daemon_runs_never_replaces_the_running_file() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let marker = user.path("started");
+    newer_stable(&releases, &runs_the_daemon(programs.path(), &marker));
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let (output, status) =
+        updated_while_a_daemon_starts(&user, &releases, &binary, NEWER, &["update"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(sha256(&binary), before, "the running file is left as it is");
+    // The daemon still runs from it: not from a file that is gone.
+    assert_eq!(user.status()["pid"], status["pid"]);
+    runs_from(&status, &binary);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        said.contains("Flottille is running (its daemon holds its lock)"),
+        "{output:?}"
+    );
+    assert!(said.contains("applied at the next start"), "{output:?}");
+    assert!(said.contains("daemon stop"), "{output:?}");
+    assert_eq!(
+        user.call("update.show", json!({})).unwrap()["staged"],
+        NEWER
+    );
+    user.run(&["daemon", "stop"]);
+    start_through(&user, &binary);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "daemon");
+}
+
+/// #1582: what cannot be staged (an older build, forced) replaces nothing under a daemon started
+/// while it downloaded, and says why.
+#[test]
+fn a_forced_older_build_is_not_installed_over_a_daemon_started_meanwhile() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    stable_at(&releases, programs.path(), "0.0.1");
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let (output, _) =
+        updated_while_a_daemon_starts(&user, &releases, &binary, "0.0.1", &["update", "--force"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("nothing was replaced"), "{output:?}");
+    assert!(said.contains("close its window"), "{output:?}");
+    assert!(said.contains("daemon stop"), "{output:?}");
+    assert_eq!(sha256(&binary), before);
+    assert!(!staging(&binary).exists());
+}

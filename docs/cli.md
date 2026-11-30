@@ -264,11 +264,12 @@ by default).
 `--version <X.Y.Z[-pre]>` installs that release exactly, of any channel (not with `--channel`
 or `--branch`), and is refused with the nearest published versions when it does not exist. The
 archive's SHA-256 sum is checked before anything is replaced. It refuses while the daemon runs:
-stop it first with `flottille daemon stop`. The same version is not installed again and an older
-one is refused, unless `--force`, which says that the store is not migrated down.
-`flottille --version` says the channel installed. It also writes the launcher entry and the icon
-again when they changed, and points the entry at the binary it ran from (`docs/releases.md`, "The
-launcher entry").
+stop it first with `flottille daemon stop`. When one holds its lock once the build is downloaded
+(an open window starts Flottille again), the build is staged instead, as with `--stage`. The same
+version is not installed again and an older one is refused, unless `--force`, which says that the
+store is not migrated down. `flottille --version` says the channel installed. It also writes the
+launcher entry and the icon again when they changed, and points the entry at the binary it ran from
+(`docs/releases.md`, "The launcher entry").
 `--stage` downloads the same build and stages it beside the binary instead, while Flottille
 runs: nothing that runs is touched, and the daemon's next start applies it (`docs/releases.md`,
 "Updating"); it stages only a build newer than this one. A plain `flottille update` while a build
