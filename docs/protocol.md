@@ -1650,7 +1650,14 @@ was removed on 2026-11-21).
   machine's name and the agent's id there, as the session's machine said it (`pilots`), or
   `null`: said only of a session of that machine's own list and only naming a member machine
   other than it, and the window puts the row under that agent's only when that machine lists it,
-  never under a session of this machine (`docs/remote.md`, "One list of every machine"); never its
+  never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
+  `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
+  what its line says of its place, what it runs on and what it is about (`id`, `workspace`,
+  `runs_on`, `subject`, as that machine's `agent.list` gives them), what its tree follows (the
+  first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
+  `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
+  the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
+  there is no ghost of it; never its
   conversation. The event `remote.sessions {name}` says that a machine's list changed.
   Between machines of two builds: `sessions` keeps its closed shape (a field a machine of before
   does not know makes it refuse the whole list), what is new beside it travels as a message of its
@@ -1659,13 +1666,13 @@ was removed on 2026-11-21).
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
   this machine's store alone, that machine on or off: `{"events": [event…], "more", "view":
-  {"tree", "requests", "asks"} | null, "last": seq | null}`, `events` its last ones (2000 at most,
-  oldest first) as that machine's `agent.show` gives them, numbered there, `more` whether it has
-  earlier ones (read there by `agent.show {before}`), `view` what that machine's `agent.tree`
-  (`agents`), `approval.list {tree}` (`requests`) and `vault.asks` (its tree's `asks`) last
-  answered, `last` the number of its last event, from which that machine's `events.watch {after}`
-  follows it. `not-found` when this machine keeps none of it. It is read only: nothing of it is
-  written by a client.
+  {"tree", "requests", "asks", "subscriptions"} | null, "last": seq | null}`, `events` its last
+  ones (2000 at most, oldest first) as that machine's `agent.show` gives them, numbered there,
+  `more` whether it has earlier ones (read there by `agent.show {before}`), `view` what that
+  machine's `agent.tree` (`agents`), `approval.list {tree}` (`requests`), `vault.asks` (its tree's
+  `asks`) and `subscription.list {tree}` (`subscriptions`) last answered, `last` the number of its
+  last event, from which that machine's `events.watch {after}` follows it. `not-found` when this
+  machine keeps none of it. It is read only: nothing of it is written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is
   `agent.stop {agent}` for that machine, signed by the client with the device key as any request
   for another machine. This machine stores it before it sends it, sends it once that machine is

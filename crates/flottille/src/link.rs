@@ -11,7 +11,7 @@
 //! from the member list once the machine is set up (`hub_session.rs`). It is in the key folder,
 //! which no agent reaches (`gate::keys`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1268,6 +1268,84 @@ pub(crate) fn try_sessions_of(
     Ok(flottille_link::SessionList { sessions })
 }
 
+/// The most subscriptions a listed session carries of its tree, the first as `subscription.list`
+/// gives them: a tree follows one thing per session it leads, pull request or run it waits for, a
+/// few dozens for a busy pilot, and a list of [`flottille_link::MOST_SESSIONS`] stays bounded.
+const MOST_FOLLOWED: usize = 100;
+
+/// Each session of another machine's list with what its ghost holds of its line and of what its
+/// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
+/// `subscription.list` say them: its row there says its place, its subject and its runs from them,
+/// as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
+/// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
+/// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
+/// between them and it, so that the window finds whose each subscription is. One with no ghost
+/// yet has none of the three.
+fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
+    for session in sessions {
+        let Some(id) = session["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some((_, view)) = views.iter().find(|(ghost, _)| *ghost == id) else {
+            continue;
+        };
+        let tree = || {
+            let entries = view["tree"].as_array().into_iter().flatten();
+            entries.map(|entry| &entry["agent"])
+        };
+        let Some(line) = tree().find(|agent| agent["id"] == id.as_str()) else {
+            continue;
+        };
+        let subscriptions: Vec<Value> = view["subscriptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MOST_FOLLOWED)
+            .map(|subscription| {
+                only(
+                    subscription,
+                    &[
+                        "agent",
+                        "source",
+                        "target",
+                        "events",
+                        "expires_at",
+                        "paused",
+                    ],
+                )
+            })
+            .collect();
+        let parents: HashMap<&str, &str> = tree()
+            .filter_map(|agent| Some((agent["id"].as_str()?, agent["parent"].as_str()?)))
+            .collect();
+        let mut sub_agents = BTreeMap::new();
+        for subscription in &subscriptions {
+            let mut agent = subscription["agent"].as_str().unwrap_or_default();
+            while let Some(parent) = parents.get(agent) {
+                if sub_agents.insert(agent.to_owned(), *parent).is_some() {
+                    break;
+                }
+                agent = parent;
+            }
+        }
+        session["line"] = only(line, &["id", "workspace", "runs_on", "subject"]);
+        session["sub_agents"] = sub_agents
+            .into_iter()
+            .map(|(id, parent)| json!({"id": id, "parent": parent}))
+            .collect();
+        session["subscriptions"] = subscriptions.into();
+    }
+}
+
+/// The fields `fields` of `value`, alone.
+fn only(value: &Value, fields: &[&str]) -> Value {
+    fields
+        .iter()
+        .map(|field| ((*field).to_owned(), value[*field].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
 /// an agent of another machine stood in for here, as `agent.list` says it (`launched_from`), by
 /// that machine's name and the agent's id there. Its window draws such a session under its pilot,
@@ -1986,6 +2064,9 @@ impl Remote {
             .map(|(machine, name, mut list, at)| {
                 let pilots: Vec<flottille_link::LightPilot> =
                     serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+                let views = daemon
+                    .read(|store| store.ghost_views(&machine))
+                    .unwrap_or_default();
                 if let Some(sessions) = list["sessions"].as_array_mut() {
                     sessions.retain(|session| {
                         !closing.contains(&(
@@ -1994,6 +2075,7 @@ impl Remote {
                         ))
                     });
                     with_pilots(sessions, &pilots, &name, &members);
+                    with_ghosts(sessions, &views);
                 }
                 json!({
                     "name": name,
@@ -3072,6 +3154,42 @@ pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listed_session_carries_only_what_is_read_of_what_its_tree_follows() {
+        let follows = |id: usize, agent: &str| {
+            json!({"id": format!("s{id}"), "agent": agent, "source": "run", "kind": "run",
+                "named": "run 900", "target": {"forge": "github", "run": 900}, "events": [],
+                "from": "anyone", "created_at": 1, "expires_at": 2, "paused": false})
+        };
+        // `c1`, a sub-agent of the listed `a1`, follows; `c2` follows nothing.
+        let mut subscriptions = vec![follows(0, "c1")];
+        subscriptions.extend((1..150).map(|id| follows(id, "a1")));
+        let view = json!({
+            "tree": [
+                {"agent": {"id": "a1", "parent": null, "workspace": "export", "title": "T"}},
+                {"agent": {"id": "c1", "parent": "a1", "title": "Watcher"}},
+                {"agent": {"id": "c2", "parent": "a1", "title": "Reader"}},
+            ],
+            "subscriptions": subscriptions,
+        });
+        let mut sessions = vec![json!({"id": "a1"})];
+        with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+
+        // The sub-agent that follows, under its session; nothing else of the tree.
+        assert_eq!(
+            sessions[0]["sub_agents"],
+            json!([{"id": "c1", "parent": "a1"}])
+        );
+        let carried = sessions[0]["subscriptions"].as_array().unwrap();
+        assert_eq!(carried.len(), 100, "a hundred of a tree at most");
+        assert_eq!(
+            carried[0],
+            json!({"agent": "c1", "source": "run",
+                "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
+                "paused": false})
+        );
+    }
 
     #[test]
     fn the_link_reads_a_peers_file_the_hub_will_write() {

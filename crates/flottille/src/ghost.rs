@@ -386,7 +386,8 @@ async fn send(stream: &mut Streamed, news: &GhostNews) -> bool {
 }
 
 /// The tree of the session `id` and what waits in it, through the very handlers its own window
-/// reads them by: `agent.tree`, `approval.list` and the vault asks of its agents.
+/// reads them by: `agent.tree`, `approval.list`, the vault asks of its agents and what its tree
+/// follows (`subscription.list`), which its row says as a row of this machine says it.
 async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
     let tree = crate::agents::call(daemon.clone(), "agent.tree", json!({"agent": id}))
         .await
@@ -409,7 +410,12 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
         .flatten()
         .filter(|ask| ask["agent"].as_str().is_some_and(|a| agents.contains(a)))
         .collect();
-    Some(json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks}))
+    let subscriptions =
+        crate::subscriptions::call(daemon, "subscription.list", json!({"tree": id})).ok()?;
+    Some(
+        json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
+        "subscriptions": subscriptions["subscriptions"]}),
+    )
 }
 
 // The machine that shows it.
