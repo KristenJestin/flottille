@@ -1,11 +1,13 @@
 //! The scenarios of #1531, a conversation that loads: until the first page of its history has
 //! arrived it shows a skeleton, never "Nothing said yet.", which it says only once the history is
 //! read and empty; a history that cannot be read says so with "Try again"; a long conversation
-//! opens on one page. On GPUI's test platform in front of a real daemon whose agent is the fake
+//! opens on one page. And those of #1561: "Show earlier" reads only the page before the oldest
+//! event shown, on the link already open, and keeps the rows shown where they are. On GPUI's test platform in front of a real daemon whose agent is the fake
 //! ACP agent, with a throwaway user. No window opens on a screen.
 
 use crate::common;
 
+use std::collections::HashSet;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
@@ -272,6 +275,12 @@ struct Proxy {
     mode: Arc<(Mutex<History>, Condvar)>,
     /// How many reads of a history the window asked.
     asked: Arc<AtomicUsize>,
+    /// The `before` of each read of a history, in the order asked.
+    befores: Arc<Mutex<Vec<u64>>>,
+    /// How many bytes the daemon answered to the reads of a history.
+    read: Arc<AtomicUsize>,
+    /// How many times a link of the window began to follow the events (`events.watch`).
+    watches: Arc<AtomicUsize>,
 }
 
 impl Proxy {
@@ -279,6 +288,9 @@ impl Proxy {
         Proxy {
             mode: Arc::new((Mutex::new(mode), Condvar::new())),
             asked: Arc::default(),
+            befores: Arc::default(),
+            read: Arc::default(),
+            watches: Arc::default(),
         }
     }
 
@@ -291,6 +303,18 @@ impl Proxy {
         self.asked.load(Ordering::SeqCst)
     }
 
+    fn befores(&self) -> Vec<u64> {
+        self.befores.lock().unwrap().clone()
+    }
+
+    fn read(&self) -> usize {
+        self.read.load(Ordering::SeqCst)
+    }
+
+    fn watches(&self) -> usize {
+        self.watches.load(Ordering::SeqCst)
+    }
+
     fn connect(&self, user: &User) -> Connect {
         let (real, proxy) = (user.connector(), self.clone());
         Arc::new(move || {
@@ -299,10 +323,17 @@ impl Proxy {
             let to_window = Arc::new(Mutex::new(relay.try_clone()?));
             let (from_daemon, mut to_daemon) = (daemon.try_clone()?, daemon);
             let back = to_window.clone();
+            // The ids of this connection's reads of a history, whose answers are counted.
+            let reads: Arc<Mutex<HashSet<String>>> = Arc::default();
+            let (counted, read) = (reads.clone(), proxy.read.clone());
             std::thread::spawn(move || {
                 let mut lines = BufReader::new(from_daemon);
                 let mut line = Vec::new();
                 while matches!(lines.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+                    let answer: Value = serde_json::from_slice(&line).unwrap_or_default();
+                    if counted.lock().unwrap().remove(&answer["id"].to_string()) {
+                        read.fetch_add(line.len(), Ordering::SeqCst);
+                    }
                     if back.lock().unwrap().write_all(&line).is_err() {
                         break;
                     }
@@ -316,8 +347,14 @@ impl Proxy {
                 let mut line = Vec::new();
                 while matches!(lines.read_until(b'\n', &mut line), Ok(n) if n > 0) {
                     let asked: Value = serde_json::from_slice(&line).unwrap_or_default();
+                    if asked["method"] == "events.watch" {
+                        proxy.watches.fetch_add(1, Ordering::SeqCst);
+                    }
                     if asked["method"] == "agent.show" && !asked["params"]["before"].is_null() {
                         proxy.asked.fetch_add(1, Ordering::SeqCst);
+                        let before = asked["params"]["before"].as_u64().unwrap_or_default();
+                        proxy.befores.lock().unwrap().push(before);
+                        reads.lock().unwrap().insert(asked["id"].to_string());
                         let (mode, changed) = &*proxy.mode;
                         let mut mode = mode.lock().unwrap();
                         while *mode == History::Held {
@@ -551,4 +588,222 @@ fn a_session_opened_again_shows_what_the_window_holds_at_once(cx: &mut TestAppCo
     assert!(rows(&shell, cx) > 0, "its messages are shown at once");
     assert!(!present(cx, &skeleton(&lead)));
     proxy.set(History::Through);
+}
+
+/// How many heavy calls the heavy conversation holds: each one's output is most of a page, so
+/// that each page read backwards holds one of them.
+const HEAVY_CALLS: usize = 32;
+
+/// A message of a few paragraphs, then a call whose output is more than half a page, again and
+/// again: a page read backwards stops at 1 MB, so each holds one message and its call.
+fn heavy() -> Value {
+    let output: String = (0..12000)
+        .map(|n| format!("line {n}: the module was built and checked\n"))
+        .collect();
+    let mut steps = Vec::new();
+    for n in 0..HEAVY_CALLS {
+        let text: String = (0..12)
+            .map(|p| format!("Paragraph {p} of message {n}, as the work goes on.\n\n"))
+            .collect();
+        steps.push(json!({"say": text, "message": format!("m{n}")}));
+        let call = format!("c{n}");
+        steps.push(
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": call,
+            "title": "mcp__flottille__fs_read", "kind": "other", "status": "in_progress",
+            "rawInput": {"path": "build.log"}}}),
+        );
+        steps.push(
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": call,
+            "status": "completed", "rawOutput": {"text": output}}}),
+        );
+    }
+    steps.push(json!({"say": "Finally.", "message": "last"}));
+    json!({"turns": [{"when": "work heavily", "do": steps}]})
+}
+
+/// A lead whose conversation is more than thirty heavy pages.
+fn heavy_lead(user: &User) -> String {
+    user.fake_script(heavy());
+    let lead = lead(user);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "work heavily"}),
+    )
+    .unwrap();
+    eventually("the heavy turn ends", Duration::from_secs(300), || {
+        user.call("agent.show", json!({"agent": lead, "before": u64::MAX}))
+            .unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .last()
+            .is_some_and(|e| e["name"] == "agent.turn_ended")
+    });
+    lead
+}
+
+/// The pages of the agent's history read backwards, newest first, as the daemon cuts them: the
+/// number of the first event of each.
+fn pages_of(user: &User, agent: &str) -> Vec<u64> {
+    let (mut firsts, mut before) = (Vec::new(), u64::MAX);
+    loop {
+        let shown = user
+            .call("agent.show", json!({"agent": agent, "before": before}))
+            .unwrap();
+        before = shown["events"][0]["seq"].as_u64().unwrap();
+        firsts.push(before);
+        if shown["more"] != true {
+            return firsts;
+        }
+    }
+}
+
+/// The window, its connections through a proxy, on the heavy lead's conversation once its last
+/// page is read.
+fn heavy_opened<'a>(
+    user: &User,
+    lead: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Proxy,
+    Entity<Shell>,
+    Entity<SessionPage>,
+    &'a mut VisualTestContext,
+) {
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = opened(user, lead, &proxy, cx);
+    until(&shell, cx, "the last page is read", |cx| {
+        rows(&shell, cx) > 0 && histories(&shell, cx) > 0
+    });
+    settle(cx);
+    let page = session_page(&shell, cx).unwrap();
+    assert!(page.read_with(cx, |p, cx| p.conversation().read(cx).has_earlier()));
+    (proxy, shell, page, cx)
+}
+
+/// "Show earlier", until its page is drawn.
+fn step_back(shell: &Entity<Shell>, page: &Entity<SessionPage>, cx: &mut VisualTestContext) {
+    let before = rows(shell, cx);
+    page.update(cx, |page, cx| page.show_earlier(cx));
+    until(shell, cx, "the earlier page", |cx| rows(shell, cx) > before);
+}
+
+#[gpui_kit::test]
+fn show_earlier_reads_only_the_page_before_the_oldest_shown(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let pages = pages_of(&user, &lead);
+    let (proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    assert_eq!(proxy.asked(), 1, "the window opened on one page");
+
+    step_back(&shell, &page, cx);
+    settle(cx);
+    assert_eq!(
+        proxy.befores()[1..],
+        [pages[0]],
+        "one page is read, the one before the oldest event shown"
+    );
+}
+
+#[gpui_kit::test]
+fn show_earlier_keeps_the_rows_already_shown_and_the_scroll_position(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let (_proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    let shown: Vec<_> = page.read_with(cx, |p, cx| {
+        let view = p.conversation().read(cx);
+        view.rows()
+            .iter()
+            .map(|row| row.entity_id())
+            .zip(view.blocks().to_vec())
+            .collect()
+    });
+    // A paragraph in sight, and where it is.
+    let (read, top) = cx.update(|window, cx| {
+        let area = window.find(format!("conversation-{lead}")).bounds();
+        let blocks = page.read(cx).conversation().read(cx).blocks().to_vec();
+        blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| matches!(block, Block::Text { .. }))
+            .find_map(|(at, block)| {
+                let bounds = window.try_find(format!("row-{at}-text"))?.bounds();
+                (bounds.bottom() > area.top() && bounds.top() < area.bottom())
+                    .then(|| (block.clone(), bounds.top()))
+            })
+            .expect("a paragraph in sight")
+    });
+
+    step_back(&shell, &page, cx);
+    let at_top = |cx: &mut VisualTestContext| {
+        let at = page
+            .read_with(cx, |p, cx| {
+                let view = p.conversation().read(cx);
+                view.blocks().iter().position(|block| *block == read)
+            })
+            .expect("still there");
+        cx.update(|window, _| window.find(format!("row-{at}-text")).bounds().top())
+    };
+    let moved = |cx: &mut VisualTestContext| (f32::from(at_top(cx)) - f32::from(top)).abs();
+    assert!(moved(cx) <= 1.0, "what is read moved by {}", moved(cx));
+    settle(cx);
+    assert!(moved(cx) <= 1.0, "it settled {} away", moved(cx));
+    page.read_with(cx, |p, cx| {
+        let view = p.conversation().read(cx);
+        let now: Vec<_> = view.rows().iter().map(|row| row.entity_id()).collect();
+        assert!(now.len() > shown.len(), "rows came in above");
+        let first = now.len() - shown.len();
+        for (n, (row, block)) in shown.iter().enumerate() {
+            assert_eq!(now[first + n], *row, "the row of {block:?} is the same");
+            assert_eq!(view.blocks()[first + n], *block);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn show_earlier_does_not_reopen_the_link(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let (proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    let (token, watches) = (page.read_with(cx, |p, _| p.token()), proxy.watches());
+
+    step_back(&shell, &page, cx);
+    settle(cx);
+    assert_eq!(page.read_with(cx, |p, _| p.token()), token, "the same link");
+    assert_eq!(proxy.watches(), watches, "no link began again");
+}
+
+#[gpui_kit::test]
+fn stepping_back_through_thirty_pages_reads_each_once(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let pages = pages_of(&user, &lead);
+    assert!(pages.len() > 30, "{} pages", pages.len());
+    let (proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    let one = proxy.read();
+    assert!(one > 500_000, "a heavy page: {one} bytes");
+
+    while page.read_with(cx, |p, cx| p.conversation().read(cx).has_earlier()) {
+        step_back(&shell, &page, cx);
+        assert!(
+            proxy.asked() <= pages.len(),
+            "{} reads for {} pages",
+            proxy.asked(),
+            pages.len()
+        );
+    }
+    let mut asked = proxy.befores();
+    asked.remove(0);
+    assert_eq!(
+        asked,
+        pages[..pages.len() - 1],
+        "each page read once, before the oldest shown"
+    );
+    // Every page is read once: the whole history, not the sum of its growing tails.
+    let all: usize = pages.len() * 1_100_000;
+    assert!(
+        proxy.read() < all,
+        "{} bytes read for {} pages",
+        proxy.read(),
+        pages.len()
+    );
 }
