@@ -26,11 +26,13 @@ use crate::projects::Failure;
 /// A note pinned this long and not taken cancels the turn, to be sent as a prompt.
 pub const NOTE_FALLBACK_MS: u64 = 30_000;
 
-/// The kinds only an agent's own daemon makes for it: its first message, what Flottille tells it
-/// of itself, its runs, its place and its waits. On one machine no child sends its parent one, so
-/// `across` takes none from another machine. A new kind a daemon makes for its own agent goes
-/// here; one a tree sends up (a child's news, a turn's end, an extension's result) does not.
-pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
+/// The kinds only an agent's own daemon makes for it: its first message, and what Flottille tells
+/// it of its session, its mode, its tools, its quota, its workspace's base, its children and its
+/// pilot. On one machine no child sends its parent one, so `across` takes none from another
+/// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
+/// turn's end, an extension's result, and what follows a call that caller made there (its runs,
+/// their services, its subscriptions, its vault asks: #1605).
+pub(crate) const OWN_DAEMON_KINDS: [&str; 12] = [
     "instructions",
     "brief",
     "launched",
@@ -41,13 +43,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
     "reminder",
     "children-status",
     crate::quota::KIND,
-    "command-ready",
-    "command-ended",
-    "service-stopped",
-    "service-back",
     "workspace-base",
-    "subscription",
-    "vault",
     "unfollowed",
 ];
 
