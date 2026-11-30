@@ -140,7 +140,7 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
         .unwrap()
         .keys()
         .map(String::as_str)
-        .filter(|key| !["line", "subscriptions"].contains(key))
+        .filter(|key| !["line", "subscriptions", "sub_agents"].contains(key))
         .collect();
     keys.sort_unstable();
     assert_eq!(

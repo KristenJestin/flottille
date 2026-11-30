@@ -1178,18 +1178,22 @@ struct Carried {
     followed: Vec<String>,
 }
 
-/// [`Carried`] of a session of another machine, read from that machine's line of it and what its
-/// tree follows (its ghost, `remote.sessions`) by the very code that reads this machine's own
-/// (`Snapshot::build`): machines are one (`docs/remote.md`). Nothing while no ghost of it is held.
+/// [`Carried`] of a session of another machine, read from that machine's line of it, what its
+/// tree follows and the sub-agents that follow it (its ghost, `remote.sessions`) by the very code
+/// that reads this machine's own (`Snapshot::build`), which gives a sub-agent's run to its session:
+/// machines are one (`docs/remote.md`). Nothing while no ghost of it is held.
 fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
     let Some(listed) = listed.filter(|listed| listed.line.is_object()) else {
         return Carried::default();
     };
     let empty = json!({});
+    let agents: Vec<&Value> = std::iter::once(&listed.line)
+        .chain(listed.sub_agents.as_array().into_iter().flatten())
+        .collect();
     Snapshot::build(Answers {
         projects: &empty,
         workspaces: &empty,
-        agents: &json!({"agents": [listed.line]}),
+        agents: &json!({"agents": agents}),
         approvals: &empty,
         vault_asks: &empty,
         needs_user: &HashSet::new(),

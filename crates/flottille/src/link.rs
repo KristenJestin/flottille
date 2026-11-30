@@ -11,7 +11,7 @@
 //! from the member list once the machine is set up (`hub_session.rs`). It is in the key folder,
 //! which no agent reaches (`gate::keys`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1269,11 +1269,13 @@ pub(crate) fn try_sessions_of(
 }
 
 /// Each session of another machine's list with what its ghost holds of its line and of what its
-/// tree follows (`line`, `subscriptions`), as that machine's `agent.list` and `subscription.list`
-/// say them: its row there says its place, its subject and its runs from them, as a row of this
-/// machine does from its own (`docs/remote.md`, "Machines are one"). Only the fields of its line
-/// that say them are carried: who leads it there (a stand-in of this machine's pilot) stays the
-/// list's to say. One with no ghost yet has neither.
+/// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
+/// `subscription.list` say them: its row there says its place, its subject and its runs from them,
+/// as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
+/// fields of its line that say them are carried: who leads it there (a stand-in of this machine's
+/// pilot) stays the list's to say. Of its tree, only the sub-agents that follow something, and
+/// those between them and it, so that the window finds whose each subscription is. One with no
+/// ghost yet has none of the three.
 fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
     for session in sessions {
         let Some(id) = session["id"].as_str().map(str::to_owned) else {
@@ -1282,20 +1284,37 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
         let Some((_, view)) = views.iter().find(|(ghost, _)| *ghost == id) else {
             continue;
         };
-        let line = view["tree"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|entry| &entry["agent"])
-            .find(|agent| agent["id"] == id.as_str());
-        if let Some(line) = line {
-            session["line"] = ["id", "workspace", "runs_on", "subject"]
-                .into_iter()
-                .map(|field| (field.to_owned(), line[field].clone()))
-                .collect::<serde_json::Map<_, _>>()
-                .into();
-            session["subscriptions"] = view["subscriptions"].clone();
+        let tree = || {
+            let entries = view["tree"].as_array().into_iter().flatten();
+            entries.map(|entry| &entry["agent"])
+        };
+        let Some(line) = tree().find(|agent| agent["id"] == id.as_str()) else {
+            continue;
+        };
+        let subscriptions = view["subscriptions"].clone();
+        let parents: HashMap<&str, &str> = tree()
+            .filter_map(|agent| Some((agent["id"].as_str()?, agent["parent"].as_str()?)))
+            .collect();
+        let mut sub_agents = BTreeMap::new();
+        for subscription in subscriptions.as_array().into_iter().flatten() {
+            let mut agent = subscription["agent"].as_str().unwrap_or_default();
+            while let Some(parent) = parents.get(agent) {
+                if sub_agents.insert(agent.to_owned(), *parent).is_some() {
+                    break;
+                }
+                agent = parent;
+            }
         }
+        session["line"] = ["id", "workspace", "runs_on", "subject"]
+            .into_iter()
+            .map(|field| (field.to_owned(), line[field].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        session["sub_agents"] = sub_agents
+            .into_iter()
+            .map(|(id, parent)| json!({"id": id, "parent": parent}))
+            .collect();
+        session["subscriptions"] = subscriptions;
     }
 }
 

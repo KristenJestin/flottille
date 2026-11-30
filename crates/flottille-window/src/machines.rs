@@ -284,11 +284,12 @@ pub struct Listed {
     /// and the agent's id there. Its row goes under that agent's only where the window can tell
     /// that row is that machine's (`Snapshot::with_lists`).
     pub pilot_elsewhere: Option<(String, String)>,
-    /// Its line, as its machine's `agent.list` says it, and what its tree follows, as its
-    /// `subscription.list {tree}` does, both from its ghost (`remote.sessions`): `null` while this
-    /// machine holds no ghost of it.
+    /// Its line, as its machine's `agent.list` says it, what its tree follows, as its
+    /// `subscription.list {tree}` does, and the sub-agents those are of, each with its parent, all
+    /// from its ghost (`remote.sessions`): `null` while this machine holds no ghost of it.
     pub line: Value,
     pub subscriptions: Value,
+    pub sub_agents: Value,
 }
 
 impl Listed {
@@ -307,6 +308,7 @@ impl Listed {
                 .map(|(machine, agent)| (machine.to_owned(), agent.to_owned())),
             line: value["line"].clone(),
             subscriptions: value["subscriptions"].clone(),
+            sub_agents: value["sub_agents"].clone(),
         }
     }
 
@@ -1782,6 +1784,7 @@ mod tests {
             pilot_elsewhere: None,
             line: Value::Null,
             subscriptions: Value::Null,
+            sub_agents: Value::Null,
         }
     }
 

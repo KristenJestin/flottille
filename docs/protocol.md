@@ -1615,12 +1615,13 @@ was removed on 2026-11-21).
   machine's name and the agent's id there, as the session's machine said it (`pilots`), or
   `null`: said only of a session of that machine's own list and only naming a member machine
   other than it, and the window puts the row under that agent's only when that machine lists it,
-  never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`
-  and `subscriptions`, a session of another machine whose ghost this machine holds, what its line
-  says of its place, what it runs on and what it is about (`id`, `workspace`, `runs_on`,
-  `subject`, as that machine's `agent.list` gives them) and what its tree follows as its
-  `subscription.list {tree}` does, both as its ghost last reflected them, left out while there is
-  no ghost of it; never its
+  never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
+  `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
+  what its line says of its place, what it runs on and what it is about (`id`, `workspace`,
+  `runs_on`, `subject`, as that machine's `agent.list` gives them), what its tree follows as
+  its `subscription.list {tree}` does and the sub-agents those are of, with those between them and
+  the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
+  there is no ghost of it; never its
   conversation. The event `remote.sessions {name}` says that a machine's list changed.
   Between machines of two builds: `sessions` keeps its closed shape (a field a machine of before
   does not know makes it refuse the whole list), what is new beside it travels as a message of its

@@ -1015,9 +1015,10 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   ghost's last event, on that machine's own connection, reading there what the ghost does not hold
   (the commands, the place, the subscriptions, an earlier page). Its row says what a row of this
   machine says (#1452): the list of this machine's daemon (`remote.sessions`) gives each session
-  with its line and what its tree follows, from its ghost, and the window reads them by the code
-  that reads this machine's own, so that its place and what it runs on, its ticket or pull request
-  with its checks and the runs it follows are said, in a pilot's Leads as anywhere. A ghost goes
+  with its line, what its tree follows and the sub-agents that follow it, from its ghost, and the
+  window reads them by the code that reads this machine's own, so that its place and what it runs
+  on, its ticket or pull request with its checks and the runs it and its sub-agents follow are
+  said, in a pilot's Leads as anywhere. A ghost goes
   when its session leaves that machine's list (it ended, its project is not shown there) or with
   that machine's list (removed from the members). It only reflects: no method writes it, and
   reading, writing, answering, Allow/Deny and Stop go to the session's machine, every request
