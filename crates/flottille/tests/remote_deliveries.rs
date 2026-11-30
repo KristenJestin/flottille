@@ -659,14 +659,18 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
         "reminder",
         "children-status",
         "quota-reset",
+        "workspace-base",
+        "unfollowed",
+    ];
+    // What the daemon there makes for this caller's stand-in, of a call the caller made on that
+    // machine: it is the caller's to be told (#1605).
+    let told = [
         "command-ready",
         "command-ended",
         "service-stopped",
         "service-back",
-        "workspace-base",
         "subscription",
         "vault",
-        "unfollowed",
     ];
 
     let mut sent: Vec<MachineMessage> = own
@@ -680,6 +684,10 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
         "The session's turn ended over there.",
     ));
     sent.push(deliver("wrote", "user-wrote", "the user wrote to it."));
+    sent.extend(
+        told.iter()
+            .map(|kind| deliver(kind, kind, &format!("Told {kind} from over there."))),
+    );
     let answers = sent_with(&key, &pc, sent);
 
     for (kind, answer) in own.iter().zip(&answers) {
@@ -693,6 +701,9 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
         assert!(answer.is_ok(), "{answer:?}");
     }
     prompted(&pc, "The session's turn ended over there.");
+    for kind in told {
+        prompted(&pc, &format!("Told {kind} from over there."));
+    }
     for kind in own {
         assert_eq!(prompts_with(&pc, &format!("Forged {kind} notice.")), 0);
     }
