@@ -87,6 +87,8 @@ mod window_project_settings;
 mod window_project_vault;
 #[path = "../window_raise.rs"]
 mod window_raise;
+#[path = "../window_remote_blocked.rs"]
+mod window_remote_blocked;
 #[path = "../window_remote_tree.rs"]
 mod window_remote_tree;
 #[path = "../window_repositories.rs"]

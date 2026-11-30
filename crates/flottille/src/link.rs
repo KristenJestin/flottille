@@ -3192,6 +3192,19 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_session_carries_its_blocked_as_its_line_says_it() {
+        let blocked = json!({"by": ["Maya"], "why": "review of #12",
+            "on": {"kind": "pull_request", "repository": "api", "number": 12}, "since": 7});
+        let view = json!({
+            "tree": [{"agent": {"id": "a1", "parent": null, "blocked": blocked}}],
+            "subscriptions": [],
+        });
+        let mut sessions = vec![json!({"id": "a1"})];
+        with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+        assert_eq!(sessions[0]["line"]["blocked"], blocked);
+    }
+
+    #[test]
     fn the_link_reads_a_peers_file_the_hub_will_write() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(PEERS_FILE);
