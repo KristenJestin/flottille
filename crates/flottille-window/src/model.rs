@@ -3916,19 +3916,24 @@ mod tests {
             .iter_mut()
             .find(|listed| listed.id == "a1")
             .unwrap();
-        listed.line = json!({"id": "a1", "parent": null, "state": "idle", "project": "app",
-            "workspace": "export", "created_at": 10, "active_at": 20,
+        listed.line = json!({"id": "a1", "workspace": "export",
             "runs_on": {"model": "Fake Large 5.5", "effort": "high"},
             "subject": {"kind": "pull_request", "key": "#12", "title": "Export the report",
                 "from": "the workspace's branch",
                 "pull_request": {"key": "#12", "state": "open", "checks": "failing",
                     "url": "https://git.example/acme/app/pull/12"}}});
-        listed.subscriptions = json!([{"id": 1, "agent": "a1", "source": "run",
-            "events": [], "target": {"forge": "github", "run": 900}}]);
+        // The run it follows itself, and one its sub-agent follows.
+        listed.subscriptions = json!([
+            {"agent": "a1", "source": "run", "target": {"forge": "github", "run": 900},
+                "events": [], "expires_at": 600_000, "paused": false},
+            {"agent": "c1", "source": "run", "target": {"forge": "github", "run": 901},
+                "events": [], "expires_at": 600_000, "paused": false},
+        ]);
+        listed.sub_agents = json!([{"id": "c1", "parent": "a1"}]);
         let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)], &[], &[]);
         assert_eq!(lines[0].place, "export · Fake Large 5.5 · high");
         assert_eq!(lines[0].pull.as_ref().map(|pull| pull.number), Some(12));
-        assert_eq!(lines[0].runs, ["run 900"]);
+        assert_eq!(lines[0].runs, ["run 900", "run 901"]);
     }
 
     #[test]
