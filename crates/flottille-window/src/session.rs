@@ -3005,7 +3005,7 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
-            .child(self.section(2, dock))
+            .child(self.section(1, dock))
             .test_support();
         div()
             .id("session-page")

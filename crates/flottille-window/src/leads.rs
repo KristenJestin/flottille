@@ -79,13 +79,11 @@ fn failing(session: &Session) -> Option<u64> {
 }
 
 /// What `session` waits for that the user can act on: the user themselves, or someone named. A
-/// wait for checks, a run, a timer or a quota says nothing here: its mark does.
+/// wait for checks, a run, a timer or a quota says nothing here: its mark does. Nor does a need
+/// of the user that nothing here names, which its mark already says.
 fn waits_on_someone(session: &Session) -> Option<String> {
     match session.mark? {
-        AgentState::NeedsYou => Some(match session.needs {
-            Some(what) => format!("needs you: {what}"),
-            None => "needs you".to_owned(),
-        }),
+        AgentState::NeedsYou => session.needs.map(|what| format!("needs you: {what}")),
         // Whom it waits on, as its sidebar row's line says it.
         AgentState::Blocked => session.blocked.as_ref().map(|blocked| blocked.line()),
         AgentState::Waiting if session.waits == crate::model::PAUSED => Some(session.waits.clone()),
@@ -161,6 +159,9 @@ pub fn summaries_of(
 /// each, which fades from a state to the next, and the last words of what folds away.
 #[derive(Default)]
 pub struct LedRows {
+    /// The lines as the page last said them; `None` before it said any.
+    lines: Option<Vec<LedLine>>,
+    /// The rows drawn: the lines but those a launch's row says.
     rows: Listing<LedLine>,
     marks: HashMap<String, Entity<StateIcon>>,
     statuses: HashMap<String, Entity<Status>>,
@@ -182,10 +183,8 @@ pub(crate) struct Facts {
 }
 
 impl LedRows {
-    /// Takes the rows as they are now: a new one unfolds, a missing one folds away, one that
-    /// moved slides, and each mark goes to its new state.
+    /// Takes the lines as they are now, and moves each mark to its new state.
     pub fn set<V: 'static>(&mut self, lines: Vec<LedLine>, cx: &mut Context<V>) {
-        let now = cx.background_executor().now();
         for line in &lines {
             let state = line.mark.unwrap_or(AgentState::Idle);
             match self.statuses.get(&line.key) {
@@ -209,27 +208,42 @@ impl LedRows {
                 self.failed.insert(line.key.clone(), number);
             }
         }
-        let reduce = cx.reduce_motion();
+        self.lines = Some(lines);
+    }
+
+    /// Takes the rows to draw, the lines but those of `listed`: a new one unfolds, one that moved
+    /// slides, and one that is missing folds away, be its session led no more or its launch's row
+    /// come to say it. Only a drawn frame takes them, so that a row the launch's row says from the
+    /// first is never one that folds away.
+    fn sync<T>(&mut self, listed: &HashMap<String, T>, cx: &App) {
+        let Some(lines) = &self.lines else {
+            return;
+        };
         self.rows.sync(
-            lines.into_iter().map(|line| (line.key.clone(), line)),
-            now,
-            reduce,
+            lines
+                .iter()
+                .filter(|line| !listed.contains_key(&line.key))
+                .map(|line| (line.key.clone(), line.clone())),
+            cx.background_executor().now(),
+            cx.reduce_motion(),
         );
-        // A row gone for good takes its mark and its words with it.
-        let listed: HashSet<String> = self.rows.rows().map(|row| row.key.to_owned()).collect();
-        self.marks.retain(|key, _| listed.contains(key));
-        self.statuses.retain(|key, _| listed.contains(key));
-        self.asked.retain(|key, _| listed.contains(key));
-        self.failed.retain(|key, _| listed.contains(key));
+        // A row gone for good takes its mark and its words with it; a launch's row keeps its.
+        let kept: HashSet<String> = self
+            .rows
+            .rows()
+            .map(|row| row.key.to_owned())
+            .chain(lines.iter().map(|line| line.key.clone()))
+            .chain(listed.keys().cloned())
+            .collect();
+        self.marks.retain(|key, _| kept.contains(key));
+        self.statuses.retain(|key, _| kept.contains(key));
+        self.asked.retain(|key, _| kept.contains(key));
+        self.failed.retain(|key, _| kept.contains(key));
     }
 
     /// What the session `key` says beyond its title, while it is one the pilot leads.
     pub(crate) fn facts(&self, key: &str, window: &mut Window, cx: &mut App) -> Facts {
-        let line = self
-            .rows
-            .rows()
-            .find(|row| row.key == key && !row.placement.is_gone())
-            .map(|row| row.value);
+        let line = self.lines.iter().flatten().find(|line| line.key == key);
         self.said(key, line, window, cx)
     }
 
@@ -275,21 +289,19 @@ impl LedRows {
     }
 
     /// The rows, but those of `listed`, which the rail lists already as launches on other
-    /// machines.
+    /// machines: one drawn before its launch's row came folds away.
     pub(crate) fn draw<T>(
-        &self,
+        &mut self,
         listed: &HashMap<String, T>,
         shell: Option<WeakEntity<Shell>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
+        self.sync(listed, cx);
         let p = palette(cx);
         let mut drawn = Vec::new();
         for slot in self.rows.rows() {
             let (key, line) = (slot.key, slot.value);
-            if listed.contains_key(key) {
-                continue;
-            }
             let facts = self.said(key, Some(line), window, cx);
             let title = SharedString::from(line.title.clone());
             let title_id = ElementId::Name(format!("rail-led-title-{key}").into());

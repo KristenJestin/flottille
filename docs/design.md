@@ -1312,17 +1312,19 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   leads, in launch order: its state mark and its own title, on one line, cut; under it, only while
   there is something the user can act on, what it waits for when that is the user or someone named,
   in the ink of its mark (`needs you: a permission`, `waits for Maya · review of #12` as its row
-  says it when it is blocked, `paused, resumes when you write`); at the right of the title, only
-  while its checks failed, its pull request's number with a cross (`#12`). No state word, no absent
-  pull request, no ticket, workspace, model or effort: the session's own page says them. A click
-  opens it. A session launched on another machine keeps the one row of its launch (its machine's
-  icon and name), which says those two the same way, what it waits for taking the place of its
-  state; the pilot's own page says the same of a pilot of another machine (`docs/remote.md`,
-  "Machines are one"): both are read from its ghost by the code that reads this machine's. A launch
-  held for the user has no row until it starts: it is asked in "Waiting for you", as any request.
-  Rows unfold, fold away and slide; the mark, the title and the words fade as they change, the
-  words fold away as they leave, the pull request unfolds and folds away beside the title, and a
-  row's hover fades over `HOVER`. A led session's page header says "led by <pilot>", and a line above its composer says
+  says it when it is blocked, `paused, resumes when you write`; a need of the user that nothing here
+  names, as a session of another machine's, has no words, its mark says it); at the right of the
+  title, only while its checks failed, its pull request's number with a cross (`#12`). No state
+  word, no absent pull request, no ticket, workspace, model or effort: the session's own page says
+  them. A click opens it. A session launched on another machine keeps the one row of its launch (its
+  machine's icon and name), which says those two the same way, what it waits for taking the place of
+  its state (its state's words alone, such as `needs you`, stay as its state); the pilot's own page
+  says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
+  from its ghost by the code that reads this machine's. A launch held for the user has no row until
+  it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a
+  row that its launch's row comes to replace folding away as any other; the mark, the title and the
+  words fade as they change, the words fold away as they leave, the pull request unfolds and folds
+  away beside the title, and a row's hover fades over `HOVER`. A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
   ellipsis, in emphasis, never wrapped into the sentence). The row's "⋯" menu of a
