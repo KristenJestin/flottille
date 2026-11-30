@@ -3109,6 +3109,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_listed_session_carries_only_what_is_read_of_what_its_tree_follows() {
+        let follows = |id: usize, agent: &str| {
+            json!({"id": format!("s{id}"), "agent": agent, "source": "run", "kind": "run",
+                "named": "run 900", "target": {"forge": "github", "run": 900}, "events": [],
+                "from": "anyone", "created_at": 1, "expires_at": 2, "paused": false})
+        };
+        // `c1`, a sub-agent of the listed `a1`, follows; `c2` follows nothing.
+        let mut subscriptions = vec![follows(0, "c1")];
+        subscriptions.extend((1..150).map(|id| follows(id, "a1")));
+        let view = json!({
+            "tree": [
+                {"agent": {"id": "a1", "parent": null, "workspace": "export", "title": "T"}},
+                {"agent": {"id": "c1", "parent": "a1", "title": "Watcher"}},
+                {"agent": {"id": "c2", "parent": "a1", "title": "Reader"}},
+            ],
+            "subscriptions": subscriptions,
+        });
+        let mut sessions = vec![json!({"id": "a1"})];
+        with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+
+        // The sub-agent that follows, under its session; nothing else of the tree.
+        assert_eq!(
+            sessions[0]["sub_agents"],
+            json!([{"id": "c1", "parent": "a1"}])
+        );
+        let carried = sessions[0]["subscriptions"].as_array().unwrap();
+        assert_eq!(carried.len(), 100, "a hundred of a tree at most");
+        assert_eq!(
+            carried[0],
+            json!({"agent": "c1", "source": "run",
+                "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
+                "paused": false})
+        );
+    }
+
+    #[test]
     fn the_link_reads_a_peers_file_the_hub_will_write() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(PEERS_FILE);
