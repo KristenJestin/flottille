@@ -186,14 +186,11 @@ window, the command line, the tools and the docs.
    The user asks for it in words; there are no presets and no "solo" modes.
 10. **The agent knows nothing of phones or clients.** It asks (`ask`); Flottille routes: to its
     parent or pilot when reachable, to the user wherever they are otherwise.
-11. **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a device the hub
-    paired as a `runner` is the user, with the user's powers; a machine sends any action of its
-    agents to the machine of its target, which runs it as locally. The user's requests stay signed
-    by their device, bounded by its role. Kept until the code follows.
-
-    **The user's actions are signed by their device's key.** A machine may carry them, never forge
-    them. A machine on its own can do only what an agent can: start a session (judged by the gate),
-    deliver a report, ask, forward a request.
+11. **A device the hub paired as a `runner` is the user**, with the user's powers
+    ([Machines are one](#machines-are-one)): a machine sends any action of its agents to the
+    machine of its target, which runs it as locally, the caller its full stand-in there (#1539). The
+    user's actions are signed by their device's key, bounded by its role: a machine may carry them,
+    never forge them.
 12. **Vault and Connections are shareable**, entry by entry, with the user's consent, end to end
     into the other machine's keyring. A remote connection's sign-in is done from a client that has a
     browser. Local connections and the services of a machine (`projects.md`, "Services") stay the
@@ -247,11 +244,9 @@ window, the command line, the tools and the docs.
   wakes it otherwise ("Notifications").
 - **Two kinds of traffic on a link**, kept apart by the link's protocol name (ALPN or its
   equivalent): `client`, the user's requests (the methods of `protocol.md`, each signed by a
-  device), and `machine`, the closed set of messages one machine sends another for its agents
-  ("What a machine may send"). A message of one kind on the other is refused.
-  **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): no closed set of
-  messages; every action of an agent crosses and runs there through the code it runs through
-  locally. Kept until the code follows.
+  device), and `machine`, what one machine sends another for its agents ("What a machine may
+  send"): every action of an agent crosses and runs there through the code it runs through
+  locally. A message of one kind on the other is refused.
 - **The protocol is the daemon's** (`protocol.md`), unchanged in its framing: the same requests,
   answers and events, numbered, resumed with `events.watch {after}`. It was written for this.
 - **When the hub is down**, devices do not link to each other: the links open end, on both sides,
@@ -1074,21 +1069,17 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
 
 ## What a machine may send
 
-**Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): no closed list of what may
-cross: every action of an agent is sent to the machine of its target and runs there through the very
-code it runs through locally, the caller a full stand-in. The list below, and "Nothing else" after
-it, describe the code as it is. Kept until the code follows.
-
-On the `machine` side of a link, a machine sends only these messages, signed with its machine key,
-each naming the agent of its own that it acts for, and the receiving machine checks each against
-what it recorded (that this agent of that machine started that session, or is that child's parent):
+No closed list of what may cross ([Machines are one](#machines-are-one), #1539): every action of
+an agent is sent to the machine of its target and runs there through the very code it runs through
+locally, the caller a full stand-in. On the `machine` side of a link, a machine sends these
+messages, signed with its machine key, each naming the agent of its own that it acts for:
 
 | Message | What it does on the receiving machine |
 |---|---|
 | `launch` | Starts a session or a child for an agent of the sender (`agent_launch` with `machine`), judged by the receiving machine's gate ("A tree across machines"). |
 | `git` | Sends a bundle of a place's commits and its uncommitted work, or of a session's new commits on its way back ("What travels"). |
-| `deliver` | A delivery for an agent of the receiver: a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, as `design.md` §5.2–5.3 make them. |
-| `call` | One of the tree's tools aimed at a session of the receiver: one the caller started (`agent_send`, `agent_status`, `agent_stop`, `session_send`, `session_read`, `approval_answer`, and `review` `{start, agent}` of a led session, checked against the launch, `workspace` `remove` of the workspace made for it, and `session_losses`, the machine's own, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation; a read carries the caller's fields as any other does), or any other, by any tool of the tree that addresses a session (`launch` left empty, `agent` the session, with the caller's `project`, `title`, `tree` and `mode`): judged there as the same call of one of its own agents ("Sessions of another machine").
+| `deliver` | A delivery for the agent of the receiver that started that launch, of any kind its tree makes on one machine (a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, an extension's result, as `design.md` §5.2–5.3 make them), its kind a short word. |
+| `call` | Any call of an agent of the sender, aimed at the machine it runs on: `agent` the agent it addresses there, `launch` the launch that started it from the sender (empty for one it did not start), with the caller's `project`, `title`, `tree`, `mode` and `tools`. Played there through the very path of that machine's agents' calls, the caller its full stand-in ("Sessions of another machine"): no list of the tools that may cross. Beside them, the sender's daemon's own: `following` (whether a pilot still follows the session it leads there), the close of what its agent started when that agent ends (`agent_stop` saying why), and `session_losses`, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation. A call of a machine of before names no project, mode nor tree for what its agent started there: those of the launch are taken. |
 | `capabilities` | What a runner offers: its projects, its agents signed in, its free slots ("Roles"). |
 | `share` | A vault entry or a connection the user shared, signed by their device ("Sharing"): `{"request", "entry", "secret"}`, the device's signed `vault.share` as the client wrote it, the entry's metadata, its secret; for a connection (`share_connection`), `{"request", "connection", "entries": [{"entry", "secret"}]}`, the signed `connection.share`, the declaration, and each entry the request names with its secret. |
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
@@ -1098,8 +1089,9 @@ what it recorded (that this agent of that machine started that session, or is th
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list` and its tree's `vault.asks` there), and `gone` when it leaves the list. Kept by the sender of the message, a ghost of 500 sessions a machine at most. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 
-Nothing else: no user method but the kept close, no `approval.approve`, no `agent.mode`, no `agent.send` as the user, no
-change of the member list (those go to the hub, signed by a device). A machine that forwards a
+No user method but the kept close, no `approval.approve`, no `agent.mode`, no `agent.send` as the
+user, no change of the member list (those go to the hub, signed by a device): an agent's call is the
+agent's, never the user's. A machine that forwards a
 user's request does so on the `client` side, with the device's signature.
 
 ## A tree across machines
@@ -1121,15 +1113,15 @@ local child's work; nothing moves your branch.*
 - **Who**: as today. `led` and `handed` from a root only; `child` from any agent that launches
   children. A led session on the computer may start a child on the server; a led session on the
   server is a root there, and may start its own children there.
-- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the caller is a full
-  stand-in there, known as the parent of what it launched: a child of another machine has its
-  parent, and is no child without one; nothing is refused it that a child here is not refused, and
-  its tree's mode is its own. Kept until the code follows.
-
-  **A child there is a child** (#1274). On the machine it runs on, a `child` an agent of another
-  machine launched has no parent, and is a child all the same: a child's tools (none of the
-  project's actions, no `session_*`, no `agent_*` at the depth limit), and its parent's depth plus
-  one, so the depth limit holds across machines. The launch carries the caller's `depth`, left out
+- **A child there is a child** (#1274, #1539). On the machine it runs on, a `child` an agent of
+  another machine launched has its parent there: that agent, stood in for there
+  (`<caller>@<machine's key>`, "Sessions of another machine"), as `agent.show` says (`parent`). It
+  is a child as one here is: a child's tools (none of the project's actions, no `session_*`, no
+  `agent_*` at the depth limit), and its parent's depth plus one, so the depth limit holds across
+  machines. What it tells its parent crosses back to its parent's machine; its parent writes to
+  it, reads it and stops it through that stand-in, by the same tools as a parent here. What that
+  machine does for a root it does for such a child (its tree's root there, its mode its own, kept
+  in no list of sessions). The launch carries the caller's `depth`, left out
   at 0 so that a machine of before reads it; a child asked for by an agent at the limit is refused
   there (`agent b1 of pc is at the depth limit (1): it cannot launch children`). `agent.list`,
   `agent.show` and the tree say whose it is, `launched_from: {machine, agent, kind}`; the window
@@ -1377,26 +1369,24 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   two machines list is refused, naming both: ids are each machine's own. A child an agent of
   another machine launched is a child there too, never listed nor called as a session.
   A session the caller started there, named by its title, is called as by its id.
-- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the caller is a full
-  stand-in there, with its tree's mode, known as the parent of what it launched, with all its tools,
-  not a hollow `<caller>@<machine's key>` given five: no leave is asked that one machine would not
-  ask (a launched session writing to its launcher included). Kept until the code follows.
-
-  **Judged by the machine it runs on, by the same code.** The caller's daemon sends the call as it
-  is (`call`, signed with its machine key) and judges nothing of it. The receiving machine stands
-  the caller in by an agent of its own, `<caller>@<machine's key>` (never an id of its own, never
-  listed, shown as `agent <id> of pc`), in the caller's project by its name and in its tree's mode,
-  and plays the call through the very path of its own agents' calls: the gate, the judge, the
-  user's leave per pair, what is held for the user in every mode (the first message to a session
-  the caller did not start, ending one, a first read across projects), the tool itself. A call
-  held there is a request of that machine's user, answered at once as held; its answer comes back
-  as the `approval` delivery it would be on one machine (`deliver`, its `launch` `request-<n>`,
-  taken only by the agent that waits for that very request of that machine). Nothing gives a
-  caller of another machine more than an agent of that machine: no other tool than
-  `session_read`, `session_send`, `agent_status`, `agent_send` and `agent_stop` (a tool added to
-  the tree later is not given until it is written there), and `review` for one call alone, the
-  start of the review of a session it leads there ("What travels"), no secret, no file: when its project is
-  not on that machine, its place is a folder that does not exist. Its answer, whatever its
+- **Judged by the machine it runs on, by the same code** (#1539). The caller's daemon sends the
+  call as it is (`call`, signed with its machine key) and judges nothing of it. The receiving
+  machine stands the caller in by an agent of its own, its **full stand-in**,
+  `<caller>@<machine's key>` (never an id of its own, never listed, shown as `agent <id> of pc`):
+  in the caller's project by its name, in its tree's mode, with every tool its caller has (the
+  call carries them, `tools`; those that machine serves), the pilot of the sessions and the parent
+  of the children it started there. It plays the call through the very path of its own agents'
+  calls: the gate, the judge, the user's leave per pair, what is held for the user in every mode
+  (the first message to a session the caller did not start, ending one, a first read across
+  projects), the tool itself; no leave is asked that one machine would not ask (a launched
+  session writing to its launcher included), and no tool is refused it that its caller has. A
+  call held there is a request of that machine's user, answered at once as held; its answer comes
+  back as the `approval` delivery it would be on one machine (`deliver`, its `launch`
+  `request-<n>`, taken only by the agent that waits for that very request of that machine). Bare
+  mode holds there as here: the stand-in has only Flottille's tools, and runs nothing of its own.
+  When its project is not on that machine, its place is a folder that does not exist; the removal
+  of the workspace of a session or child it started there is played in that workspace's project,
+  its commits sent back first ("Coming back"). Its answer, whatever its
   outcome (a refusal and a "cannot answer now" too), is masked again of the caller's machine's
   secrets, then cut there as a local result is (a refusal at the error limit), saying so. That
   machine's cut comes after the masking and splits no secret. The whole answer is masked first,
@@ -1405,8 +1395,10 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   line of its own; and in such a result each line end, as a long line is shown as several), the
   start of such a secret before the cut and its end after it (6 bytes or more) are masked too,
   so that no half of one is shown; an answer without
-  an outcome, or a call without a project, comes from an older daemon and is refused saying that
-  daemon needs updating. A machine stands in 64 callers of one other machine at most
+  an outcome, or a call of another session without a project, comes from an older daemon and is
+  refused saying that daemon needs updating; a call of an older daemon of what its agent started
+  there takes that launch's project, mode and tree. A machine of before sends no tools: its
+  stand-in has the one it calls. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
@@ -2343,13 +2335,12 @@ on a real phone, by hand, and reported.
 ## Defaults taken, to confirm
 
 **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the entries below that
-give another machine a rule of its own, each kept until the code follows: a child of another
-machine without a parent and what is refused it (#1274's depth at every open, #1275's child
-counted as a session an agent started and session that cannot be detached, #1304's refusals and
-depth); the hollow stand-in (#1250's leave that the writer's end does not take, a held call's `<caller>@<key>`, a stand-in's folder that does not exist;
-#1263's reach to one machine only and stand-ins kept by an unread member list; #1361's cap of a
-pilot); the closed list of calls a caller may
-make, `review` for one call alone among them ("Across machines", #1279); #1272's led session whose
+give another machine a rule of its own, each kept until the code follows: what is refused a child
+of another machine apart from a child here (#1274's depth at every open, #1275's child counted as
+a session an agent started and session that cannot be detached, #1304's refusals and depth); what
+the stand-in keeps of its own (#1250's leave that the writer's end does not take, a held call's
+`<caller>@<key>`, a stand-in's folder that does not exist; #1263's reach to one machine only and
+stand-ins kept by an unread member list; #1361's cap of a pilot); #1272's led session whose
 pilot is a stand-in and a row under its pilot; the rows of another machine's launches (a reported
 child that stays under its pilot, rows of the tree that nothing offers to end, #1280); and #1441's phone
 row of a session led from another machine.
@@ -2485,8 +2476,8 @@ row of a session led from another machine.
   itself launched on the sender: that one is a session an agent started whatever the launch says.
   Of any other caller, the receiving machine cannot know better, and the machines are the user's
   own.
-- **A child on another machine counts as a session an agent started** (#1275): it has no parent
-  there yet, and the launch that started it says it was launched, so its `led` and `handed`
+- **A child on another machine counts as a session an agent started** (#1275): its parent there
+  is a stand-in, and the launch that started it says it was launched, so its `led` and `handed`
   launches would be held for its parent, then the user, never the judge's. Since #1274 it is also
   a real child, whose such launches are refused outright, so the rule is a second line there.
 - **A child on another machine is not held for the chain** (#1275): a session an agent started
