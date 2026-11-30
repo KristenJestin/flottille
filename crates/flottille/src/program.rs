@@ -75,8 +75,9 @@ mod tests {
         assert_eq!(of(exe, Started::ByAnother), path);
     }
 
-    /// The places of the program's two crates (this one and the window's) that ask the standard library for this program without [`own`],
-    /// and why each may: none starts a process that talks to this one from it.
+    /// The places of the program's two crates (this one and the window's) that ask the standard
+    /// library for this program without [`own`], and why each may: none starts a process that
+    /// talks to this one from it.
     const NOT_STARTED: [(&str, usize, &str); 5] = [
         ("program.rs", 1, "`own` itself"),
         (
