@@ -218,6 +218,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         launched: launched(daemon, caller),
         depth: caller.depth,
         copied: crate::travelled::copied(&project, &repositories),
+        tools: crate::across::carried(daemon, caller),
     };
     let judged = remote
         .send(
@@ -1228,17 +1229,13 @@ async fn with_agent(
     let role = crate::roles::role(role).ok_or_else(|| format!("there is no role {role}"))?;
     let mode =
         GateMode::parse(launch.asked["mode"].as_str().unwrap_or_default()).unwrap_or_default();
-    // A led or handed session records the agent that started it as one started here does: the
-    // caller, stood in for here.
+    // A child records its parent, and a led or handed session the agent that started it, as one
+    // started here does: the caller, stood in for here.
     let led = launch.kind == "led";
-    let pilot = match !child {
-        true => Some(crate::across::pilot_stand_in(
-            daemon,
-            &launch,
-            &asked.project,
-            mode,
-        )?),
-        false => None,
+    let caller = crate::across::pilot_stand_in(daemon, &launch, &asked.project, mode)?;
+    let (parent, pilot) = match child {
+        true => (Some((caller, asked.depth)), None),
+        false => (None, Some(caller)),
     };
     let agent = agents::create(
         daemon,
@@ -1248,9 +1245,8 @@ async fn with_agent(
             workspace: Some(workspace.clone()),
             preparing: true,
             role,
-            parent: None,
             // A child here of an agent of there: at that agent's depth plus one.
-            remote_parent_depth: child.then_some(asked.depth),
+            parent,
             title: Some(asked.title.trim().to_owned()),
             brief: asked.brief.clone(),
             provider: Some(asked.provider.clone()),

@@ -805,6 +805,16 @@ pub(crate) fn sent_with(
     })
 }
 
+/// What another machine answered a forged message with, a refusal: the link's, or the refusal of
+/// the call played there as one of its own agents' calls.
+pub(crate) fn refusal(answer: &Result<Value, String>) -> String {
+    match answer {
+        Err(why) => why.clone(),
+        Ok(answer) if answer["outcome"] == "refused" => answer["text"].as_str().unwrap().to_owned(),
+        Ok(answer) => panic!("not refused: {answer:#}"),
+    }
+}
+
 /// A launch as a machine's daemon sends it, for `caller`.
 pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
     LaunchAsk {
@@ -828,6 +838,7 @@ pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
         launched: false,
         depth: 0,
         copied: Vec::new(),
+        tools: Vec::new(),
     }
 }
 

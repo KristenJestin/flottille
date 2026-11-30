@@ -172,7 +172,7 @@ fn stops(daemon: &Daemon) -> Vec<Value> {
     let mut roots: Vec<&flottille_core::agent::Agent> = Vec::new();
     for id in &alive {
         let mut agent = by_id.get(id.as_str()).copied();
-        while let Some(parent) = agent.and_then(|a| a.parent.as_deref()) {
+        while let Some(parent) = agent.and_then(|a| a.parent_here()) {
             match by_id.get(parent) {
                 Some(found) => agent = Some(found),
                 None => break,

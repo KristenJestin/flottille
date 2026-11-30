@@ -830,7 +830,6 @@ fn unsubscribe_from_a_led_session() {
 // The children.
 
 #[test]
-#[ignore = "#1512, next round: a child launched across has no parent there, its caller a stand-in"]
 fn child_tools_and_depth() {
     parity(|topology| {
         let play = Play::new(topology, "auto", json!([]));

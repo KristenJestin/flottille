@@ -1799,7 +1799,7 @@ async fn created(
         .ok()
         .flatten()
         // A child an agent of another machine launched has no parent here, and is no session.
-        .is_some_and(|agent| agent.parent.is_none() && agent.depth == 0);
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0);
     let events = crate::extensions::subscribed_on_create(daemon, &place.project);
     if !session || events.is_empty() {
         return String::new();

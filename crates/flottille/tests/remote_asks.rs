@@ -394,7 +394,7 @@ fn no_agent_allows_a_request_across_machines() {
         vec![call("c1", "allow"), call("c2", "approve")],
     );
     for answer in &answers {
-        let refused = answer.clone().unwrap_err();
+        let refused = crate::remote_launch::refusal(answer);
         assert!(refused.contains("forward"), "{refused}");
     }
     a_while();

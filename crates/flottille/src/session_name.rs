@@ -152,7 +152,7 @@ pub fn resolve(
         .read(|store| store.agents())
         .map_err(|error| failed(error.to_string()))?
         .into_iter()
-        .filter(|agent| agent.parent.is_none() && agent.project == among)
+        .filter(|agent| agent.parent_here().is_none() && agent.project == among)
         .collect();
     roots.sort_by_key(|agent| std::cmp::Reverse((last_sign(agent), agent.created_at)));
     // Only a tool of the tree reaches another machine's sessions.

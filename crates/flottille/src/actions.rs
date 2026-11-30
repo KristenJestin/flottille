@@ -919,7 +919,7 @@ pub(crate) fn is_root_agent(daemon: &Daemon, agent: &str) -> bool {
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .is_some_and(|agent| agent.parent.is_none() && agent.depth == 0)
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0)
 }
 
 /// A task in words: its line, where it runs and what it is.
@@ -3051,7 +3051,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         };
 
         for kind in ["led", "handed"] {

@@ -1177,7 +1177,7 @@ pub(crate) fn try_sessions_of(
     let agents = daemon.read(|store| store.agents())?;
     let parents: HashMap<&str, Option<&str>> = agents
         .iter()
-        .map(|agent| (agent.id.as_str(), agent.parent.as_deref()))
+        .map(|agent| (agent.id.as_str(), agent.parent_here()))
         .collect();
     fn root<'a>(parents: &HashMap<&'a str, Option<&'a str>>, mut id: &'a str) -> &'a str {
         while let Some(Some(parent)) = parents.get(id) {
@@ -1217,7 +1217,7 @@ pub(crate) fn try_sessions_of(
         .iter()
         // A child an agent of another machine launched here is that agent's, no session to list.
         .filter(|agent| {
-            agent.parent.is_none()
+            agent.parent_here().is_none()
                 && !agent.state.is_final()
                 && projects
                     .as_ref()

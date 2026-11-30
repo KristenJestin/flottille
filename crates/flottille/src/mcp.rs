@@ -1159,7 +1159,7 @@ fn ask_goes(daemon: &Daemon, agent: &str) -> String {
             "Yours goes to the agent that leads your session from another machine, which answers \
              with session_send; while that machine is off, to the user, in their inbox."
         }
-        Some(agent) if agent.parent.is_some() => {
+        Some(agent) if agent.parent_here().is_some() => {
             "Yours goes to your parent, the agent that launched you, which answers with \
              [flottille:parent]: what you need from it goes here."
         }
@@ -1233,9 +1233,6 @@ pub struct Grant {
     pub place: Place,
     /// The agent is a root another agent started for the user: it starts none without the user.
     pub launched: bool,
-    /// A caller of another machine stood in for here, reading the session or child it started
-    /// here (`across::serve_call`): that agent, read without a leave, its child as its parent.
-    pub reads: Option<String>,
 }
 
 /// What a tool did.
@@ -1764,17 +1761,21 @@ fn base64url(bytes: &[u8]) -> String {
 /// The agent's tools that this server serves, in the agent's order: the agent holds them as its
 /// provider names them.
 fn served(provider: &Provider, tools: &[String]) -> Vec<&'static str> {
-    tools
-        .iter()
-        .filter_map(|tool| definition(provider.tool_of(tool)?))
+    named(tools.iter().filter_map(|tool| provider.tool_of(tool)))
+}
+
+/// The tools of `names` this machine serves, by Flottille's names: those of a caller of another
+/// machine, the others no tool here.
+pub(crate) fn named<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    names
+        .filter_map(definition)
         .map(|definition| definition.name)
         .collect()
 }
 
 /// The grant of an agent's process: its tools that are served, in its order, and its place.
 pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
-    // A caller of another machine has no process here: the tools of the tree that address a
-    // session, as it was given them.
+    // A caller of another machine has no process here: the tools its caller has.
     if crate::across::is_stand_in(&agent.id) {
         return Ok(crate::across::stand_in_grant(daemon, agent));
     }
@@ -1802,7 +1803,6 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
         tools,
         place,
         launched: crate::launches::launched(daemon, agent),
-        reads: None,
     })
 }
 
@@ -1817,7 +1817,7 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         provider,
         project,
         // A child an agent of another machine launched has no parent here, and is at depth 1.
-        agent.parent.is_none() && agent.depth == 0,
+        agent.parent_here().is_none() && agent.depth == 0,
         agent.depth,
         crate::vault::listed_to(daemon, project),
         crate::extensions::launched(daemon, &agent.id)
@@ -4723,7 +4723,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         }
     }
 

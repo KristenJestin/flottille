@@ -3079,14 +3079,15 @@ impl Store {
         } else {
             self.connection.execute(
                 "UPDATE agents SET title = ?2, project = ?3, gate_mode = ?4, brief = ?5, \
-                 updated_at = ?6 WHERE id = ?1",
+                 updated_at = ?6, tools = ?7 WHERE id = ?1",
                 params![
                     agent.id,
                     agent.title,
                     agent.project,
                     agent.gate_mode.as_str(),
                     agent.brief,
-                    now_ms()
+                    now_ms(),
+                    serde_json::to_string(&agent.tools)?,
                 ],
             )?;
         }
@@ -3110,8 +3111,8 @@ impl Store {
             "SELECT count(*) FROM agents AS s WHERE instr(s.id, '@') > 0 \
              AND substr(s.id, instr(s.id, '@') + 1) = ?1 AND s.id != ?2 \
              AND NOT (EXISTS (SELECT 1 FROM agents WHERE launched_by = s.id \
-             OR detached_from = s.id) AND NOT EXISTS (SELECT 1 FROM agents \
-             WHERE (launched_by = s.id OR detached_from = s.id) \
+             OR detached_from = s.id OR parent = s.id) AND NOT EXISTS (SELECT 1 FROM agents \
+             WHERE (launched_by = s.id OR detached_from = s.id OR parent = s.id) \
              AND state NOT IN ('ended', 'failed')))",
             params![machine, id],
             |row| row.get(0),
@@ -3140,11 +3141,12 @@ impl Store {
         let mut forgotten = 0;
         for (id, at) in stand_ins {
             let machine = id.split_once('@').map_or("", |(_, machine)| machine);
-            // One that leads a session here, or led it before it was detached, is kept with it.
+            // One that leads a session here, or led it before it was detached, or is the parent of
+            // a child here, is kept with it.
             if at < idle_before || left(machine) {
                 forgotten += transaction.execute(
                     "DELETE FROM agents WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM agents \
-                     WHERE launched_by = ?1 OR detached_from = ?1)",
+                     WHERE launched_by = ?1 OR detached_from = ?1 OR parent = ?1)",
                     params![id],
                 )?;
             }

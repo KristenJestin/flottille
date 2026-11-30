@@ -220,6 +220,16 @@ impl Agent {
         self.parent.is_some() || self.depth > 0
     }
 
+    /// Its parent when that parent runs on this machine: none for a root, nor for a child an agent
+    /// of another machine launched here, whose parent is that agent stood in for here
+    /// (`<agent>@<machine's key>`, the only ids that hold an `@`). What this machine does for a root
+    /// it does for such a child; its parent there is told what a parent here is.
+    pub fn parent_here(&self) -> Option<&str> {
+        self.parent
+            .as_deref()
+            .filter(|parent| !parent.contains('@'))
+    }
+
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::to_value(self).expect("an agent is always JSON")
     }

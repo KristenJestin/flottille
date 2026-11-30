@@ -73,7 +73,7 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
     let done = match tool {
         "agent_launch" => launch(daemon, &caller, args).await,
         "agent_send" => send(daemon, &caller, args),
-        "agent_status" => status(daemon, &caller, grant.reads.as_deref(), args),
+        "agent_status" => status(daemon, &caller, args),
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
         // The two names `ask` replaced stay answered for one release, routed as `ask` is.
@@ -111,7 +111,7 @@ pub fn named(agent: &Agent) -> String {
 fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     match daemon.read(|store| store.agent(id)) {
         Ok(Some(agent))
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && !crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Ok(agent)
@@ -121,23 +121,6 @@ fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome>
         ))),
         Err(error) => Err(failed(error)),
     }
-}
-
-/// The child `agent_status` reads: one of the caller's, or the child of this machine that
-/// `reads` names when an agent of another machine launched it (a session it leads is no child).
-fn status_child(
-    daemon: &Daemon,
-    caller: &Agent,
-    reads: Option<&str>,
-    id: &str,
-) -> Result<Agent, Outcome> {
-    if reads == Some(id)
-        && let Ok(Some(child)) = daemon.read(|store| store.agent(id))
-        && crate::across::remote_child(daemon, &child)
-    {
-        return Ok(child);
-    }
-    child_of(daemon, caller, id)
 }
 
 // Launching.
@@ -388,7 +371,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let session = asked.session();
     // Checked again here, as the request was: only a root starts a root. A child an agent of
     // another machine launched has no parent here, and is a child: its depth says it.
-    if session && (caller.parent.is_some() || caller.depth > 0) {
+    if session && (caller.parent_here().is_some() || caller.depth > 0) {
         return Err(refused(crate::actions::CHILD_ROOTS));
     }
     let led = asked.kind() == LaunchKind::Led;
@@ -503,7 +486,6 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             preparing,
             role,
             parent: (!session).then(|| (caller.id.clone(), caller.depth)),
-            remote_parent_depth: None,
             title: Some(asked.title.trim().to_owned()),
             brief: asked.brief.clone(),
             provider,
@@ -719,7 +701,7 @@ pub fn launch_for_extension(
     let launcher = crate::extensions::launched(daemon, &parent.id);
     let allowed = match launcher {
         // A child an agent of another machine launched has no parent here, and is no session.
-        None => parent.parent.is_none() && parent.depth == 0,
+        None => parent.parent_here().is_none() && parent.depth == 0,
         Some((owner, _)) => owner.name == extension,
     };
     if !allowed {
@@ -761,7 +743,6 @@ pub fn launch_for_extension(
             preparing: false,
             role: &roles::LAUNCHED,
             parent: Some((parent.id.clone(), parent.depth)),
-            remote_parent_depth: None,
             title: Some(title.to_owned()),
             brief: brief.to_owned(),
             provider: provider.provider,
@@ -828,7 +809,7 @@ pub fn brief_at_start(daemon: &Arc<Daemon>) {
     };
     for agent in agents {
         // A session the user started has its message delivered where it is made, as theirs.
-        let launched = agent.parent.is_some()
+        let launched = agent.parent_here().is_some()
             || agent.launched_by.is_some()
             || agent.detached_from.is_some()
             || crate::extensions::started(daemon, &agent.id)
@@ -885,7 +866,8 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     }
     let Some(launcher) = agent.launched_by.as_ref().or(agent.detached_from.as_ref()) else {
         // An extension's session was not started with the user's words.
-        let theirs = agent.parent.is_none() && !crate::extensions::started(daemon, &agent.id);
+        let theirs =
+            agent.parent_here().is_none() && !crate::extensions::started(daemon, &agent.id);
         let kind = if theirs { "user" } else { "brief" };
         return (kind, brief);
     };
@@ -1070,13 +1052,17 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             return Err(refused(format!(
                 "refused: {id} is one of your children: they are written to with agent_send"
             )));
         }
         // A child an agent of another machine launched here has no parent here, and is one.
-        Some(agent) if agent.parent.is_some() || crate::across::remote_child(daemon, &agent) => {
+        Some(agent)
+            if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
+        {
             return Err(refused(format!(
                 "refused: {id} is a child of another session: it is written to by its parent, \
                  never with session_send"
@@ -1247,9 +1233,8 @@ struct Status {
     after: Option<u64>,
 }
 
-/// `agent_status`: how the children do, or the conversation of one of them. `reads`: the child a
-/// caller of another machine started here, which it reads as its parent (`Grant::reads`).
-fn status(daemon: &Daemon, caller: &Agent, reads: Option<&str>, args: Value) -> Done {
+/// `agent_status`: how the children do, or the conversation of one of them.
+fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
     let asked: Status = arguments("agent_status", args)?;
     match asked.action.as_deref().unwrap_or("status") {
         "status" => {
@@ -1271,7 +1256,7 @@ fn status(daemon: &Daemon, caller: &Agent, reads: Option<&str>, args: Value) -> 
                     )));
                 }
             };
-            states(daemon, caller, reads, asked.agent_id, full)
+            states(daemon, caller, asked.agent_id, full)
         }
         "conversation" => {
             if asked.detail.is_some() {
@@ -1285,7 +1270,7 @@ fn status(daemon: &Daemon, caller: &Agent, reads: Option<&str>, args: Value) -> 
                      to read: agent_status without it lists your children",
                 ));
             };
-            read(daemon, caller, reads, &id, asked.after)
+            read(daemon, caller, &id, asked.after)
         }
         other => Err(refused(format!(
             "refused: agent_status has no action {other:?}: its actions are status (the default) \
@@ -1295,15 +1280,9 @@ fn status(daemon: &Daemon, caller: &Agent, reads: Option<&str>, args: Value) -> 
 }
 
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
-fn states(
-    daemon: &Daemon,
-    caller: &Agent,
-    reads: Option<&str>,
-    id: Option<String>,
-    full: bool,
-) -> Done {
+fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Done {
     let children = match id {
-        Some(id) => vec![status_child(daemon, caller, reads, &id)?],
+        Some(id) => vec![child_of(daemon, caller, &id)?],
         None => daemon
             .read(|store| store.children(&caller.id))
             .map_err(failed)?
@@ -1419,7 +1398,7 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
     match agent.state {
         AgentState::Working => "in a turn".into(),
         _ if agent.reported_at.is_some() => "reported".into(),
-        _ if agent.waiting_on_answer && agent.parent.is_some() => {
+        _ if agent.waiting_on_answer && agent.parent_here().is_some() => {
             "waiting for its parent's answer".into()
         }
         _ if agent.waiting_on_answer && waits_on_pilot(daemon, agent) => {
@@ -1648,14 +1627,8 @@ fn joined(
     Some((lines, last.max(crossed)))
 }
 
-fn read(
-    daemon: &Daemon,
-    caller: &Agent,
-    reads: Option<&str>,
-    id: &str,
-    after: Option<u64>,
-) -> Done {
-    let child = status_child(daemon, caller, reads, id)?;
+fn read(daemon: &Daemon, caller: &Agent, id: &str, after: Option<u64>) -> Done {
+    let child = child_of(daemon, caller, id)?;
     let Page { lines, after, more } =
         conversation(daemon, &child, after.unwrap_or(0)).map_err(failed)?;
     let mut text = format!("The conversation of {}:\n", named(&child));
@@ -1738,20 +1711,24 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         ))),
         // The agents an extension launched under the caller are the extension's, not its children.
         Some(agent)
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Err(refused(format!(
                 "refused: {id} is not one of your children: agent_status lists them"
             )))
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             Ok(Stopped::Child(agent))
         }
         Some(agent) if agent.id == caller.id => Err(refused(format!(
             "refused: {id} is your own session: agent_stop ends another; end your turn instead"
         ))),
-        Some(agent) if agent.parent.is_some() || crate::across::remote_child(daemon, &agent) => {
+        Some(agent)
+            if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
+        {
             Err(refused(format!(
                 "refused: {id} is a child of another session: it is stopped by its parent, never \
                  by you"
@@ -1933,7 +1910,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         )));
     }
     // A child of an agent of another machine reports to it as to a parent here.
-    let parented = caller.parent.is_some() || crate::across::remote_child(daemon, caller);
+    let parented = caller.parent_here().is_some() || crate::across::remote_child(daemon, caller);
     if caller.reported_at.is_some() && parented {
         return Err(refused(
             "refused: you reported already: your session ends with this turn, end it now",
@@ -2043,7 +2020,7 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
         .into_iter()
         .find_map(|kind| crate::across::starter(daemon, caller, kind))
         .and_then(Result::err);
-    let parented = caller.parent.is_some()
+    let parented = caller.parent_here().is_some()
         || (crate::across::remote_child(daemon, caller) && offline.is_none());
     let to = match (parented, &pilot) {
         (true, _) => "parent",
@@ -2255,7 +2232,7 @@ pub fn questions_to_user(
     pilot: &str,
     offline: Option<&str>,
 ) -> usize {
-    if session.parent.is_some() || !session.waiting_on_answer || session.state.is_final() {
+    if session.parent_here().is_some() || !session.waiting_on_answer || session.state.is_final() {
         return 0;
     }
     let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
@@ -2515,8 +2492,8 @@ fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     // A child an agent of another machine launched forwards to it.
     let above = caller
-        .parent
-        .clone()
+        .parent_here()
+        .map(str::to_owned)
         .or_else(|| crate::across::caller_of(daemon, caller, "child"));
     let to = above.clone().unwrap_or_else(|| approval::USER.to_owned());
     let forwarded = daemon
@@ -2573,7 +2550,7 @@ pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
         "\n\nAnswer with approval_answer {{\"request_id\": {}, \"decision\": \"forward\" or \
          \"deny\", \"why\": \"…\"}}. You cannot allow it: forward it when {} should decide.",
         request.number,
-        if holder.parent.is_some() {
+        if holder.parent_here().is_some() {
             "your parent"
         } else {
             "the user"
@@ -2593,7 +2570,7 @@ pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
 
 /// A delivery to the agent's parent about it: `text` follows its name. Nothing for a root.
 pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, urgency: &str) {
-    let Some(parent) = &child.parent else {
+    let Some(parent) = child.parent_here() else {
         // A child an agent of another machine launched: told there, its commits going back
         // with its report.
         if crate::across::remote_child(daemon, child) {
@@ -2950,7 +2927,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if agent.state.is_final() {
         return;
     }
-    if agent.parent.is_none() && !crate::across::remote_child(daemon, &agent) {
+    if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         remind_integrated(daemon, &agent);
         return;
@@ -3030,7 +3007,7 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
         return;
     };
     // A child an agent of another machine launched has no parent here, and is a child.
-    if agent.parent.is_none() && agent.depth == 0 {
+    if agent.parent_here().is_none() && agent.depth == 0 {
         return;
     }
     if let Some(brief) = &agent.brief {
@@ -3055,7 +3032,7 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
 pub fn end_late_reporters(daemon: &Arc<Daemon>) {
     let late = now_ms().saturating_sub(REPORT_GRACE_MS);
     for agent in daemon.read(Store::live_agents).unwrap_or_default() {
-        if agent.parent.is_some() && agent.reported_at.is_some_and(|at| at < late) {
+        if agent.parent_here().is_some() && agent.reported_at.is_some_and(|at| at < late) {
             stop_tree(daemon, &agent.id, REPORTED);
         }
     }
@@ -3068,10 +3045,9 @@ pub fn root_of(daemon: &Daemon, id: &str) -> String {
     let mut id = id.to_owned();
     for _ in 0..=DEPTH_LIMIT + 8 {
         match daemon.read(|store| store.agent(&id)).ok().flatten() {
-            Some(Agent {
-                parent: Some(parent),
-                ..
-            }) => id = parent,
+            Some(agent) if agent.parent_here().is_some() => {
+                id = agent.parent_here().unwrap_or_default().to_owned()
+            }
             _ => break,
         }
     }
@@ -3137,7 +3113,9 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "titled_by": agent.titled_by,
         "project": agent.project,
         "workspace": agent.workspace,
-        "parent": agent.parent,
+        // A list holds this machine's tree: a child of another machine's agent is a root of it,
+        // its parent there said by `launched_from` (`agent.show` names its stand-in).
+        "parent": agent.parent_here(),
         "launched_by": agent.launched_by,
         // The agent that leads it (`docs/tools.md`, "Sessions an agent starts"); `null` for a
         // session handed to the user.
@@ -3215,7 +3193,7 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     let mut roots: Vec<Agent> = daemon
         .read(Store::agents)?
         .into_iter()
-        .filter(|agent| agent.parent.is_none())
+        .filter(|agent| agent.parent_here().is_none())
         .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
         .collect();
     // The store gives them oldest first.
@@ -3251,7 +3229,7 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
 
 /// A root whose question waits for the user's answer; a root that ended waits for nothing.
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none()
+    agent.parent_here().is_none()
         && agent.waiting_on_answer
         && !agent.state.is_final()
         && !waits_on_pilot(daemon, agent)
@@ -3259,7 +3237,7 @@ pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
 
 /// The questions a led session asked its pilot that wait for its answer, the oldest first.
 pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
-    if agent.parent.is_some() || !agent.waiting_on_answer || agent.state.is_final() {
+    if agent.parent_here().is_some() || !agent.waiting_on_answer || agent.state.is_final() {
         return Ok(Vec::new());
     }
     unanswered_to(daemon, &agent.id, "pilot")
@@ -3267,7 +3245,7 @@ pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fai
 
 /// Whether the root's last question went to its pilot rather than to the user.
 fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none()
+    agent.parent_here().is_none()
         && daemon
             .read(|store| store.last_agent_events(&agent.id, "agent.asked", 1))
             .is_ok_and(|asked| {
@@ -3327,9 +3305,7 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         taken
             .iter()
             .filter(|delivery| {
-                to != "pilot"
-                    || pilot
-                        .is_some_and(|pilot| delivery.id.starts_with(&format!("session-{pilot}-")))
+                to != "pilot" || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
             })
             .filter(|delivery| {
                 question::answered_ask(&delivery.id).is_none_or(|asked| asked == seq)
@@ -3359,6 +3335,12 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
                 "questions": question::of(&event.data)})
         })
         .collect())
+}
+
+/// Whether the delivery `id` is a `session_send` of `pilot`: of it here, or of it on another
+/// machine through its stand-in here (`<pilot>@<machine's key>`).
+pub fn written_by(id: &str, pilot: &str) -> bool {
+    id.starts_with(&format!("session-{pilot}-")) || id.starts_with(&format!("session-{pilot}@"))
 }
 
 /// The id of a delivery that answers the ask of `seq` alone (`agent.answer`).
@@ -3394,7 +3376,7 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
         let asking = !daemon
             .read(|store| store.pending_requests_of(&agent.id))?
             .is_empty();
-        let waiting_on = match (&agent.parent, asking || agent.waiting_on_answer) {
+        let waiting_on = match (agent.parent_here(), asking || agent.waiting_on_answer) {
             // Between turns with a subscription open: it waits for what happens outside.
             (_, false)
                 if !matches!(agent.state, AgentState::Working | AgentState::Starting)
@@ -3408,14 +3390,14 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             (None, true) if !asking && waits_on_pilot(daemon, &agent) => "pilot".into(),
             (None, true) => "user".into(),
         };
-        let needs_user = agent.parent.is_none()
+        let needs_user = agent.parent_here().is_none()
             && (asks_the_user(daemon, &agent)
                 || user_requests
                     .iter()
                     .any(|request| root_of(daemon, &request.agent) == agent.id));
         // What the user wrote to the root while it worked, not sent yet: the window shows it
         // waiting until the root reads it.
-        let queued: Vec<Value> = match agent.parent {
+        let queued: Vec<Value> = match agent.parent_here() {
             Some(_) => Vec::new(),
             None => daemon
                 .read(|store| store.deliveries(&agent.id, "queued"))?

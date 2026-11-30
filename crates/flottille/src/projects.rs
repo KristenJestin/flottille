@@ -322,7 +322,7 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
     removable(&daemon, &name)?;
     let sessions: Vec<Value> = live_agents(&daemon, &name)?
         .iter()
-        .filter(|agent| agent.parent.is_none())
+        .filter(|agent| agent.parent_here().is_none())
         .map(agent_json)
         .collect();
     let runs: Vec<Value> = running_runs(&daemon, &name)?.iter().map(run_json).collect();

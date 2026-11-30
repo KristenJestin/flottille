@@ -216,7 +216,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     let from_pilot = |id: &str| {
         pilot
             .as_ref()
-            .is_some_and(|pilot| id.starts_with(&format!("session-{pilot}-")))
+            .is_some_and(|pilot| crate::tree::written_by(id, pilot))
     };
     let answering = found.waiting_on_answer
         && taken
@@ -224,7 +224,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
             .any(|(k, id)| k == "parent" || k == "user" || (k == "session" && from_pilot(id)));
     let open =
         |to| crate::tree::unanswered_to(daemon, agent, to).is_ok_and(|open| !open.is_empty());
-    let still = answering && found.parent.is_none() && (open("user") || open("pilot"));
+    let still = answering && found.parent_here().is_none() && (open("user") || open("pilot"));
     let change = AgentChange {
         quiet_turns: taken.iter().any(|(k, _)| k != "reminder").then_some(0),
         waiting_on_answer: (answering && !still).then_some(false),
