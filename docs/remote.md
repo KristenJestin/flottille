@@ -1018,7 +1018,11 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   with its line, what its tree follows and the sub-agents that follow it, from its ghost, and the
   window reads them by the code that reads this machine's own, so that its place and what it runs
   on, its ticket or pull request with its checks and the runs it and its sub-agents follow are
-  said, in a pilot's Leads as anywhere. A ghost goes
+  said, in a pilot's Leads as anywhere. Blocked by someone else there (its line's `blocked`, #1578),
+  it is marked, says whom it waits on and what for, and goes to the foot of its project as a
+  blocked session of this machine does, by the same code; back in its place once the wait ends.
+  Its line moves with the tree's events: `agent.blocked` is one, which sends its tree again. A
+  machine that is off says only that it is off. A ghost goes
   when its session leaves that machine's list (it ended, its project is not shown there) or with
   that machine's list (removed from the members). It only reflects: no method writes it, and
   reading, writing, answering, Allow/Deny and Stop go to the session's machine, every request
