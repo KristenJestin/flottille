@@ -686,8 +686,11 @@ pub enum Command {
         hide: bool,
     },
     /// What this machine hides now, as its daemon says it (`project.hidden`): another client may
-    /// have changed it since the window read it.
-    HiddenRead,
+    /// have changed it since the window read it. `serial` counts the user's Shows and Hides
+    /// when it is asked.
+    HiddenRead {
+        serial: u64,
+    },
     /// Names a session: the user's title, which its agent can no longer change.
     Rename {
         session: String,
@@ -1503,8 +1506,12 @@ pub enum Outcome {
         hide: bool,
         result: Result<Vec<String>, String>,
     },
-    /// What this machine hides, as its daemon said it; nothing when it did not.
-    HiddenRead(Option<Vec<String>>),
+    /// What this machine hides, as its daemon said it, nothing when it did not; and the
+    /// `serial` the read was asked at.
+    HiddenRead {
+        serial: u64,
+        hidden: Option<Vec<String>>,
+    },
     /// The session was renamed, or the daemon refused with why.
     Renamed {
         refused: Option<String>,
@@ -4037,8 +4044,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::ProjectHidden { name, hide, result }
         }
-        Command::HiddenRead => Outcome::HiddenRead(
-            match ask_alone(connect, "project.hidden", json!({}), bounds.quick) {
+        Command::HiddenRead { serial } => Outcome::HiddenRead {
+            serial,
+            hidden: match ask_alone(connect, "project.hidden", json!({}), bounds.quick) {
                 Ok(Ok(answer)) => Some(
                     answer["hidden"]
                         .as_array()
@@ -4049,7 +4057,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 ),
                 _ => None,
             },
-        ),
+        },
         Command::Compact { session } => {
             let answer = ask_alone(
                 connect,

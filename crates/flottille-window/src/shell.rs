@@ -278,6 +278,9 @@ pub struct Shell {
     /// alone, which hides a project from the sidebar and the pickers and nothing else, in the
     /// order they were hidden.
     hidden: Vec<String>,
+    /// How many times the user showed or hid a project: a read of `hidden` asked before the
+    /// last one may answer after it, with the list as it was.
+    hidden_serial: u64,
     /// They are shown by machine now: the choice, and another machine to group by.
     grouped: bool,
     /// The "Ended" group at the bottom of the tree, made when a session first ends.
@@ -978,6 +981,7 @@ impl Shell {
             by_machine: false,
             starts: HashMap::new(),
             hidden: Vec::new(),
+            hidden_serial: 0,
             grouped: false,
             ended: None,
             kept: Folds::default(),
@@ -3487,6 +3491,7 @@ impl Shell {
             true => self.hidden.push(name.to_owned()),
             false => self.hidden.retain(|hidden| hidden != name),
         }
+        self.hidden_serial += 1;
         self.rearrange(window, cx);
         self.hidden_changed(window, cx);
         // This machine's own daemon keeps it, whichever machine's page is in front.
@@ -4355,14 +4360,17 @@ impl Shell {
                     );
                 }
             },
-            Outcome::HiddenRead(Some(hidden)) => {
-                if self.hidden != hidden {
+            Outcome::HiddenRead {
+                serial,
+                hidden: Some(hidden),
+            } => {
+                if serial == self.hidden_serial && self.hidden != hidden {
                     self.hidden = hidden;
                     self.rearrange(window, cx);
                     self.hidden_changed(window, cx);
                 }
             }
-            Outcome::HiddenRead(None) => {}
+            Outcome::HiddenRead { hidden: None, .. } => {}
             Outcome::Renamed { refused } => gpui_design_system::toast(
                 match refused {
                     None => gpui_design_system::Toast::success("Session renamed"),
@@ -5694,7 +5702,9 @@ impl Shell {
         self.actions.send(Command::Vault);
         self.actions.send(Command::SignIns);
         // Hidden here, by this window or by `flottille project hide` since it opened.
-        self.perform_here(Command::HiddenRead);
+        self.perform_here(Command::HiddenRead {
+            serial: self.hidden_serial,
+        });
         self.ask_appearance(None);
     }
 
