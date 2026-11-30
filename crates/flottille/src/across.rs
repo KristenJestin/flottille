@@ -2582,6 +2582,14 @@ pub(crate) fn stand_in_tools() -> Vec<&'static str> {
     STAND_IN_TOOLS.to_vec()
 }
 
+/// The tools `agent` has, by Flottille's names, as its call or its launch carries them to another
+/// machine: its stand-in there has them all (`docs/remote.md`, "Machines are one").
+pub(crate) fn carried(daemon: &Daemon, agent: &Agent) -> Vec<String> {
+    crate::mcp::grant_of(daemon, agent)
+        .map(|grant| grant.tools.iter().map(|tool| (*tool).to_owned()).collect())
+        .unwrap_or_default()
+}
+
 /// The place of a caller of another machine whose project this machine has not: a folder under
 /// this user's own runtime folder, never made, so that it reaches no file of this machine's.
 fn no_place(daemon: &Daemon) -> std::path::PathBuf {
@@ -3244,6 +3252,7 @@ async fn forward_to(
         tree,
         mode: mode.to_owned(),
         switch: None,
+        tools: grant.tools.iter().map(|tool| (*tool).to_owned()).collect(),
     };
     // Until what it awaits is recorded, or the call is given up: an answer that comes before is
     // sent again, one that comes after none is refused.

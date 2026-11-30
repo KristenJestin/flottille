@@ -211,6 +211,10 @@ pub struct Call {
     /// reads any more: Full follows the tree (`docs/remote.md`, "Machines are one").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<String>,
+    /// The caller's tools, by Flottille's names: its stand-in on the receiver has them all
+    /// (`docs/remote.md`, "Machines are one"). Left out by a machine of before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 /// A launch another machine asks for one of its agents.
@@ -268,6 +272,10 @@ pub struct LaunchAsk {
     /// lacks (`docs/remote.md`, "What travels").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copied: Vec<String>,
+    /// The caller's tools, by Flottille's names: its stand-in on the receiver, the parent of the
+    /// child or the pilot of the session, has them all. Left out by a machine of before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 fn is_zero(depth: &u32) -> bool {

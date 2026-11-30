@@ -218,6 +218,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         launched: launched(daemon, caller),
         depth: caller.depth,
         copied: crate::travelled::copied(&project, &repositories),
+        tools: crate::across::carried(daemon, caller),
     };
     let judged = remote
         .send(
