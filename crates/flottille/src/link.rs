@@ -1274,7 +1274,7 @@ pub(crate) fn try_sessions_of(
 const MOST_FOLLOWED: usize = 100;
 
 /// Each session of another machine's list with what its ghost holds of its line and of what its
-/// tree follows (and each of this machine's, with what [`views_here`] holds of it) (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
+/// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
 /// `subscription.list` say them: its row there says its place, its subject, its runs and whom it
 /// waits on (`blocked`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
@@ -1335,38 +1335,6 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
             .collect();
         session["subscriptions"] = subscriptions.into();
     }
-}
-
-/// What a ghost of each of `list`, this machine's sessions, holds of what [`with_ghosts`] reads:
-/// its tree, each agent as `agent.list` says it, and what that tree follows, as
-/// `subscription.list {tree}` says it. Nothing of a session whose tree could not be read.
-fn views_here(daemon: &Arc<Daemon>, list: &flottille_link::SessionList) -> Vec<(String, Value)> {
-    let Ok(agents) = daemon.read(|store| store.agents()) else {
-        return Vec::new();
-    };
-    let agents: HashMap<&str, &flottille_core::agent::Agent> = agents
-        .iter()
-        .map(|agent| (agent.id.as_str(), agent))
-        .collect();
-    list.sessions
-        .iter()
-        .filter_map(|session| {
-            let tree: Vec<Value> = crate::tree::ids(daemon, &session.id)
-                .ok()?
-                .iter()
-                .filter_map(|id| agents.get(id.as_str()))
-                .map(|agent| json!({"agent": crate::tree::summary(daemon, agent)}))
-                .collect();
-            let followed = crate::subscriptions::call(
-                daemon,
-                "subscription.list",
-                json!({"tree": session.id}),
-            )
-            .ok()?;
-            let view = json!({"tree": tree, "subscriptions": followed["subscriptions"]});
-            Some((session.id.clone(), view))
-        })
-        .collect()
 }
 
 /// The fields `fields` of `value`, alone.
@@ -2119,13 +2087,8 @@ impl Remote {
             .collect();
         let listed = sessions_of(daemon);
         let mut this = serde_json::to_value(&listed.sessions).map_err(|error| error.to_string())?;
-        if let Some(sessions) = this.as_array_mut() {
-            if let Ok((_, own)) = self.listed() {
-                with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
-            }
-            // Each says its line and what its tree follows as a session of another machine does
-            // (`docs/remote.md`, "Machines are one"), by the very code that carries those.
-            with_ghosts(sessions, &views_here(daemon, &listed));
+        if let (Some(sessions), Ok((_, own))) = (this.as_array_mut(), self.listed()) {
+            with_pilots(sessions, &pilots_of(daemon, &listed).pilots, &own, &members);
         }
         let projects = serde_json::to_value(projects_of(daemon).projects)
             .map_err(|error| error.to_string())?;

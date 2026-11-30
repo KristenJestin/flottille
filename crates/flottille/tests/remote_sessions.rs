@@ -170,48 +170,6 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
     });
 }
 
-/// What a row of `list` says of its line, what its tree follows and its sub-agents.
-fn carried_of(list: &[Value], id: &str) -> Value {
-    list.iter()
-        .find(|row| row["id"] == id)
-        .map(|row| {
-            json!({"line": row["line"], "subscriptions": row["subscriptions"],
-                "sub_agents": row["sub_agents"]})
-        })
-        .unwrap_or_default()
-}
-
-#[test]
-fn this_machine_s_own_list_says_its_line_and_what_it_follows_as_another_machine_s_does() {
-    let (_hub, pc, server) = pc_and_server();
-    let mine = session(&pc, "Fix the pc part");
-
-    let own = || {
-        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
-        carried_of(lists["this"].as_array().unwrap(), &mine)
-    };
-    let carried = own();
-    let mut said: Vec<&str> = carried["line"]
-        .as_object()
-        .unwrap_or_else(|| panic!("no line of its own: {carried}"))
-        .keys()
-        .map(String::as_str)
-        .collect();
-    said.sort_unstable();
-    assert_eq!(
-        said,
-        ["blocked", "id", "runs_on", "subject", "workspace"],
-        "{carried}"
-    );
-    assert_eq!(carried["line"]["id"], mine.as_str());
-    assert!(carried["subscriptions"].is_array(), "{carried}");
-    assert!(carried["sub_agents"].is_array(), "{carried}");
-    // The same session, as the server lists it from its ghost: one path for every machine.
-    eventually("the server says it as pc does", || {
-        carried_of(&kept_of(&server, "pc"), &mine) == own()
-    });
-}
-
 #[test]
 fn another_machine_never_lists_a_session_its_own_window_hides() {
     let (_hub, pc, server) = pc_and_server();
