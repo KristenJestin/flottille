@@ -408,6 +408,12 @@ pub(crate) fn start_link(
             crate::all_settings::applied(&daemon, &changed);
             return;
         }
+        // Values of all machines the hub does not keep: this machine's own from now on.
+        if name == crate::hub_session::KEPT_HERE {
+            let values = serde_json::from_value(data["values"].clone()).unwrap_or_default();
+            crate::all_settings::kept_here(&daemon, values);
+            return;
+        }
         if let Err(error) = daemon.emit(name, data) {
             eprintln!("flottille daemon: the event {name} was not stored: {error}");
         }

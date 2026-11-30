@@ -18,7 +18,7 @@ use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::link::Sign;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 const ALMANAC: &str = "https://almanac.invalid/mcp";
@@ -289,4 +289,175 @@ fn appearance_and_version_say_what_stays_the_machine_s(cx: &mut TestAppContext) 
     assert!(appearance.contains("Omarchy"), "{appearance}");
     let version = label(cx, "settings-stays-version").unwrap();
     assert!(version.contains("update channel"), "{version}");
+}
+
+/// The connections of `machine` as it lists them.
+fn connection(machine: &Machine, name: &str) -> Option<Value> {
+    call(machine, "connection.list")["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["name"] == name)
+        .cloned()
+}
+
+/// A page of Settings' Features, open from its row; `id` is drawn once it is in.
+fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualTestContext) {
+    // Tall enough for every row of Features.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    settings(shell, "features", cx);
+    until(shell, cx, "the feature is a row", |cx| {
+        present(cx, &format!("features-{feature}"))
+    });
+    click(shell, &format!("features-{feature}"), cx);
+    until(shell, cx, "its page is in", |cx| present(cx, id));
+    settle(shell, cx);
+}
+
+fn height(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = id.to_owned();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
+/// The heights `id` is drawn at, a frame at a time, until `done` and every motion ended.
+fn heights_until(
+    shell: &Entity<Shell>,
+    id: &str,
+    cx: &mut VisualTestContext,
+    done: impl Fn(&mut VisualTestContext) -> bool,
+) -> Vec<f32> {
+    let mut heights = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut after = 0;
+    while after < 40 {
+        assert!(Instant::now() < deadline, "{id} never settled: {heights:?}");
+        step(shell, cx);
+        heights.push(height(cx, id));
+        match done(cx) {
+            true => after += 1,
+            false => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    heights
+}
+
+/// Whether some height of `heights` is part way to `whole`: a motion, not a jump.
+fn moved(heights: &[f32], whole: f32) -> bool {
+    heights.iter().any(|h| *h > 0.5 && *h < whole - 0.5)
+}
+
+#[gpui_kit::test]
+fn a_connection_from_all_machines_has_no_remove_on_a_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    let declared = json!([{"name": "almanac", "about": "Notes of the team.", "url": ALMANAC}]);
+    share(&pc, json!({"connections": declared.to_string()}));
+    pc.user
+        .call(
+            "connection.add",
+            json!({"name": "ledger", "about": "Accounts.", "url": "https://ledger.invalid/mcp"}),
+        )
+        .unwrap();
+    eventually("pc declares the shared connection", || {
+        connection(&pc, "almanac").is_some()
+    });
+    pc.user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    let (shell, cx) = window(&pc, cx);
+    feature_page(&shell, "connections", "connection-almanac", cx);
+
+    let tag = "connection-from-all-almanac";
+    assert_eq!(label(cx, tag).as_deref(), Some("From all machines"));
+    click(&shell, "connection-more-almanac", cx);
+    assert!(present(cx, "edit-connection-almanac"));
+    assert!(!present(cx, "remove-connection-almanac"));
+    click(&shell, "connection-more-almanac", cx);
+    // This machine's own connection says nothing of it and can be removed.
+    assert!(!present(cx, "connection-from-all-ledger"));
+    click(&shell, "connection-more-ledger", cx);
+    assert!(present(cx, "remove-connection-ledger"));
+    click(&shell, "connection-more-ledger", cx);
+
+    // Edited here, it is this machine's own: what it said folds away and Remove comes.
+    let block = "connection-from-all-block-almanac";
+    let whole = height(cx, block);
+    assert!(whole > 0.5, "{whole}");
+    pc.user
+        .call(
+            "connection.edit",
+            json!({"name": "almanac", "about": "My own notes."}),
+        )
+        .unwrap();
+    let left = heights_until(&shell, block, cx, |cx| !present(cx, tag));
+    assert!(moved(&left, whole), "it went at once: {left:?}");
+    click(&shell, "connection-more-almanac", cx);
+    assert!(present(cx, "remove-connection-almanac"));
+    click(&shell, "connection-more-almanac", cx);
+
+    // Removed, all machines' applies again: it unfolds.
+    pc.user
+        .call("connection.remove", json!({"name": "almanac"}))
+        .unwrap();
+    let came = heights_until(&shell, block, cx, |cx| present(cx, tag));
+    assert!(moved(&came, whole), "it came at once: {came:?}");
+}
+
+#[gpui_kit::test]
+fn a_connection_naming_a_vault_entry_says_why_it_is_not_shared(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    all_machines(&shell, cx);
+    let (line, block) = ("all-connections-kept", "all-connections-kept-block");
+    assert!(!present(cx, line));
+
+    // The entry's name only: no secret is anywhere in this test.
+    pc.user
+        .call(
+            "connection.add",
+            json!({"name": "tracker", "about": "Tickets.", "url": "https://tracker.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "entry": "tracker-token"}]}),
+        )
+        .unwrap();
+    let came = heights_until(&shell, block, cx, |cx| present(cx, line));
+
+    let said = label(cx, line).unwrap();
+    assert!(said.contains("tracker"), "{said}");
+    assert!(said.contains("vault entry"), "{said}");
+    assert!(!said.contains("tracker-token"), "{said}");
+    assert!(!present(cx, "all-connection-tracker"));
+    // The one line says it: the empty line does not say it again.
+    assert!(!present(cx, "all-connections-none"));
+    let whole = height(cx, block);
+    assert!(moved(&came, whole), "it came at once: {came:?}");
+}
+
+#[gpui_kit::test]
+fn a_review_model_of_all_machines_still_shows_on_a_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    pc.user
+        .call("extension.set", json!({"name": "review", "enabled": true}))
+        .unwrap();
+    share(
+        &pc,
+        json!({"review.bugs_model": r#"{"provider":"claude","model":"fake-large"}"#}),
+    );
+    eventually("pc follows", || {
+        call(&pc, "extension.list")
+            .to_string()
+            .contains("fake-large")
+    });
+    let (shell, cx) = window(&pc, cx);
+
+    feature_page(&shell, "review", "review-checks", cx);
+
+    until(&shell, cx, "the model of all machines is shown", |cx| {
+        label(cx, "review-setting-bugs_model-model").is_some_and(|said| said.contains("fake-large"))
+    });
 }

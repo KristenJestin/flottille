@@ -1196,7 +1196,7 @@ pub const SESSION_WROTE: &str = " wrote to this session:";
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
 fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: SessionSend = arguments("session_send", args)?;
-    let (session, relation) = session_of(daemon, caller, &asked)?;
+    let (session, _) = session_of(daemon, caller, &asked)?;
     // A following ties a session to the one that started it; two sessions a leave joins have none.
     // Told by who started whom, not by the relation: across projects the first message of a pair
     // is performed once the user allowed it, before the leave is kept, as `NoLeave`, and it counts.
@@ -1229,8 +1229,7 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {
-        let answered = relation == Relation::StartedYou;
-        crate::subscriptions::exchanged(daemon, starter, followed, answered);
+        crate::subscriptions::exchanged(daemon, starter, followed);
     }
     Ok(Outcome::Done(format!(
         "Sent to {}: it reaches it on its next tool result, or as a new turn. An answer comes \

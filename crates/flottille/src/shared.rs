@@ -203,6 +203,23 @@ pub fn keep(folder: &Path, changes: Vec<(String, Kept)>) -> Vec<String> {
     changed
 }
 
+/// The values `out` says leave what this machine keeps of the values of all machines, taken out
+/// of it: the values of all machines a hub open now does not keep, once this machine kept them
+/// as its own (`crate::hub_session`).
+pub fn take_out(folder: &Path, out: impl Fn(&str, &Kept) -> bool) {
+    let values = read(folder);
+    let before = values.len();
+    let kept: Values = values
+        .into_iter()
+        .filter(|(name, value)| !out(name, value))
+        .collect();
+    if kept.len() != before
+        && let Err(error) = write(folder, &kept)
+    {
+        eprintln!("flottille daemon: the values of all machines are not kept: {error}");
+    }
+}
+
 /// What the hub sent, taken: the values it holds newer than this machine's are kept, and the names
 /// of those this machine must give the hub again (its own newer, one the hub lacks, or one sealed
 /// for fewer machines than the members have now, a machine having been paired since).

@@ -35,6 +35,8 @@ use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
 pub const NAME: &str = "connections";
+/// What the row of a connection says that all machines declare and this machine does not.
+const FROM_ALL: &str = "From all machines";
 
 /// The ids of the section's two dialogs, the ones the window's host holds: the server's form, and
 /// the review of a connection.
@@ -211,6 +213,8 @@ pub struct Server {
     pub version: Option<String>,
     /// Each action accepted and its setting (`judged`, `passes`, `asked` or `off`).
     pub actions: Vec<(String, String)>,
+    /// All machines declare it and this machine does not: nothing here removes it.
+    pub from_all: bool,
 }
 
 impl Server {
@@ -261,6 +265,7 @@ impl Server {
             url_fault: value["url_fault"].as_str().map(str::to_owned),
             signed_out: value["signed_out"].as_str().map(str::to_owned),
             version: value["server"]["version"].as_str().map(str::to_owned),
+            from_all: value["from_all"] == true,
             actions: value["actions"]
                 .as_array()
                 .into_iter()
@@ -995,7 +1000,7 @@ pub struct ConnectionsSection {
     _subscriptions: Vec<Subscription>,
 }
 
-type MenuMade = (bool, bool, bool, Option<String>);
+type MenuMade = (bool, bool, bool, bool, Option<String>);
 
 impl ConnectionsSection {
     pub fn new(
@@ -2229,7 +2234,8 @@ impl ConnectionsSection {
             .elsewhere
             .get(&server.name)
             .map(|(machine, _)| machine.clone());
-        let made = (server.enabled, url, remote, elsewhere.clone());
+        let from_all = server.from_all;
+        let made = (server.enabled, url, remote, from_all, elsewhere.clone());
         if let Some((was, menu)) = self.menus.get(&server.name)
             && *was == made
         {
@@ -2321,15 +2327,19 @@ impl ConnectionsSection {
                 }
                 None => menu,
             };
-            menu.danger(
-                format!("remove-connection-{name}"),
-                "Remove…",
-                move |_, cx| {
-                    remove
-                        .update(cx, |this, cx| this.remove(&to_remove, cx))
-                        .ok();
-                },
-            )
+            // One of all machines alone is taken away there, not here.
+            match from_all {
+                true => menu,
+                false => menu.danger(
+                    format!("remove-connection-{name}"),
+                    "Remove…",
+                    move |_, cx| {
+                        remove
+                            .update(cx, |this, cx| this.remove(&to_remove, cx))
+                            .ok();
+                    },
+                ),
+            }
         });
         self.menus.insert(name, (made, menu.clone()));
         menu
@@ -2381,8 +2391,30 @@ impl ConnectionsSection {
                 }
             },
         );
+        // Said once, under the row: it unfolds when this machine's own declaration goes, and
+        // folds away once there is one.
+        let from_all = presence_of(
+            SharedString::from(format!("connection-from-all-block-{name}")),
+            server.from_all.then(|| SharedString::from(FROM_ALL)),
+            {
+                let name = name.clone();
+                move |said| {
+                    div()
+                        .id(SharedString::from(format!("connection-from-all-{name}")))
+                        .aria_label(said.clone())
+                        .flex()
+                        .pt(space::XS)
+                        .child(Tag::new(
+                            SharedString::from(format!("connection-from-all-tag-{name}")),
+                            said,
+                        ))
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        );
         row.line(SharedString::from(line))
-            .below(elsewhere)
+            .below(div().flex().flex_col().child(from_all).child(elsewhere))
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.saving {

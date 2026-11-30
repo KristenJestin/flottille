@@ -290,7 +290,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                          with all machines",
                     )
                 })?;
-            let delivery = control.share(&asked.signed).map_err(Failure::refused)?;
+            // Every hub that keeps a value of all machines keeps About you.
+            let (delivery, _) = control.share(&asked.signed).map_err(Failure::refused)?;
             announce(daemon)?;
             let mut shown = show(daemon)?;
             shown["hub"] = json!(delivery);
