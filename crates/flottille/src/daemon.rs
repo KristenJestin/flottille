@@ -259,6 +259,24 @@ fn take_lock(paths: &Paths) -> Result<File> {
     Ok(lock)
 }
 
+/// The daemon's lock, held so that no daemon starts while it is: `None` when one holds it already,
+/// one that does not listen yet included. What replaces the binary holds it.
+pub fn keep_from_starting(paths: &Paths) -> Result<Option<File>> {
+    ensure_private_dir(&paths.runtime)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(paths.lock())?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 /// The runtime lock does not see a daemon whose runtime folder was removed: it may still be
 /// stopping its agents, and settling or killing them under it would undo what it writes. The store
 /// stays its until it exits; a daemon that died lets go of it as it does of the runtime lock.

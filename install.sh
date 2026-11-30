@@ -106,6 +106,21 @@ daemon_runs() {
   fi
 }
 
+# Renames $1 over the binary $2 unless the daemon runs (3 then), holding its lock meanwhile, so
+# that none starts in between: it would go on from a file that is gone.
+place() {
+  lock=${XDG_RUNTIME_DIR:-}/flottille/daemon.lock
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$lock" ] && command -v flock >/dev/null 2>&1; then
+    (
+      flock -n 9 || exit 3
+      mv -f "$1" "$2"
+    ) 9<"$lock"
+  else
+    if daemon_runs; then return 3; fi
+    mv -f "$1" "$2"
+  fi
+}
+
 # The Exec of the desktop entry for the binary $1, on one line: the path as it is, or in double
 # quotes when it holds a character the format reserves (a space). Nothing when it holds one that
 # Flottille does not write into an entry (the format allows them escaped; `flottille update`
@@ -267,9 +282,16 @@ main() {
   bin="$HOME/.local/bin"
   mkdir -p "$bin"
   folder=${name%-x86_64-linux.tar.gz}
-  # Beside it, then renamed over it: a running flottille keeps its own file.
+  # Beside it, then renamed over it: the binary is the old one or the new one.
   install -m 0755 "$work/$folder/flottille" "$bin/.flottille.new"
-  mv -f "$bin/.flottille.new" "$bin/flottille"
+  # Asked again: the download left time for a daemon to start (an open window reconnects at once).
+  status=0
+  place "$bin/.flottille.new" "$bin/flottille" || status=$?
+  if [ "$status" != 0 ]; then
+    rm -f "$bin/.flottille.new"
+    [ "$status" != 3 ] || fail "Flottille's daemon was started during the download: nothing was installed. Close its window, stop it with \`flottille daemon stop\`, then install again."
+    fail "cannot write $bin/flottille"
+  fi
   ln -sfn flottille "$bin/flot"
   # The binary is installed: the launcher's files failing (a folder that cannot be written) is
   # said, not undone.

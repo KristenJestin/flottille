@@ -91,7 +91,7 @@ mod tests {
         ),
         (
             "update.rs",
-            3,
+            2,
             "the file an update replaces, started by no one",
         ),
         (

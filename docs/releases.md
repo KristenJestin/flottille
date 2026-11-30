@@ -528,7 +528,10 @@ its archive and sum, checks the sum (a wrong one installs nothing),
 and puts `flottille` in `~/.local/bin`, written beside it then renamed over it, with `flot` a link
 to it, and the launcher entry and the icon in the data folder (below). It refuses while Flottille's daemon runs, as `flottille update` does, and says to stop it
 first: it tells by the lock the daemon holds beside its socket (with `flock`, or by the socket
-alone where `flock` is missing), without starting or speaking to one. A release that is not there and a network or GitHub failure are said apart. When the new
+alone where `flock` is missing), without starting or speaking to one. It asks again once the
+archive is downloaded, holding that lock over the rename (with `flock`): a daemon started
+meanwhile (an open window does, a moment after `daemon stop`) leaves the binary as it was, and
+`install.sh` says to close the window, stop it and install again. A release that is not there and a network or GitHub failure are said apart. When the new
 binary does not answer `--version` (a system library missing), it is installed all the same and
 that is said. It says when `~/.local/bin` is not on `PATH`.
 
@@ -595,7 +598,11 @@ is the old one or the new one, never half of one.
 
 - **It refuses while the daemon runs**, and says to stop it first with `flottille daemon stop`
   (its agents stop with it). A daemon left running would go on from a file that is gone, and
-  could not start an agent's process, which is this binary too. A client that starts a daemon
+  could not start an agent's process, which is this binary too. **It asks again once downloaded**,
+  holding the daemon's lock over the rename so that none starts in between: an open window starts
+  Flottille again a moment after `daemon stop`. A daemon started meanwhile gets the build
+  **staged** instead (below), and is told so; a build that is not newer (`--force`) cannot wait for
+  a next start, and replaces nothing. A client that starts a daemon
   later from a binary replaced while it ran (the window left open) starts it from the new file
   at that path, not from the deleted one.
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
