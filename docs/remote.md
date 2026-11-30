@@ -1021,6 +1021,9 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   said, in a pilot's Leads as anywhere. Blocked by someone else there (its line's `blocked`, #1578),
   it is marked, says whom it waits on and what for, and goes to the foot of its project as a
   blocked session of this machine does, by the same code; back in its place once the wait ends.
+  This machine's own sessions are given in that list the same three, from its own `agent.list`
+  and `subscription.list {tree}` by the code that carries a ghost's (#1595): whichever machine is
+  in front, a session is said one way.
   Its line moves with the tree's events: `agent.blocked` is one, which sends its tree again. A
   machine that is off says only that it is off. A ghost goes
   when its session leaves that machine's list (it ended, its project is not shown there) or with
