@@ -745,11 +745,14 @@ pub async fn run(
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
     let ended = wait_for_end(daemon, &id);
-    // What the answer would leave of a result for notes, were it given now.
+    // What the answer would leave of a result for notes, were it given now. What comes before
+    // the run is measured once: the room is measured at each note, and the line reads the store.
+    let before = std::sync::LazyLock::new(|| {
+        said_elsewhere().chars().count() + services_said.chars().count()
+    });
     let room = || {
         let answer = describe(daemon, &id, None, None, true);
-        let before = said_elsewhere().chars().count() + services_said.chars().count();
-        crate::mcp::RESULT_LIMIT.saturating_sub(before + answer.chars().count())
+        crate::mcp::RESULT_LIMIT.saturating_sub(*before + answer.chars().count())
     };
     // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
     // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
