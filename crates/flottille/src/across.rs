@@ -2369,6 +2369,30 @@ fn no_place(daemon: &Daemon) -> std::path::PathBuf {
 /// (`docs/remote.md`, "Roles").
 const READS: [&str; 2] = ["session_read", "agent_status"];
 
+/// The tools that drive without running: all a `controller` device's agents may call on another
+/// machine, as the controller itself may (`docs/remote.md`, "Roles"): read, send messages, answer
+/// requests, stop and review the sessions there. It runs no agent, so nothing of it runs, writes
+/// or pushes there.
+const DRIVES: [&str; 7] = [
+    "session_read",
+    "agent_status",
+    "session_send",
+    "agent_send",
+    "approval_answer",
+    "agent_stop",
+    "review",
+];
+
+/// Whether an agent of a member of `role` may call `tool` here: a runner is the user, a
+/// controller drives without running, a viewer only reads.
+fn role_allows(role: flottille_link::Role, tool: &str) -> bool {
+    match role {
+        flottille_link::Role::Runner => true,
+        flottille_link::Role::Controller => DRIVES.contains(&tool),
+        flottille_link::Role::Viewer => READS.contains(&tool),
+    }
+}
+
 /// Whether `id` is a caller of another machine stood in for here (`<caller>@<machine's key>`):
 /// no id of this machine's holds an `@`.
 pub(crate) fn is_stand_in(id: &str) -> bool {
@@ -2432,19 +2456,23 @@ fn one_line(text: &str, most: usize) -> bool {
 }
 
 /// The agent of the machine `machine` (named `name`) that `call` comes from, stood in for here:
-/// kept, its title, project, mode and tools as the call says them now. A machine of before sends
-/// no tools: its caller has the one it calls.
+/// kept, its title, project, mode and tools as the call says them now, those its machine's `role`
+/// allows. A machine of before sends no tools: its caller has the one it calls.
 fn stand_in(
     daemon: &Daemon,
     call: &Call,
-    machine: &str,
-    name: &str,
+    (machine, name, role): (&str, &str, flottille_link::Role),
     mode: flottille_core::agent::GateMode,
 ) -> Result<Agent, Refused> {
-    let tools = match call.tools.is_empty() {
+    let carried = match call.tools.is_empty() {
         true => std::slice::from_ref(&call.tool),
         false => &call.tools[..],
     };
+    let tools: Vec<String> = crate::mcp::named(carried.iter().map(String::as_str))
+        .into_iter()
+        .filter(|tool| role_allows(role, tool))
+        .map(str::to_owned)
+        .collect();
     let agent = stand_in_agent(
         daemon,
         format!("{}@{machine}", call.caller),
@@ -2452,7 +2480,7 @@ fn stand_in(
         &call.title,
         name,
         mode,
-        tools,
+        &tools,
     );
     keep_stand_in(daemon, &agent, name)
 }
@@ -2581,7 +2609,8 @@ fn stand_in_cap(name: &str) -> String {
 /// A `call` of an agent of the machine of `from`: served as the same call of an agent of this
 /// machine is, by the same gate, the same judge and the same tool, the caller its full stand-in
 /// here (`stand_in`): its tree's mode, every tool it has, the parent of the child and the pilot of
-/// the session it started here. A `viewer` device's agents only read.
+/// the session it started here. A `controller` device's agents only drive, a `viewer`'s only
+/// read.
 async fn session_call(
     daemon: &Arc<Daemon>,
     remote: &Arc<Remote>,
@@ -2645,14 +2674,18 @@ async fn session_call(
     let member = members
         .by_machine(from)
         .ok_or_else(|| "it is no member's machine".to_owned())?;
-    if member.role == flottille_link::Role::Viewer && !READS.contains(&tool) {
+    if !role_allows(member.role, tool) {
+        let (may, who) = match member.role {
+            flottille_link::Role::Viewer => ("view", "a controller or a runner"),
+            _ => ("drive", "a runner"),
+        };
         return Ok(json!({"outcome": "refused", "text": format!(
-            "refused: {name} may only view: a controller or a runner may call {tool} on a \
-             session of another machine"
+            "refused: {name} may only {may}: {who} may call {tool} on a session of another \
+             machine"
         )}));
     }
     let mode = crate::launches::mode_taken(&call.mode, member.role);
-    let agent = stand_in(daemon, &call, &machine, &name, mode)?;
+    let agent = stand_in(daemon, &call, (&machine, &name, member.role), mode)?;
     launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
     // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
     // every delivery from afar is.

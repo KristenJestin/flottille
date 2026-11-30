@@ -1408,7 +1408,12 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   once saying so (`refused: server is offline since 22:14: the session "Night lead" (agent …)
   runs there, and cannot be reached now; …`). A device that may only view: its agents' calls that
   only read (`session_read`, `agent_status`) are served, every other is refused (`refused: pc may
-  only view: a controller or a runner may call session_send on a session of another machine`).
+  only view: a controller or a runner may call session_send on a session of another machine`). A
+  device that drives without running (a `controller`): its agents' calls that drive
+  (`session_read`, `agent_status`, `session_send`, `agent_send`, `approval_answer`, `agent_stop`,
+  `review`) are served, every other is refused before any gate (`refused: tablet may only drive: a
+  runner may call run on a session of another machine`), and its stand-in holds those tools only.
+  The bound is the role's, the same for any member.
 - **The version.** A call of a launch is sent as before; a call of another session carries fields
   a machine of before does not read, and is refused by it, saying so. No protocol change.
 
