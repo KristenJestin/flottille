@@ -1494,9 +1494,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   workspace gets its own copy of each.", or for a project of one, "The project folder is the
   repository."): each a row with **Starts from** (`develop, then main`), **Remote** (`origin ·
   github.com/acme/shop`, or `local only`) and **Forge**, which says in one value the forge and the
-  state of the command line it needs (`GitHub · gh ✓`, its version and the host it is signed in to
-  in the tooltip; the repository on the forge said only when it differs from the remote's). When the
-  program is not ready, that is the line that says what is missing and what to do: the command to
+  state of the command line it needs (`GitHub · gh · o*** ✓`, the account `gh` is signed in with on
+  the machine shown, masked to its first letter; its version and the host in the tooltip; the repository on the forge said only when it differs from the remote's). When the
+  program is not ready (or its token lacks a scope the repository's pushes need: `gh on server (user
+  flottille) lacks the workflow scope: run `gh auth refresh -s workflow` there`, `forges.md`), that
+  is the line that says what is missing and what to do: the command to
   sign in (`gh is not signed in: gh auth login`, with Copy), or the program's own page and a command
   to copy where one fits most systems (`forges.md`; Flottille installs nothing), and a quiet **Check
   again** on that line only. A repository the folder holds and the project does not name is a row

@@ -24,7 +24,9 @@ would send a read or a write to another host than the one the declaration was ch
 - **Flottille never reads, keeps nor prints a token.** It never runs `gh auth token` nor
   `--show-token`, never reads `gh`'s configuration folder. Of `gh auth status --hostname
   github.com` it reads the exit code, and, when that is not 0, whether the command line says it
-  holds no login (below): nothing else it prints is kept.
+  holds no login (below); when it is 0, the account in use (shown masked to its first letter, as
+  every account is) and the names of its token's scopes ("Which `gh`, which scopes", below):
+  nothing else it prints is kept.
 - **What `gh` and `bkt` print is masked** before it is shown or stored (titles, comments, errors),
   as every output is (`flottille_core::secrets`).
 - **Agents never get that environment.** An agent's process and its command runs have the forge
@@ -87,6 +89,29 @@ on the line of a program that is not ready (Check again); never in a loop and ne
 `project.programs` (`docs/protocol.md`), the window below, and `flottille doctor`
 (`docs/cli.md`), which names the programs of the registered projects only, a missing one a warning
 and never a failure.
+
+### Which `gh`, which scopes
+
+**The sign-in of a command line is that of the machine and the user that run the daemon** (#1615).
+On a server where Flottille runs as a system user of its own (`flottille`, home `/home/flottille`),
+`gh` is that user's sign-in, not the one on the user's PC; a session in Full runs the real `gh` of
+that machine and that user, no other. So what is said of `gh` always says whose it is, in the same
+words wherever it is said (the machine's name among the user's when it has one, else the host's own,
+then the user the daemon runs as):
+
+- **A refusal for a scope.** A run that failed and whose output holds GitHub's refusal of a token
+  without a scope (`refusing to allow an OAuth App to create or update workflow … without `workflow`
+  scope`) is answered with one more line, the output kept as it was: `gh on server (user flottille)
+  lacks the workflow scope: run `gh auth refresh -s workflow` there`.
+- **The account and what it lacks.** `flottille doctor` and the Forge row of the project's Settings
+  (on the machine shown: the daemon of that machine reads it and says it) show the account `gh` is
+  signed in with, and warn when the token lacks a scope Flottille's pushes need: `repo`, and
+  `workflow` only for a repository that has `.github/workflows/` (the same line). A token that lists
+  no scopes (a fine-grained one) says nothing is missing: nothing is known of it. Only `gh auth
+  status`'s account and scope names are read, never a token.
+- **The agent's guide** (the project's map) says on which machine, as which user, its commands run,
+  and that a sign-in refused there is that one's: it says which command was refused, there, and
+  what it said, rather than guessing (a copy of a login, the vault).
 
 ### Signing in from the window
 

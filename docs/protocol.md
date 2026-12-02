@@ -606,7 +606,13 @@ masked); `signed_in_to` is the other site `acli` is signed in to when it is not 
 (`signed_in` is then `false` and `sign_in` the switch command). `install` is there when the program is not found: `{"page", "command"}`, the program's
 installation page and a command (`null` where none fits most systems); `sign_in` is there when it
 is found and signed out: `{"commands": [...]}`, in order. A program is run for `--version` and for
-its sign-in check only, never for anything else, and nothing it prints of the account is kept.
+its sign-in check only, never for anything else. Of what `gh auth status` prints a signed-in `gh`
+state also holds `account` (its login masked to the first letter, `o***`), `scopes` (the names of
+its token's scopes, `null` when the token lists none) and, per repository, `missing_scopes` (the
+scopes a push of that repository needs that `scopes` lacks: `repo`, and `workflow` when the
+repository has `.github/workflows/`; empty when `scopes` is `null`) and `scope_warning` (the one
+line that says whose `gh` it is and what to run, `null` when nothing is missing; `docs/forges.md`,
+"Which `gh`, which scopes"). Nothing else it prints of the account is kept, and never a token.
 
 #### `project.set_settings`
 
