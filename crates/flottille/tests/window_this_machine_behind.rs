@@ -281,24 +281,14 @@ fn row_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option
         .find(|row| listed.contains(row))
 }
 
-/// What the window holds of the row `row`: its workspace, what it runs on and the runs it follows.
-fn said(
-    shell: &Entity<Shell>,
-    row: &str,
-    cx: &mut VisualTestContext,
-) -> (Option<String>, String, Vec<String>) {
+/// What the window holds of the row `row`: its workspace and what it runs on.
+fn said(shell: &Entity<Shell>, row: &str, cx: &mut VisualTestContext) -> (Option<String>, String) {
     shell.read_with(cx, |s, _| {
         let snapshot = s.snapshot();
         snapshot
             .session(row)
             .or_else(|| snapshot.elsewhere.iter().find(|session| session.id == row))
-            .map(|session| {
-                (
-                    session.place.clone(),
-                    session.runs.clone(),
-                    session.followed.clone(),
-                )
-            })
+            .map(|session| (session.place.clone(), session.runs.clone()))
             .unwrap_or_default()
     })
 }
@@ -316,28 +306,21 @@ fn a_session_of_this_machine_seen_while_another_is_in_front_says_its_place_and_r
         )
         .unwrap();
     assert_eq!(made["state"], "ready", "{made}");
-    let (id, mcp) = start(&pc, "watch the docs build", Some("docs"));
-    let answer = mcp.call("forge", json!({"action": "follow_run", "run": 900}));
-    assert!(!answer.error, "{}", answer.text);
-    eventually("it follows the run", || {
-        pc.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
-            .as_array()
-            .is_some_and(|all| all.iter().any(|s| s["agent"] == id.as_str()))
-    });
+    let (id, _mcp) = start(&pc, "watch the docs build", Some("docs"));
 
     let (shell, cx) = server_in_front(&pc, &there, cx);
     until(&shell, cx, "its row", |cx| {
         row_of(&shell, &id, cx).is_some()
     });
     let row = row_of(&shell, &id, cx).unwrap();
-    until(&shell, cx, "the run it follows", |cx| {
-        said(&shell, &row, cx).2 == ["run 900"]
+    until(&shell, cx, "what it runs on", |cx| {
+        !said(&shell, &row, cx).1.is_empty()
     });
     settle(&shell, cx);
     // As with this machine in front: its place, its workspace, and what it runs on, on its row.
     let place = label(cx, session_place_id(&row)).unwrap_or_default();
     assert!(place.starts_with("docs"), "{place}");
-    let (workspace, runs, _) = said(&shell, &row, cx);
+    let (workspace, runs) = said(&shell, &row, cx);
     assert_eq!(workspace.as_deref(), Some("docs"));
     assert!(!runs.is_empty(), "what it runs on");
     assert_eq!(

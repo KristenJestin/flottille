@@ -1150,6 +1150,11 @@ fn the_rail_shows_a_child_s_request_as_it_reaches_the_user(cx: &mut TestAppConte
     );
     assert_eq!(rows(&page, cx)[0].waits.len(), 1);
     rest(&shell, cx);
+    // The marks of a new wait for the user pulse for `PULSE_SPAN` of the window's clock, by
+    // design, and `rest` waits in real time: the window's clock is moved past the pulse, and the
+    // last frame of each still dot is drawn.
+    step(&shell, flottille_window::state::PULSE_SPAN, cx);
+    settle(cx);
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),

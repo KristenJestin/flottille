@@ -1113,6 +1113,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE runs ADD COLUMN stopped_by TEXT;
 ",
     "
+    -- What a finding is about (`bug`, `friction`, `idea`), those kept before all bugs, and the
+    -- task the agent was doing each time, which a friction or an idea says.
+    ALTER TABLE findings ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug';
+    ALTER TABLE finding_occurrences ADD COLUMN task TEXT;
+",
+    "
     -- What is said of a task's runs looks them up by their project and name: a scan reads past
     -- the output of every run to find a project.
     CREATE INDEX runs_by_task ON runs (project, name);
@@ -5423,14 +5429,15 @@ impl Store {
     /// Keeps a new finding with its first occurrence: its id.
     pub fn add_finding(
         &mut self,
+        kind: finding::Kind,
         title: &str,
         expected: &str,
         first: &finding::NewOccurrence,
     ) -> Result<u64> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT INTO findings (title, expected) VALUES (?1, ?2)",
-            params![title, expected],
+            "INSERT INTO findings (kind, title, expected) VALUES (?1, ?2, ?3)",
+            params![kind.name(), title, expected],
         )?;
         let id = transaction.last_insert_rowid() as u64;
         add_occurrence_row(&transaction, id, first)?;
@@ -5464,7 +5471,7 @@ impl Store {
     pub fn findings(&self) -> Result<Vec<Finding>> {
         let mut found = self
             .connection
-            .prepare("SELECT id, title, expected, filed FROM findings ORDER BY id")?;
+            .prepare("SELECT id, title, expected, filed, kind FROM findings ORDER BY id")?;
         let mut all: Vec<Finding> = found
             .query_map([], |row| {
                 Ok(Finding {
@@ -5475,12 +5482,14 @@ impl Store {
                     first_at: 0,
                     last_at: 0,
                     filed: row.get(3)?,
+                    // Only a kind's own name is ever written.
+                    kind: finding::Kind::of(&row.get::<_, String>(4)?).unwrap_or_default(),
                     occurrences: Vec::new(),
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
         let mut rows = self.connection.prepare(
-            "SELECT finding, id, at, session, called, happened, differs \
+            "SELECT finding, id, at, session, called, happened, differs, task \
              FROM finding_occurrences ORDER BY id",
         )?;
         let occurrences = rows.query_map([], |row| {
@@ -5493,6 +5502,7 @@ impl Store {
                     called: row.get(4)?,
                     happened: row.get(5)?,
                     differs: row.get(6)?,
+                    task: row.get(7)?,
                 },
             ))
         })?;
@@ -6218,15 +6228,16 @@ fn add_occurrence_row(
     occurrence: &finding::NewOccurrence,
 ) -> Result<u64> {
     connection.execute(
-        "INSERT INTO finding_occurrences (finding, at, session, called, happened, differs) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO finding_occurrences (finding, at, session, called, happened, differs, task) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             finding,
             occurrence.at,
             occurrence.session,
             occurrence.called,
             occurrence.happened,
-            occurrence.differs
+            occurrence.differs,
+            occurrence.task
         ],
     )?;
     Ok(connection.last_insert_rowid() as u64)
@@ -6955,6 +6966,44 @@ mod tests {
             store.workspace("app", "login").unwrap().unwrap().ticket,
             None
         );
+    }
+
+    #[test]
+    fn a_finding_kept_before_the_kinds_is_a_bug_and_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        // The schema just before the migration that keeps a finding's kind, wherever it sits.
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug'"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        old.execute_batch(
+            "INSERT INTO findings (title, expected, filed) VALUES \
+             ('Empty list', 'tickets', NULL), ('Odd refusal', 'a write', 'issue 12');
+             INSERT INTO finding_occurrences (finding, at, session, called, happened, differs) \
+             VALUES (1, 100, 'a1', 'tickets list', 'empty', NULL), \
+             (1, 200, 'a2', 'tickets list', 'empty again', 'after a retry'), \
+             (2, 300, 'a1', 'fs_write', 'refused', NULL);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let all = serde_json::to_value(store.findings().unwrap()).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        assert_eq!(all[0]["kind"], "bug");
+        assert_eq!(all[1]["kind"], "bug");
+        assert_eq!(all[1]["filed"], "issue 12");
+        assert_eq!(all[0]["count"], 2);
+        assert_eq!(all[0]["occurrences"][1]["differs"], "after a retry");
+        assert_eq!(all[0]["occurrences"][1]["task"], serde_json::Value::Null);
     }
 
     #[test]

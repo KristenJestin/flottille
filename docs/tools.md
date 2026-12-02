@@ -1140,9 +1140,9 @@ services, `services`, lists two more actions, for every agent, a root and a chil
 
 | Action | |
 |---|---|
-| `report {title, expected, called, happened}` | Files a finding about Flottille itself: what the agent called, what it expected, what happened. Answers `Filed as finding #3.` |
-| `report {finding, called, happened, differs?}` | Adds an occurrence to an open finding (`finding` its number): when it came, the agent's session, what it called, what happened this time, and what differs from the others. Refused for a finding that is filed (the bug is a new finding) or that holds 200 occurrences, and when `title` or `expected` come with it. |
-| `find_reports {query}` | The open findings whose title or text hold every word of `query`, at most 10, each with its number, expected, count. The agent judges whether its bug is there; Flottille matches nothing else. |
+| `report {title, expected, called, happened, kind?, task?}` | Files a finding about Flottille itself: what the agent called, what it expected, what happened. `kind` is `bug` (the default), `friction` (it worked, but at a cost the agent can say) or `idea` (something missing that would have helped). For a friction and an idea, `expected` is what the agent wished for, `happened` what it had to do instead, and `task`, the task it was doing in one sentence, is required. Answers `Filed as finding #3.` |
+| `report {finding, called, happened, differs?, task?}` | Adds an occurrence to an open finding (`finding` its number): when it came, the agent's session, what it called, what happened this time, and what differs from the others; `task` is required for a friction and an idea. Refused for a finding that is filed (it is a new finding) or that holds 200 occurrences, and when `kind`, `title` or `expected` come with it. |
+| `find_reports {query}` | The open findings, of every kind, whose title or text hold every word of `query`, at most 10, each with its number, kind, title, expected, count. The agent judges whether its own is there; Flottille matches nothing else. |
 
 **Where they live.** `services` is the tool of the machine, which Flottille itself runs, that every
 agent has in every project and whose reads the gate already lets through; a family of its own would
@@ -1153,9 +1153,11 @@ on, so a client that listed it before the mode was switched calls it again after
 gate lets both through in every mode: they change nothing of the project or the machine.
 
 **The guide.** The description tells when to report: what Flottille did wrong (a tool that answered
-wrong, a refusal that makes no sense, a step that hangs), never the agent's own mistake, the user's
-request or a bug of the project's code; to search first and add an occurrence when the bug is
-there; and never to put a secret in a finding. (It rides on the tool, not on `guide.md`, which is
+wrong, a refusal that makes no sense, a step that hangs), what worked at a cost or what was missing
+(a friction or an idea comes from what the agent just did, never a wish list; one per need), never
+the agent's own mistake, the user's request or the project's code; to search first and add an
+occurrence when it is there already, the count being how many times it was met; and never to put a
+secret in a finding. (It rides on the tool, not on `guide.md`, which is
 the same short text for every agent whether the mode is on or not.)
 
 Every text is masked as any result of a tool is (`[masked]` for a secret of the daemon or of the

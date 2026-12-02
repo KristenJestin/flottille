@@ -235,12 +235,13 @@ Turns it off: nothing more is written. The log stays where it is.
 ### `flottille developer reports [--json] [--export]`
 
 The findings agents filed about Flottille itself, with their occurrences (`docs/developer.md`, "The
-findings"): the open ones first, one block each. `--json` prints the export, `{"findings": [...]}`
+findings"): by kind, bugs first, then frictions, then ideas, the open ones of a kind first, one
+block each. `--json` prints the export, `{"findings": [...]}`
 (`developer.reports`); `--export` writes it to `findings.json` in the state folder and says where.
 
 ```
 $ flottille developer reports
-#1 Tickets list answers empty — 2 occurrences, open
+#1 bug: Tickets list answers empty — 2 occurrences, open
   expected: the open tickets
   - 3f2a called tickets {"action": "list"}: an empty answer with no error
 ```

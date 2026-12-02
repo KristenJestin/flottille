@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
 use flottille_window::state::PULSE_SPAN;
@@ -464,6 +465,44 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
     cx.update(|window, cx| window.click("settings-tabs-general", cx));
     until(&shell, cx, "the hidden project is listed", |cx| {
         cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    assert!(user.run(&["developer", "on"]).status.success());
+    idle_session(&user);
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    for kind in ["bug", "friction", "idea"] {
+        let answer = mcp.call(
+            "services",
+            json!({"action": "report", "kind": kind, "title": format!("A {kind} of Flottille"),
+                "task": "Reading the tickets.", "called": "tickets show",
+                "expected": "one call", "happened": "five calls"}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the findings are listed", |cx| {
+        cx.update(|window, _| window.try_find("finding-3-tag-0").is_some())
     });
     settle(&shell, cx);
 
@@ -1596,26 +1635,26 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_pilot_s_page_with_its_leads(cx: &mut TestAppContext) {
+fn the_window_draws_no_frame_at_rest_on_a_pilot_s_page_with_its_led_rows(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let lead = idle_session(&user);
     let (url, authorization) = common::mcp::server_of(&user, 0);
     let mcp = common::mcp::Mcp::initialize(&url, &authorization);
-    led_by_lead(&user, &mcp, "Docs");
-    led_by_lead(&user, &mcp, "Tests");
+    let docs = led_by_lead(&user, &mcp, "Docs");
+    let tests = led_by_lead(&user, &mcp, "Tests");
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's row", |cx| {
         cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&lead), cx));
-    until(&shell, cx, "its Leads lists both", |cx| {
+    until(&shell, cx, "its Agents list both", |cx| {
         cx.update(|window, _| {
-            window
-                .try_find(flottille_window::leads::leads_id())
-                .and_then(|found| found.label().map(str::to_owned))
-                .as_deref()
-                == Some("Leads 2")
+            [&docs, &tests].into_iter().all(|led| {
+                window
+                    .try_find(flottille_window::leads::led_row_id(led))
+                    .is_some()
+            })
         })
     });
     settle(&shell, cx);
