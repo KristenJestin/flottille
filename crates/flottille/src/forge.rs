@@ -4501,6 +4501,7 @@ impl Pulls {
         fetched.comments = read.comments;
         fetched.reviews = read.reviews;
         fetched.detailed = true;
+        fetched.merged_by = read.merged_by;
         Ok(true)
     }
 

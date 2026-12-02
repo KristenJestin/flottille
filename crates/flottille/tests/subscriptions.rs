@@ -1247,12 +1247,12 @@ fn the_live_read_of_a_jira_item_has_its_status_category() {
     let changes = &events.last().unwrap()["data"]["changes"];
     assert_eq!(
         changes["state"],
-        json!({"from": "closed", "to": "open", "actor": {"unknown": true}}),
+        json!({"from": "closed", "to": "open"}),
         "{changes}"
     );
     assert_eq!(
         changes["status"],
-        json!({"from": "Done", "to": "In Progress", "actor": {"unknown": true}}),
+        json!({"from": "Done", "to": "In Progress"}),
         "{changes}"
     );
 }
