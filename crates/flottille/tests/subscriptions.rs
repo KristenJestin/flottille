@@ -4101,3 +4101,236 @@ fn linking_another_ticket_ends_the_automatic_one_to_the_first() {
         of_source(&user, &id, "tickets").is_empty()
     });
 }
+
+// Who made a change (#1547): GitHub's events name the actor of an assignment and of a closing,
+// read once a round found the change; a tracker that does not name one is said so.
+
+/// The fake `gh` answers the issue #5 as `issue`, and its events as `events` (`gh api
+/// repos/acme/api/issues/5/events`, as GitHub documents them).
+fn script_issue_events(user: &User, issue: Value, events: Value) {
+    user.gh_script(json!({
+        "pulls": {"acme/api": {"app/login": changed(pull())}},
+        "issues": {"acme/api": {"5": issue}},
+        "events": {"acme/api": {"5": events}}
+    }));
+}
+
+/// A subscribed agent on the issue #5 of `api`, still open and assigned to nobody.
+fn watching_the_issue(user: &User, events: &[&str]) -> Mcp {
+    fixture(user);
+    track(user, json!({"kind": "github", "repository": "api"}));
+    script_issue_events(user, issue(json!([])), json!([]));
+    let (_, mcp) = agent(user);
+    subscribe_ticket(&mcp, json!({"ticket": "#5", "events": events}));
+    mcp
+}
+
+/// How many times the fake `gh` was asked for the events of the issue #5.
+fn event_reads(user: &User) -> usize {
+    user.gh_received()
+        .iter()
+        .filter(|call| {
+            call["args"].as_array().unwrap().iter().any(|a| {
+                a.as_str()
+                    .is_some_and(|a| a.starts_with("repos/acme/api/issues/5/events"))
+            })
+        })
+        .count()
+}
+
+#[test]
+fn an_assignment_says_who_assigned_it() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["assigned"]);
+
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    script_issue_events(
+        &user,
+        assigned,
+        json!([
+            {"event": "labeled", "actor": {"login": "zed", "type": "User"},
+             "created_at": "2026-01-01T09:00:00Z"},
+            {"event": "assigned", "actor": {"login": "maya", "type": "User"},
+             "assignee": {"login": "alice", "type": "User"},
+             "created_at": "2026-01-01T10:00:00Z"}
+        ]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("Its assignees changed from nobody to alice, by maya."),
+        "{delivery}"
+    );
+    assert_eq!(event_reads(&user), 1, "one read, for the one change");
+}
+
+#[test]
+fn a_closing_says_who_closed_it() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["closed"]);
+
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events(
+        &user,
+        closed,
+        json!([
+            {"event": "closed", "actor": {"login": "maya", "type": "User"},
+             "created_at": "2026-01-01T10:00:00Z"}
+        ]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by maya"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_merge_says_who_merged_it() {
+    let user = user();
+    fixture(&user);
+    script(&user, pull());
+    let (_, mcp) = agent(&user);
+    subscribe(&mcp, json!({"events": ["merged"]}));
+
+    let mut merged = pull();
+    merged["state"] = "MERGED".into();
+    user.gh_script(json!({
+        "pulls": {"acme/api": {"app/login": changed(merged)}},
+        "events": {"acme/api": {"12": [
+            {"event": "closed", "actor": {"login": "maya", "type": "User"},
+             "created_at": "2026-01-01T10:00:00Z"},
+            {"event": "merged", "actor": {"login": "maya", "type": "User"},
+             "created_at": "2026-01-01T10:00:01Z"}
+        ]}}
+    }));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The pull request #12 of api was merged by maya"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_change_by_an_agent_or_a_bot_says_so() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["assigned", "closed"]);
+
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    script_issue_events(
+        &user,
+        assigned,
+        json!([{"event": "assigned", "actor": {"login": "triage-bot[bot]", "type": "Bot"},
+                "assignee": {"login": "alice", "type": "User"},
+                "created_at": "2026-01-01T10:00:00Z"}]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("Its assignees changed from nobody to alice, by triage-bot[bot] (a bot)."),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_bot_s_change_is_not_delivered_to_a_subscription_for_people_only() {
+    let user = user();
+    fixture(&user);
+    track(&user, json!({"kind": "github", "repository": "api"}));
+    script_issue_events(&user, issue(json!([])), json!([]));
+    let (_, mcp) = agent(&user);
+    subscribe_ticket(
+        &mcp,
+        json!({"ticket": "#5", "events": ["assigned"], "from": "people"}),
+    );
+
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    script_issue_events(
+        &user,
+        assigned,
+        json!([{"event": "assigned", "actor": {"login": "triage-bot[bot]", "type": "Bot"},
+                "assignee": {"login": "alice", "type": "User"},
+                "created_at": "2026-01-01T10:00:00Z"}]),
+    );
+    a_round(&user);
+
+    assert!(delivered(&user).is_empty(), "{:?}", delivered(&user));
+}
+
+#[test]
+fn an_author_the_tracker_does_not_give_is_said_unknown() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["assigned"]);
+
+    // The events cannot be read with this sign-in: the delivery still comes, naming no one.
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    user.gh_script(json!({
+        "pulls": {"acme/api": {"app/login": changed(pull())}},
+        "issues": {"acme/api": {"5": assigned}},
+        "events_fail": {"acme/api": "HTTP 403: Resource not accessible by integration"}
+    }));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains(
+            "Its assignees changed from nobody to alice, by someone the tracker does not name."
+        ),
+        "{delivery}"
+    );
+    assert!(!delivery.contains("403"), "{delivery}");
+}
+
+#[test]
+fn a_jira_status_change_says_the_tracker_does_not_name_who_made_it() {
+    // `acli` has no command that gives a work item's changelog (its `view` takes `--fields`,
+    // `--json` and `--web`), so no author can be read there: said, never guessed.
+    let user = user().with_fake_acli();
+    fixture(&user);
+    track(
+        &user,
+        json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}),
+    );
+    script(&user, pull());
+    user.acli_script(json!({"items": {"ABC-1": work_item("To Do")}}));
+    let (_, mcp) = agent(&user);
+    subscribe_ticket(&mcp, json!({"ticket": "ABC-1", "events": ["status"]}));
+
+    user.acli_script(json!({"items": {"ABC-1": work_item("Blocked")}}));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains(
+            "Its status changed from To Do to Blocked, by someone the tracker does not name."
+        ),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn nothing_reads_the_events_of_an_issue_that_did_not_change() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["commented"]);
+
+    script_issue_events(
+        &user,
+        issue(json!([{"author": {"login": "alice"}, "body": "I can reproduce"}])),
+        json!([]),
+    );
+    a_round(&user);
+
+    the_delivery(&user);
+    assert_eq!(event_reads(&user), 0);
+}

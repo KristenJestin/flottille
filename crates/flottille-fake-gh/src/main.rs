@@ -90,7 +90,10 @@
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
 //! lists (`{"acme/app": {"7": [{"event": "merged", "actor": {"login": "bob"}, "created_at":
 //! "2026-01-01T10:00:00Z"}]}}`), `[]` without; with a `--jq`, the `merged` and `closed` ones as
-//! tab-separated lines (`event`, login, time), the filter Flottille asks.
+//! tab-separated lines (`event`, login, time), the filter Flottille asks. Each event is GitHub's
+//! as documented (`actor.type` is `User` or `Bot`; an `assigned` or `unassigned` one names its
+//! `assignee`). `events_fail` (`{"acme/app": "HTTP 403: Resource not accessible"}`) makes the
+//! events of that repository fail that way.
 //!
 //! The people of a repository (#795, `docs/tools.md`, "People"): `assignees` and `collaborators` give,
 //! by repository, what `gh api repos/<owner>/<name>/assignees` and `…/collaborators` list
@@ -770,6 +773,10 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 return 2;
             };
             let key = format!("{owner}/{name}");
+            if let Some(failure) = script["events_fail"][&key].as_str() {
+                eprintln!("{failure}");
+                return 1;
+            }
             let events = script["events"][&key][number].clone();
             let events = if events.is_null() { json!([]) } else { events };
             // The one `--jq` Flottille gives, which the fake does not run: the `merged` and
