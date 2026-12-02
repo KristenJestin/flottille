@@ -368,7 +368,7 @@ fn a_session_is_listed_once_in_the_place_it_works_in(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_lead_says_whom_it_leads_on_the_project_page(cx: &mut TestAppContext) {
+fn a_lead_says_whom_it_leads_and_a_led_session_its_lead(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     workspace(&user, "atlas", "docs");
@@ -404,21 +404,24 @@ fn a_lead_says_whom_it_leads_on_the_project_page(cx: &mut TestAppContext) {
     let led = led().unwrap();
     let (shell, cx) = window(&user, cx);
     open_project(&shell, "atlas", cx);
-    until(&shell, cx, "the lead says whom it leads", |cx| {
-        has(format!("place-leads-{lead}"), cx)
+    until(&shell, cx, "both sessions are listed", |cx| {
+        has(format!("place-leads-{lead}"), cx) && has(format!("place-led-by-{led}"), cx)
     });
     settle(cx);
 
     assert!(inside(session_row(&lead), "main", cx));
+    assert!(inside(session_row(&led), "docs", cx));
     assert_eq!(
         label(format!("place-leads-{lead}"), cx).as_deref(),
         Some("leads 1: docs")
     );
-    // The session it leads is in its Agents panel, a session of the user's no more (#1537).
-    assert!(!has(session_row(&led), cx));
-    assert!(!has(format!("place-led-by-{led}"), cx));
+    assert!(
+        label(format!("place-led-by-{led}"), cx).is_some_and(|said| said.starts_with("led by ")),
+        "{:?}",
+        label(format!("place-led-by-{led}"), cx)
+    );
 
-    // The place is a link to its block.
+    // The place is a link to its block, the lead a link to its session.
     cx.update(|window, cx| window.click(format!("place-leads-{lead}-docs"), cx));
     settle(cx);
     assert!(
@@ -427,6 +430,12 @@ fn a_lead_says_whom_it_leads_on_the_project_page(cx: &mut TestAppContext) {
             Some(Selection::Project(_))
         ),
         "the page stays"
+    );
+    cx.update(|window, cx| window.click(format!("place-led-by-{led}"), cx));
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead))
     );
 }
 

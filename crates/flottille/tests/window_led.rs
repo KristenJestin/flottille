@@ -267,7 +267,7 @@ fn a_launcher_s_row_spins_while_the_session_it_launched_runs(cx: &mut TestAppCon
     });
     settle(cx);
     assert_eq!(listed(&shell, cx), std::slice::from_ref(&lead));
-    assert_eq!(mark_of(&shell, &led, cx), None);
+    assert!(label(cx, session_id(&led)).is_none(), "no row of its own");
     assert_eq!(
         user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["state"],
         "idle",

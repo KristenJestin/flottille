@@ -495,11 +495,15 @@ fn open_page(
     id: &str,
     cx: &mut VisualTestContext,
 ) -> Entity<flottille_window::session::SessionPage> {
-    until(shell, cx, "the session is in the tree", |cx| {
-        present(cx, session_id(id))
+    until(shell, cx, "the session is known", |cx| {
+        common::known(shell, id, cx)
     });
     settle(shell, cx);
-    cx.update(|window, cx| window.click(session_id(id), cx));
+    // A session an agent launched has no row of the sidebar (#1537): it opens as a link opens it.
+    match present(cx, session_id(id)) {
+        true => cx.update(|window, cx| window.click(session_id(id), cx)),
+        false => common::open_here(shell, id, cx),
+    }
     until(shell, cx, "the session's page", |cx| {
         shell
             .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -1042,14 +1046,18 @@ fn a_launch_held_on_another_machine_is_titled_with_its_title(cx: &mut TestAppCon
 
     // On the window of the machine it is held on: its title, never its brief's first line.
     let (shell, cx) = window(&server, cx);
-    until(&shell, cx, "the held session is in the tree", |cx| {
-        present(cx, session_id(&agent))
+    // Led by an agent of pc, it is in its pilot's panel, no row of the sidebar (#1537).
+    until(&shell, cx, "the held session is known", |cx| {
+        common::known(&shell, &agent, cx)
     });
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, session_id(&agent)).as_deref(),
-        Some("Finish the export")
-    );
+    assert!(!present(cx, session_id(&agent)));
+    let title = shell.read_with(cx, |s, _| {
+        s.snapshot()
+            .session(&agent)
+            .map(|session| session.title.clone())
+    });
+    assert_eq!(title.as_deref(), Some("Finish the export"));
     // Its machine lists it so for the others.
     let lists = server.user.call("remote.sessions", json!({})).unwrap();
     let listed = lists["this"]
@@ -1842,14 +1850,16 @@ fn a_pilot_of_another_machine_keeps_its_led_rows_as_the_window_polls(cx: &mut Te
     let led = answer.text[at + 7..at + 19].to_owned();
 
     let (shell, cx) = window(&pc, cx);
-    let (pilot, led) = (elsewhere_id("server", &pilot), elsewhere_id("server", &led));
+    let pilot = elsewhere_id("server", &pilot);
+    // The pilot's page is server's: its tree holds the session it leads there (#1537).
+    let row = gpui_kit::ElementId::Name(format!("rail-row-{led}").into());
     until(&shell, cx, "the pilot's row of server", |cx| {
         present(cx, session_id(&pilot))
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
     until(&shell, cx, "the led session's row among the Agents", |cx| {
-        present(cx, led_row_id(&led))
+        present(cx, row.clone())
     });
 
     // Something changes on this machine: the window reads its sessions again.
@@ -1877,7 +1887,7 @@ fn a_pilot_of_another_machine_keeps_its_led_rows_as_the_window_polls(cx: &mut Te
         assert_eq!(rows(cx), 1, "the led session's row stays");
         assert_eq!(asked, 0, "nothing moves on the page at rest");
     }
-    assert!(present(cx, led_row_id(&led)));
+    assert!(present(cx, row));
 }
 
 #[gpui_kit::test]

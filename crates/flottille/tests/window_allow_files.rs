@@ -275,11 +275,15 @@ fn every_label(cx: &mut VisualTestContext) -> Vec<String> {
 
 /// The page of the window's machine's session `id`, open.
 fn open_page(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
-    until(shell, cx, "the session is in the tree", |cx| {
-        cx.update(|window, _| window.try_find(session_id(id)).is_some())
+    until(shell, cx, "the session is known", |cx| {
+        common::known(shell, id, cx)
     });
     settle(shell, cx);
-    cx.update(|window, cx| window.click(session_id(id), cx));
+    // A session an agent launched has no row of the sidebar (#1537): it opens as a link opens it.
+    match cx.update(|window, _| window.try_find(session_id(id)).is_some()) {
+        true => cx.update(|window, cx| window.click(session_id(id), cx)),
+        false => common::open_here(shell, id, cx),
+    }
     until(shell, cx, "the session's page", |cx| {
         page_of(shell, cx).is_some()
     });
