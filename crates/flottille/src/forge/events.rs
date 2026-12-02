@@ -189,10 +189,13 @@ fn events_of(
                     "item.merged" => "merged",
                     _ => "closed",
                 };
+                let who = crate::who::said(&data["actor"], "forge")
+                    .map(|said| format!(" {said}"))
+                    .unwrap_or_default();
                 let end = Event {
                     kind: now,
-                    by: None,
-                    text: format!("The {named} was {now}"),
+                    by: crate::who::by(&data["actor"]),
+                    text: format!("The {named} was {now}{who}"),
                 };
                 found.push(end.clone());
                 ends = Some(end);

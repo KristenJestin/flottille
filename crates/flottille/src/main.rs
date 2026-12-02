@@ -131,6 +131,7 @@ mod vault_command;
 mod watchdog;
 mod web;
 mod whatsnew;
+mod who;
 mod workspace_command;
 mod workspaces;
 mod workspaces_folder;

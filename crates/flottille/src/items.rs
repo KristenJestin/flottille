@@ -499,6 +499,14 @@ impl Reader {
         }
     }
 
+    /// The forge whose history says who made a change; none for Jira, whose `acli` gives none.
+    fn history_forge(&self) -> Option<&forge::Forge> {
+        match self {
+            Reader::Pulls(pulls) => Some(pulls.forge()),
+            Reader::Tickets(tickets) => tickets.forge(),
+        }
+    }
+
     /// The forge whose user `mine` is said of, when it can say it.
     fn forge(&self) -> Option<&forge::Forge> {
         match self {
@@ -1009,11 +1017,19 @@ async fn read_round(
                 .created_at
                 .zip(cursor.first_at)
                 .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
-            events.extend(
-                events_of(old, &fetched)
-                    .into_iter()
-                    .filter(|(name, _)| !(*name == "item.opened" && made_before)),
-            );
+            let mut found: Vec<_> = events_of(old, &fetched)
+                .into_iter()
+                .filter(|(name, _)| !(*name == "item.opened" && made_before))
+                .collect();
+            // Read once, for a change someone made; never on a poll that found none.
+            crate::who::attribute(
+                reader.history_forge(),
+                &fetched.item.key,
+                me.as_deref(),
+                &mut found,
+            )
+            .await;
+            events.extend(found);
         }
         items.push(fetched.item);
         if items.len() >= BATCH && !flush(daemon, &project.name, &mut items, &mut events)? {

@@ -19,6 +19,7 @@ use crate::forge::BY_AGENT;
 use crate::mcp::Outcome;
 use crate::place::Place;
 use crate::subscriptions::{self, By, Event, TICKETS};
+use crate::who;
 
 /// The events a ticket has, as a subscription names them.
 pub const EVENTS: [&str; 4] = ["commented", "status", "assigned", "closed"];
@@ -128,6 +129,13 @@ fn names(value: &Value) -> String {
     }
 }
 
+/// Who made a change, as the delivery says it after `before`; nothing when no one was asked.
+fn by_said(actor: &Value, before: &str) -> String {
+    who::said(actor, "tracker")
+        .map(|said| format!("{before}{said}"))
+        .unwrap_or_default()
+}
+
 /// What the events of one ticket say, as its subscriptions name them, and the one that ends it.
 fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Option<Event>) {
     let mut found = Vec::new();
@@ -163,11 +171,12 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
                     if change.is_object() {
                         found.push(Event {
                             kind: "status",
-                            by: None,
+                            by: who::by(&change["actor"]),
                             text: format!(
-                                "Its {said} changed from {} to {}.",
+                                "Its {said} changed from {} to {}{}.",
                                 text(&change["from"]),
-                                text(&change["to"])
+                                text(&change["to"]),
+                                by_said(&change["actor"], ", ")
                             ),
                         });
                     }
@@ -176,11 +185,12 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
                 if assignees.is_object() {
                     found.push(Event {
                         kind: "assigned",
-                        by: None,
+                        by: who::by(&assignees["actor"]),
                         text: format!(
-                            "Its assignees changed from {} to {}.",
+                            "Its assignees changed from {} to {}{}.",
                             names(&assignees["from"]),
-                            names(&assignees["to"])
+                            names(&assignees["to"]),
+                            by_said(&assignees["actor"], ", ")
                         ),
                     });
                 }
@@ -188,8 +198,8 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
             "item.closed" => {
                 let end = Event {
                     kind: "closed",
-                    by: None,
-                    text: format!("The {named} was closed"),
+                    by: who::by(&data["actor"]),
+                    text: format!("The {named} was closed{}", by_said(&data["actor"], " ")),
                 };
                 found.push(end.clone());
                 ends = Some(end);
