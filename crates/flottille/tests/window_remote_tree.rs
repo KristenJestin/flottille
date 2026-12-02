@@ -812,6 +812,45 @@ fn a_session_led_on_another_machine_is_in_the_rail_with_its_machine_icon(cx: &mu
 }
 
 #[gpui_kit::test]
+fn a_session_led_on_another_machine_is_indented_under_its_pilot_with_its_branch_line(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    eventually("the session runs on server", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": agent}))
+            .is_ok()
+    });
+    let (shell, cx, key) = the_led_row(&pc, &agent, cx);
+    open_page(&shell, &pilot, cx);
+
+    let row = gpui_kit::ElementId::Name(format!("rail-remote-{agent}-row").into());
+    until(&shell, cx, "its row in the rail's Agents", |cx| {
+        present(cx, row.clone())
+    });
+    settle(&shell, cx);
+    // Under its pilot's row, indented as a child is, with the line of a child.
+    let (root_row, launch) = cx.update(|window, _| {
+        (
+            window.find(format!("rail-row-{pilot}")).bounds(),
+            window.find(row.clone()).bounds(),
+        )
+    });
+    assert!(launch.left() > root_row.left(), "{root_row:?} {launch:?}");
+    assert!(launch.top() >= root_row.bottom(), "{root_row:?} {launch:?}");
+    assert!(
+        present(
+            cx,
+            gpui_kit::ElementId::Name(format!("elbow-turn-{key}").into())
+        ),
+        "no branch line"
+    );
+}
+
+#[gpui_kit::test]
 fn a_child_on_another_machine_is_in_the_sub_agents_list_with_its_machine_icon(
     cx: &mut TestAppContext,
 ) {

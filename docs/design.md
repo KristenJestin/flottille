@@ -1309,7 +1309,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   none.
   **Its page lists them among its Agents**, in the rail, and nowhere else (#1610: no section of the
   page repeats the panel): after the session's own tree of agents, one short row per live session it
-  leads, in launch order: its state mark and its own title, on one line, cut; under it, only while
+  leads, in launch order. It is the pilot's offspring and looks like one (#1618): it sits under the
+  pilot's row, indented as a child is and joined to it by the same branch line, which goes on from
+  the last child to it, its title in a child's size, never as a second root. Its row: its state mark
+  and its own title, on one line, cut; under it, only while
   there is something the user can act on, what it waits for when that is the user or someone named,
   in the ink of its mark (`needs you: a permission`, `waits for Maya · review of #12` as its row
   says it when it is blocked, `paused, resumes when you write`; a need of the user that nothing here
@@ -1317,8 +1320,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   title, only while its checks failed, its pull request's number with a cross (`#12`). No state
   word, no absent pull request, no ticket, workspace, model or effort: the session's own page says
   them. A click opens it. A session launched on another machine keeps the one row of its launch (its
-  machine's icon and name), which says those two the same way, what it waits for taking the place of
-  its state (its state's words alone, such as `needs you`, stay as its state); the pilot's own page
+  machine's icon and name), drawn at the same place, which says those two the same way, what it
+  waits for taking the place of its state (its state's words alone, such as `needs you`, stay as its
+  state, in the ink of its mark); a child an agent of the tree started on another machine sits under
+  that agent as its other children do, indented and joined by the branch line, ended or not, and its
+  line folds with its row; the pilot's own page
   says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
   from its ghost by the code that reads this machine's. A launch held for the user has no row until
   it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a
