@@ -447,4 +447,60 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
         assert!(ends.is_none());
     }
+
+    fn said_of(changed: Value) -> Vec<String> {
+        let events = [("item.changed", changed)];
+        let events: Vec<&(&'static str, Value)> = events.iter().collect();
+        let (found, _) = events_of("ticket ABC-1", &events);
+        found.into_iter().map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn a_status_change_says_who_made_it() {
+        let said = said_of(
+            json!({"changes": {"status": {"from": "To Do", "to": "Blocked",
+            "actor": {"name": "Maya", "bot": false, "you": false}}}}),
+        );
+        assert_eq!(said, ["Its status changed from To Do to Blocked, by Maya."]);
+    }
+
+    #[test]
+    fn a_change_by_the_user_s_own_account_says_so() {
+        let said = said_of(
+            json!({"changes": {"assignees": {"from": [], "to": ["alice"],
+            "actor": {"name": "maya", "bot": false, "you": true}}}}),
+        );
+        assert_eq!(
+            said,
+            ["Its assignees changed from nobody to alice, by maya (your own account)."]
+        );
+    }
+
+    #[test]
+    fn an_author_the_tracker_does_not_give_is_said_unknown_never_guessed() {
+        let said = said_of(
+            json!({"changes": {"status": {"from": "To Do", "to": "Blocked",
+            "actor": {"unknown": true}}}}),
+        );
+        assert_eq!(
+            said,
+            ["Its status changed from To Do to Blocked, by someone the tracker does not name."]
+        );
+    }
+
+    #[test]
+    fn a_closing_by_a_bot_says_so_and_is_not_a_person_s() {
+        let events = [(
+            "item.closed",
+            json!({"actor": {"name": "stale[bot]", "bot": true, "you": false}}),
+        )];
+        let events: Vec<&(&'static str, Value)> = events.iter().collect();
+        let (found, ends) = events_of("ticket #5", &events);
+        assert_eq!(
+            found[0].text,
+            "The ticket #5 was closed by stale[bot] (a bot)"
+        );
+        assert!(found[0].by.as_ref().is_some_and(|by| by.bot));
+        assert_eq!(ends.map(|e| e.kind), Some("closed"));
+    }
 }

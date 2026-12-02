@@ -4236,7 +4236,8 @@ fn a_change_by_an_agent_or_a_bot_says_so() {
 
     let delivery = the_delivery(&user);
     assert!(
-        delivery.contains("Its assignees changed from nobody to alice, by triage-bot[bot] (a bot)."),
+        delivery
+            .contains("Its assignees changed from nobody to alice, by triage-bot[bot] (a bot)."),
         "{delivery}"
     );
 }
