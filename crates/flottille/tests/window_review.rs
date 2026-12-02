@@ -313,7 +313,7 @@ fn chevron(pilot: &str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
+fn a_review_is_a_row_with_its_checks_under_it(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
 
@@ -324,8 +324,8 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert_eq!(rows[0], RailRow::Agent(session.clone()));
     assert_eq!(
         rows[1],
-        RailRow::Review {
-            pilot: pilot_id.clone(),
+        RailRow::Fold {
+            holder: pilot_id.clone(),
             count: 1,
             open: true
         }
