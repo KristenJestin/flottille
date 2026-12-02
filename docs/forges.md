@@ -102,11 +102,16 @@ then the user the daemon runs as):
 - **A refusal for a scope.** A run that failed and whose output holds GitHub's refusal of a token
   without a scope (`refusing to allow an OAuth App to create or update workflow … without `workflow`
   scope`) is answered with one more line, the output kept as it was: `gh on server (user flottille)
-  lacks the workflow scope: run `gh auth refresh -s workflow` there`.
+  lacks the workflow scope: run `gh auth refresh -s workflow` there`. Only GitHub's own refusal
+  counts, on one line: words alone in a failed run's output (a test that prints them) say nothing,
+  and nor does the refusal of a Personal Access Token (one a credential helper gives), which
+  `gh auth refresh` does not change.
 - **The account and what it lacks.** `flottille doctor` and the Forge row of the project's Settings
   (on the machine shown: the daemon of that machine reads it and says it) show the account `gh` is
   signed in with, and warn when the token lacks a scope Flottille's pushes need: `repo`, and
-  `workflow` only for a repository that has `.github/workflows/` (the same line). A token that lists
+  `workflow` only for a repository that has `.github/workflows/` and is pushed over HTTPS (over SSH
+  there is no token to check; the same line). The line names the host unless it is `github.com`
+  (`gh auth refresh -h <host> -s workflow`). A token that lists
   no scopes (a fine-grained one) says nothing is missing: nothing is known of it. Only `gh auth
   status`'s account and scope names are read, never a token.
 - **The agent's guide** (the project's map) says on which machine, as which user, its commands run,

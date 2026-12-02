@@ -132,7 +132,12 @@ token, whose scopes are then not known), and `missing_scopes` those a push of th
 projects needs and it lacks: `repo`, and `workflow` for a repository that has `.github/workflows/`.
 A missing scope is a warning, never a failure, saying whose `gh` it is and what to run there
 (`gh on server (user flottille) lacks the workflow scope: run `gh auth refresh -s workflow`
-there`): the sign-in of a machine is that machine's and its user's.
+there`): the sign-in of a machine is that machine's and its user's. `workflow` is asked for only
+of a repository pushed over HTTPS: GitHub checks it of a token, and an SSH push has none. For a
+host other than `github.com` the command names it (`gh auth refresh -h <host> -s workflow`).
+Doctor reports the `gh` of **the user who runs it**: a daemon that runs as another user (a
+server's system user) has its own `gh` and its own sign-in, which the project's Settings, Forge
+row, shows.
 
 The sandbox's state is the daemon's, asked of it; doctor starts no daemon (one that will not start
 is what it may be run to find out about). `--json` adds `"sandbox"`, as `daemon.status` gives it

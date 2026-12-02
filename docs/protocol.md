@@ -610,7 +610,7 @@ its sign-in check only, never for anything else. Of what `gh auth status` prints
 state also holds `account` (its login masked to the first letter, `o***`), `scopes` (the names of
 its token's scopes, `null` when the token lists none) and, per repository, `missing_scopes` (the
 scopes a push of that repository needs that `scopes` lacks: `repo`, and `workflow` when the
-repository has `.github/workflows/`; empty when `scopes` is `null`) and `scope_warning` (the one
+repository has `.github/workflows/` and is pushed over HTTPS; empty when `scopes` is `null`) and `scope_warning` (the one
 line that says whose `gh` it is and what to run, `null` when nothing is missing; `docs/forges.md`,
 "Which `gh`, which scopes"). Nothing else it prints of the account is kept, and never a token.
 
