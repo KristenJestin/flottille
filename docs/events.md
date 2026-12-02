@@ -664,7 +664,7 @@ done category) was closed.
 
 | Field | |
 |---|---|
-| `actor` | Who did it, when a round read it (`docs/items.md`, "Who did it"): `{name, bot, you}`, or `{"unknown": true}`; absent when no one was asked. |
+| `actor` | Who did it, when a round read it (`docs/items.md`, "Who did it"): `{name, bot, you}`, or `{"unknown": true}`; absent when no one was asked (an item no subscription waits for, a live read). |
 
 `item.changed` carries the same `actor` inside each of its `changes` that someone makes (`state`,
 `status`, `assignees`).

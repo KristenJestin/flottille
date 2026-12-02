@@ -183,19 +183,30 @@ source's first round stores without emitting.** A source forgotten says `items.f
 A round finds a change by comparing two reads, which does not say who made it. For an event that
 someone made (`item.closed`, `item.merged`, and the `state`, `status` and `assignees` of
 `item.changed`), the round reads the source's history **once for that item, only when it found such
-a change** (never on a poll that found none, never once per event), and keeps the author in the
-event's `actor` (`docs/events.md`): `{name, bot, you}` as the source shows the person (a GitHub
+a change and a subscription waits for that item** (never on a poll that found none, never once per
+event, never for an item no one is told of: its change needs no author), and keeps the author in
+the event's `actor` (`docs/events.md`): `{name, bot, you}` as the source shows the person (a GitHub
 login; `bot` for an app, `you` for the account the user is signed in as, through which the agents
-work too), or `{"unknown": true}`. **An author the source does not give is `unknown`, never
-guessed**: the history cannot be read (the sign-in has no right to it, the call failed: the round
-goes on and the event is stored all the same), or it holds no event that says that change. The
-subscriptions say it (`by Maya`, `by stale[bot] (a bot)`, `by someone the tracker does not
-name`); a bot's change is not delivered to a subscription `from: people`.
+work too), or `{"unknown": true}`. The read keeps only the events that say who made a change
+(`--jq`), not the whole history.
+
+**An author the source does not give is `unknown`, never guessed**: the history cannot be read
+(the sign-in has no right to it, the call failed: the round goes on, the event is stored all the
+same, and the daemon's log says it once per repository and reason), it holds no event that says
+that change, or the only ones that do are older than the round before (the events lag the read of
+the item: last year's closing is not this round's), or two people made the one change (two
+assignees added by two people). A merge whose `gh pr view` names the merger is said from it, with
+no read of the history.
+
+The subscriptions say it (`by Maya`, `by stale[bot] (a bot)`, `by someone the tracker does not
+name`); a bot's change is not delivered to a subscription `from: people`. A change by an agent of
+Flottille is not marked as one yet: Flottille records no status change, assignment or closing it
+made (#1625).
 
 | Source | Where the history is read | |
 |---|---|---|
-| GitHub issues and pull requests | `gh api repos/{owner}/{repo}/issues/{n}/events --hostname github.com --paginate` (the `closed`, `reopened`, `assigned`, `unassigned`, `merged` events and their `actor`; for a pull request the same endpoint) | the newest event that says the change; an assignment is the one that names the assignee |
-| Jira | none: `acli jira workitem view` takes `--fields`, `--json` and `--web` only, with no changelog nor `expand`, and `acli` has no REST command (read 2026-12-02, the command reference of Atlassian) | `unknown` |
+| GitHub issues and pull requests | `gh api repos/{owner}/{repo}/issues/{n}/events --hostname github.com --paginate --jq …` (the `closed`, `reopened`, `assigned`, `unassigned`, `merged` events and their `actor`; for a pull request the same endpoint), the events since the round before it | the newest event that says the change; an assignment is the one that names the assignee |
+| Jira | none, **from the documentation alone, not from a real `acli`** (not installed where this was written): its reference page lists `acli jira workitem view` with `--fields`, `--json` and `--web` only, with no changelog nor `expand`, and `acli` has no REST command (read 2026-12-02, the command reference of Atlassian) | `unknown` |
 | Bitbucket (`bkt`) | none yet: `bkt api` would reach the pull request's activity, which no code reads | `unknown` |
 | GitLab | no GitLab source of items | |
 
