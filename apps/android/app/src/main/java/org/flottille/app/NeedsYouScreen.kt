@@ -57,6 +57,9 @@ private sealed interface Waiting {
     /** The session whose page it is on: a child's request is on its root's. */
     val session: String
 
+    /** The machine that session lives on: [machine] unless a caller of another machine asks. */
+    val sessionMachine: String
+
     /** The child that asked, by its title; empty when the session asked itself. */
     val child: String
     val at: Long
@@ -67,6 +70,7 @@ private sealed interface Waiting {
         override val machine get() = request.machine
         override val agent get() = request.agent
         override val session get() = request.session
+        override val sessionMachine get() = request.sessionMachine
         override val child get() = request.child
         override val at get() = request.at
         override val number get() = request.number
@@ -77,6 +81,7 @@ private sealed interface Waiting {
         override val machine get() = ask.machine
         override val agent get() = ask.agent
         override val session get() = ask.agent
+        override val sessionMachine get() = ask.machine
         override val child get() = ""
         override val at get() = ask.at
         override val number get() = ask.asked
@@ -145,13 +150,19 @@ fun NeedsYouScreen(
         // The line of an empty screen fades in once the last card has folded, and out as one comes.
         AnimatedContent(
             targetState = shown.isEmpty(),
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopStart,
             transitionSpec = { fadeIn(Motion.spec(Motion.ENTER)) togetherWith fadeOut(Motion.spec(Motion.HOVER)) },
             label = "nothing waits",
         ) { empty ->
             if (empty) {
                 Label("Nothing waits for you.", color = LocalPalette.current.mute, modifier = Modifier.padding(Space.Xl).testTag("needs-you-empty"))
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = Space.Lg, vertical = Space.Sm)) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = Space.Lg, vertical = Space.Sm),
+                    verticalArrangement = Arrangement.Top,
+                ) {
                     items(shown, key = { it.key }) { item ->
                         // A card that comes unfolds and fades in, one that leaves fades and folds away,
                         // the others slide.
@@ -165,14 +176,16 @@ fun NeedsYouScreen(
                         AnimatedVisibility(
                             visibleState = presence,
                             modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = null),
-                            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                            // A card grows down from its top edge and folds back up into it, as the list reads.
+                            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER), Alignment.Top),
+                            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL), Alignment.Top),
                         ) {
-                            val session = titles[item.machine to item.session] ?: item.session
+                            // The session's title, where it lives: never an id, which says nothing.
+                            val session = titles[item.sessionMachine to item.session]?.takeIf { it.isNotBlank() } ?: "a session"
                             WaitingCard(
                                 item = item,
                                 title = if (item.child.isEmpty()) session else "$session · ${item.child}",
-                                onOpen = { onOpen(item.machine, item.session) },
+                                onOpen = { onOpen(item.sessionMachine, item.session) },
                             ) {
                                 when (item) {
                                     is Waiting.OfRequest -> RequestCard(
@@ -225,8 +238,8 @@ private fun WaitingCard(item: Waiting, title: String, onOpen: () -> Unit, card: 
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label(title, style = Type.Label, color = palette.mute, modifier = Modifier.weight(1f))
-            Tag(item.machine)
+            Label(title, style = Type.Label, color = palette.mute, modifier = Modifier.weight(1f).testTag("needs-title:${item.key}"))
+            Tag(item.sessionMachine, Modifier.testTag("needs-machine:${item.key}"))
         }
         card()
     }

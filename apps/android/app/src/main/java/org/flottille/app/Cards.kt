@@ -3,6 +3,7 @@ package org.flottille.app
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
+import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
 import org.flottille.core.Reply
@@ -89,8 +92,9 @@ fun RequestCard(
             Label("Request #${request.number}", style = Type.Heading, color = palette.wait, modifier = Modifier.weight(1f))
             if (request.base) Tag("Always asks")
         }
-        Label(request.call)
-        request.says.forEach { Label(it, style = Type.Label, color = palette.mute) }
+        // The daemon's sentence first, then the call it is about, laid out.
+        request.says.forEach { Label(it) }
+        Call(request)
         // What the window says, as the core gives it: the judge, every reason and who forwarded
         // it, and who asked.
         if (request.judgement.isNotEmpty()) Label(request.judgement, style = Type.Label, color = palette.mute)
@@ -111,6 +115,48 @@ fun RequestCard(
                     FButton("Allow", { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
                 }
             }
+        }
+    }
+}
+
+/**
+ * The call a request holds, laid out: the tool's name, then each argument under its own name as
+ * text (line breaks kept, long text folded), never the call's JSON.
+ */
+@Composable
+private fun Call(request: Request) {
+    val palette = LocalPalette.current
+    Column(
+        Modifier.fillMaxWidth().background(palette.card2, RoundedCornerShape(8.dp)).padding(Space.Sm),
+        verticalArrangement = Arrangement.spacedBy(Space.Xs),
+    ) {
+        Label(request.tool, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.testTag("call-tool:${request.number}"))
+        request.arguments.forEach { argument ->
+            Label(argument.name, style = Type.Small, color = palette.mute, modifier = Modifier.testTag("call-arg-name:${request.number}:${argument.name}"))
+            FoldedText(argument, request.number)
+        }
+    }
+}
+
+/** A long text is cut to its first lines until Show all; the cut and the whole fold into each other. */
+private const val FOLDED_LINES = 6
+private const val FOLDED_CHARS = 480
+
+@Composable
+private fun FoldedText(argument: Argument, number: Long) {
+    var open by rememberSaveable(number, argument.name) { mutableStateOf(false) }
+    val text = argument.value
+    val long = text.lines().size > FOLDED_LINES || text.length > FOLDED_CHARS
+    val shown = if (open || !long) text else text.lines().take(FOLDED_LINES).joinToString("\n").take(FOLDED_CHARS).trimEnd() + "…"
+    Column(Modifier.fillMaxWidth().animateContentSize(Motion.spec(Motion.PANEL))) {
+        Label(shown, modifier = Modifier.testTag("call-arg:$number:${argument.name}"))
+        if (long) {
+            FButton(
+                if (open) "Show less" else "Show all",
+                { open = !open },
+                kind = ButtonKind.Ghost,
+                modifier = Modifier.testTag("call-fold:$number:${argument.name}"),
+            )
         }
     }
 }
