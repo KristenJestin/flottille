@@ -1864,7 +1864,8 @@ top bar, a gear icon with its description; its page's Back is an arrow icon).
   it lives on. A caller of another machine is stood in for by `<caller>@<key>`, which no list holds:
   the core finds the caller (`RequestView.session`, `session_machine`, `child`) among the sessions
   and children it lists on any machine, and who asked (`source`) is said by its title; a caller no
-  machine of the phone lists says `a session` on the machine the request waits on. The card says the daemon's sentence first, then the call laid out
+  machine of the phone lists says `a session` on the machine the request waits on, has an empty
+  `session`, and its card opens nothing on a tap (its answers are on the card). The card says the daemon's sentence first, then the call laid out
   (`RequestView.arguments`: the tool's name, then each argument under its name as text, line breaks
   kept, long text cut to its first lines with **Show all** and **Show less**), never the call's
   JSON. Cards are listed from the top.
