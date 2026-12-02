@@ -581,6 +581,8 @@ fn open_folder_opens_the_state_folder_with_the_default_handler(cx: &mut TestAppC
         Some("Open folder")
     );
 
+    // The line unfolds and fades in with the switch: it takes a click once it has.
+    settle(cx);
     click(cx, "developer-open-folder");
 
     // The folder that holds developer.log, daemon.log and findings.json, from XDG.
