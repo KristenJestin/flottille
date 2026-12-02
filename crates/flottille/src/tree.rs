@@ -3167,10 +3167,12 @@ pub const TREES_PAGE: usize = 20;
 /// page before. `more` says whether roots follow, `hidden` how many ended roots a live-only
 /// listing leaves out.
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
-    let mut roots: Vec<Agent> = daemon
-        .read(Store::agents)?
-        .into_iter()
-        .filter(|agent| agent.parent_here().is_none())
+    let all = daemon.read(Store::agents)?;
+    // A session an agent of this machine leads is in its launcher's tree, not a root of its own.
+    let mut roots: Vec<Agent> = all
+        .iter()
+        .filter(|agent| agent.parent_here().is_none() && !held_by_a_launcher(agent, &all))
+        .cloned()
         .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
         .collect();
     // The store gives them oldest first.
@@ -3338,18 +3340,73 @@ pub fn answered(daemon: &Daemon, id: &str, why: &str) {
     });
 }
 
+/// Whether `agent` is a lasting launch of `launcher`: a session it leads, which its tree holds as
+/// its child (`docs/remote.md`, "Machines are one", point 6).
+fn launched_lasting(agent: &Agent, launcher: &str) -> bool {
+    agent.led && agent.parent_here().is_none() && agent.launched_by.as_deref() == Some(launcher)
+}
+
+/// Whether `agent` is a lasting launch of an agent of this machine: its launcher's tree holds it,
+/// so it is no root of its own in the list of trees.
+fn held_by_a_launcher(agent: &Agent, all: &[Agent]) -> bool {
+    all.iter()
+        .any(|launcher| launched_lasting(agent, &launcher.id))
+}
+
+/// The marks a node's `attention` says, the most urgent first.
+const ATTENTION: [&str; 3] = ["needs_user", "running", "waiting"];
+
+/// The text of the last question `agent` asked, cut short: what a node says a child or a led
+/// session asks its launcher while it waits on it.
+fn last_question(daemon: &Daemon, agent: &str) -> Option<String> {
+    let asked = daemon
+        .read(|store| store.last_agent_events(agent, "agent.asked", 1))
+        .ok()?;
+    let question = asked.first()?.data["question"].as_str()?.trim().to_owned();
+    (!question.is_empty()).then(|| cut(&question, ASKS_CHARS))
+}
+
+/// How long the short text of a question a node says is, at most.
+const ASKS_CHARS: usize = 120;
+
 /// The agent's whole tree, from its root, each agent before its children: what it does, whom it
 /// waits on (a child on its parent, never on the user), and for the root, whether a request of
-/// its tree waits for the user.
+/// its tree waits for the user. The sessions an agent of it leads are its children too, with
+/// their own trees, at any depth (#1537); each node says the most urgent mark of what is under it
+/// (`attention`: `needs_user`, `running` or `waiting`, the agent that has it and why), and what
+/// it asks its launcher while it waits on it (`asks`).
 pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     let root = root_of(daemon, &agent.id);
     let user_requests = daemon.read(|store| store.pending_requests(approval::USER))?;
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
+    let all = daemon.read(Store::agents)?;
+    // The agents in tree order, each with the node it sits under.
+    let mut nodes: Vec<(Agent, Option<String>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<(String, Option<String>)> = vec![(root, None)];
+    while let Some((id, under)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let Some(agent) = daemon.read(|store| store.agent(&id))? else {
             continue;
         };
+        let children = daemon.read(|store| store.children(&agent.id))?;
+        let lasting = all.iter().filter(|a| launched_lasting(a, &agent.id));
+        let below: Vec<String> = children
+            .into_iter()
+            .map(|child| child.id)
+            .chain(lasting.map(|a| a.id.clone()))
+            .collect();
+        stack.extend(
+            below
+                .into_iter()
+                .rev()
+                .map(|child| (child, Some(agent.id.clone()))),
+        );
+        nodes.push((agent, under));
+    }
+    let mut out = Vec::new();
+    for (agent, under) in nodes {
         let asking = !daemon
             .read(|store| store.pending_requests_of(&agent.id))?
             .is_empty();
@@ -3397,6 +3454,29 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
                 })
                 .collect(),
         };
+        // Its own mark: what it asks of the user (a request held for the user, a question to
+        // them), else that it works, else that it waits on someone (its launcher, a
+        // subscription).
+        let own = match () {
+            _ if agent.state.is_final() => None,
+            _ if asking_user(&agent.id, &user_requests) => Some(("needs_user", "a request")),
+            _ if asks_the_user(daemon, &agent) => Some(("needs_user", "a question")),
+            _ if matches!(agent.state, AgentState::Working | AgentState::Starting) => {
+                Some(("running", ""))
+            }
+            _ if !waiting_on.is_null() => Some(("waiting", "")),
+            _ => None,
+        };
+        let asks = match waiting_on.as_str() {
+            Some("parent" | "pilot") => last_question(daemon, &agent.id),
+            _ => None,
+        };
+        // The questions it asked its launcher, with their answers to choose: the user may answer
+        // them too (`agent.answer`).
+        let launcher_questions = match waiting_on.as_str() {
+            Some(to @ ("parent" | "pilot")) => unanswered_to(daemon, &agent.id, to)?,
+            _ => Vec::new(),
+        };
         out.push(json!({
             "agent": summary(daemon, &agent),
             "doing": doing(daemon, &agent),
@@ -3407,11 +3487,50 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             "context_tokens": context_tokens(daemon, &agent).map(|(used, _)| used),
             "queued": queued,
             "extensions": crate::extensions::facts(daemon, &agent.id),
+            "attention": own.map(|(state, why)| json!({"state": state, "agent": agent.id, "why": why})),
+            "asks": asks,
+            "launcher_questions": launcher_questions,
+            "under": under,
         }));
-        let children = daemon.read(|store| store.children(&agent.id))?;
-        stack.extend(children.into_iter().rev().map(|child| child.id));
+    }
+    // Each node takes the most urgent mark under it, from the leaves up: the first in tree order
+    // at the same urgency, its own before its children's. A session holds what its lasting
+    // launches need of the user too.
+    for at in (0..out.len()).rev() {
+        let Some(under) = out[at]["under"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(up) = out
+            .iter()
+            .position(|entry| entry["agent"]["id"] == under.as_str())
+        else {
+            continue;
+        };
+        let rank = |attention: &Value| {
+            attention["state"]
+                .as_str()
+                .and_then(|state| ATTENTION.iter().position(|known| *known == state))
+                .unwrap_or(ATTENTION.len())
+        };
+        let below = out[at]["attention"].clone();
+        if rank(&below) < rank(&out[up]["attention"]) {
+            out[up]["attention"] = below.clone();
+        }
+        if below["state"] == "needs_user" && out[up]["agent"]["parent"].is_null() {
+            out[up]["needs_user"] = true.into();
+        }
+    }
+    for entry in &mut out {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.remove("under");
+        }
     }
     Ok(out)
+}
+
+/// Whether a request of `agent` waits for the user.
+fn asking_user(agent: &str, user_requests: &[Request]) -> bool {
+    user_requests.iter().any(|request| request.agent == agent)
 }
 
 #[cfg(test)]

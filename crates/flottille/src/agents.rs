@@ -141,9 +141,16 @@ impl Live {
 
 fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
     let agent = find(daemon, &asked.agent)?;
-    refuse_child(daemon, &agent, "answers it")?;
+    // A child's question waits for its launcher, which the user may answer in its place (#1537).
+    let child_asks = agent.parent_here().is_some() && agent.waiting_on_answer;
+    if !child_asks {
+        refuse_child(daemon, &agent, "answers it")?;
+    }
     refuse_final(&agent)?;
-    let open = tree::unanswered(daemon, &agent.id)?;
+    let open = match child_asks {
+        true => tree::unanswered_to(daemon, &agent.id, "parent")?,
+        false => tree::unanswered(daemon, &agent.id)?,
+    };
     let waits = Failure::new(
         "refused",
         format!("question {} does not wait for an answer", asked.question),
@@ -198,7 +205,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.send" => {
             let mut asked: AgentSend = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_any_child(daemon, &agent, "writes to it")?;
+            // Its launcher talks to a child; the user answers what it asks, as its launcher
+            // would (#1537).
+            if !agent.waiting_on_answer {
+                refuse_any_child(daemon, &agent, "writes to it")?;
+            }
             refuse_final(&agent)?;
             let upload = asked.upload.take();
             take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
@@ -303,7 +314,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.stop" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "stops it")?;
+            // The user stops any agent a session launched, a child too, with what it launched
+            // (#1537); its launcher hears of its end.
             refuse_final(&agent)?;
             tree::stop_tree(daemon, &agent.id, "stopped by the user");
             let agent = find(daemon, &agent.id)?;
@@ -609,8 +621,7 @@ fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failur
         _ => format!("its root, agent {root}"),
     };
     Err(Failure::refused(format!(
-        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to and \
-         stops {theirs}",
+        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to {theirs}",
         agent.id
     )))
 }

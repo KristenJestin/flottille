@@ -1216,7 +1216,7 @@ Sent to agent bd7ed8152969: it plays after the turn that runs, if one does.
 Read what follows with `flottille agent read bd7ed8152969 --after 21`.
 
 $ flottille agent send 1eb211e2dbf2 "Do it differently."
-flottille: agent 1eb211e2dbf2 is a child of agent bd7ed8152969: only its parent writes to it; the user writes to and stops its root, agent bd7ed8152969
+flottille: agent 1eb211e2dbf2 is a child of agent bd7ed8152969: only its parent writes to it; the user writes to its root, agent bd7ed8152969
 ```
 
 **`--follow` (`-f`)** sends, then prints the reply as it streams until the turn ends, exactly as
