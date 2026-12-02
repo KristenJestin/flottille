@@ -3249,12 +3249,12 @@ false` until it is decided. Every change is told by the event `notifications.cha
 
 ### `usage.stats`
 
-`{"project"?, "since"?, "until"?, "by"?}`. What the agents of this machine used over a period, in
+`{"project"?, "since"?, "until"?, "by"?, "also"?}`. What the agents of this machine used over a period, in
 weighted tokens, and the tasks they went to (`docs/usage.md`). `since` and `until` are in
 milliseconds: the turns that started in `[since, until)` count; `until` is now and `since` 30 days
 before it when left out (`invalid-params` when `since` is after `until`). `project` keeps one
 project's turns, every project's without. `by` splits them: `day` (the default, a day of the
-machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`. It answers:
+machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`; `also` lists other splits of the same turns, answered in one call. It answers:
 
 ```json
 {
@@ -3275,7 +3275,8 @@ was cache reads (`null` with nothing used). `tasks` counts the workspaces the tu
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). Each of
 `groups`, in the order of its `key` (an empty key is a model not said, or no tuning on), has the
-same parts as `total` and its own `tasks`. The cost in US dollars is never in it.
+same parts as `total` and its own `tasks`. `also`, `{}` when none was asked, holds the `groups` of each
+split asked, by its name (`{"model": [...]}`). The cost in US dollars is never in it.
 
 ### `test.advance`
 

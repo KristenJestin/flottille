@@ -37,6 +37,9 @@ struct Asked {
     until: Option<u64>,
     #[serde(default)]
     by: By,
+    /// Other splits of the same rows, answered beside `groups` (`also` in the answer).
+    #[serde(default)]
+    also: Vec<By>,
 }
 
 /// How a task ended, as far as its project's forge says (`docs/usage.md`, "One task").
@@ -113,14 +116,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         outcomes.insert(task, outcome);
     }
     let all: Vec<&TurnUsage> = rows.iter().collect();
-    let mut groups: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
     let zone = TimeZone::system();
-    for row in &rows {
-        groups
-            .entry(key(row, asked.by, &zone))
-            .or_default()
-            .push(row);
-    }
     Ok(json!({
         "project": asked.project,
         "since": since,
@@ -130,13 +126,32 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "output": OUTPUT},
         "total": sum(&all),
         "tasks": tasks(&all, &outcomes),
-        "groups": groups.iter().map(|(key, rows)| {
+        "groups": groups(&rows, asked.by, &zone, &outcomes),
+        "also": asked.also.iter().map(|by| (by_name(*by).to_owned(), json!(groups(&rows, *by, &zone, &outcomes))))
+            .collect::<serde_json::Map<_, _>>(),
+    }))
+}
+
+/// `rows` split `by`: each part with its sums and its tasks, in the order of its key.
+fn groups(
+    rows: &[TurnUsage],
+    by: By,
+    zone: &TimeZone,
+    outcomes: &HashMap<(String, String), Outcome>,
+) -> Vec<Value> {
+    let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
+    for row in rows {
+        parts.entry(key(row, by, zone)).or_default().push(row);
+    }
+    parts
+        .iter()
+        .map(|(key, rows)| {
             let mut group = sum(rows);
             group["key"] = json!(key);
-            group["tasks"] = tasks(rows, &outcomes);
+            group["tasks"] = tasks(rows, outcomes);
             group
-        }).collect::<Vec<_>>(),
-    }))
+        })
+        .collect()
 }
 
 fn by_name(by: By) -> &'static str {
