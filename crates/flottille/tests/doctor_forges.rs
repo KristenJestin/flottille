@@ -324,6 +324,22 @@ fn doctor_says_nothing_of_scopes_a_token_does_not_list() {
     assert_eq!(gh["warning"], Value::Null, "{gh}");
 }
 
+/// `user_with_all`, with a folder holding a link to `git` as well: the doctor reads where a
+/// repository is pushed with the `git` of its PATH.
+fn user_with_git() -> User {
+    let user = User::new().with_fake_gh().with_fake_bkt().with_fake_acli();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("a git on the PATH of the tests");
+    std::fs::create_dir_all(user.path("git-bin")).unwrap();
+    std::os::unix::fs::symlink(git, user.path("git-bin/git")).unwrap();
+    let path = ["gh-bin", "bkt-bin", "acli-bin", "git-bin"]
+        .map(|dir| user.path(dir).display().to_string())
+        .join(":");
+    user.with_env("PATH", &path)
+}
+
 /// The repository `api` of `desk`, a git repository whose `origin` is at `url`.
 fn pushed_to(user: &User, url: &str) {
     let api = user.path("work/desk/api");
@@ -338,7 +354,7 @@ fn a_repository_pushed_over_ssh_needs_no_workflow_scope() {
         "git@github.com:acme/api.git",
         "ssh://git@github.com/acme/api.git",
     ] {
-        let user = user_with_all();
+        let user = user_with_git();
         desk(&user, true);
         pushed_to(&user, url);
         user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
@@ -354,7 +370,7 @@ fn a_repository_pushed_over_ssh_needs_no_workflow_scope() {
 
 #[test]
 fn a_repository_pushed_over_https_still_needs_the_workflow_scope() {
-    let user = user_with_all();
+    let user = user_with_git();
     desk(&user, true);
     pushed_to(&user, "https://github.com/acme/api.git");
     user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
@@ -367,7 +383,7 @@ fn a_repository_pushed_over_https_still_needs_the_workflow_scope() {
 
 #[test]
 fn a_repository_fetched_over_https_and_pushed_over_ssh_needs_no_workflow_scope() {
-    let user = user_with_all();
+    let user = user_with_git();
     desk(&user, true);
     pushed_to(&user, "https://github.com/acme/api.git");
     user.git(
