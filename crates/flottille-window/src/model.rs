@@ -493,6 +493,9 @@ pub struct Session {
     /// Its own mark and its words, while it carries a launch's (`Snapshot::carry_launched`):
     /// carrying again starts from them, never from what it carried.
     pub own_mark: Option<(Option<AgentState>, String)>,
+    /// For a child an agent of another machine launched here: that machine's name and the root of
+    /// that agent's tree there, whose Agents panel holds it once its row is known (#1537).
+    pub launcher: Option<(String, String)>,
 }
 
 /// What [`Snapshot::carry_launched`] reads of a session: its id, its launcher's session, its
@@ -1015,6 +1018,16 @@ fn child_of(agent: &Value) -> Option<String> {
     })
 }
 
+/// The machine and the session of the agent of another machine whose child the root `agent` is,
+/// from its `launched_from`.
+fn launcher_of(agent: &Value) -> Option<(String, String)> {
+    let from = &agent["launched_from"];
+    let session = from["session"]
+        .as_str()
+        .filter(|_| from["kind"] == "child")?;
+    Some((text(from, "machine"), session.to_owned()))
+}
+
 fn number(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
@@ -1505,6 +1518,7 @@ impl Snapshot {
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
                     own_mark: None,
+                    launcher: launcher_of(agent),
                     id,
                 }
             })
@@ -1721,12 +1735,17 @@ impl Snapshot {
     /// handed to the user is theirs. One whose launcher is no row, its machine's list not read
     /// yet, keeps its own until it is.
     pub fn launched(&self, session: &Session) -> bool {
+        let known = |id: &str| {
+            self.sessions
+                .iter()
+                .chain(&self.elsewhere)
+                .any(|row| row.id == id)
+        };
         session.child
-            || session.pilot.as_deref().is_some_and(|pilot| {
-                self.sessions
-                    .iter()
-                    .chain(&self.elsewhere)
-                    .any(|row| row.id == pilot)
+            || session.pilot.as_deref().is_some_and(known)
+            || session.launcher.as_ref().is_some_and(|(machine, root)| {
+                known(&elsewhere_id(machine, root))
+                    || (self.this_machine.as_deref() == Some(machine.as_str()) && known(root))
             })
     }
 
@@ -1817,6 +1836,7 @@ impl Snapshot {
                 renamed: false,
                 held: 0,
                 own_mark: None,
+                launcher: None,
             });
         }
         self.elsewhere = added;
@@ -1959,6 +1979,7 @@ impl Snapshot {
                     renamed: false,
                     held: 0,
                     own_mark: None,
+                    launcher: None,
                 });
                 if !self
                     .projects
