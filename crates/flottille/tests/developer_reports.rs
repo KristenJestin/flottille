@@ -621,6 +621,106 @@ fn fixed_in_is_said_only_when_the_closing_pull_request_s_merge_is_in_a_release()
     assert_eq!(states["2"]["fixed_in"], Value::Null);
 }
 
+/// The issue 1542 and 1543, closed by the merged pull requests 77 and 78 (commits `aaa111` and
+/// `bbb222`), as the forge says it, with the given releases (newest first) and what each holds.
+fn shipped_script(releases: Value, contains: Value) -> Value {
+    let closed_by = |number: u64| json!([{"number": number, "url": format!("https://github.com/acme/flottille/pull/{number}")}]);
+    json!({"signed_in": true,
+        "issues": {"acme/flottille": {
+            "1542": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(77)},
+            "1543": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(78)},
+        }},
+        "pulls": {"acme/flottille": {
+            "fix/1542-a": {"number": 77, "state": "MERGED", "mergeCommit": {"oid": "aaa111"}},
+            "fix/1543-b": {"number": 78, "state": "MERGED", "mergeCommit": {"oid": "aaa111"}},
+        }},
+        "releases": {"acme/flottille": releases},
+        "contains": {"acme/flottille": contains},
+    })
+}
+
+fn api_calls(user: &User, needle: &str) -> usize {
+    user.gh_received()
+        .iter()
+        .filter(|call| call["args"][0] == "api" && call["args"][1].to_string().contains(needle))
+        .count()
+}
+
+#[test]
+fn a_fix_older_than_the_newest_releases_names_the_release_that_first_held_it() {
+    let user = user_with_filed(&[SHIPPED]);
+    // The ten newest releases are pre-releases, a beta and a draft; the stable ones come after.
+    let mut releases: Vec<Value> = (1..=8)
+        .rev()
+        .map(|n| json!({"tag": format!("v0.4.6-{n}"), "prerelease": true}))
+        .collect();
+    releases.push(json!({"tag": "v0.5.0-beta.1", "prerelease": true}));
+    releases.push(json!({"tag": "v0.4.5-draft", "draft": true}));
+    releases.extend(["v0.4.5", "v0.4.4", "v0.4.3", "v0.4.2"].map(Value::from));
+    let held = json!(["aaa111"]);
+    let mut contains = serde_json::Map::new();
+    for tag in [
+        "v0.5.0-beta.1",
+        "v0.4.5-draft",
+        "v0.4.5",
+        "v0.4.4",
+        "v0.4.3",
+    ] {
+        contains.insert(tag.to_owned(), held.clone());
+    }
+    for n in 1..=8 {
+        contains.insert(format!("v0.4.6-{n}"), held.clone());
+    }
+    user.gh_script(shipped_script(json!(releases), Value::Object(contains)));
+
+    let states = issue_states(&user);
+
+    // 0.4.5 and 0.4.4 hold it too, and 0.4.2 does not: the first that did is 0.4.3.
+    assert_eq!(states["1"]["fixed_in"], "0.4.3");
+}
+
+#[test]
+fn a_fix_in_the_first_release_is_named_without_one_before_it() {
+    let user = user_with_filed(&[SHIPPED]);
+    user.gh_script(shipped_script(
+        json!(["v0.4.5", "v0.4.4"]),
+        json!({"v0.4.5": ["aaa111"], "v0.4.4": ["aaa111"]}),
+    ));
+
+    assert_eq!(issue_states(&user)["1"]["fixed_in"], "0.4.4");
+}
+
+#[test]
+fn releases_past_the_first_page_are_read() {
+    let user = user_with_filed(&[SHIPPED]);
+    // 105 stable releases, newest first: the fix is in the third oldest, on the second page.
+    let releases: Vec<String> = (0..105).rev().map(|n| format!("v1.0.{n}")).collect();
+    let contains: serde_json::Map<String, Value> = (2..105)
+        .map(|n| (format!("v1.0.{n}"), json!(["aaa111"])))
+        .collect();
+    user.gh_script(shipped_script(json!(releases), Value::Object(contains)));
+
+    assert_eq!(issue_states(&user)["1"]["fixed_in"], "1.0.2");
+}
+
+#[test]
+fn the_releases_of_a_repository_are_read_once_for_all_its_findings() {
+    let user = user_with_filed(&[SHIPPED, WAITING]);
+    user.gh_script(shipped_script(
+        json!(["v0.4.5", "v0.4.4", "v0.4.3"]),
+        json!({"v0.4.5": ["aaa111"], "v0.4.4": ["aaa111"]}),
+    ));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["fixed_in"], "0.4.4");
+    assert_eq!(states["2"]["fixed_in"], "0.4.4");
+    // Both pull requests merged as the same commit: one list of releases, each compare once.
+    assert_eq!(api_calls(&user, "/releases"), 1);
+    assert_eq!(api_calls(&user, "/compare/aaa111...v0.4.3"), 1);
+    assert_eq!(api_calls(&user, "/compare/aaa111...v0.4.4"), 1);
+}
+
 #[test]
 fn a_closing_pull_request_that_is_not_merged_says_closed_only() {
     let user = user_with_filed(&[SHIPPED]);
@@ -658,6 +758,22 @@ fn a_forge_out_of_reach_says_no_state_and_no_error() {
             .iter()
             .all(|call| !call["args"].to_string().contains("ABC-12"))
     );
+}
+
+#[test]
+fn an_address_on_another_host_is_shown_alone_and_never_asked_of_the_forge() {
+    let user = user_with_filed(&["https://git.example/acme/flottille/issues/7"]);
+    user.gh_script(json!({"signed_in": true, "issues": {"acme/flottille": {
+        "7": {"state": "OPEN", "closedByPullRequestsReferences": []}}}}));
+
+    let states = issue_states(&user);
+
+    assert_eq!(
+        states["1"]["issue"],
+        "https://git.example/acme/flottille/issues/7"
+    );
+    assert_eq!(states["1"]["state"], Value::Null);
+    assert_eq!(issue_view_calls(&user), 0);
 }
 
 #[test]
