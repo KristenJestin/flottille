@@ -20,6 +20,9 @@ const PAGES: usize = 20;
 /// How many findings are read at once: the forge is the user's, not ours to flood.
 const CONCURRENT: usize = 4;
 
+/// What the forge said of tags holding commits, by `<repository> <commit> <tag>`.
+pub type Contained = Mutex<HashMap<String, Arc<OnceCell<bool>>>>;
+
 /// What the forge said of one issue.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {

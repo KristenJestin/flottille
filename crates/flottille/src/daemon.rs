@@ -369,9 +369,7 @@ pub struct Daemon {
     pub kept_issues: crate::reads::Kept<crate::finding_issues::State>,
     /// Whether a release's tag holds a commit (`<repository> <commit> <tag>`): it never changes,
     /// so what the forge said is kept for good.
-    pub kept_contains: std::sync::Mutex<
-        std::collections::HashMap<String, std::sync::Arc<tokio::sync::OnceCell<bool>>>,
-    >,
+    pub kept_contains: crate::finding_issues::Contained,
     /// The developer mode's log (`docs/developer.md`).
     pub developer: developer::Log,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
