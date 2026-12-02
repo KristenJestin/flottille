@@ -59,7 +59,9 @@ by day, model, provider, role or tuning.
   turns in that period, so that the totals are the sum of the tasks and `main`; a task that spans
   two periods is counted in each, with the part it spent there.
 - **A task is its workspace's name.** A workspace removed and made again under the same name is
-  one task. Its branch is the workspace's, or, once it is gone, the branch it was created with.
+  one task. Its branch is the workspace's, or, once it is gone, the last its events say: the one it was
+  created with, or the one a `git switch` or a rename gave it since. A pull request from a fork is
+  not its own.
 - **Days are the machine's own**: a turn's day is the day it started, in the machine's time zone.
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
