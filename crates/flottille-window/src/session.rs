@@ -238,12 +238,16 @@ pub fn state_of(agent: &TreeAgent) -> AgentState {
         "failed" => AgentState::Failed,
         "ended" if agent.state_reason.as_deref() == Some("it reported") => AgentState::Completed,
         "ended" => AgentState::Stopped,
-        _ if agent.parent.is_none() && agent.needs_user => AgentState::NeedsYou,
+        // A lasting launch is its launcher's child in the tree, and a root of its own: what it
+        // needs of the user is said (#1537).
+        _ if (agent.parent.is_none() || agent.lasting) && agent.needs_user => AgentState::NeedsYou,
         // Not idle, nor waiting for what happens outside: it works on its conversation.
         _ if agent.compacting => AgentState::Running,
         _ if agent.parent.is_some() && agent.waiting_on.as_deref() == Some("parent") => {
             AgentState::Waiting
         }
+        // A lasting launch waits on its launcher's answer as a child waits on its parent's.
+        _ if agent.lasting && agent.waiting_on.as_deref() == Some("pilot") => AgentState::Waiting,
         // Between turns, for what happens outside: a pull request's checks, a review.
         _ if agent.waiting_on.as_deref() == Some("subscription") => AgentState::Waiting,
         // Between turns, for its quota's reset.
