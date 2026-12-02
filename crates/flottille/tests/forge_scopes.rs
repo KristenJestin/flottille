@@ -17,7 +17,10 @@ const REFUSAL: &str = "refusing to allow an OAuth App to create or update workfl
 /// This machine's name as the kernel gives it, and the user the daemon runs as.
 fn here() -> (String, String) {
     let machine = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
-    let user = std::process::Command::new("id").arg("-un").output().unwrap();
+    let user = std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .unwrap();
     (
         machine.trim().to_owned(),
         String::from_utf8(user.stdout).unwrap().trim().to_owned(),

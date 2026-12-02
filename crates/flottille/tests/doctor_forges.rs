@@ -267,7 +267,10 @@ fn doctor_says_the_gh_account_and_missing_scopes_of_this_machine() {
     assert_eq!(gh["scopes"], json!(["gist", "repo"]), "{gh}");
     assert_eq!(gh["missing_scopes"], json!(["workflow"]), "{gh}");
     let machine = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
-    let os_user = std::process::Command::new("id").arg("-un").output().unwrap();
+    let os_user = std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .unwrap();
     let said = format!(
         "gh on {} (user {}) lacks the workflow scope: run `gh auth refresh -s workflow` there",
         machine.trim(),

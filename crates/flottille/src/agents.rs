@@ -1156,7 +1156,13 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         None => instructions.push_str(&format!(
             "\n\n{}",
             flottille_core::secrets::mask(
-                &crate::project_map::map(project, &place, &folder, &branch),
+                &crate::project_map::map(
+                    project,
+                    &place,
+                    &folder,
+                    &branch,
+                    &crate::forge_scopes::runs_as(crate::across::own_name(daemon)),
+                ),
                 &std::env::vars_os().collect(),
             )
             .trim_end()

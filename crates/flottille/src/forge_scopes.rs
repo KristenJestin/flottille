@@ -121,11 +121,7 @@ pub(crate) fn refused_for(output: &str) -> Option<String> {
 
 /// What an agent is told of where its commands run, for the day a credential is refused.
 pub(crate) fn runs_as(machine: Option<String>) -> String {
-    format!(
-        "{} (user {})",
-        machine.unwrap_or_else(host_name),
-        os_user()
-    )
+    format!("{} (user {})", machine.unwrap_or_else(host_name), os_user())
 }
 
 /// The host's own name.
@@ -161,7 +157,9 @@ fn os_user() -> String {
             &mut found,
         );
         if said == 0 && !found.is_null() {
-            return CStr::from_ptr(record.pw_name).to_string_lossy().into_owned();
+            return CStr::from_ptr(record.pw_name)
+                .to_string_lossy()
+                .into_owned();
         }
     }
     std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned())
