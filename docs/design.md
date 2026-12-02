@@ -1322,7 +1322,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   them. A click opens it. A session launched on another machine keeps the one row of its launch (its
   machine's icon and name), drawn at the same place, which says those two the same way, what it
   waits for taking the place of its state (its state's words alone, such as `needs you`, stay as its
-  state); the pilot's own page
+  state, in the ink of its mark); the pilot's own page
   says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
   from its ghost by the code that reads this machine's. A launch held for the user has no row until
   it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a

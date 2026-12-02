@@ -8559,9 +8559,13 @@ impl SessionRail {
     }
 }
 
-/// The ink the words of a launch's row take: that of the mark of what it waits for, else faint.
-fn launch_ink(p: &Palette, asked: Option<AgentState>, _mark: AgentState) -> gpui_kit::Hsla {
-    asked.map_or(p.faint, |state| state.colors(p).0)
+/// The ink the words of a launch's row take while they ask: that of the mark of what it waits
+/// for, and, when nothing here names it, that of its own mark, which says the user is needed
+/// there (`server · needs you`); else the muted one.
+fn launch_ink(p: &Palette, asked: Option<AgentState>, mark: AgentState) -> gpui_kit::Hsla {
+    asked
+        .or((mark == AgentState::NeedsYou).then_some(mark))
+        .map_or(p.faint, |state| state.colors(p).0)
 }
 
 /// The row of a session or a child this tree started on another machine, in the rail's Agents:
@@ -8587,7 +8591,8 @@ fn remote_row(
         None => (None, None, None),
     };
     // Its words take the ink of the mark of what it waits for, and give it back as it ends.
-    let asking = fade(format!("{id}-asks"), waits.is_some(), HOVER, window, cx);
+    let asks = waits.is_some() || remote.mark == AgentState::NeedsYou;
+    let asking = fade(format!("{id}-asks"), asks, HOVER, window, cx);
     let ink = launch_ink(&p, ink, remote.mark);
     let said = SharedString::from(format!(
         "{} · {}",

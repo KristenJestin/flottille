@@ -169,6 +169,9 @@ pub struct LedRows {
     statuses: HashMap<String, Entity<Status>>,
     /// The last wait each row said, and the state whose ink it took.
     asked: HashMap<String, (SharedString, AgentState)>,
+    /// The state whose ink the words of each session took last: the one it waits for, and a need
+    /// of the user nothing here names, which its mark says.
+    inks: HashMap<String, AgentState>,
     /// The last failing pull request each row said.
     failed: HashMap<String, u64>,
 }
@@ -206,6 +209,9 @@ impl LedRows {
                 self.asked
                     .insert(line.key.clone(), (waits.clone().into(), state));
             }
+            if line.waits.is_some() || state == AgentState::NeedsYou {
+                self.inks.insert(line.key.clone(), state);
+            }
             if let Some(number) = line.failing {
                 self.failed.insert(line.key.clone(), number);
             }
@@ -240,6 +246,7 @@ impl LedRows {
         self.marks.retain(|key, _| kept.contains(key));
         self.statuses.retain(|key, _| kept.contains(key));
         self.asked.retain(|key, _| kept.contains(key));
+        self.inks.retain(|key, _| kept.contains(key));
         self.failed.retain(|key, _| kept.contains(key));
     }
 
@@ -290,7 +297,7 @@ impl LedRows {
             waits: line
                 .and_then(|line| line.waits.clone())
                 .map(SharedString::from),
-            ink: self.asked.get(key).map(|(_, state)| *state),
+            ink: self.inks.get(key).copied(),
             pull,
         }
     }
