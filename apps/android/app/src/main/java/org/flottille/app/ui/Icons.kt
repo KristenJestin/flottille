@@ -48,6 +48,12 @@ object Icons {
     val Bell = icon("bell", "M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 20a2 2 0 0 0 4 0")
     val Spark = icon("spark", "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z")
     val File = icon("file", "M6 3h8l4 4v14H6z", "M14 3v4h4")
+    val Gear = icon(
+        "gear",
+        circle(12f, 12f, 3f),
+        circle(12f, 12f, 6.5f),
+        "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1",
+    )
     val Down = icon("down", "M12 5v14M6 13l6 6 6-6")
 }
 
