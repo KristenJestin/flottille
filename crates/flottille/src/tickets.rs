@@ -3990,6 +3990,7 @@ fn listed_issue(repo: &str, repository: &str, issue: &Value) -> Option<crate::it
             .as_str()
             .and_then(crate::session_read::form),
         detailed: false,
+        merged_by: None,
     })
 }
 
@@ -4098,6 +4099,7 @@ async fn changed_work_items(
                 reviews: Vec::new(),
                 created_at: fields["created"].as_str().and_then(crate::items::time_ms),
                 detailed: false,
+                merged_by: None,
             })
         })
         .collect();

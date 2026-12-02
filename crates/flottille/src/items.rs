@@ -109,6 +109,9 @@ pub struct Fetched {
     pub created_at: Option<u64>,
     /// Its checks, reviews and comments were read; a listed one keeps those stored.
     pub detailed: bool,
+    /// Who merged it, when the forge's read of the pull request says it (`gh pr view`): the
+    /// history of the item need not be read to say who made a merge (`who`).
+    pub merged_by: Option<String>,
 }
 
 impl Fetched {
@@ -123,6 +126,7 @@ impl Fetched {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -496,6 +500,14 @@ impl Reader {
         match self {
             Reader::Pulls(pulls) => pulls.swept(stored, listed).await,
             Reader::Tickets(tickets) => tickets.swept(stored, listed).await,
+        }
+    }
+
+    /// The forge whose history says who made a change; none for Jira, whose `acli` gives none.
+    fn history_forge(&self) -> Option<&forge::Forge> {
+        match self {
+            Reader::Pulls(pulls) => Some(pulls.forge()),
+            Reader::Tickets(tickets) => tickets.forge(),
         }
     }
 
@@ -948,6 +960,7 @@ async fn read_round(
     let (mut items, mut events) = (Vec::new(), Vec::new());
     let mut listed_keys = Vec::new();
     let followed = followed_work_items(daemon, &project.name);
+    let subscribed = crate::subscriptions::all(daemon);
     for mut fetched in listing.items {
         let item = &mut fetched.item;
         item.project = project.name.clone();
@@ -1009,11 +1022,26 @@ async fn read_round(
                 .created_at
                 .zip(cursor.first_at)
                 .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
-            events.extend(
-                events_of(old, &fetched)
-                    .into_iter()
-                    .filter(|(name, _)| !(*name == "item.opened" && made_before)),
-            );
+            let mut found: Vec<_> = events_of(old, &fetched)
+                .into_iter()
+                .filter(|(name, _)| !(*name == "item.opened" && made_before))
+                .collect();
+            // Read once, for a change someone made; never on a poll that found none, and for an
+            // item someone waits for alone: the others' changes need no author.
+            if crate::subscriptions::watches(&subscribed, &fetched.item) {
+                crate::who::attribute(
+                    crate::who::Read {
+                        forge: reader.history_forge(),
+                        number: &fetched.item.key,
+                        me: me.as_deref(),
+                        since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        merged_by: fetched.merged_by.as_deref(),
+                    },
+                    &mut found,
+                )
+                .await;
+            }
+            events.extend(found);
         }
         items.push(fetched.item);
         if items.len() >= BATCH && !flush(daemon, &project.name, &mut items, &mut events)? {
@@ -1046,6 +1074,7 @@ async fn read_round(
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         events.extend(events_of(Some(old), &fetched));
         items.push(fetched.item);
@@ -1469,6 +1498,7 @@ mod tests {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -1578,6 +1608,7 @@ mod tests {
             reviews: vec![said("dave")],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         // The decision went from none to approved: that is an approval too.
@@ -1629,6 +1660,7 @@ mod tests {
             ],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         assert_eq!(names(&events), ["item.reviewed", "item.approved"]);
