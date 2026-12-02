@@ -341,8 +341,9 @@ something happens or when nothing does.
 - **A child belongs to its parent.** The parent reads it (`agent_status`), writes to
   it (`agent_send`) and is written to by it (its report, its questions, its approval requests).
   The user can open and read **any** agent in the tree, but writes to the root only: a user
-  message to a child is refused, from every client, and the user stops a child only by stopping
-  its root. A user message to a root is a delivery like any other.
+  message to a child is refused, from every client, but while its question waits for its parent,
+  which the user may answer too; the user stops any agent of the tree, a child with what it
+  launched (#1537). A user message to a root is a delivery like any other.
 - A child never needs the user. When it waits on its parent (a question, a request held), it shows
   as waiting on its parent; only a root shows as needing the user.
 
