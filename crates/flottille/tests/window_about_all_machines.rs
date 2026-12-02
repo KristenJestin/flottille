@@ -185,6 +185,26 @@ fn card(shell: &Entity<Shell>, agent: &str, number: u64, cx: &mut VisualTestCont
     until(shell, cx, "the card is shown", |cx| {
         present(cx, format!("allow-{number}"))
     });
+    // The card unfolds, then is scrolled to its buttons, as the user scrolls to them.
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+    let allow = cx.update(|window, _| window.find(id(format!("allow-{number}"))).bounds());
+    let over = gpui_kit::point(allow.center().x, px(760.));
+    for _ in 0..4 {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: over,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        step(shell, cx);
+    }
+    until(shell, cx, "the card's buttons are visible", |cx| {
+        cx.update(|window, _| {
+            window.find(id(format!("allow-{number}"))).visible()
+                && window.find(id(format!("deny-{number}"))).visible()
+        })
+    });
 }
 
 #[gpui_kit::test]
