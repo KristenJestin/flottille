@@ -436,6 +436,44 @@ fn a_failed_task_s_cost_counts_against_the_cost_per_merged_task() {
 }
 
 #[test]
+fn one_call_answers_the_other_splits_beside_its_own() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 100),
+            Row {
+                model: "sonnet",
+                ..spent("app", Some("login"), "s2", "s2", 300)
+            },
+        ],
+    );
+
+    let until = now() + HOUR;
+    let stats = user
+        .call(
+            "usage.stats",
+            json!({"since": until - 24 * HOUR, "until": until, "by": "day",
+                "also": ["model", "tuning"]}),
+        )
+        .unwrap();
+    assert_eq!(stats["groups"].as_array().unwrap().len(), 1, "{stats}");
+    let models: Vec<_> = stats["also"]["model"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| (group["key"].as_str().unwrap(), weighted(group)))
+        .collect();
+    assert_eq!(models, [("fable", 100.0), ("sonnet", 300.0)], "{stats}");
+    assert_eq!(
+        stats["also"]["tuning"].as_array().unwrap().len(),
+        1,
+        "{stats}"
+    );
+}
+
+#[test]
 fn a_project_without_a_forge_is_left_out_of_the_ratio() {
     let user = forge_user();
     three_tasks(&user);
