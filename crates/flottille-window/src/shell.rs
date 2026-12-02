@@ -1185,6 +1185,7 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
             .filter(|machine| read.machine(machine).is_none())
@@ -1227,6 +1228,17 @@ impl Shell {
             self.kept_pages
                 .retain(|_, page| page.read(cx).machine() != Some(machine.as_str()));
             self.started_there.retain(|(of, _)| *of != machine);
+            // What a page showed of it is let go: its link stops reaching for it.
+            self.reaches.remove(&Some(machine.clone()));
+            let pages: Vec<_> = self
+                .session_page
+                .iter()
+                .chain(self.kept_pages.values())
+                .cloned()
+                .collect();
+            for page in pages {
+                page.update(cx, |page, cx| page.forget_launches_of(&machine, cx));
+            }
         }
     }
 
@@ -7368,7 +7380,11 @@ impl Shell {
         if let (Selection::Session(id), Some(page)) = (&visit.selection, self.session_page.clone())
         {
             let agent = visit.agent.unwrap_or_else(|| id.clone());
-            page.update(cx, |page, cx| page.show(&agent, cx));
+            // A launch of another machine than the page's shows again, read there.
+            match page.read(cx).launch_shown(&agent) {
+                Some((machine, launch)) => self.show_launch(&page, machine, launch, cx),
+                None => page.update(cx, |page, cx| page.show(&agent, cx)),
+            }
         }
         // A project's page shows the tab it was left on: Progress, or Work again.
         if matches!(visit.selection, Selection::Project(_))

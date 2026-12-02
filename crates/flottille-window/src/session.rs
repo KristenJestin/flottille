@@ -474,6 +474,8 @@ pub struct SessionPage {
     /// An agent the session launched on another machine than the page's, shown in the page as an
     /// agent of its own tree is (#1537): its conversation is read there, and Stop goes there.
     aside: Option<Aside>,
+    /// The launches of other machines it showed, by their rows' keys.
+    launches: HashMap<String, (Option<String>, Launch)>,
     tree: Vec<TreeAgent>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
@@ -695,6 +697,7 @@ impl SessionPage {
             shown,
             link: None,
             aside: None,
+            launches: HashMap::new(),
             tree: Vec::new(),
             providers: Providers::default(),
             unchecked: false,
@@ -1840,6 +1843,8 @@ impl SessionPage {
         {
             return;
         }
+        self.launches
+            .insert(launch.key.clone(), (machine.clone(), launch.clone()));
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
         self.unchecked = false;
         self.shown = launch.key.clone();
@@ -1862,6 +1867,7 @@ impl SessionPage {
             launch.agent.clone(),
             follow.ghost.clone(),
         );
+        let key = launch.key.clone();
         self.aside = Some(Aside {
             launch,
             machine,
@@ -1872,7 +1878,14 @@ impl SessionPage {
             decisions: HashMap::new(),
         });
         self.refresh_conversation(cx);
+        cx.emit(Chose(key));
         cx.notify();
+    }
+
+    /// The launch of another machine the page showed under `key`, and its machine: the window's
+    /// history shows it again.
+    pub fn launch_shown(&self, key: &str) -> Option<(Option<String>, Launch)> {
+        self.launches.get(key).cloned()
     }
 
     /// Whether an answer of `machine` (`None`: this one) about `session` is for what the page
@@ -1881,6 +1894,21 @@ impl SessionPage {
         self.aside.as_ref().is_some_and(|aside| {
             aside.machine.as_deref() == machine && aside.launch.agent == session
         })
+    }
+
+    /// `machine` is no longer the user's: a launch of it shown gives its place to the root, and
+    /// the history finds none of it.
+    pub fn forget_launches_of(&mut self, machine: &str, cx: &mut Context<Self>) {
+        self.launches
+            .retain(|_, (of, _)| of.as_deref() != Some(machine));
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.machine.as_deref() == Some(machine))
+        {
+            let root = self.opened.id.clone();
+            self.show(&root, cx);
+        }
     }
 
     /// The actions that reach the agent shown, and its id there: those of its machine for a
