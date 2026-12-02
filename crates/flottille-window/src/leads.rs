@@ -95,7 +95,17 @@ fn waits_on_someone(session: &Session) -> Option<String> {
 
 /// The sessions the pilot `pilot` leads, in launch order.
 pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session>) -> Vec<LedLine> {
-    let mut led: Vec<&Session> = sessions.into_iter().filter(|s| led_by(s, pilot)).collect();
+    // One led from another project is in its pilot's panel too: it has no row of the sidebar.
+    let mut led: Vec<&Session> = sessions
+        .into_iter()
+        .filter(|s| {
+            led_by(s, pilot)
+                || (s.led_from_elsewhere
+                    && s.pilot.as_deref() == Some(pilot)
+                    && !s.ended
+                    && !s.child)
+        })
+        .collect();
     led.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
     led.dedup_by(|a, b| a.id == b.id);
     led.into_iter()
@@ -109,9 +119,27 @@ pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session
         .collect()
 }
 
-/// The sessions the session `pilot` leads, as its page's Agents list them.
+/// The sessions the session `pilot` leads, as its page's Agents list them. The page of a session
+/// of another machine is that machine's: its tree holds those of its own machine, each by its id
+/// there, which their lines take, as a local page's tree holds a local one (#1537).
 pub fn led_lines_of(snapshot: &crate::model::Snapshot, pilot: &str) -> Vec<LedLine> {
-    led_lines(pilot, snapshot.sessions.iter().chain(&snapshot.elsewhere))
+    let rows = || snapshot.sessions.iter().chain(&snapshot.elsewhere);
+    let machine_of = |id: &str| {
+        rows()
+            .find(|row| row.id == id)
+            .and_then(|row| row.elsewhere.as_ref())
+            .filter(|there| !there.here)
+            .map(|there| (there.machine.clone(), there.agent.clone()))
+    };
+    let mut lines = led_lines(pilot, rows());
+    if let Some((machine, _)) = machine_of(pilot) {
+        for line in &mut lines {
+            if let Some((_, agent)) = machine_of(&line.key).filter(|(there, _)| *there == machine) {
+                line.key = agent;
+            }
+        }
+    }
+    lines
 }
 
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as

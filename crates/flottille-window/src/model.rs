@@ -502,29 +502,6 @@ type MarkOf = (
     String,
 );
 
-impl Session {
-    /// Whether an agent launched it and its launcher's Agents panel shows it: led by an agent of
-    /// its own machine, or a session or a child an agent of this machine launched on another. It
-    /// belongs to that panel, never to the sidebar, which holds the user's sessions only (#1537,
-    /// `docs/remote.md`, "Machines are one"); a session handed to the user is theirs.
-    pub fn launched(&self) -> bool {
-        // The machine of the session and that of its pilot's session: a session led from another
-        // machine has no panel this window draws it in yet, its pilot's tree being read there.
-        let machine = self.elsewhere.as_ref().map(|there| there.machine.as_str());
-        let pilot_machine = self
-            .pilot
-            .as_deref()
-            .map(|pilot| pilot.split_once('@').map(|(_, machine)| machine));
-        (self.led_by.is_some() && pilot_machine == Some(machine))
-            || self.child
-            || (self.pilot.is_some()
-                && self
-                    .elsewhere
-                    .as_ref()
-                    .is_some_and(|there| !there.listed && !there.here))
-    }
-}
-
 /// Whether a request of `approval.list` is a held launch of a led session.
 fn is_held_launch(request: &Value) -> bool {
     request["tool"] == "agent_launch" && request["call"]["kind"] == "led"
@@ -1639,7 +1616,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.project == project && !s.ended && !s.launched())
+            .filter(|s| s.project == project && !s.ended && !self.launched(s))
             .collect();
         live.sort_by(|a, b| {
             (b.exchanged_at, b.created_at)
@@ -1696,7 +1673,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.ended && !s.launched())
+            .filter(|s| s.ended && !self.launched(s))
             .collect();
         ended.sort_by(|a, b| b.ended_at.cmp(&a.ended_at).then(a.id.cmp(&b.id)));
         ended
@@ -1732,6 +1709,21 @@ impl Snapshot {
                 ..session.clone()
             })
             .collect()
+    }
+
+    /// Whether an agent launched `session`: a child, or a session whose launcher's row is known,
+    /// on any machine. It belongs to that launcher's Agents panel, never to the sidebar, which
+    /// holds the user's sessions only (#1537, `docs/remote.md`, "Machines are one"); a session
+    /// handed to the user is theirs. One whose launcher is no row, its machine's list not read
+    /// yet, keeps its own until it is.
+    pub fn launched(&self, session: &Session) -> bool {
+        session.child
+            || session.pilot.as_deref().is_some_and(|pilot| {
+                self.sessions
+                    .iter()
+                    .chain(&self.elsewhere)
+                    .any(|row| row.id == pilot)
+            })
     }
 
     pub fn session(&self, id: &str) -> Option<&Session> {
