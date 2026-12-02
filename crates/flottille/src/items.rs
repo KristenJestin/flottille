@@ -960,6 +960,7 @@ async fn read_round(
     let (mut items, mut events) = (Vec::new(), Vec::new());
     let mut listed_keys = Vec::new();
     let followed = followed_work_items(daemon, &project.name);
+    let subscribed = crate::subscriptions::all(daemon);
     for mut fetched in listing.items {
         let item = &mut fetched.item;
         item.project = project.name.clone();
@@ -1025,18 +1026,21 @@ async fn read_round(
                 .into_iter()
                 .filter(|(name, _)| !(*name == "item.opened" && made_before))
                 .collect();
-            // Read once, for a change someone made; never on a poll that found none.
-            crate::who::attribute(
-                crate::who::Read {
-                    forge: reader.history_forge(),
-                    number: &fetched.item.key,
-                    me: me.as_deref(),
-                    since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
-                    merged_by: fetched.merged_by.as_deref(),
-                },
-                &mut found,
-            )
-            .await;
+            // Read once, for a change someone made; never on a poll that found none, and for an
+            // item someone waits for alone: the others' changes need no author.
+            if crate::subscriptions::watches(&subscribed, &fetched.item) {
+                crate::who::attribute(
+                    crate::who::Read {
+                        forge: reader.history_forge(),
+                        number: &fetched.item.key,
+                        me: me.as_deref(),
+                        since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        merged_by: fetched.merged_by.as_deref(),
+                    },
+                    &mut found,
+                )
+                .await;
+            }
             events.extend(found);
         }
         items.push(fetched.item);

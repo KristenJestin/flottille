@@ -15,6 +15,9 @@
 //! GitHub's is `gh api repos/{owner}/{repo}/issues/{n}/events`, for an issue and for a pull
 //! request alike.
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
 use serde_json::{Value, json};
 
 use crate::forge::{self, Forge};
@@ -165,6 +168,10 @@ fn parsed(stdout: &str) -> Result<Vec<Value>, String> {
     Ok(events)
 }
 
+/// What of the history is kept, one object an event, so that a long history is not carried whole:
+/// the events that say who made a change, with the fields `actor_of` reads.
+const KEEP: &str = r#".[] | select(.event == "closed" or .event == "reopened" or .event == "merged" or .event == "assigned" or .event == "unassigned" or .event == "ready_for_review" or .event == "convert_to_draft") | {event, created_at, actor: {login: .actor.login, type: .actor.type}, assignee: {login: .assignee.login}}"#;
+
 /// The history of an item of GitHub, oldest first.
 async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
     let Forge::GitHub { owner, name } = forge else {
@@ -177,6 +184,8 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
         "--hostname",
         flottille_core::declared::GITHUB,
         "--paginate",
+        "--jq",
+        KEEP,
     ];
     match forge::gh(&args).await {
         Ok((true, stdout, _)) => parsed(&stdout),
@@ -188,28 +197,59 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// The actor of the newest event of `history` that says what `wanted` is, `me` being the account
-/// the user is signed in as.
-fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, _since: Option<u64>) -> Value {
-    let found = history.iter().rev().find(|event| {
+/// The login of the actor of an event of the history.
+fn login_of(event: &Value) -> Option<&str> {
+    event["actor"]["login"].as_str()
+}
+
+/// Whether `event` is of the change found now: at or after `since`. One with no time cannot be
+/// told from last year's, so it is not.
+fn recent(event: &Value, since: Option<u64>) -> bool {
+    since.is_none_or(|since| {
+        event["created_at"]
+            .as_str()
+            .and_then(crate::session_read::form)
+            .is_some_and(|at| at >= since)
+    })
+}
+
+/// The actor of the newest event of `history` that says what `wanted` is and is of the change
+/// found now (`since`), `me` being the account the user is signed in as. A change of several
+/// assignees is one person's or no one's: when two made it, no author is named.
+fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, since: Option<u64>) -> Value {
+    let saying = |event: &&Value| {
         let name = event["event"].as_str().unwrap_or_default();
-        if !wanted.names.contains(&name) {
-            return false;
-        }
-        match name {
-            "assigned" | "unassigned" => event["assignee"]["login"]
-                .as_str()
-                .is_some_and(|login| wanted.assignees.contains(&login.to_lowercase())),
-            _ => true,
-        }
-    });
-    let Some(actor) = found.map(|event| &event["actor"]) else {
+        wanted.names.contains(&name) && recent(event, since)
+    };
+    let newest = |assignee: Option<&str>| {
+        history
+            .iter()
+            .rev()
+            .filter(saying)
+            .find(|event| match assignee {
+                Some(login) => event["assignee"]["login"]
+                    .as_str()
+                    .is_some_and(|got| got.eq_ignore_ascii_case(login)),
+                None => true,
+            })
+    };
+    let found: Vec<Option<&Value>> = match wanted.assignees.is_empty() {
+        true => vec![newest(None)],
+        false => wanted
+            .assignees
+            .iter()
+            .map(|login| newest(Some(login)))
+            .collect(),
+    };
+    let mut logins = found.iter().map(|event| event.and_then(|e| login_of(e)));
+    let Some(Some(login)) = logins.next() else {
         return unknown();
     };
-    let Some(login) = actor["login"].as_str() else {
+    if logins.any(|other| other.is_none_or(|other| !other.eq_ignore_ascii_case(login))) {
         return unknown();
-    };
-    let bot = actor["type"] == "Bot" || login.ends_with("[bot]");
+    }
+    let bot =
+        found[0].is_some_and(|event| event["actor"]["type"] == "Bot") || login.ends_with("[bot]");
     named(login, bot, me)
 }
 
@@ -227,40 +267,68 @@ pub struct Read<'a> {
     pub merged_by: Option<&'a str>,
 }
 
-/// Whether the daemon's log already said that the history of `repository` was not read for `why`.
-fn first_time(_repository: &str, _why: &str) -> bool {
-    true
+/// Whether `why` was not yet said for `repository`: a failed read is said once per repository and
+/// reason, not at every round (as `forge::closing` says its own).
+fn first_time(repository: &str, why: &str) -> bool {
+    static SAID: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+    SAID.lock()
+        .unwrap()
+        .insert((repository.to_owned(), why.to_owned()))
 }
 
 /// Says who made each change of `events`, the events a round found of one item (`read`): one read
-/// of its history when some change is someone's.
+/// of its history when some change is someone's and the forge's own read did not say it.
 pub async fn attribute(read: Read<'_>, events: &mut [(&'static str, Value)]) {
     let Read {
         forge,
         number,
         me,
         since,
-        merged_by: _,
+        merged_by,
     } = read;
     let wanted = wanted(events);
-    if wanted.is_empty() {
-        return;
-    }
-    // Jira through `acli` and Bitbucket give none: no read, said so.
-    let history = match forge {
-        Some(forge @ Forge::GitHub { .. }) => match history(forge, number).await {
-            Ok(history) => history,
+    // `gh pr view` names the merger, as the events would: no read for a merge alone.
+    let merger = merged_by.map(|login| match login.strip_prefix("app/") {
+        Some(app) => named(&format!("{app}[bot]"), true, me),
+        None => named(login, login.ends_with("[bot]"), me),
+    });
+    let said_by_forge = |wanted: &Wanted| merger.is_some() && wanted.names == ["merged"];
+    if wanted.iter().all(|(_, wanted)| said_by_forge(wanted)) {
+        // Nothing to read: none changed, or the merge is all that did.
+    } else if let Some(forge @ Forge::GitHub { .. }) = forge {
+        match history(forge, number).await {
+            Ok(history) => {
+                return write(
+                    wanted,
+                    events,
+                    |wanted| actor_of(&history, wanted, me, since),
+                    merger,
+                );
+            }
             Err(why) => {
                 if first_time(&forge.slug(), &why) {
                     eprintln!("flottille daemon: items: who changed #{number} not read: {why}");
                 }
-                Vec::new()
             }
-        },
-        _ => Vec::new(),
-    };
+        }
+    }
+    // Jira through `acli` and Bitbucket give no history: no read, said so.
+    write(wanted, events, |_| unknown(), merger);
+}
+
+/// Puts the actor of each wanted change in its event: the merger the forge named for a merge,
+/// else what `actor` says.
+fn write(
+    wanted: Vec<(usize, Wanted)>,
+    events: &mut [(&'static str, Value)],
+    actor: impl Fn(&Wanted) -> Value,
+    merger: Option<Value>,
+) {
     for (at, wanted) in wanted {
-        let actor = actor_of(&history, &wanted, me, since);
+        let actor = match &merger {
+            Some(merger) if wanted.names == ["merged"] => merger.clone(),
+            _ => actor(&wanted),
+        };
         let data = &mut events[at].1;
         match wanted.place {
             Place::Whole => data["actor"] = actor,
