@@ -2426,8 +2426,10 @@ fn stored_end(daemon: &Daemon, run: &Run) -> End {
 fn scope_refusal(daemon: &Daemon, end: Option<End>, output: &str) -> Option<String> {
     let failed = end.is_some_and(|end| end.exit_code.is_some_and(|code| code != 0));
     let scope = crate::forge_scopes::refused_for(output).filter(|_| failed)?;
+    // The run's output does not say the host: GitHub's refusal, github.com's.
     Some(crate::forge_scopes::lacks(
         crate::across::own_name(daemon),
+        flottille_core::declared::GITHUB,
         &[scope],
     ))
 }

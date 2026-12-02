@@ -134,12 +134,15 @@ pub fn needs(project: &Project) -> Vec<Need> {
             Program::Bkt => forge.owner_and_name().0.to_owned(),
             _ => String::new(),
         };
+        let folder = project.folder.join(&repository.path);
         needs.push(Need {
             program,
             host: forge.host().to_owned(),
             scope,
             used: Use::Repository(repository.path.clone()),
-            workflows: crate::forge_scopes::has_workflows(&project.folder.join(&repository.path)),
+            // Over SSH there is no token to lack the scope of.
+            workflows: crate::forge_scopes::has_workflows(&folder)
+                && !crate::forge_scopes::pushes_over_ssh(&folder, &repository.remote),
         });
     }
     match &project.tracker {
@@ -373,7 +376,10 @@ fn scoped(state: &mut Value, workflows: bool, machine: Option<String>) {
     let lacking = crate::forge_scopes::missing(scopes.as_deref(), workflows);
     state["scope_warning"] = match lacking.is_empty() {
         true => Value::Null,
-        false => json!(crate::forge_scopes::lacks(machine, &lacking)),
+        false => {
+            let host = state["host"].as_str().unwrap_or(declared::GITHUB);
+            json!(crate::forge_scopes::lacks(machine, host, &lacking))
+        }
     };
     state["missing_scopes"] = json!(lacking);
 }
@@ -528,6 +534,17 @@ pub fn doctor_text(entries: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_warning_of_a_gh_on_another_host_names_that_host() {
+        let mut state = json!({"program": "gh", "host": "ghe.example.com", "scopes": ["repo"]});
+        scoped(&mut state, true, Some("server".into()));
+        let warning = state["scope_warning"].as_str().unwrap();
+        assert!(
+            warning.ends_with("run `gh auth refresh -h ghe.example.com -s workflow` there"),
+            "{warning}"
+        );
+    }
 
     #[test]
     fn a_version_is_the_first_dotted_number_a_program_prints() {

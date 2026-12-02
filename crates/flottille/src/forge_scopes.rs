@@ -89,11 +89,16 @@ pub(crate) fn whose(machine: Option<String>) -> String {
     format!("gh on {machine} (user {})", os_user())
 }
 
-/// The refusal line: what `scopes` lack there, and how to fix it.
-pub(crate) fn lacks(machine: Option<String>, scopes: &[String]) -> String {
+/// The refusal line: what `scopes` lack there on `host`, and how to fix it.
+pub(crate) fn lacks(machine: Option<String>, host: &str, scopes: &[String]) -> String {
     let s = if scopes.len() == 1 { "" } else { "s" };
+    // `gh` signs in to github.com unless it is told another host.
+    let at = match host == flottille_core::declared::GITHUB {
+        true => String::new(),
+        false => format!("-h {host} "),
+    };
     format!(
-        "{} lacks the {} scope{s}: run `gh auth refresh -s {}` there",
+        "{} lacks the {} scope{s}: run `gh auth refresh {at}-s {}` there",
         whose(machine),
         scopes.join(" and "),
         scopes.join(",")
@@ -101,22 +106,59 @@ pub(crate) fn lacks(machine: Option<String>, scopes: &[String]) -> String {
 }
 
 /// The scope GitHub says a push lacked (`refusing to allow an OAuth App to create or update
-/// workflow `.github/workflows/ci.yml` without `workflow` scope`), when `output` says one.
+/// workflow `.github/workflows/ci.yml` without `workflow` scope`), when `output` says one in
+/// GitHub's own refusal: words alone (a failing test that prints them) are not one, and nor is
+/// the refusal of a Personal Access Token (one from a credential helper), which `gh auth
+/// refresh` does not change.
 pub(crate) fn refused_for(output: &str) -> Option<String> {
-    let mut rest = output;
-    while let Some(at) = rest.find("without `") {
-        rest = &rest[at + "without `".len()..];
-        if let Some((scope, after)) = rest.split_once('`')
-            && after.starts_with(" scope")
-            && !scope.is_empty()
-            && scope
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || matches!(c, ':' | '_' | '-'))
-        {
-            return Some(scope.to_owned());
-        }
+    output
+        .lines()
+        .filter_map(|line| {
+            let refusal = &line[line.find("refusing to allow")?..];
+            if refusal.starts_with("refusing to allow a Personal Access Token") {
+                return None;
+            }
+            let rest = &refusal[refusal.find("without `")? + "without `".len()..];
+            let (scope, after) = rest.split_once('`')?;
+            (after.starts_with(" scope")
+                && !scope.is_empty()
+                && scope
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || matches!(c, ':' | '_' | '-')))
+            .then(|| scope.to_owned())
+        })
+        .next()
+}
+
+/// Whether the address of a remote is reached over SSH: `ssh://…`, or the `host:path` shape of
+/// scp that git reads as SSH.
+fn is_ssh(url: &str) -> bool {
+    if url.starts_with("ssh://") {
+        return true;
     }
-    None
+    !url.contains("://")
+        && url
+            .split_once(':')
+            .is_some_and(|(host, _)| !host.contains('/'))
+}
+
+/// Whether a push of the repository at `folder` to `remote` goes over SSH. GitHub asks the
+/// `workflow` scope of a token only, which an SSH push has none of. Not known (no repository,
+/// no such remote) is not SSH. It runs `git remote get-url --push`, which gives the address as
+/// the push rewrites it.
+pub(crate) fn pushes_over_ssh(folder: &std::path::Path, remote: &str) -> bool {
+    if !folder.join(".git").exists() {
+        return false;
+    }
+    crate::children::spawn_std(&mut crate::git::blocking(
+        crate::git::own(),
+        folder,
+        &["remote", "get-url", "--push", "--end-of-options", remote],
+    ))
+    .and_then(std::process::Child::wait_with_output)
+    .is_ok_and(|output| {
+        output.status.success() && is_ssh(String::from_utf8_lossy(&output.stdout).trim())
+    })
 }
 
 /// What an agent is told of where its commands run, for the day a credential is refused.
@@ -208,7 +250,54 @@ mod tests {
         let said = "remote: refusing to allow an OAuth App to create or update workflow \
                     `.github/workflows/ci.yml` without `workflow` scope\n";
         assert_eq!(refused_for(said).as_deref(), Some("workflow"));
-        assert_eq!(refused_for("without `a b` scope"), None);
+        assert_eq!(
+            refused_for("remote: refusing to allow an OAuth App to x without `a b` scope"),
+            None
+        );
         assert_eq!(refused_for("everything went well"), None);
+    }
+
+    #[test]
+    fn words_alone_are_not_github_s_refusal() {
+        assert_eq!(refused_for("it ran without `workflow` scope"), None);
+    }
+
+    #[test]
+    fn a_personal_access_token_s_refusal_is_not_one_gh_can_fix() {
+        let said = "remote: refusing to allow a Personal Access Token to create or update \
+                    workflow `.github/workflows/ci.yml` without `workflow` scope\n";
+        assert_eq!(refused_for(said), None);
+    }
+
+    #[test]
+    fn the_fix_line_names_the_host_unless_it_is_github_com() {
+        let scopes = ["workflow".to_owned()];
+        let line = |host| lacks(Some("server".to_owned()), host, &scopes);
+        assert!(line("github.com").ends_with("run `gh auth refresh -s workflow` there"));
+        assert!(
+            line("ghe.example.com")
+                .ends_with("run `gh auth refresh -h ghe.example.com -s workflow` there")
+        );
+    }
+
+    #[test]
+    fn an_address_is_ssh_when_it_says_so_or_has_the_shape_of_scp() {
+        for ssh in [
+            "git@github.com:acme/api.git",
+            "ssh://git@github.com/acme/api.git",
+            "github.com:acme/api.git",
+        ] {
+            assert!(is_ssh(ssh), "{ssh}");
+        }
+        for other in [
+            "https://github.com/acme/api.git",
+            "http://github.com/acme/api.git",
+            "git://github.com/acme/api.git",
+            "/srv/git/api.git",
+            "./a:b",
+            "file:///srv/git/api.git",
+        ] {
+            assert!(!is_ssh(other), "{other}");
+        }
     }
 }
