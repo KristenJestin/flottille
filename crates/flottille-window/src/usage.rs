@@ -3,7 +3,8 @@
 //! project (all or one) are chosen at the top; the cost per merged task with its counts, then the
 //! weighted tokens by day, by model and by tuning, each a row with a meter and the share that
 //! was cache reads. The window computes nothing: each number is the daemon's (`usage.stats`),
-//! read when the tab is first shown, when the period or the project changes, and on Check again.
+//! read, in one call, when the tab is first shown, when the period or the project changes, and
+//! on Check again.
 //!
 //! What moves: the sections enter staggered; each part waits for its read behind its skeleton
 //! (`awaiting`); the period's highlight slides (`Segmented`); the rows of a split unfold, fold
@@ -27,12 +28,15 @@ use crate::commands::ShellOf;
 /// The periods offered, in days, and their words.
 pub const PERIODS: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
 
-/// The splits the tab reads, in the order it shows them.
+/// The splits the tab shows, in order; the first is the call's own, the others come `also`.
 pub const SPLITS: [(&str, &str); 3] = [
     ("day", "By day"),
     ("model", "By model"),
     ("tuning", "By tuning"),
 ];
+
+/// Said once under the cost per merged task: a task is counted by its turns in the period.
+const PERIOD_NOTE: &str = "Turns in the period only.";
 
 const DAY: u64 = 24 * 3_600_000;
 
@@ -49,8 +53,8 @@ pub fn unknown_line(count: u64) -> String {
 /// What to do with the daemon's answer to a request of the tab.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
-    /// `usage.stats` split `by`, for the reading `reading`: an answer to an older one is late.
-    Stats { by: &'static str, reading: u64 },
+    /// `usage.stats`, for the reading `reading`: an answer to an older one is late.
+    Stats { reading: u64 },
 }
 
 /// One part of a split, as the daemon said it.
@@ -69,8 +73,8 @@ pub struct UsageSection {
     project: Option<String>,
     /// The reading asked last: what answers an older one is dropped.
     reading: u64,
-    /// The last answer of each split, by its index in [`SPLITS`].
-    read: [Option<Result<Value, String>>; 3],
+    /// The last answer.
+    read: Option<Result<Value, String>>,
     rows: [Listing<Part>; 3],
 }
 
@@ -82,7 +86,7 @@ impl UsageSection {
             period: 1,
             project: None,
             reading: 0,
-            read: [None, None, None],
+            read: None,
             rows: Default::default(),
         }
     }
@@ -99,7 +103,7 @@ impl UsageSection {
         }
     }
 
-    /// Reads every split anew, for the period and the project chosen.
+    /// Reads the statistics anew, for the period and the project chosen.
     pub fn check_again(&mut self, cx: &mut Context<Self>) {
         self.started = true;
         self.reading += 1;
@@ -107,20 +111,18 @@ impl UsageSection {
         let until = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |now| now.as_millis() as u64);
-        for (by, _) in SPLITS {
-            self.shell.perform(
-                Command::Ask {
-                    method: "usage.stats".to_owned(),
-                    params: json!({"project": self.project, "since": until.saturating_sub(days * DAY),
-                        "until": until, "by": by}),
-                    then: crate::extensions::Then::Usage(Then::Stats {
-                        by,
-                        reading: self.reading,
-                    }),
-                },
-                cx,
-            );
-        }
+        self.shell.perform(
+            Command::Ask {
+                method: "usage.stats".to_owned(),
+                params: json!({"project": self.project, "since": until.saturating_sub(days * DAY),
+                    "until": until, "by": SPLITS[0].0,
+                    "also": SPLITS[1..].iter().map(|(by, _)| *by).collect::<Vec<_>>()}),
+                then: crate::extensions::Then::Usage(Then::Stats {
+                    reading: self.reading,
+                }),
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -140,19 +142,17 @@ impl UsageSection {
 
     /// The daemon's answer to a request of the tab.
     pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
-        let Then::Stats { by, reading } = then;
+        let Then::Stats { reading } = then;
         if reading != self.reading {
             return;
         }
-        if let Some(at) = SPLITS.iter().position(|(key, _)| *key == by) {
-            self.read[at] = Some(answer);
-            cx.notify();
-        }
+        self.read = Some(answer);
+        cx.notify();
     }
 
-    /// The last answer read, split by day: the totals and the tasks.
+    /// The last answer read: the totals, the tasks and the splits.
     pub fn stats(&self) -> Option<&Value> {
-        self.read[0].as_ref().and_then(|read| read.as_ref().ok())
+        self.read.as_ref().and_then(|read| read.as_ref().ok())
     }
 
     fn summary(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -162,7 +162,8 @@ impl UsageSection {
              merged ones. Tasks in progress are left out.",
         );
         let Some(stats) = self.stats() else {
-            let failed = self.read[0]
+            let failed = self
+                .read
                 .as_ref()
                 .and_then(|read| read.as_ref().err())
                 .cloned();
@@ -245,23 +246,37 @@ impl UsageSection {
                 "usage-summary-awaiting",
                 false,
                 skeleton,
-                div().flex().flex_col().child(list).child(
-                    presence_of(
-                        "usage-summary-unknown-presence",
-                        (unknown > 0).then(|| SharedString::from(unknown_line(unknown))),
-                        move |line| {
-                            div()
-                                .id("usage-summary-unknown")
-                                .aria_label(line.clone())
-                                .text_size(px(12.5))
-                                .text_color(p.mute)
-                                .child(line)
-                                .test_support()
-                                .into_any_element()
-                        },
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(list)
+                    .child(
+                        div()
+                            .id("usage-summary-period-note")
+                            .aria_label(PERIOD_NOTE)
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(PERIOD_NOTE)
+                            .test_support(),
                     )
-                    .space(space::SM),
-                ),
+                    .child(
+                        presence_of(
+                            "usage-summary-unknown-presence",
+                            (unknown > 0).then(|| SharedString::from(unknown_line(unknown))),
+                            move |line| {
+                                div()
+                                    .id("usage-summary-unknown")
+                                    .aria_label(line.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(line)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        )
+                        .space(space::SM),
+                    ),
             ))
             .into_any_element()
     }
@@ -271,10 +286,12 @@ impl UsageSection {
         let p = palette(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let mut groups: Vec<(String, Part)> = self.read[at]
-            .as_ref()
-            .and_then(|read| read.as_ref().ok())
-            .and_then(|read| read["groups"].as_array())
+        let mut groups: Vec<(String, Part)> = self
+            .stats()
+            .and_then(|stats| match at {
+                0 => stats["groups"].as_array(),
+                _ => stats["also"][by].as_array(),
+            })
             .into_iter()
             .flatten()
             .map(|group| {
@@ -355,7 +372,7 @@ impl UsageSection {
             list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
         }
         let parts = groups.len();
-        let pending = self.read[at].is_none();
+        let pending = self.read.is_none();
         let empty = self.rows[at].is_empty();
         let sentence = match by {
             "day" => "Weighted tokens each day that agents worked, the newest first.",
@@ -429,7 +446,7 @@ impl UsageSection {
         });
         let again = Button::secondary("usage-again", "Check again")
             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx)));
-        Section::new("usage-period-section", "Period")
+        Section::new("usage-period-section", "Show")
             .action(again)
             .child(
                 div()

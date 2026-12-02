@@ -259,3 +259,29 @@ fn the_usage_tab_shows_the_cost_per_merged_task(cx: &mut TestAppContext) {
     settle(cx);
     assert!(present(cx, "usage-project"));
 }
+
+#[gpui_kit::test]
+fn the_usage_tab_says_once_that_the_period_cuts_the_tasks(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-summary-period-note").as_deref(),
+        Some("Turns in the period only.")
+    );
+}
+
+#[gpui_kit::test]
+fn the_usage_tab_says_the_period_once(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    // The choice is labelled `Period`; the section that holds it is not.
+    assert_ne!(
+        label(cx, "usage-period-section-title").as_deref(),
+        Some("Period")
+    );
+    assert!(present(cx, "usage-period-section-title"));
+}
