@@ -3848,7 +3848,7 @@ impl Shell {
     }
 
     fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        if self.to_a_launch_shown(&update, window, cx) {
+        if self.answer_a_launch_shown(&update, window, cx) {
             return;
         }
         match update {
@@ -3864,7 +3864,7 @@ impl Shell {
     /// What the machine of a launch a page shows in its launcher's page answered to what the page
     /// asked of it (its Stop, an answer, a picture): it goes to that page, as a local one's does,
     /// whichever machine's pages are in front. Whether it did.
-    fn to_a_launch_shown(
+    fn answer_a_launch_shown(
         &mut self,
         update: &Update,
         window: &mut Window,
