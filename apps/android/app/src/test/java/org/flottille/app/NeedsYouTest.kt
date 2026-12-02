@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -13,7 +14,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onAllNodesWithText
 import java.time.ZoneOffset
+import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskOption
 import org.flottille.core.AskQuestion
@@ -342,5 +345,120 @@ class NeedsYouTest {
         rule.waitForIdle()
         assertEquals(listOf("server" to "a1"), opened)
         assertEquals(listOf("server" to "a1"), phone.follows)
+    }
+
+    /** A call of `session_send` of a session of another machine, as its machine's daemon says it. */
+    private fun standIn(
+        number: Long,
+        session: String,
+        sessionMachine: String,
+        arguments: List<Argument> = listOf(Argument("session", "9732b1fad5b0"), Argument("text", "Done.")),
+        says: List<String> = listOf("Let the session \"Card label\" (agent 917395484c2d of laptop) write to the session \"Release\""),
+    ) = Request(
+        machine = "server",
+        number = number,
+        agent = "917395484c2d@d1caedbb9e00",
+        tool = "session_send",
+        kind = "call",
+        call = "session_send {\"session\":\"9732b1fad5b0\",\"text\":\"Done.\"}",
+        base = true,
+        judgement = "",
+        why = "session_send always asks",
+        always = "",
+        source = "asked by Card label · #$number",
+        says = says,
+        at = 5,
+        session = session,
+        sessionMachine = sessionMachine,
+        arguments = arguments,
+    )
+
+    /** Every text a card shows, its tags and buttons too, from the unmerged tree. */
+    private fun shown(tag: String): List<String> {
+        fun walk(node: androidx.compose.ui.semantics.SemanticsNode): List<String> =
+            (node.config.getOrNull(SemanticsProperties.Text)?.map { it.text } ?: emptyList()) + node.children.flatMap(::walk)
+        return walk(rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode())
+    }
+
+    @Test
+    fun a_card_of_a_session_of_another_machine_is_headed_by_its_title_and_machine_never_an_id() {
+        val phone = FakePhone(joined(requests = listOf(standIn(4, session = "b1", sessionMachine = "laptop"))))
+        start(phone)
+
+        // The session's title and the machine it lives on, from the data the app holds.
+        rule.onNodeWithTag("needs-title:request:server:4").assertTextContains("Write the notes")
+        rule.onNodeWithTag("needs-machine:request:server:4", useUnmergedTree = true).assertTextContains("laptop")
+        // No id is read on the card, nor a brace of a call's JSON.
+        val card = shown("needs:request:server:4")
+        assertTrue(card.toString(), card.none { it.contains("@") || it.contains("{") })
+
+        rule.onNodeWithTag("needs:request:server:4").performClick()
+        assertEquals(listOf("laptop" to "b1"), opened)
+    }
+
+    @Test
+    fun a_card_of_a_caller_the_phone_cannot_resolve_says_its_machine_and_a_session() {
+        val unresolved = standIn(4, session = "917395484c2d@d1caedbb9e00", sessionMachine = "server")
+        start(FakePhone(joined(requests = listOf(unresolved))))
+
+        rule.onNodeWithTag("needs-title:request:server:4").assertTextContains("a session")
+        rule.onNodeWithTag("needs-machine:request:server:4", useUnmergedTree = true).assertTextContains("server")
+        val title = shown("needs-title:request:server:4")
+        assertTrue(title.toString(), title.none { it.contains("917395484c2d") || it.contains("@") })
+    }
+
+    @Test
+    fun the_sentence_comes_first_then_the_call_laid_out_never_raw_json() {
+        val text = "Done:\n\n- **F1** fixed\n- F2 \"quoted\""
+        val request = standIn(4, "b1", "laptop", listOf(Argument("session", "9732b1fad5b0"), Argument("text", text)))
+        start(FakePhone(joined(requests = listOf(request))))
+
+        // The readable sentence is above the call, which says its tool and each argument by name.
+        val sentence = rule.onNodeWithText("Let the session", substring = true).fetchSemanticsNode().positionInRoot.y
+        val tool = rule.onNodeWithTag("call-tool:4").fetchSemanticsNode().positionInRoot.y
+        assertTrue("$sentence < $tool", sentence < tool)
+        rule.onNodeWithTag("call-tool:4").assertTextContains("session_send")
+        rule.onNodeWithTag("call-arg-name:4:text").assertTextContains("text")
+        // Text as text: its line breaks are line breaks, its Markdown and quotes as written.
+        rule.onNodeWithTag("call-arg:4:text").assertTextContains(text)
+        val card = shown("request:4")
+        assertTrue(card.toString(), card.none { it.contains("{") || it.contains("\\n") || it.contains("\\\"") })
+    }
+
+    @Test
+    fun a_long_argument_is_folded_and_shown_whole_by_show_all() {
+        val text = (1..40).joinToString("\n") { "line $it of the message" }
+        val request = standIn(4, "b1", "laptop", listOf(Argument("text", text)))
+        start(FakePhone(joined(requests = listOf(request))))
+
+        rule.onNodeWithTag("call-arg:4:text").assertTextContains("line 1 of the message", substring = true)
+        rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
+        rule.onNodeWithText("Show all").performClick()
+        rule.onNodeWithTag("call-arg:4:text").assertTextContains("line 40 of the message", substring = true)
+        rule.onNodeWithText("Show less").performClick()
+        rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun a_short_argument_has_no_show_all() {
+        start(FakePhone(joined(requests = listOf(standIn(4, "b1", "laptop")))))
+
+        rule.onAllNodesWithText("Show all").assertCountEquals(0)
+    }
+
+    @Test
+    fun needs_you_lists_its_cards_from_the_top() {
+        val long = (1..40).joinToString("\n") { "line $it of the message" }
+        start(FakePhone(joined(requests = listOf(standIn(4, "b1", "laptop", listOf(Argument("text", long)))))))
+
+        // The only card sits at the top of the screen, whole above the bottom bar.
+        val screen = rule.onNodeWithTag("needs-you").fetchSemanticsNode()
+        val card = rule.onNodeWithTag("needs:request:server:4").fetchSemanticsNode()
+        val gap = card.positionInRoot.y - screen.positionInRoot.y
+        assertTrue("the card starts $gap px under the top of its screen", gap < 32 * 3)
+        assertTrue(
+            "the card ends at ${card.boundsInRoot.bottom}, past its screen's ${screen.boundsInRoot.bottom}",
+            card.boundsInRoot.bottom <= screen.boundsInRoot.bottom,
+        )
     }
 }

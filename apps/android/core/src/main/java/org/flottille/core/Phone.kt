@@ -110,10 +110,17 @@ data class Request(
     val session: String = agent,
     /** The child that asked, by its title; empty when the session asked itself. */
     val child: String = "",
+    /** The machine [session] lives on: where the request waits for a caller of another machine's. */
+    val sessionMachine: String = machine,
+    /** The call laid out, one entry per argument of the tool, as text: never the call's JSON. */
+    val arguments: List<Argument> = emptyList(),
 ) {
     /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
     val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
 }
+
+/** One argument of a call, laid out: its [name] and its [value] as text, line breaks kept. */
+data class Argument(val name: String, val value: String)
 
 data class AskOption(val label: String, val description: String)
 
