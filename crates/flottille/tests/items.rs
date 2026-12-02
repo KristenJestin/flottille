@@ -443,7 +443,7 @@ fn jira_asks_what_was_updated_and_a_status_change_emits_item_changed_with_the_st
     assert_eq!(events[0]["data"]["key"], "ABC-1");
     assert_eq!(
         events[0]["data"]["changes"]["status"],
-        json!({"from": "To Do", "to": "In Progress"})
+        json!({"from": "To Do", "to": "In Progress", "actor": {"unknown": true}})
     );
 }
 

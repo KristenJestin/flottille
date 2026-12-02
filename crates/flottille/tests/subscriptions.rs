@@ -1247,7 +1247,7 @@ fn the_live_read_of_a_jira_item_has_its_status_category() {
     let changes = &events.last().unwrap()["data"]["changes"];
     assert_eq!(
         changes["state"],
-        json!({"from": "closed", "to": "open"}),
+        json!({"from": "closed", "to": "open", "actor": {"unknown": true}}),
         "{changes}"
     );
     assert_eq!(
@@ -1834,7 +1834,9 @@ fn a_pull_request_subscription_wakes_at_each_checks_end_until_merged() {
     eventually("the merge", || delivered(&user).len() == 3);
     let last = delivered(&user).pop().unwrap();
     assert!(
-        last.contains("was merged: your subscription to checks is over"),
+        last.contains(
+            "was merged by someone the forge does not name: your subscription to checks is over"
+        ),
         "{last}"
     );
     assert!(listed(&user, &id).is_empty());
@@ -1869,7 +1871,7 @@ fn a_ticket_subscription_wakes_at_each_comment_until_the_ticket_is_closed() {
     eventually("the close", || delivered(&user).len() == 3);
     let last = delivered(&user).pop().unwrap();
     assert!(
-        last.contains("was closed: your subscription to commented is over"),
+        last.contains("was closed by someone the tracker does not name: your subscription to commented is over"),
         "{last}"
     );
     assert!(listed(&user, &id).is_empty());
@@ -1900,7 +1902,9 @@ fn a_jira_item_moved_to_a_done_status_ends_its_subscription() {
     let last = delivered(&user).pop().unwrap();
     assert!(last.contains("Shipped"), "{last}");
     assert!(
-        last.contains("was closed: your subscription to status is over"),
+        last.contains(
+            "was closed by someone the tracker does not name: your subscription to status is over"
+        ),
         "{last}"
     );
     assert!(listed(&user, &id).is_empty());
