@@ -783,6 +783,14 @@ pub enum Command {
         needs: crate::waiting::Needs,
         from_step: usize,
     },
+    /// Allow on an agent's change of About you for all machines: the `fields` the card shows
+    /// signed as `about.share` with this device's key, as Save on All machines signs them, then
+    /// the request allowed; the daemon answers the agent once all machines carry them.
+    AllowAbout {
+        session: String,
+        number: u64,
+        fields: Vec<(String, String)>,
+    },
 }
 
 /// What is imported from a project's `.claude` folder.
@@ -4262,6 +4270,43 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     refused: None,
                 },
                 Ok(Err(why)) | Err(why) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: None,
+                    refused: Some(why),
+                },
+            }
+        }
+        Command::AllowAbout {
+            session,
+            number,
+            fields,
+        } => {
+            let params = Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::String(text)))
+                    .collect(),
+            );
+            let answered =
+                signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
+                    .map_err(|why| format!("About you was not shared with all machines: {why}"))
+                    .and_then(|_| {
+                        ask_alone(
+                            connect,
+                            "approval.approve",
+                            json!({"number": number}),
+                            bounds.quick,
+                        )?
+                    });
+            match answered {
+                Ok(answered) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: answered["request"]["decision"].as_str().map(str::to_owned),
+                    refused: None,
+                },
+                Err(why) => Outcome::Answered {
                     session,
                     number,
                     decision: None,
