@@ -4131,16 +4131,26 @@ fn watching_the_issue(user: &User, events: &[&str]) -> Mcp {
 
 /// How many times the fake `gh` was asked for the events of the issue #5.
 fn event_reads(user: &User) -> usize {
+    events_read_of(user, 5)
+}
+
+/// How many times the fake `gh` was asked for the events of the issue or pull request `number`.
+fn events_read_of(user: &User, number: u64) -> usize {
+    let path = format!("repos/acme/api/issues/{number}/events");
     user.gh_received()
         .iter()
         .filter(|call| {
-            call["args"].as_array().unwrap().iter().any(|a| {
-                a.as_str()
-                    .is_some_and(|a| a.starts_with("repos/acme/api/issues/5/events"))
-            })
+            call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a.as_str().is_some_and(|a| a.starts_with(&path)))
         })
         .count()
 }
+
+/// A time before any round of the test: what the history of an item says of last year.
+const LAST_YEAR: &str = "2001-01-01T10:00:00Z";
 
 #[test]
 fn an_assignment_says_who_assigned_it() {
@@ -4154,10 +4164,10 @@ fn an_assignment_says_who_assigned_it() {
         assigned,
         json!([
             {"event": "labeled", "actor": {"login": "zed", "type": "User"},
-             "created_at": "2026-01-01T09:00:00Z"},
+             "created_at": "2999-01-01T09:00:00Z"},
             {"event": "assigned", "actor": {"login": "maya", "type": "User"},
              "assignee": {"login": "alice", "type": "User"},
-             "created_at": "2026-01-01T10:00:00Z"}
+             "created_at": "2999-01-01T10:00:00Z"}
         ]),
     );
     a_round(&user);
@@ -4182,7 +4192,7 @@ fn a_closing_says_who_closed_it() {
         closed,
         json!([
             {"event": "closed", "actor": {"login": "maya", "type": "User"},
-             "created_at": "2026-01-01T10:00:00Z"}
+             "created_at": "2999-01-01T10:00:00Z"}
         ]),
     );
     a_round(&user);
@@ -4208,9 +4218,9 @@ fn a_merge_says_who_merged_it() {
         "pulls": {"acme/api": {"app/login": changed(merged)}},
         "events": {"acme/api": {"12": [
             {"event": "closed", "actor": {"login": "maya", "type": "User"},
-             "created_at": "2026-01-01T10:00:00Z"},
+             "created_at": "2999-01-01T10:00:00Z"},
             {"event": "merged", "actor": {"login": "maya", "type": "User"},
-             "created_at": "2026-01-01T10:00:01Z"}
+             "created_at": "2999-01-01T10:00:01Z"}
         ]}}
     }));
     a_round(&user);
@@ -4223,7 +4233,114 @@ fn a_merge_says_who_merged_it() {
 }
 
 #[test]
-fn a_change_by_an_agent_or_a_bot_says_so() {
+fn a_merge_the_forge_names_the_merger_of_reads_no_history() {
+    let user = user();
+    fixture(&user);
+    script(&user, pull());
+    let (_, mcp) = agent(&user);
+    subscribe(&mcp, json!({"events": ["merged"]}));
+
+    // `gh pr view` says who merged it: the events are not asked for.
+    let mut merged = pull();
+    merged["state"] = "MERGED".into();
+    merged["mergedBy"] = json!({"login": "maya"});
+    merged["mergedAt"] = "2999-01-01T10:00:00Z".into();
+    user.gh_script(json!({"pulls": {"acme/api": {"app/login": changed(merged)}}}));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The pull request #12 of api was merged by maya"),
+        "{delivery}"
+    );
+    assert_eq!(events_read_of(&user, 12), 0);
+}
+
+#[test]
+fn a_closing_the_history_has_not_caught_up_with_names_no_one() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["closed"]);
+
+    // Last year's closing, and a reopening since: the closing of this round is not in the
+    // history yet. Crediting last year's would be a guess.
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events(
+        &user,
+        closed,
+        json!([
+            {"event": "closed", "actor": {"login": "maya", "type": "User"},
+             "created_at": LAST_YEAR},
+            {"event": "reopened", "actor": {"login": "zed", "type": "User"},
+             "created_at": LAST_YEAR}
+        ]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by someone the tracker does not name"),
+        "{delivery}"
+    );
+    assert!(!delivery.contains("maya"), "{delivery}");
+}
+
+#[test]
+fn two_assignees_added_in_one_round_by_one_person_name_that_person() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["assigned"]);
+
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}, {"login": "bob"}]);
+    script_issue_events(
+        &user,
+        assigned,
+        json!([
+            {"event": "assigned", "actor": {"login": "maya", "type": "User"},
+             "assignee": {"login": "alice", "type": "User"}, "created_at": "2999-01-01T10:00:00Z"},
+            {"event": "assigned", "actor": {"login": "maya", "type": "User"},
+             "assignee": {"login": "bob", "type": "User"}, "created_at": "2999-01-01T10:00:01Z"}
+        ]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("Its assignees changed from nobody to alice, bob, by maya."),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn two_assignees_added_in_one_round_by_two_people_name_no_one() {
+    let user = user();
+    let _mcp = watching_the_issue(&user, &["assigned"]);
+
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}, {"login": "bob"}]);
+    script_issue_events(
+        &user,
+        assigned,
+        json!([
+            {"event": "assigned", "actor": {"login": "maya", "type": "User"},
+             "assignee": {"login": "alice", "type": "User"}, "created_at": "2999-01-01T10:00:00Z"},
+            {"event": "assigned", "actor": {"login": "zed", "type": "User"},
+             "assignee": {"login": "bob", "type": "User"}, "created_at": "2999-01-01T10:00:01Z"}
+        ]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains(
+            "Its assignees changed from nobody to alice, bob, by someone the tracker does not name."
+        ),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_change_by_a_bot_says_so() {
     let user = user();
     let _mcp = watching_the_issue(&user, &["assigned", "closed"]);
 
@@ -4234,7 +4351,7 @@ fn a_change_by_an_agent_or_a_bot_says_so() {
         assigned,
         json!([{"event": "assigned", "actor": {"login": "triage-bot[bot]", "type": "Bot"},
                 "assignee": {"login": "alice", "type": "User"},
-                "created_at": "2026-01-01T10:00:00Z"}]),
+                "created_at": "2999-01-01T10:00:00Z"}]),
     );
     a_round(&user);
 
@@ -4265,7 +4382,7 @@ fn a_bot_s_change_is_not_delivered_to_a_subscription_for_people_only() {
         assigned,
         json!([{"event": "assigned", "actor": {"login": "triage-bot[bot]", "type": "Bot"},
                 "assignee": {"login": "alice", "type": "User"},
-                "created_at": "2026-01-01T10:00:00Z"}]),
+                "created_at": "2999-01-01T10:00:00Z"}]),
     );
     a_round(&user);
 

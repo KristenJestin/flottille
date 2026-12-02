@@ -280,6 +280,39 @@ fn the_next_round_asks_only_what_changed_since_the_cursor_and_emits_item_changed
 }
 
 #[test]
+fn nothing_reads_the_history_of_an_item_nobody_subscribes_to() {
+    // A change no one is told of needs no author: its history costs a call and is not read.
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    let script = |state: &str, updated: &str| {
+        json!({
+            "pulls": {"acme/api": {"feature-1": pull(1, "Add the login", state, updated)}},
+            "events": {"acme/api": {"1": [
+                {"event": "merged", "actor": {"login": "maya", "type": "User"},
+                 "created_at": NEW}
+            ]}}
+        })
+    };
+    user.gh_script(script("OPEN", OLD));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    user.gh_script(script("MERGED", NEW));
+    refresh(&user);
+
+    let merged: Vec<Value> = item_events(&user)
+        .into_iter()
+        .filter(|e| e["name"] == "item.merged")
+        .collect();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0]["data"].get("actor"), None, "{merged:?}");
+    let asked: Vec<String> = calls(user.gh_received())
+        .into_iter()
+        .filter(|c| c.contains("/events"))
+        .collect();
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[test]
 fn checks_that_end_between_two_rounds_without_the_pull_moving_emit_item_checks() {
     let user = user();
     project(&user, "git@github.com:acme/api.git");
@@ -443,7 +476,7 @@ fn jira_asks_what_was_updated_and_a_status_change_emits_item_changed_with_the_st
     assert_eq!(events[0]["data"]["key"], "ABC-1");
     assert_eq!(
         events[0]["data"]["changes"]["status"],
-        json!({"from": "To Do", "to": "In Progress", "actor": {"unknown": true}})
+        json!({"from": "To Do", "to": "In Progress"})
     );
 }
 

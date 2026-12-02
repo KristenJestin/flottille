@@ -4682,6 +4682,7 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
         reviews: pull.reviews.iter().map(crate::items::Said::of).collect(),
         created_at: None,
         detailed,
+        merged_by: pull.ended.as_ref().map(|(login, _)| login.clone()),
     }
 }
 

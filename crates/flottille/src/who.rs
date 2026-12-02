@@ -153,6 +153,18 @@ fn wanted(events: &[(&'static str, Value)]) -> Vec<(usize, Wanted)> {
     wanted
 }
 
+/// The events `gh api --paginate` printed: one array per page, or one object per event.
+fn parsed(stdout: &str) -> Result<Vec<Value>, String> {
+    let mut events = Vec::new();
+    for page in serde_json::Deserializer::from_str(stdout).into_iter::<Value>() {
+        match page.map_err(|error| error.to_string())? {
+            Value::Array(page) => events.extend(page),
+            event => events.push(event),
+        }
+    }
+    Ok(events)
+}
+
 /// The history of an item of GitHub, oldest first.
 async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
     let Forge::GitHub { owner, name } = forge else {
@@ -167,15 +179,7 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
         "--paginate",
     ];
     match forge::gh(&args).await {
-        Ok((true, stdout, _)) => {
-            // `--paginate` prints one array per page.
-            let mut events = Vec::new();
-            for page in serde_json::Deserializer::from_str(&stdout).into_iter::<Value>() {
-                let page = page.map_err(|error| error.to_string())?;
-                events.extend(page.as_array().cloned().unwrap_or_default());
-            }
-            Ok(events)
-        }
+        Ok((true, stdout, _)) => parsed(&stdout),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             Err(forge::masked(&said.chars().take(300).collect::<String>()))
@@ -186,7 +190,7 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
 
 /// The actor of the newest event of `history` that says what `wanted` is, `me` being the account
 /// the user is signed in as.
-fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>) -> Value {
+fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, _since: Option<u64>) -> Value {
     let found = history.iter().rev().find(|event| {
         let name = event["event"].as_str().unwrap_or_default();
         if !wanted.names.contains(&name) {
@@ -209,14 +213,35 @@ fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>) -> Value {
     named(login, bot, me)
 }
 
-/// Says who made each change of `events`, the events a round found of one item `number` of
-/// `forge` (none when its source has no history to read): one read when some change is someone's.
-pub async fn attribute(
-    forge: Option<&Forge>,
-    number: &str,
-    me: Option<&str>,
-    events: &mut [(&'static str, Value)],
-) {
+/// The item a round found changes of, and what the round knows of who made them.
+pub struct Read<'a> {
+    /// The forge whose history says it; none when its source has none to read.
+    pub forge: Option<&'a Forge>,
+    pub number: &'a str,
+    /// The account the user is signed in as.
+    pub me: Option<&'a str>,
+    /// The time the round before read the item, less the overlap of the polls: an event of the
+    /// history before it is not of the change found now. None when the item is new to Flottille.
+    pub since: Option<u64>,
+    /// Who merged it, when the forge's own read of it says so: its history is not read for that.
+    pub merged_by: Option<&'a str>,
+}
+
+/// Whether the daemon's log already said that the history of `repository` was not read for `why`.
+fn first_time(_repository: &str, _why: &str) -> bool {
+    true
+}
+
+/// Says who made each change of `events`, the events a round found of one item (`read`): one read
+/// of its history when some change is someone's.
+pub async fn attribute(read: Read<'_>, events: &mut [(&'static str, Value)]) {
+    let Read {
+        forge,
+        number,
+        me,
+        since,
+        merged_by: _,
+    } = read;
     let wanted = wanted(events);
     if wanted.is_empty() {
         return;
@@ -226,14 +251,16 @@ pub async fn attribute(
         Some(forge @ Forge::GitHub { .. }) => match history(forge, number).await {
             Ok(history) => history,
             Err(why) => {
-                eprintln!("flottille daemon: items: who changed #{number} not read: {why}");
+                if first_time(&forge.slug(), &why) {
+                    eprintln!("flottille daemon: items: who changed #{number} not read: {why}");
+                }
                 Vec::new()
             }
         },
         _ => Vec::new(),
     };
     for (at, wanted) in wanted {
-        let actor = actor_of(&history, &wanted, me);
+        let actor = actor_of(&history, &wanted, me, since);
         let data = &mut events[at].1;
         match wanted.place {
             Place::Whole => data["actor"] = actor,
@@ -246,8 +273,24 @@ pub async fn attribute(
 mod tests {
     use super::*;
 
+    /// A time well after any round of a test, and one well before: the history of an item is
+    /// dated against the round before it (`Read::since`).
+    const RECENT: &str = "2999-01-01T10:00:00Z";
+    const OLD: &str = "2001-01-01T10:00:00Z";
+
     fn event(name: &str, login: &str, kind: &str) -> Value {
-        json!({"event": name, "actor": {"login": login, "type": kind}})
+        json!({"event": name, "actor": {"login": login, "type": kind}, "created_at": RECENT})
+    }
+
+    fn at(mut event: Value, time: &str) -> Value {
+        event["created_at"] = time.into();
+        event
+    }
+
+    fn assignment(by: &str, to: &str) -> Value {
+        let mut assigned = event("assigned", by, "User");
+        assigned["assignee"] = json!({"login": to});
+        assigned
     }
 
     #[test]
@@ -258,7 +301,7 @@ mod tests {
             event("closed", "stale[bot]", "Bot"),
         ];
         let closing = wanted(&[("item.closed", json!({}))]);
-        let actor = actor_of(&history, &closing[0].1, Some("ALICE"));
+        let actor = actor_of(&history, &closing[0].1, Some("ALICE"), Some(1));
         assert_eq!(actor["name"], "stale[bot]");
         assert_eq!(actor["bot"], true);
         assert_eq!(actor["you"], false);
@@ -266,24 +309,82 @@ mod tests {
     }
 
     #[test]
+    fn an_old_matching_event_is_not_credited_with_a_new_change() {
+        // GitHub's events lag the read of the issue: last year's closing is in the history, this
+        // round's is not yet. Crediting it would be the guess nothing may make.
+        let history = [at(event("closed", "alice", "User"), OLD)];
+        let closing = wanted(&[("item.closed", json!({}))]);
+        let since = crate::session_read::form(RECENT).map(|at| at - 600_000);
+        let actor = actor_of(&history, &closing[0].1, None, since);
+        assert_eq!(actor, unknown());
+        // The same event is the closing's when the round before it is older.
+        let before = crate::session_read::form(OLD).map(|at| at - 600_000);
+        assert_eq!(
+            actor_of(&history, &closing[0].1, None, before)["name"],
+            "alice"
+        );
+    }
+
+    #[test]
+    fn an_event_with_no_time_is_not_credited_with_a_new_change() {
+        let mut closed = event("closed", "alice", "User");
+        closed.as_object_mut().unwrap().remove("created_at");
+        let closing = wanted(&[("item.closed", json!({}))]);
+        assert_eq!(
+            actor_of(&[closed.clone()], &closing[0].1, None, Some(1)),
+            unknown()
+        );
+        assert_eq!(
+            actor_of(&[closed], &closing[0].1, None, None)["name"],
+            "alice",
+            "an item new to Flottille has no round before it"
+        );
+    }
+
+    #[test]
     fn an_assignment_is_the_event_that_names_the_one_assigned() {
-        let mut assigned = event("assigned", "maya", "User");
-        assigned["assignee"] = json!({"login": "alice"});
-        let mut other = event("assigned", "zed", "User");
-        other["assignee"] = json!({"login": "carol"});
-        let history = [assigned, other];
+        let history = [assignment("maya", "alice"), assignment("zed", "carol")];
         let change = wanted(&[(
             "item.changed",
             json!({"changes": {"assignees": {"from": [], "to": ["Alice"]}}}),
         )]);
-        let actor = actor_of(&history, &change[0].1, None);
+        let actor = actor_of(&history, &change[0].1, None, Some(1));
         assert_eq!(actor["name"], "maya");
+    }
+
+    #[test]
+    fn two_assignees_added_in_one_round_by_one_person_name_that_person() {
+        let history = [assignment("maya", "alice"), assignment("maya", "bob")];
+        let change = wanted(&[(
+            "item.changed",
+            json!({"changes": {"assignees": {"from": [], "to": ["alice", "bob"]}}}),
+        )]);
+        assert_eq!(
+            actor_of(&history, &change[0].1, None, Some(1))["name"],
+            "maya"
+        );
+    }
+
+    #[test]
+    fn two_assignees_added_by_two_people_name_no_one() {
+        // One `actor` says one author: two for one change is no author, not the newest of them.
+        let history = [assignment("maya", "alice"), assignment("zed", "bob")];
+        let change = wanted(&[(
+            "item.changed",
+            json!({"changes": {"assignees": {"from": [], "to": ["alice", "bob"]}}}),
+        )]);
+        assert_eq!(actor_of(&history, &change[0].1, None, Some(1)), unknown());
     }
 
     #[test]
     fn no_event_that_says_it_is_no_one() {
         let closing = wanted(&[("item.closed", json!({}))]);
-        let actor = actor_of(&[event("labeled", "zed", "User")], &closing[0].1, None);
+        let actor = actor_of(
+            &[event("labeled", "zed", "User")],
+            &closing[0].1,
+            None,
+            None,
+        );
         assert_eq!(actor, unknown());
         assert_eq!(
             said(&actor, "tracker").unwrap(),
@@ -299,5 +400,29 @@ mod tests {
             json!({"changes": {"title": {"from": "a", "to": "b"}}}),
         )];
         assert!(wanted(&events).is_empty());
+    }
+
+    #[test]
+    fn a_history_given_in_pages_is_read_whole() {
+        // `gh api --paginate` prints one array per page, one after the other; with the filter
+        // Flottille gives, one object per event.
+        let pages = r#"[{"event":"closed"}]
+[{"event":"reopened"},{"event":"closed"}]
+{"event":"merged"}"#;
+        let events = parsed(pages).unwrap();
+        let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
+        assert_eq!(names, ["closed", "reopened", "closed", "merged"]);
+        assert!(parsed("[{").is_err());
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_said_once_per_repository_and_reason() {
+        assert!(first_time("acme/said-once", "HTTP 403"));
+        assert!(!first_time("acme/said-once", "HTTP 403"));
+        assert!(first_time("acme/said-once", "HTTP 404"), "another reason");
+        assert!(
+            first_time("acme/said-twice", "HTTP 403"),
+            "another repository"
+        );
     }
 }

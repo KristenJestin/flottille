@@ -109,6 +109,9 @@ pub struct Fetched {
     pub created_at: Option<u64>,
     /// Its checks, reviews and comments were read; a listed one keeps those stored.
     pub detailed: bool,
+    /// Who merged it, when the forge's read of the pull request says it (`gh pr view`): the
+    /// history of the item need not be read to say who made a merge (`who`).
+    pub merged_by: Option<String>,
 }
 
 impl Fetched {
@@ -123,6 +126,7 @@ impl Fetched {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -1023,9 +1027,13 @@ async fn read_round(
                 .collect();
             // Read once, for a change someone made; never on a poll that found none.
             crate::who::attribute(
-                reader.history_forge(),
-                &fetched.item.key,
-                me.as_deref(),
+                crate::who::Read {
+                    forge: reader.history_forge(),
+                    number: &fetched.item.key,
+                    me: me.as_deref(),
+                    since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                    merged_by: fetched.merged_by.as_deref(),
+                },
                 &mut found,
             )
             .await;
@@ -1062,6 +1070,7 @@ async fn read_round(
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         events.extend(events_of(Some(old), &fetched));
         items.push(fetched.item);
@@ -1485,6 +1494,7 @@ mod tests {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -1594,6 +1604,7 @@ mod tests {
             reviews: vec![said("dave")],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         // The decision went from none to approved: that is an approval too.
@@ -1645,6 +1656,7 @@ mod tests {
             ],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         assert_eq!(names(&events), ["item.reviewed", "item.approved"]);

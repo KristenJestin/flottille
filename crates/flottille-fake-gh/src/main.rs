@@ -90,8 +90,9 @@
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
 //! lists (`{"acme/app": {"7": [{"event": "merged", "actor": {"login": "bob"}, "created_at":
 //! "2026-01-01T10:00:00Z"}]}}`), `[]` without; with a `--jq`, the `merged` and `closed` ones as
-//! tab-separated lines (`event`, login, time), the filter Flottille asks. Each event is GitHub's
-//! as documented (`actor.type` is `User` or `Bot`; an `assigned` or `unassigned` one names its
+//! tab-separated lines (`event`, login, time), the filter Flottille asks for a closing comment, or,
+//! when the filter names `assignee`, the events that say who made a change, one object a line.
+//! Each event is GitHub's as documented (`actor.type` is `User` or `Bot`; an `assigned` or `unassigned` one names its
 //! `assignee`). `events_fail` (`{"acme/app": "HTTP 403: Resource not accessible"}`) makes the
 //! events of that repository fail that way.
 //!
@@ -779,9 +780,41 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             }
             let events = script["events"][&key][number].clone();
             let events = if events.is_null() { json!([]) } else { events };
-            // The one `--jq` Flottille gives, which the fake does not run: the `merged` and
-            // `closed` events as `event`, the actor's login and the time, tab-separated.
-            if words.contains(&"--jq") {
+            // The two `--jq` Flottille gives, which the fake does not run. The one that names
+            // `assignee` keeps what says who made a change (`who`): each such event, as one
+            // object a line, with the fields it keeps.
+            let jq = words
+                .iter()
+                .position(|w| *w == "--jq")
+                .and_then(|at| words.get(at + 1))
+                .copied();
+            if jq.is_some_and(|jq| jq.contains("assignee")) {
+                let kept = [
+                    "closed",
+                    "reopened",
+                    "merged",
+                    "assigned",
+                    "unassigned",
+                    "ready_for_review",
+                    "convert_to_draft",
+                ];
+                for event in events.as_array().into_iter().flatten() {
+                    if event["event"].as_str().is_some_and(|e| kept.contains(&e)) {
+                        println!(
+                            "{}",
+                            json!({
+                                "event": event["event"],
+                                "created_at": event["created_at"],
+                                "actor": {"login": event["actor"]["login"],
+                                          "type": event["actor"]["type"]},
+                                "assignee": {"login": event["assignee"]["login"]}
+                            })
+                        );
+                    }
+                }
+            // The other: the `merged` and `closed` events as `event`, the actor's login and the
+            // time, tab-separated.
+            } else if jq.is_some() {
                 for event in events.as_array().into_iter().flatten() {
                     if matches!(event["event"].as_str(), Some("merged" | "closed")) {
                         println!(

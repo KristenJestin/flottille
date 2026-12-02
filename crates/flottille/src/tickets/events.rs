@@ -105,6 +105,7 @@ fn fetched_of(project: &Project, key: &Key, ticket: &Ticket) -> Option<crate::it
         reviews: Vec::new(),
         created_at: None,
         detailed: true,
+        merged_by: None,
     })
 }
 
