@@ -217,3 +217,56 @@ fn a_note_for_all_machines_changed_since_the_allow_is_not_executed() {
     assert!(body.contains("was not executed"), "{body}");
     assert_eq!(about(&pc)["all"]["notes"], "Answer in German.");
 }
+
+#[test]
+fn a_note_for_all_machines_holding_a_masked_value_is_refused_at_once() {
+    let (_hub, pc, _server) = machines();
+    // A value of the vault, which every card and signed field masks.
+    pc.user
+        .call(
+            "vault.set",
+            json!({"name": "staging-db", "secret": "harbour-lantern-2291"}),
+        )
+        .unwrap();
+    let (_, mcp) = root(&pc.user);
+    for all in [true, false] {
+        let answer = mcp.call(
+            "project",
+            json!({"action": "set_about", "all": all,
+                "notes": "The staging password is harbour-lantern-2291."}),
+        );
+        assert!(answer.error, "{}", answer.text);
+        assert!(
+            answer.text.contains("notes hold a value"),
+            "{}",
+            answer.text
+        );
+        assert!(!answer.text.contains("harbour-lantern"), "{}", answer.text);
+    }
+    let requests = pc.user.call("approval.list", json!({})).unwrap();
+    assert_eq!(requests["requests"], json!([]), "nothing held");
+}
+
+#[test]
+fn a_note_holding_invisible_characters_is_refused_at_once() {
+    let (_hub, pc, _server) = machines();
+    let (_, mcp) = root(&pc.user);
+    for (all, field, text) in [
+        (true, "notes", "Answer in French.\u{200B}"),
+        (true, "name", "Robin\u{202E}nibor"),
+        (false, "pronouns", "they\u{2066}/them"),
+        (false, "notes", "\u{FEFF}Answer short."),
+    ] {
+        let mut call = json!({"action": "set_about", "all": all});
+        call[field] = json!(text);
+        let answer = mcp.call("project", call);
+        assert!(answer.error, "{field}: {}", answer.text);
+        assert!(
+            answer.text.contains("invisible character"),
+            "{field}: {}",
+            answer.text
+        );
+    }
+    let requests = pc.user.call("approval.list", json!({})).unwrap();
+    assert_eq!(requests["requests"], json!([]), "nothing held");
+}
