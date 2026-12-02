@@ -679,6 +679,45 @@ fn an_agent_opened_from_the_panel_has_stop_and_back_and_no_input(cx: &mut TestAp
     );
 }
 
+/// Whether the window says, in a toast, that an agent was not stopped.
+fn stop_refused_said(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .any(|toast| toast.title() == flottille_window::session::NOT_STOPPED)
+    })
+}
+
+#[gpui_kit::test]
+fn a_refused_stop_of_an_agent_opened_from_the_panel_is_said(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
+    until(&shell, cx, "the led session among its Agents", |cx| {
+        present(cx, led_row.clone())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(led_row.clone(), cx));
+    until(&shell, cx, "its conversation", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), led.clone()))
+    });
+    settle(cx);
+
+    // It ends meanwhile, before the page hears of it: the daemon refuses the Stop, and the page
+    // that sent it says so.
+    user.call("agent.stop", json!({"agent": led})).unwrap();
+    cx.update(|window, cx| window.click(flottille_window::session::STOP_SHOWN, cx));
+    until(&shell, cx, "the refusal said", |cx| {
+        stop_refused_said(&shell, cx)
+    });
+}
+
 #[gpui_kit::test]
 fn a_session_handed_to_the_user_moves_to_the_sidebar(cx: &mut TestAppContext) {
     let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
