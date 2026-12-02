@@ -3172,8 +3172,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     let mut roots: Vec<Agent> = all
         .iter()
         .filter(|agent| agent.parent_here().is_none() && !held_by_a_launcher(agent, &all))
-        .cloned()
         .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
+        .cloned()
         .collect();
     // The store gives them oldest first.
     roots.reverse();
