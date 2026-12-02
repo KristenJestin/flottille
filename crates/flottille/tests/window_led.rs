@@ -201,6 +201,9 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
     let note = label(cx, "session-led-note".into()).expect("the note");
     assert!(note.contains("straight to this session"), "{note}");
 
+    until(&shell, cx, "its rail's menu", |cx| {
+        label(cx, "rail-agent-menu".into()).is_some()
+    });
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-menu", cx));
     settle(cx);

@@ -384,6 +384,10 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
     assert_eq!(title, sentence, "the title on the sentence's one line");
 
     // A toast says the whole title and draws it on its one line, cut to the room it has.
+    until(&shell, cx, "its rail's menu", |cx| {
+        label(cx, "rail-agent-menu").is_some()
+    });
+    settle(cx);
     cx.update(|window, cx| window.click("rail-agent-menu", cx));
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-detach", cx));

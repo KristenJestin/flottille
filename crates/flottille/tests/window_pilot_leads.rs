@@ -682,7 +682,21 @@ fn heights(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> Vec<f32> {
 fn a_launch_arriving_unfolds_its_row_into_the_panel(cx: &mut TestAppContext) {
     let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
     atlas(&user);
-    let (lead, number) = pilot(&user, "atlas", DOCS);
+    // A session of the user's that launches nothing yet: its page is open when the launch comes.
+    let lead = user
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": "a session of its own"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn ended", || {
+        agents(&user)
+            .iter()
+            .any(|a| a["id"] == lead.as_str() && a["state"] == "idle")
+    });
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's row", |cx| {
         present(cx, session_id(&lead))
@@ -690,10 +704,14 @@ fn a_launch_arriving_unfolds_its_row_into_the_panel(cx: &mut TestAppContext) {
     open(&shell, &lead, cx);
     settle(cx);
 
-    // Its session starts: its row unfolds among the Agents.
+    // It launches a session: its row unfolds among the Agents, from nothing.
+    user.call("agent.send", json!({"agent": lead, "message": DOCS}))
+        .unwrap();
+    eventually("the launch is held", || !requests(&user).is_empty());
+    let number = requests(&user)[0]["number"].as_u64().unwrap();
     let led = allow(&user, &lead, number);
     let item = ElementId::Name(format!("rail-agent-item-{led}").into());
-    until(&shell, cx, "the led session's row", |cx| {
+    until(&shell, cx, "the launch's row", |cx| {
         present(cx, item.clone())
     });
     let coming = heights(cx, &item);
