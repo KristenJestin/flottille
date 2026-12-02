@@ -896,8 +896,9 @@ does.
 The findings agents filed about Flottille itself (`docs/developer.md`, "The findings") are read and
 marked by three more, whether or not the mode is on:
 
-- `developer.reports` answers `{"findings": [...]}`, each `{id, title, expected, count, first_at,
-  last_at, filed, occurrences: [{id, at, session, called, happened, differs}]}`, the oldest first.
+- `developer.reports` answers `{"findings": [...]}`, each `{id, kind, title, expected, count,
+  first_at, last_at, filed, occurrences: [{id, at, session, called, happened, differs, task}]}`
+  (`kind` `bug`, `friction` or `idea`), the oldest first.
 - `developer.report_filed {id, issue}` marks a finding filed with its issue's address and answers
   `{id, filed}`; `not-found` for a finding there is not, `invalid-params` for an empty address.
 - `developer.reports_export` writes `developer.reports`' answer to `findings.json` in the state
