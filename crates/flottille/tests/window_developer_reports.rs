@@ -5,7 +5,8 @@
 
 use crate::common;
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -552,4 +553,70 @@ fn marking_the_last_open_finding_filed_leaves_nothing_to_export(cx: &mut TestApp
     click(cx, "findings-export");
     settle(cx);
     assert!(!user.path("state/flottille/findings.json").exists());
+}
+
+/// What the window opens with the system's handler, recorded instead of opened.
+fn recording_opener(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Arc<Mutex<Vec<PathBuf>>> {
+    let opened: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let given = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    opened
+}
+
+#[gpui_kit::test]
+fn open_folder_opens_the_state_folder_with_the_default_handler(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&["Tickets list answers empty"]);
+    let (shell, cx) = window(&user, cx);
+    let opened = recording_opener(&shell, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the folder button shows with the path", |cx| {
+        present(cx, "developer-open-folder")
+    });
+    assert_eq!(
+        label(cx, "developer-open-folder").as_deref(),
+        Some("Open folder")
+    );
+
+    // The line unfolds and fades in with the switch: it takes a click once it has.
+    settle(cx);
+    click(cx, "developer-open-folder");
+
+    // The folder that holds developer.log, daemon.log and findings.json, from XDG.
+    assert_eq!(*opened.lock().unwrap(), [user.path("state/flottille")]);
+}
+
+#[gpui_kit::test]
+fn export_findings_says_where_it_wrote_with_open_folder(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&["Tickets list answers empty"]);
+    let (shell, cx) = window(&user, cx);
+    let opened = recording_opener(&shell, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the findings are listed", |cx| {
+        present(cx, "finding-1")
+    });
+    settle(cx);
+
+    click(cx, "findings-export");
+
+    let file = user.path("state/flottille/findings.json");
+    until(&shell, cx, "a toast says where, with its action", |cx| {
+        let said = shell.read_with(cx, |s, cx| {
+            s.toasts().read(cx).toasts().any(|toast| {
+                toast.title() == "Findings exported" && toast.second_line() == file.to_str()
+            })
+        });
+        said && (1..16)
+            .any(|n| label(cx, &format!("toast-{n}-action")).as_deref() == Some("Open folder"))
+    });
+    let action = (1..16)
+        .map(|n| format!("toast-{n}-action"))
+        .find(|id| label(cx, id).as_deref() == Some("Open folder"))
+        .unwrap();
+    click(cx, &action);
+
+    assert_eq!(*opened.lock().unwrap(), [user.path("state/flottille")]);
 }

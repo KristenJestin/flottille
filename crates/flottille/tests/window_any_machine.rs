@@ -1330,3 +1330,29 @@ fn content_top(cx: &mut VisualTestContext) -> gpui_kit::Pixels {
             .fold(px(f32::MAX), |least, y| least.min(y))
     })
 }
+
+/// #1541: the folder is a path of this computer's file system: another machine's page has no
+/// button that would open nothing, or worse a folder of this one that is not its own.
+#[gpui_kit::test]
+fn another_machines_developer_mode_has_no_open_folder_button(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    assert!(server.user.run(&["developer", "on"]).status.success());
+    assert!(pc.user.run(&["developer", "on"]).status.success());
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    until(&shell, cx, "this machine's folder button shows", |cx| {
+        present(cx, "developer-open-folder")
+    });
+
+    settings_of(&shell, "server", cx);
+    until(&shell, cx, "the server's log path shows", |cx| {
+        present(cx, "developer-file")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "developer-open-folder"));
+
+    settings_of(&shell, "here", cx);
+    until(&shell, cx, "this machine's folder button is back", |cx| {
+        present(cx, "developer-open-folder")
+    });
+}
