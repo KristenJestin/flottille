@@ -391,6 +391,9 @@ pub struct SettingsPage {
     /// The findings agents filed about Flottille itself, once the daemon said them.
     findings: Option<Vec<crate::findings::Finding>>,
     finding_rows: Listing<crate::findings::Finding>,
+    /// What the forge said of each filed finding's issue (`open`, `closed`, `fixed in 0.4.5`),
+    /// once it was read: a forge that could not be reached says nothing.
+    finding_states: HashMap<u64, SharedString>,
     /// The dialog that marks a finding filed, and the "⋯" of each open finding.
     filing: Entity<crate::findings::Filing>,
     finding_menus: HashMap<u64, Entity<Menu>>,
@@ -535,6 +538,7 @@ impl SettingsPage {
             developer_pending: None,
             findings: None,
             finding_rows: Listing::default(),
+            finding_states: HashMap::new(),
             filing,
             finding_menus: HashMap::new(),
             exporting: false,
@@ -1451,6 +1455,26 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// The forge's word on the issues of the filed findings: each state fades in beside its row.
+    pub fn finding_states_answered(
+        &mut self,
+        states: Result<Vec<(u64, String)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // A forge that could not be reached says nothing, and the rows keep the address alone.
+        let Ok(states) = states else { return };
+        self.finding_states = states
+            .into_iter()
+            .map(|(id, state)| (id, SharedString::from(state)))
+            .collect();
+        cx.notify();
+    }
+
+    /// The word on the issue of finding `id`, once read.
+    pub fn finding_state(&self, id: u64) -> Option<&str> {
+        self.finding_states.get(&id).map(SharedString::as_ref)
+    }
+
     /// The Usage tab.
     pub fn usage(&self) -> &Entity<crate::usage::UsageSection> {
         &self.usage
@@ -1519,7 +1543,8 @@ impl SettingsPage {
         }
         for (key, placement, finding) in drawn {
             let menu = self.finding_menus.get(&finding.id).cloned();
-            let row = crate::findings::row(&finding, menu, cx);
+            let state = self.finding_states.get(&finding.id).cloned();
+            let row = crate::findings::row(&finding, state, menu, cx);
             list = list.item(
                 ElementId::Name(format!("findings-item-{key}").into()),
                 placement,
@@ -1527,6 +1552,14 @@ impl SettingsPage {
             );
         }
         let count = self.finding_rows.len();
+        // The export is the open ones: the agent that files the issues has nothing to do with
+        // the others.
+        let open = self
+            .findings
+            .iter()
+            .flatten()
+            .filter(|finding| finding.filed.is_none())
+            .count();
         let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
         div()
             .id("findings")
@@ -1546,8 +1579,18 @@ impl SettingsPage {
                             .min_w_0()
                             .child(
                                 div()
+                                    .flex()
+                                    .gap(space::SM)
                                     .text_size(px(13.))
-                                    .child(format!("Findings · {count}")),
+                                    .child(format!("Findings · {count}"))
+                                    .child(
+                                        div()
+                                            .id("findings-open")
+                                            .aria_label(SharedString::from(format!("{open} open")))
+                                            .text_color(p.mute)
+                                            .child(format!("{open} open"))
+                                            .test_support(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1560,7 +1603,7 @@ impl SettingsPage {
                         div().flex_none().child(
                             Button::secondary("findings-export", "Export findings")
                                 .leading(Icon::File)
-                                .disabled(count == 0 || self.exporting)
+                                .disabled(open == 0 || self.exporting)
                                 .on_click(cx.listener(|this, _, _, cx| this.export_findings(cx))),
                         ),
                     ),

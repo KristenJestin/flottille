@@ -3933,7 +3933,10 @@ impl Shell {
             Update::AboutChanged => self.actions.send(Command::AboutRead),
             Update::SharedChanged => self.actions.send(Command::AllSettingsRead),
             Update::DeveloperChanged => self.actions.send(Command::DeveloperRead),
-            Update::FindingsChanged => self.actions.send(Command::FindingsRead),
+            Update::FindingsChanged => {
+                self.actions.send(Command::FindingsRead);
+                self.actions.send(Command::FindingsIssuesRead);
+            }
             Update::UpdateShown(shown) => self.update_shown(&shown, cx),
             Update::WhatsNewShown(shown) => self.whats_new_shown(&shown, cx),
             Update::ToolResultsChanged => self.actions.send(Command::ToolResultsRead),
@@ -4831,6 +4834,10 @@ impl Shell {
                 self.settings
                     .update(cx, |page, cx| page.findings_answered(listed, cx));
             }
+            Outcome::FindingsIssues(states) => {
+                self.settings
+                    .update(cx, |page, cx| page.finding_states_answered(states, cx));
+            }
             Outcome::FindingsExported(done) => {
                 self.settings
                     .update(cx, |page, cx| page.findings_exported(done, cx));
@@ -5703,6 +5710,7 @@ impl Shell {
         self.actions.send(Command::CompactionRead);
         self.actions.send(Command::DeveloperRead);
         self.actions.send(Command::FindingsRead);
+        self.actions.send(Command::FindingsIssuesRead);
         self.actions.send(Command::ToolResultsRead);
         self.actions.send(Command::SessionsRead);
         self.actions
