@@ -218,7 +218,8 @@ pub struct RequestView {
     /// one that waited before the link, the daemon's time of it, else the link's.
     pub at: u64,
     /// The session whose tree asked: the root of `agent`, `agent` itself when it is a session or
-    /// an agent the phone does not know.
+    /// an agent the phone does not know; empty for a caller of another machine that no machine
+    /// of the phone lists, which has no page to open.
     pub session: String,
     /// The child that asked, by its title (`agent <id>` without one); empty when the session
     /// asked itself.
@@ -863,7 +864,7 @@ impl View {
                 .lives(caller)
                 .map(|(of, id)| self.title_of(&of, &id))
                 .filter(|title| !title.trim().is_empty());
-            return title.unwrap_or_else(|| "a session of another machine".to_owned());
+            return title.unwrap_or_else(|| "a session".to_owned());
         }
         match &self.followed {
             Some(followed) if followed.machine == machine => {
@@ -927,6 +928,8 @@ impl View {
                 .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
             None => (machine.to_owned(), held.agent.clone()),
         };
+        // A stand-in's id is no session: its card opens nothing, its answers are on the card.
+        let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
             machine: machine.to_owned(),
             number: held.number,
@@ -952,7 +955,10 @@ impl View {
             ),
             why,
             at: held.at,
-            session: self.session_of(&lives_on, &caller),
+            session: match unresolved {
+                true => String::new(),
+                false => self.session_of(&lives_on, &caller),
+            },
             child: match self.children.get(&(lives_on.clone(), caller.clone())) {
                 Some((_, title)) if !title.trim().is_empty() => title.clone(),
                 Some(_) => format!("agent {caller}"),
@@ -1806,7 +1812,7 @@ mod tests {
             vec![
                 "asked by Release notes · #4",
                 "asked by Draft · #5",
-                "asked by a session of another machine · #6",
+                "asked by a session · #6",
             ]
         );
         assert_eq!(
@@ -1816,10 +1822,39 @@ mod tests {
                 (4, "b1", "laptop", ""),
                 // A child of that session names it and its session.
                 (5, "b1", "laptop", "Draft"),
-                // A caller no machine of the phone lists stays where it waits.
-                (6, "ff0@d1caedbb9e00", "server", ""),
+                // A caller no machine of the phone lists stays where it waits, with no page.
+                (6, "", "server", ""),
             ]
         );
+    }
+
+    /// A request of a caller no machine of the phone lists, as `server` holds it.
+    fn unresolved_state() -> ViewState {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 6, "agent": "ff0@d1caedbb9e00", "tool": "session_send",
+                    "call": {"session": "x1", "text": "hi"}},
+            ]}),
+        );
+        view.state()
+    }
+
+    #[test]
+    fn an_unresolved_caller_is_said_a_session() {
+        let state = unresolved_state();
+        // The words are the same on every machine (`docs/remote.md`, "Machines are one").
+        assert_eq!(state.requests[0].source, "asked by a session · #6");
+    }
+
+    #[test]
+    fn an_unresolved_card_opens_nothing_on_tap() {
+        let state = unresolved_state();
+        // No session to open: the stand-in's id is not one, and the card answers in place.
+        assert_eq!(state.requests[0].session, "");
+        assert_eq!(state.requests[0].session_machine, "server");
     }
 
     #[test]

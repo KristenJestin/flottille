@@ -185,7 +185,8 @@ fun NeedsYouScreen(
                             WaitingCard(
                                 item = item,
                                 title = if (item.child.isEmpty()) session else "$session · ${item.child}",
-                                onOpen = { onOpen(item.sessionMachine, item.session) },
+                                // A caller no machine lists has no session: its card opens nothing.
+                                onOpen = { if (item.session.isNotEmpty()) onOpen(item.sessionMachine, item.session) },
                             ) {
                                 when (item) {
                                     is Waiting.OfRequest -> RequestCard(
