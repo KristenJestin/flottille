@@ -1984,8 +1984,7 @@ nothing built, in [`extensions.md`](extensions.md).
   project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
   only once it leads a session; a launch held for the user before that is said by its card and by
   the row's mark.
-- The project page lists the user's sessions only (#1537): a lead says whom it leads (`leads 1:
-  docs`), the sessions it leads are not lines of their place. Ending a launch of another machine from this window (closed through this
+- Ending a launch of another machine from this window (closed through this
   machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
   its page, opened on its machine, ends it there. A child an agent of another machine launched here
   keeps its row in the sidebar: what this machine knows of its launcher (`launched_from`) is the
