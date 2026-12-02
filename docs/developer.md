@@ -16,7 +16,12 @@ start and again on each `developer.show`.
 
 `$XDG_STATE_HOME/flottille/developer.log` (or `~/.local/state/flottille/developer.log`), readable by
 the user only. Past 10 MB it is moved to `developer.log.1`, replacing the one there, and a new log
-begins: the two hold the last 10 to 20 MB. Settings and `flottille developer show` say its path.
+begins: the two hold the last 10 to 20 MB. Settings and `flottille developer show` say its path. In Settings, **Open folder** beside the path
+opens that folder (Flottille's state folder: the log, its rotated copy, `daemon.log`, `findings.json`)
+with the system's default handler, and so does the **Open folder** of the toast that says where
+**Export findings** wrote its file. The folder is a path of the computer the window runs on, so
+the button is on this machine's own Developer mode only: another machine's page keeps its path
+as text.
 
 ## The findings
 

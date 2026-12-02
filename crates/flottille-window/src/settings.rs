@@ -1509,11 +1509,34 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Opens the folder that holds `file` with the system's default handler: Flottille's state
+    /// folder, whose `developer.log` and `findings.json` the daemon said the path of.
+    fn open_folder_of(&self, file: &str, cx: &mut Context<Self>) {
+        let Some(folder) = std::path::Path::new(file).parent() else {
+            return;
+        };
+        let folder = folder.to_owned();
+        self.shell
+            .update(cx, |shell, _| shell.open_local(&folder))
+            .ok();
+    }
+
     /// Where the findings were written, or why they were not: a toast says it.
     pub fn findings_exported(&mut self, done: Result<String, String>, cx: &mut Context<Self>) {
         self.exporting = false;
         match done {
-            Ok(file) => toast(Toast::success("Findings exported").detail(file), cx),
+            Ok(file) => {
+                let mut said = Toast::success("Findings exported").detail(file.clone());
+                // The file is on the machine shown: only this machine's folder opens here.
+                if self.of.is_none() {
+                    let this = cx.entity().downgrade();
+                    said = said.action("Open folder", move |_, cx| {
+                        this.update(cx, |this, cx| this.open_folder_of(&file, cx))
+                            .ok();
+                    });
+                }
+                toast(said, cx)
+            }
             Err(why) => toast(Toast::failure("Findings were not exported").detail(why), cx),
         }
         cx.notify();
@@ -1641,6 +1664,11 @@ impl SettingsPage {
             .as_ref()
             .filter(|_| self.developer_on())
             .map(|d| SharedString::from(d.file.clone()));
+        // The folder is a path of this computer's file system: another machine's path opens
+        // nothing here, so only this machine's own Developer mode has the button, as the path
+        // line of this machine is the one that can be opened.
+        let own = self.of.is_none();
+        let this = cx.entity().downgrade();
         let card = div()
             .id("developer")
             .p(space::LG)
@@ -1653,20 +1681,34 @@ impl SettingsPage {
             .child(switch)
             .child(
                 presence_of("developer-file-line", file, move |file| {
+                    let open = file.clone();
+                    let this = this.clone();
                     div()
                         .id("developer-file")
                         .aria_label(file.clone())
                         .flex()
+                        .items_center()
                         .gap(space::SM)
                         .text_size(px(12.5))
                         .child(div().flex_none().text_color(p.mute).child("Log"))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .font_family(gpui_design_system::typography::MONO)
                                 .text_color(p.faint)
                                 .child(file),
                         )
+                        .children(own.then(|| {
+                            div().flex_none().child(
+                                Button::secondary("developer-open-folder", "Open folder")
+                                    .leading(Icon::Folder)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.open_folder_of(&open, cx))
+                                            .ok();
+                                    }),
+                            )
+                        }))
                         .test_support()
                         .into_any_element()
                 })
