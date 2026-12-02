@@ -8077,9 +8077,13 @@ pub fn second_line(agent: &RailAgent) -> String {
     }
 }
 
-/// Whether a row's fold is open until the user folds or unfolds it: a review's while it runs.
-fn opens_by_default(_lasting: bool, facts: &serde_json::Value) -> bool {
-    facts["review"]["kind"] == "pilot" && review_runs(facts)
+/// Whether a row's fold is open until the user folds or unfolds it: a review's while it runs, and
+/// a one-shot child's; a lasting launch's own launches are folded (#1537).
+fn opens_by_default(lasting: bool, facts: &serde_json::Value) -> bool {
+    match facts["review"]["kind"] == "pilot" {
+        true => review_runs(facts),
+        false => !lasting,
+    }
 }
 
 fn review_runs(facts: &serde_json::Value) -> bool {
