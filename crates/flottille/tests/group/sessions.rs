@@ -23,6 +23,8 @@ mod cross_project;
 mod inactive;
 #[path = "../items.rs"]
 mod items;
+#[path = "../launched_tree.rs"]
+mod launched_tree;
 #[path = "../led_sessions.rs"]
 mod led_sessions;
 #[path = "../new_session.rs"]
