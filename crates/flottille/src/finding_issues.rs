@@ -23,6 +23,9 @@ const CONCURRENT: usize = 4;
 /// What the forge said of tags holding commits, by `<repository> <commit> <tag>`.
 pub type Contained = Mutex<HashMap<String, Arc<OnceCell<bool>>>>;
 
+/// The tags of the stable releases of a repository, none when the list is not complete.
+type Releases = Option<Arc<Vec<String>>>;
+
 /// What the forge said of one issue.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -37,7 +40,7 @@ pub struct State {
 /// repository are listed once, whoever asks.
 struct Reading<'a> {
     daemon: &'a Daemon,
-    releases: Mutex<HashMap<String, Arc<OnceCell<Option<Arc<Vec<String>>>>>>>,
+    releases: Mutex<HashMap<String, Arc<OnceCell<Releases>>>>,
 }
 
 /// `developer.report_issues`: for each filed finding, `{id, issue, state, fixed_in}`.
@@ -193,7 +196,7 @@ impl Issue {
 
     /// The tags of every stable release (no draft, no pre-release), oldest first, read once per
     /// repository for the whole `developer.report_issues`. None when the list is not complete.
-    async fn stable_releases(&self, reading: &Reading<'_>) -> Option<Arc<Vec<String>>> {
+    async fn stable_releases(&self, reading: &Reading<'_>) -> Releases {
         let cell = reading
             .releases
             .lock()
