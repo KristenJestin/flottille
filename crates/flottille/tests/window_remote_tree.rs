@@ -379,10 +379,32 @@ fn the_making_of_a_project_shows_on_the_launch_s_row(cx: &mut TestAppContext) {
     }
 }
 
+/// The page in front, and the agent it shows.
+fn showing(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        s.main().read(cx).session_page().map(|page| {
+            let page = page.read(cx);
+            (page.id().to_owned(), page.shown().to_owned())
+        })
+    })
+}
+
+/// How many rows the conversation shown holds.
+fn conversation_rows(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .session_page()
+            .map_or(0, |page| page.read(cx).conversation().read(cx).rows().len())
+    })
+}
+
 #[gpui_kit::test]
-fn opening_it_shows_that_machine_s_page_of_it(cx: &mut TestAppContext) {
+fn a_launch_of_another_machine_opens_in_its_pilot_s_page_with_the_panel_kept(
+    cx: &mut TestAppContext,
+) {
     let (_hub, pc, server) = pc_and_server();
-    let (_pilot, mcp) = root(&pc, "auto");
+    let (pilot, mcp) = root(&pc, "auto");
     let agent = led_on_server(&mcp);
     eventually("the session runs on server", || {
         server
@@ -394,25 +416,63 @@ fn opening_it_shows_that_machine_s_page_of_it(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.click(format!("rail-remote-{agent}-row"), cx));
 
-    until(&shell, cx, "the page of that session, server's", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.machine_shown().as_deref() == Some("server")
-                && s.main()
-                    .read(cx)
-                    .session_page()
-                    .is_some_and(|page| page.read(cx).id() == agent)
-        })
+    // Its conversation, read on server, opens in its pilot's page, as a child's would: nothing
+    // moves to another page, and the panel stays with its pilot in view.
+    until(&shell, cx, "its conversation in its pilot's page", |cx| {
+        showing(&shell, cx).is_some_and(|(page, shown)| page == pilot && shown != pilot)
+            && conversation_rows(&shell, cx) > 0
     });
-    // The page arrives: its header and its composer enter, one after the other.
-    for section in ["0", "1"] {
-        let id = gpui_kit::ElementId::Name(format!("session-section-{agent}-{section}").into());
-        assert!(present(cx, id), "section {section} enters");
-    }
-    // The list is this machine's, nothing switched (#1271): no row of the sidebar is its.
     settle(&shell, cx);
-    assert!(common::known(&shell, &row, cx), "it left the list");
-    assert!(!rows_of_app(&shell, cx).contains(&row));
+    assert_eq!(shell.read_with(cx, |s, _| s.machine_shown()), None);
+    assert!(present(cx, launch_id(&agent)), "the panel stays");
+    assert!(
+        present(
+            cx,
+            gpui_kit::ElementId::Name(format!("rail-row-{pilot}").into())
+        ),
+        "the parent stays in view"
+    );
+    assert_eq!(
+        label(cx, flottille_window::session::LAUNCHED_BY.into()).as_deref(),
+        Some("launched by the conversation")
+    );
+    let page = shell.read_with(cx, |s, cx| {
+        s.main().read(cx).session_page().cloned().unwrap()
+    });
+    assert!(
+        page.read_with(cx, |p, _| p.reply().is_none()),
+        "no composer"
+    );
+    let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
+    assert!(bar.starts_with("Launched by the conversation, "), "{bar}");
+    assert_eq!(back, "Back");
     assert!(server.log().contains("asked by pc"), "{}", server.log());
+    assert!(!rows_of_app(&shell, cx).contains(&row));
+
+    // Back: the pilot's conversation.
+    cx.update(|window, cx| window.click("back-to-root", cx));
+    until(&shell, cx, "the pilot's conversation", |cx| {
+        showing(&shell, cx) == Some((pilot.clone(), pilot.clone()))
+    });
+
+    // Stop goes to the machine it runs on.
+    cx.update(|window, cx| window.click(format!("rail-remote-{agent}-row"), cx));
+    until(&shell, cx, "its conversation again", |cx| {
+        showing(&shell, cx).is_some_and(|(page, shown)| page == pilot && shown != pilot)
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::session::STOP_SHOWN, cx));
+    eventually("it ended on server", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": agent}))
+            .is_ok_and(|shown| shown["agent"]["state"] == "ended")
+    });
+    assert_ne!(
+        pc.user.call("agent.show", json!({"agent": pilot})).unwrap()["agent"]["state"],
+        "ended",
+        "its launcher goes on"
+    );
 }
 
 #[gpui_kit::test]
@@ -1439,6 +1499,47 @@ fn a_led_session_of_another_machine_is_in_its_pilot_s_panel(cx: &mut TestAppCont
     assert!(!rows_of_app(&shell, cx).contains(&row));
     let said = machine_said(cx, &row).unwrap_or_default();
     assert!(said.starts_with("server · "), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_session_led_from_another_machine_opens_in_its_pilot_s_page_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on_one_repository();
+    let (pilot, mcp) = root(&pc, "full");
+    let (shell, cx) = window(&server, cx);
+    let pilot_row = elsewhere_id("pc", &pilot);
+    until(&shell, cx, "the pilot's row on server", |cx| {
+        present(cx, session_id(&pilot_row))
+    });
+    let agent = led_on_server(&mcp);
+    until(&shell, cx, "it is known on server", |cx| {
+        common::known(&shell, &agent, cx)
+    });
+    cx.update(|window, cx| window.click(session_id(&pilot_row), cx));
+    let led = flottille_window::leads::led_row_id(&agent);
+    until(&shell, cx, "its row among its pilot's Agents", |cx| {
+        present(cx, led.clone())
+    });
+    settle(&shell, cx);
+
+    cx.update(|window, cx| window.click(format!("rail-led-row-{agent}"), cx));
+
+    // Its conversation opens in its pilot's page, pc's: the panel stays.
+    until(&shell, cx, "its conversation in its pilot's page", |cx| {
+        showing(&shell, cx) == Some((pilot.clone(), agent.clone()))
+            && conversation_rows(&shell, cx) > 0
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
+        Some("pc")
+    );
+    assert!(present(cx, led.clone()), "the panel stays");
+    assert!(present(cx, flottille_window::session::STOP_SHOWN));
+
+    cx.update(|window, cx| window.click("back-to-root", cx));
+    until(&shell, cx, "the pilot's conversation", |cx| {
+        showing(&shell, cx) == Some((pilot.clone(), pilot.clone()))
+    });
 }
 
 /// The notification `machine` keeps of a request held for its session `agent`: its number there,
