@@ -1324,7 +1324,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   view: the header says "launched by <launcher>", a link that opens the launcher, and in place of the
   composer a bar says "Launched by <launcher>, which talks to it. You can answer its questions or
   stop it.", with **Stop** (secondary, disabled with its reason once it ended; it stops the agent on
-  its own machine, its launcher hearing of it) and **Back**, no input. A question it asks its
+  its own machine, its launcher hearing of it) and **Back**, no input. An agent of another machine
+  than the page's (a launch there, or a session a pilot of another machine leads here) opens the
+  same way, in its launcher's page: its conversation is read on its machine, its ghost first, as
+  that machine's page would read it, and Stop goes there (#1537, `docs/remote.md`, "Machines are
+  one"). A question it asks its
   launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
   adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
@@ -1986,9 +1990,13 @@ nothing built, in [`extensions.md`](extensions.md).
   the row's mark.
 - Ending a launch of another machine from this window (closed through this
   machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
-  its page, opened on its machine, ends it there. A child an agent of another machine launched here
-  keeps its row in the sidebar: what this machine knows of its launcher (`launched_from`) is the
-  agent, not its session, so no panel here can hold it yet.
+  opened in its launcher's page, Stop stops it on its machine. The "Detach from its lead" of a
+  led session is in its page's rail menu until that row menu comes (#1536); a lasting launch's row
+  no longer shows its red check, its mark and line 2 say its state. A child an agent of another
+  machine launched here leaves the sidebar once its launcher's session is a row of the window
+  (`launched_from.session`), and is in no panel of this window: its launcher's page is that
+  machine's. A launch of another machine opened in its launcher's page shows its conversation and
+  Stop, not yet the questions it asks its launcher (they are answered on its machine's page).
 - What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
   led session among the roots of `agent.list` and of the light list another machine reads
   (`remote.sessions`): its ghost is kept from them, so the sidebar's "user's sessions only" is the
