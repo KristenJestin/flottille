@@ -367,6 +367,11 @@ pub struct Daemon {
     pub items: items::Items,
     /// The state of the issues of the filed findings, read in the last 30 s.
     pub kept_issues: crate::reads::Kept<crate::finding_issues::State>,
+    /// Whether a release's tag holds a commit (`<repository> <commit> <tag>`): it never changes,
+    /// so what the forge said is kept for good.
+    pub kept_contains: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<tokio::sync::OnceCell<bool>>>,
+    >,
     /// The developer mode's log (`docs/developer.md`).
     pub developer: developer::Log,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
@@ -506,6 +511,7 @@ impl Daemon {
             kept_searches: crate::reads::Kept::default(),
             items: items::Items::default(),
             kept_issues: crate::reads::Kept::default(),
+            kept_contains: std::sync::Mutex::default(),
             developer: developer::Log::open(paths),
             inactive_checked: AtomicU64::new(0),
             phone: crate::phone::Phone::default(),

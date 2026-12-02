@@ -913,10 +913,13 @@ marked by four more, whether or not the mode is on:
   `{file, count}`, `count` being how many it holds.
 - `developer.report_issues` answers `{"issues": [{id, issue, state, fixed_in}]}`, one for each
   filed finding: `state` is `open` or `closed` as the issue's forge says it, `fixed_in` the version
-  of the oldest release that holds the merge of the pull request that closed it, both `null` when
-  Flottille cannot tell (the address is not a GitHub issue's, the forge cannot be reached, the
-  issue was closed by no merged pull request, no release holds it yet). It reads through the user's
-  own `gh` and keeps what it read for 30 s; it never fails for a forge that does not answer.
+  of the first **stable** release that holds the merge of the pull request that closed it (drafts
+  and pre-releases are not looked at; the releases before it are known not to hold it), both `null`
+  when Flottille cannot tell (the address is not `https://github.com/<owner>/<name>/issues/<n>`,
+  the forge cannot be reached, the issue was closed by no merged pull request, no stable release
+  holds it yet). It reads through the user's own `gh`, the list of a repository's releases once
+  for all its findings, and keeps what it read for 30 s; it never fails for a forge that does not
+  answer.
 
 An agent's report, and the marking, emit `developer.reported`.
 
