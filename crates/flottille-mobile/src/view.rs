@@ -1822,6 +1822,35 @@ mod tests {
         );
     }
 
+    /// A request of a caller no machine of the phone lists, as `server` holds it.
+    fn unresolved_state() -> ViewState {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 6, "agent": "ff0@d1caedbb9e00", "tool": "session_send",
+                    "call": {"session": "x1", "text": "hi"}},
+            ]}),
+        );
+        view.state()
+    }
+
+    #[test]
+    fn an_unresolved_caller_is_said_a_session() {
+        let state = unresolved_state();
+        // The words are the same on every machine (`docs/remote.md`, "Machines are one").
+        assert_eq!(state.requests[0].source, "asked by a session · #6");
+    }
+
+    #[test]
+    fn an_unresolved_card_opens_nothing_on_tap() {
+        let state = unresolved_state();
+        // No session to open: the stand-in's id is not one, and the card answers in place.
+        assert_eq!(state.requests[0].session, "");
+        assert_eq!(state.requests[0].session_machine, "server");
+    }
+
     #[test]
     fn a_call_is_laid_out_by_its_arguments_never_as_json() {
         let mut view = View::default();

@@ -401,11 +401,28 @@ class NeedsYouTest {
 
     @Test
     fun a_card_of_a_caller_the_phone_cannot_resolve_says_its_machine_and_a_session() {
-        val unresolved = standIn(4, session = "917395484c2d@d1caedbb9e00", sessionMachine = "server")
+        val unresolved = standIn(4, session = "", sessionMachine = "server")
         start(FakePhone(joined(requests = listOf(unresolved))))
 
         assertEquals(listOf("a session"), shown("needs-title:request:server:4"))
         assertEquals(listOf("server"), shown("needs-machine:request:server:4"))
+    }
+
+    @Test
+    fun an_unresolved_card_opens_nothing_on_tap() {
+        // The core leaves the session empty when no machine of the phone lists the caller.
+        val unresolved = standIn(4, session = "", sessionMachine = "server")
+        val phone = FakePhone(joined(requests = listOf(unresolved)))
+        start(phone)
+
+        rule.onNodeWithTag("needs:request:server:4").performClick()
+        rule.waitForIdle()
+        assertTrue(opened.isEmpty())
+        assertTrue(phone.follows.isEmpty())
+        // Its answers are on the card, and still answer.
+        rule.onNodeWithTag("deny:4").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("server", 4L, false)), phone.allowed)
     }
 
     @Test
