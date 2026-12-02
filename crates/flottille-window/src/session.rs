@@ -2308,6 +2308,7 @@ impl SessionPage {
                     lasting: agent.lasting,
                     place: agent.workspace.clone(),
                     asks: agent.asks.clone(),
+                    attention: agent.attention,
                 })
             })
             .collect();
@@ -7817,6 +7818,9 @@ pub struct RailAgent {
     pub place: Option<String>,
     /// What it asks its launcher, while it waits on it.
     pub asks: Option<String>,
+    /// The most urgent mark of what is under it (`attention` of `agent.tree`): its row says it
+    /// while it is folded (#1537).
+    pub attention: Option<AgentState>,
 }
 
 /// A row of the rail: an agent, or the row of an agent that holds agents of its own, which folds
@@ -8513,6 +8517,7 @@ impl SessionRail {
             .entry(fold_key(pilot))
             .or_insert_with(|| EndedFold::at(!open))
             .animate(open, now, reduce);
+        self.sync_marks(cx);
         cx.notify();
     }
 
@@ -8591,10 +8596,17 @@ impl SessionRail {
             return;
         }
         for agent in &agents {
-            self.marks.entry(agent.id.clone()).or_insert_with(|| {
-                let status = agent.status.clone();
-                cx.new(|cx| StateIcon::new(status, cx))
-            });
+            if self.marks.contains_key(&agent.id) {
+                continue;
+            }
+            // Its mark is the rail's own: a folded row says what it hides. It follows the agent's
+            // state as it changes.
+            let state = agent.status.read(cx).state();
+            let shown = cx.new(|_| Status::new(state));
+            cx.observe(&agent.status, |rail, _, cx| rail.sync_marks(cx))
+                .detach();
+            self.marks
+                .insert(agent.id.clone(), cx.new(|cx| StateIcon::new(shown, cx)));
         }
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
@@ -8673,7 +8685,38 @@ impl SessionRail {
                 fold.animate(open, now, reduce);
             }
         }
+        self.sync_marks(cx);
         cx.notify();
+    }
+
+    /// Draws each row's mark: its agent's state, or, while its row is folded, the most urgent
+    /// mark of what it hides when that one is more urgent. It cross-fades as it changes.
+    fn sync_marks(&mut self, cx: &mut Context<Self>) {
+        let folded: HashSet<String> = self
+            .rows_among(&self.open_keys())
+            .into_iter()
+            .filter_map(|row| match row {
+                RailRow::Fold {
+                    holder,
+                    open: false,
+                    ..
+                } => Some(holder),
+                _ => None,
+            })
+            .collect();
+        for agent in &self.agents {
+            let own = agent.status.read(cx).state();
+            let shown = match agent.attention.filter(|_| folded.contains(&agent.id)) {
+                Some(held) if AgentState::strongest_held([own, held]) == Some(held) => held,
+                _ => own,
+            };
+            if let Some(mark) = self.marks.get(&agent.id) {
+                let status = mark.read(cx).status().clone();
+                if status.read(cx).state() != shown {
+                    status.update(cx, |status, cx| status.set(shown, cx));
+                }
+            }
+        }
     }
 
     fn set_led(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
@@ -12512,6 +12555,7 @@ mod tests {
             lasting: false,
             asks: None,
             launcher_questions: Vec::new(),
+            attention: None,
             workspace: None,
         }
     }

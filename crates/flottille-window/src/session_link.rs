@@ -88,6 +88,8 @@ pub struct TreeAgent {
     pub asks: Option<String>,
     /// Those questions, with their answers to choose: the user may answer them too.
     pub launcher_questions: Vec<OpenQuestion>,
+    /// The most urgent mark of what is under it, its own included (`attention`).
+    pub attention: Option<crate::state::AgentState>,
     /// The ticket of its place, for a lasting launch's row: its key.
     pub workspace: Option<String>,
 }
@@ -203,6 +205,12 @@ impl TreeAgent {
                 &json!({"questions": entry["launcher_questions"]}),
             ),
             workspace: text(&agent["workspace"]),
+            attention: match entry["attention"]["state"].as_str() {
+                Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
+                Some("running") => Some(crate::state::AgentState::Running),
+                Some("waiting") => Some(crate::state::AgentState::Waiting),
+                _ => None,
+            },
         }
     }
 }
