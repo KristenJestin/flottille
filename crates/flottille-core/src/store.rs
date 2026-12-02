@@ -1,6 +1,7 @@
 //! The store: one SQLite file, its schema brought up to date by numbered migrations.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1122,6 +1123,11 @@ const MIGRATIONS: &[&str] = &[
     -- What is said of a task's runs looks them up by their project and name: a scan reads past
     -- the output of every run to find a project.
     CREATE INDEX runs_by_task ON runs (project, name);
+",
+    "
+    -- The optimisations on during each turn (`docs/usage.md`, \"What was on\"): their names,
+    -- sorted, joined by commas. A row recorded before reads as empty: none was on.
+    ALTER TABLE turn_usage ADD COLUMN tuning TEXT NOT NULL DEFAULT '';
 ",
 ];
 
@@ -4876,8 +4882,9 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 cache_write, reasoning, cost_usd, tuning) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+                 ?18)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -4898,7 +4905,8 @@ impl Store {
                     used.cache_read,
                     used.cache_write,
                     used.reasoning,
-                    used.cost_usd
+                    used.cost_usd,
+                    row.tuning
                 ])?;
             }
         }
@@ -4908,12 +4916,34 @@ impl Store {
 
     /// Every row of the turns' usage, in the order they were recorded.
     pub fn turn_usage(&self) -> Result<Vec<TurnUsage>> {
-        let mut statement = self.connection.prepare_cached(
+        self.turn_usage_where("1", params![])
+    }
+
+    /// The rows of the turns that started in `[since, until)`, of `project` or of every project,
+    /// in the order they were recorded.
+    pub fn turn_usage_between(
+        &self,
+        project: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> Result<Vec<TurnUsage>> {
+        self.turn_usage_where(
+            "started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR project = ?3)",
+            params![since, until, project],
+        )
+    }
+
+    fn turn_usage_where(
+        &self,
+        filter: &str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<TurnUsage>> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
-             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd \
-             FROM turn_usage ORDER BY id",
-        )?;
-        let rows = statement.query_map([], |row| {
+             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
+             tuning FROM turn_usage WHERE {filter} ORDER BY id"
+        ))?;
+        let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
                 agent: row.get(0)?,
                 title: row.get(1)?,
@@ -4934,9 +4964,71 @@ impl Store {
                     reasoning: row.get(15)?,
                     cost_usd: row.get(16)?,
                 },
+                tuning: row.get(17)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The branch of each workspace of `project` (of every project when `None`), by project and
+    /// name, and whether it is still there: a removed one has the last branch its events say, the
+    /// one it was created with or the one a switch or a rename gave it since.
+    pub fn workspace_branches(
+        &self,
+        project: Option<&str>,
+    ) -> Result<HashMap<(String, String), (String, bool)>> {
+        let mut branches = HashMap::new();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
+             json_extract(data, '$.branch') FROM events \
+             WHERE name IN ('workspace.created', 'workspace.changed') \
+             AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            if let (Some(project), Some(name), Some(branch)) = row? {
+                branches.insert((project, name), (branch, false));
+            }
+        }
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, name, branch FROM workspaces WHERE ?1 IS NULL OR project = ?1",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            let (project, name, branch) = row?;
+            branches.insert((project, name), (branch, true));
+        }
+        Ok(branches)
+    }
+
+    /// The branches of `project` (of every project when `None`) a pull request from them was
+    /// merged, as its forge was last read, by project and branch. A pull request from a fork is
+    /// no work of a workspace's branch.
+    pub fn merged_branches(&self, project: Option<&str>) -> Result<HashSet<(String, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, json_extract(details, '$.head') FROM items \
+             WHERE kind = 'pull' AND state = 'merged' \
+             AND json_extract(details, '$.cross') IS NOT 1 \
+             AND (?1 IS NULL OR project = ?1)",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut merged = HashSet::new();
+        for row in rows {
+            if let (project, Some(head)) = row? {
+                merged.insert((project, head));
+            }
+        }
+        Ok(merged)
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and
@@ -10117,6 +10209,7 @@ mod tests {
                 reasoning: None,
                 cost_usd: Some(0.0125),
             },
+            tuning: "filtered,outline".into(),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -10128,6 +10221,36 @@ mod tests {
 
         assert_eq!(store.agent(&agent.id).unwrap(), None);
         assert_eq!(store.turn_usage().unwrap(), [row]);
+    }
+
+    #[test]
+    fn a_turn_recorded_before_the_tuning_reads_as_none_on() {
+        let store = Store::open_in_memory().unwrap();
+        // What the daemon wrote before the column: no tuning named.
+        store
+            .connection
+            .execute(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason) VALUES ('a', 'a', 'app', 'claude', 'lead', 5, 6, 'end_turn')",
+                [],
+            )
+            .unwrap();
+
+        let rows = store.turn_usage_between(Some("app"), 0, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tuning, "");
+        assert!(
+            store
+                .turn_usage_between(Some("app"), 6, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .turn_usage_between(Some("other"), 0, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

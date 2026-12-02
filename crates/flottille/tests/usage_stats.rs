@@ -1,0 +1,551 @@
+//! The statistics of what agents use (#547, `docs/usage.md`): weighted tokens, a task's cost over
+//! its whole tree, its outcome as the forge reads it, and the cost per merged task. The turns are
+//! rows written in the temporary store of a real daemon; the forge is the fake `gh`, the
+//! repositories throwaway ones. No agent runs here.
+
+use crate::common;
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use common::User;
+use serde_json::{Value, json};
+
+const HOUR: u64 = 3_600_000;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// A turn's row, written as the daemon writes it: a count left `None` is one the agent did not
+/// give.
+struct Row<'a> {
+    agent: &'a str,
+    session: &'a str,
+    project: &'a str,
+    workspace: Option<&'a str>,
+    role: &'a str,
+    model: &'a str,
+    tuning: &'a str,
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    reasoning: Option<u64>,
+}
+
+impl Default for Row<'_> {
+    fn default() -> Self {
+        Row {
+            agent: "a1",
+            session: "a1",
+            project: "app",
+            workspace: None,
+            role: "lead",
+            model: "fable",
+            tuning: "",
+            input: Some(0),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            reasoning: None,
+        }
+    }
+}
+
+/// Writes `rows` into the daemon's store, an hour ago, with the daemon running: the rows are
+/// what the statistics read, and no agent can be made to use these counts.
+fn write(user: &User, rows: &[Row]) {
+    // The daemon makes its store when it starts.
+    user.call("daemon.status", json!({})).unwrap();
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let at = now() - HOUR;
+    for row in rows {
+        store
+            .execute(
+                "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
+                 role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
+                 cache_write, reasoning, cost_usd, tuning) \
+                 VALUES (?1, NULL, ?2, ?3, ?4, 'claude', ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
+                 ?11, ?12, ?13, 0.5, ?14)",
+                rusqlite::params![
+                    row.agent,
+                    row.session,
+                    row.project,
+                    row.workspace,
+                    row.role,
+                    row.model,
+                    at,
+                    at + 1000,
+                    row.input,
+                    row.output,
+                    row.cache_read,
+                    row.cache_write,
+                    row.reasoning,
+                    row.tuning
+                ],
+            )
+            .unwrap();
+    }
+}
+
+/// A row of `input` tokens alone (weighted: `input`) of `agent` in `workspace` of `project`.
+fn spent<'a>(
+    project: &'a str,
+    workspace: Option<&'a str>,
+    session: &'a str,
+    agent: &'a str,
+    input: u64,
+) -> Row<'a> {
+    Row {
+        agent,
+        session,
+        project,
+        workspace,
+        input: Some(input),
+        ..Row::default()
+    }
+}
+
+/// `usage.stats` over the last day, of `project` or of all, split `by`.
+fn stats(user: &User, project: Option<&str>, by: &str) -> Value {
+    let until = now() + HOUR;
+    user.call(
+        "usage.stats",
+        json!({"project": project, "since": until - 24 * HOUR, "until": until, "by": by}),
+    )
+    .unwrap()
+}
+
+fn weighted(value: &Value) -> f64 {
+    value["weighted"].as_f64().unwrap()
+}
+
+/// A project `name` over a throwaway repository with one commit, pushed to a bare `origin` of
+/// its own.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path(&format!("remotes/{name}.git"));
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(
+        &folder,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    user.git(&folder, &["push", "--quiet", "origin", "HEAD"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// Creates the workspace `name` of `project`, without a fetch: its branch.
+fn workspace(user: &User, project: &str, name: &str) -> String {
+    let created = user
+        .call(
+            "workspace.create",
+            json!({"project": project, "name": name, "offline": true}),
+        )
+        .unwrap();
+    let workspace = if created["workspace"].is_object() {
+        &created["workspace"]
+    } else {
+        &created
+    };
+    let branch = workspace["branch"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while user
+        .call("workspace.show", json!({"project": project, "name": name}))
+        .map(|shown| shown["state"] != "ready" && shown["workspace"]["state"] != "ready")
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "{name} never got ready");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    branch
+}
+
+fn remove(user: &User, project: &str, name: &str) {
+    user.call(
+        "workspace.remove",
+        json!({"project": project, "name": name}),
+    )
+    .unwrap();
+}
+
+/// What `gh pr list --json` answers of a pull request of `acme/api` from `branch`.
+fn pull(number: u64, branch: &str, state: &str) -> Value {
+    json!({
+        "number": number, "title": format!("Work {number}"), "state": state, "isDraft": false,
+        "headRefName": branch, "baseRefName": "main",
+        "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "url": format!("https://github.com/acme/api/pull/{number}"),
+        "author": {"login": "someone"}, "assignees": [], "labels": [],
+        "updatedAt": "2026-01-01T00:00:00Z", "mergeable": "MERGEABLE",
+        "reviewDecision": "REVIEW_REQUIRED", "statusCheckRollup": [], "comments": [],
+        "reviews": []
+    })
+}
+
+fn forge_user() -> User {
+    User::new()
+        .with_fake_gh()
+        .with_fetcher()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+}
+
+/// The project `app` on GitHub (`acme/api`), with three workspaces: `login`, whose pull request
+/// was merged; `search`, removed with none; `draft`, still there with an open one.
+fn three_tasks(user: &User) {
+    project(user, "app");
+    let login = workspace(user, "app", "login");
+    workspace(user, "app", "search");
+    let draft = workspace(user, "app", "draft");
+    // Once the workspaces are made from the bare remote, it says where its forge is.
+    user.git(
+        &user.path("work/app"),
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    user.gh_script(json!({"pulls": {"acme/api": {
+        login.clone(): pull(1, &login, "MERGED"),
+        draft.clone(): pull(2, &draft, "OPEN"),
+    }}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/api"}}]}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    remove(user, "app", "search");
+}
+
+fn tasks(stats: &Value) -> (u64, u64, u64, u64) {
+    let tasks = &stats["tasks"];
+    (
+        tasks["merged"].as_u64().unwrap(),
+        tasks["failed"].as_u64().unwrap(),
+        tasks["in_progress"].as_u64().unwrap(),
+        tasks["unknown"].as_u64().unwrap(),
+    )
+}
+
+#[test]
+fn a_turn_s_weighted_tokens_follow_the_written_weights() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // 100 + 1.25 × 40 + 0.1 × 1000 + 5 × 20 = 350; the reasoning is in the output already.
+            Row {
+                input: Some(100),
+                output: Some(20),
+                cache_read: Some(1000),
+                cache_write: Some(40),
+                reasoning: Some(7),
+                ..Row::default()
+            },
+            // A count the agent did not give is 0 here, and the row says it was missing.
+            Row {
+                input: Some(10),
+                output: None,
+                cache_read: None,
+                cache_write: None,
+                reasoning: Some(999),
+                ..Row::default()
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "model");
+    let total = &stats["total"];
+    assert_eq!(weighted(total), 360.0, "{stats}");
+    assert_eq!(
+        (
+            total["input"].as_u64(),
+            total["output"].as_u64(),
+            total["cache_read"].as_u64(),
+            total["cache_write"].as_u64(),
+            total["missing"].as_u64()
+        ),
+        (Some(110), Some(20), Some(1000), Some(40), Some(1)),
+        "{stats}"
+    );
+    assert_eq!(
+        stats["weights"],
+        json!({"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0})
+    );
+    // The cost in USD is kept, never shown here.
+    assert!(!stats.to_string().contains("cost_usd"), "{stats}");
+    // The weights are those written for the user.
+    let written =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/usage.md"))
+            .unwrap();
+    assert!(
+        written.contains("input + 1.25 × cache_write + 0.1 × cache_read + 5 × output"),
+        "docs/usage.md does not write the weights"
+    );
+}
+
+#[test]
+fn a_task_s_cost_sums_its_whole_tree() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            // The root of the task, its child, and a session it led, all in `login`.
+            spent("app", Some("login"), "root", "root", 100),
+            Row {
+                role: "child",
+                ..spent("app", Some("login"), "root", "child", 200)
+            },
+            spent("app", Some("login"), "led", "led", 300),
+            // A turn in `main` is in the totals, not in a task.
+            spent("app", None, "other", "other", 1000),
+        ],
+    );
+
+    let stats = stats(&user, Some("app"), "day");
+    assert_eq!(weighted(&stats["total"]), 1600.0, "{stats}");
+    assert_eq!(tasks(&stats), (1, 0, 0, 0), "{stats}");
+    assert_eq!(
+        stats["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(600.0),
+        "{stats}"
+    );
+}
+
+#[test]
+fn a_merged_workspace_is_a_success_and_a_removed_one_a_failure() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 1),
+            spent("app", Some("search"), "s2", "s2", 1),
+            spent("app", Some("draft"), "s3", "s3", 1),
+        ],
+    );
+
+    // Merged, failed, in progress; the merged one stays a success once removed.
+    assert_eq!(tasks(&stats(&user, None, "day")), (1, 1, 1, 0));
+    remove(&user, "app", "login");
+    assert_eq!(tasks(&stats(&user, None, "day")), (1, 1, 1, 0));
+}
+
+#[test]
+fn a_task_whose_branch_was_renamed_then_removed_after_its_merge_is_a_success() {
+    let user = forge_user();
+    project(&user, "app");
+    workspace(&user, "app", "login");
+    user.git(
+        &user.path("work/app"),
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    // The workspace was made on `login`; its pull request is from the branch it was renamed to.
+    user.call(
+        "workspace.rename_branch",
+        json!({"project": "app", "name": "login", "branch": "fix/login-redirect"}),
+    )
+    .unwrap();
+    user.gh_script(json!({"pulls": {"acme/api": {
+        "fix/login-redirect": pull(1, "fix/login-redirect", "MERGED"),
+    }}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/api"}}]}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    write(&user, &[spent("app", Some("login"), "s1", "s1", 1)]);
+    remove(&user, "app", "login");
+
+    assert_eq!(tasks(&stats(&user, None, "day")), (1, 0, 0, 0));
+}
+
+#[test]
+fn a_merged_pull_request_from_a_fork_is_not_the_workspace_s() {
+    let user = forge_user();
+    project(&user, "app");
+    let login = workspace(&user, "app", "login");
+    user.git(
+        &user.path("work/app"),
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    // Someone's fork merged a pull request from a branch of the same name.
+    let mut forked = pull(1, &login, "MERGED");
+    forked["isCrossRepository"] = json!(true);
+    user.gh_script(json!({"pulls": {"acme/api": {login.clone(): forked}}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/api"}}]}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    write(&user, &[spent("app", Some("login"), "s1", "s1", 1)]);
+    remove(&user, "app", "login");
+
+    assert_eq!(tasks(&stats(&user, None, "day")), (0, 1, 0, 0));
+}
+
+#[test]
+fn a_failed_task_s_cost_counts_against_the_cost_per_merged_task() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 600),
+            spent("app", Some("search"), "s2", "s2", 400),
+            // In progress: left out of the ratio.
+            spent("app", Some("draft"), "s3", "s3", 5000),
+        ],
+    );
+
+    let stats = stats(&user, None, "day");
+    assert_eq!(
+        stats["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(1000.0),
+        "{stats}"
+    );
+    assert_eq!(weighted(&stats["total"]), 6000.0, "{stats}");
+
+    // The command line says the same, as JSON.
+    let output = user.run(&["usage", "--json", "--since", "1d"]);
+    assert!(output.status.success(), "{output:?}");
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        printed["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(1000.0),
+        "{printed}"
+    );
+}
+
+#[test]
+fn one_call_answers_the_other_splits_beside_its_own() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 100),
+            Row {
+                model: "sonnet",
+                ..spent("app", Some("login"), "s2", "s2", 300)
+            },
+        ],
+    );
+
+    let until = now() + HOUR;
+    let stats = user
+        .call(
+            "usage.stats",
+            json!({"since": until - 24 * HOUR, "until": until, "by": "day",
+                "also": ["model", "tuning"]}),
+        )
+        .unwrap();
+    assert_eq!(stats["groups"].as_array().unwrap().len(), 1, "{stats}");
+    let models: Vec<_> = stats["also"]["model"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| (group["key"].as_str().unwrap(), weighted(group)))
+        .collect();
+    assert_eq!(models, [("fable", 100.0), ("sonnet", 300.0)], "{stats}");
+    assert_eq!(
+        stats["also"]["tuning"].as_array().unwrap().len(),
+        1,
+        "{stats}"
+    );
+}
+
+#[test]
+fn a_project_without_a_forge_is_left_out_of_the_ratio() {
+    let user = forge_user();
+    three_tasks(&user);
+    project(&user, "notes");
+    workspace(&user, "notes", "idea");
+    remove(&user, "notes", "idea");
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 600),
+            spent("notes", Some("idea"), "s4", "s4", 9000),
+        ],
+    );
+
+    // Its task shows its cost and has no known outcome: neither a failure nor a success.
+    let all = stats(&user, None, "day");
+    assert_eq!(tasks(&all), (1, 0, 0, 1), "{all}");
+    assert_eq!(
+        all["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(600.0),
+        "{all}"
+    );
+    assert_eq!(weighted(&all["total"]), 9600.0, "{all}");
+    let notes = stats(&user, Some("notes"), "day");
+    assert_eq!(tasks(&notes), (0, 0, 0, 1), "{notes}");
+    assert!(notes["tasks"]["cost_per_merged_task"].is_null(), "{notes}");
+    assert_eq!(weighted(&notes["total"]), 9000.0, "{notes}");
+}
+
+#[test]
+fn usage_stats_splits_by_tuning() {
+    let user = forge_user();
+    three_tasks(&user);
+    write(
+        &user,
+        &[
+            spent("app", Some("login"), "s1", "s1", 100),
+            Row {
+                tuning: "outline",
+                cache_read: Some(1000),
+                ..spent("app", Some("login"), "s1", "s1", 200)
+            },
+            Row {
+                tuning: "filtered,outline",
+                ..spent("app", Some("search"), "s2", "s2", 400)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "tuning");
+    let groups = stats["groups"].as_array().unwrap();
+    let split: Vec<(&str, f64)> = groups
+        .iter()
+        .map(|group| (group["key"].as_str().unwrap(), weighted(group)))
+        .collect();
+    assert_eq!(
+        split,
+        [("", 100.0), ("filtered,outline", 400.0), ("outline", 300.0)],
+        "{stats}"
+    );
+    // Each part has its own tasks: what a merged task cost with and without it.
+    let by = |key: &str| groups.iter().find(|group| group["key"] == key).unwrap();
+    assert_eq!(by("outline")["tasks"]["merged"], 1, "{stats}");
+    assert_eq!(
+        by("outline")["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(300.0)
+    );
+    assert_eq!(by("filtered,outline")["tasks"]["failed"], 1, "{stats}");
+    assert!(by("filtered,outline")["tasks"]["cost_per_merged_task"].is_null());
+    // And the share of it that was cache reads.
+    assert_eq!(
+        by("outline")["cache_read_share"].as_f64(),
+        Some(100.0 / 300.0)
+    );
+}

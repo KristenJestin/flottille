@@ -1309,7 +1309,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   none.
   **Its page lists them among its Agents**, in the rail, and nowhere else (#1610: no section of the
   page repeats the panel): after the session's own tree of agents, one short row per live session it
-  leads, in launch order: its state mark and its own title, on one line, cut; under it, only while
+  leads, in launch order. It is the pilot's offspring and looks like one (#1618): it sits under the
+  pilot's row, indented as a child is and joined to it by the same branch line, which goes on from
+  the last child to it, its title in a child's size, never as a second root. Its row: its state mark
+  and its own title, on one line, cut; under it, only while
   there is something the user can act on, what it waits for when that is the user or someone named,
   in the ink of its mark (`needs you: a permission`, `waits for Maya · review of #12` as its row
   says it when it is blocked, `paused, resumes when you write`; a need of the user that nothing here
@@ -1317,8 +1320,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   title, only while its checks failed, its pull request's number with a cross (`#12`). No state
   word, no absent pull request, no ticket, workspace, model or effort: the session's own page says
   them. A click opens it. A session launched on another machine keeps the one row of its launch (its
-  machine's icon and name), which says those two the same way, what it waits for taking the place of
-  its state (its state's words alone, such as `needs you`, stay as its state); the pilot's own page
+  machine's icon and name), drawn at the same place, which says those two the same way, what it
+  waits for taking the place of its state (its state's words alone, such as `needs you`, stay as its
+  state, in the ink of its mark); a child an agent of the tree started on another machine sits under
+  that agent as its other children do, indented and joined by the branch line, ended or not, and its
+  line folds with its row; the pilot's own page
   says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
   from its ghost by the code that reads this machine's. A launch held for the user has no row until
   it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a
@@ -1540,12 +1546,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   unfolding and folding away, and an empty list says so. A field saved
   on its own shows its Save only once it changed (rule 4);
 - Settings, in tabs by subject (`reference/gpui.md`, rule 13): **Agents**, **Approvals**,
-  **Features**, **Vault**, **Machines** and **General**, one shown at a time, as in a project's
-  settings. It opens on Agents; a link to a section opens its tab with the section in view (an old
-  link to General's machines section, `general#machines`, opens Machines); Usage will be a
-  seventh tab and the last. A part of Flottille gets a tab of its own when it fits: a subject the
-  user goes to on its own, with several sections of its own (Machines now; Usage and
-  Notifications later). A smaller part stays a row of Features, which the user turns on or off,
+  **Features**, **Vault**, **Machines**, **General** and **Usage**, one shown at a time, as in a
+  project's settings. It opens on Agents; a link to a section opens its tab with the section in
+  view (an old link to General's machines section, `general#machines`, opens Machines). A part of
+  Flottille gets a tab of its own when it fits: a subject the user goes to on its own, with
+  several sections of its own (Machines, Usage; Notifications later). A smaller part stays a row of Features, which the user turns on or off,
   or a section of the tab of its subject. The limit is the mess, not a number: when the tabs are
   no longer readable at a glance the structure is reviewed (#1145).
   **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
@@ -1628,7 +1633,18 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   hub (`remote.md`, decision 3). While this machine is in no hub,
   **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
   machine proposes, the refusal under its fields, a toast when it is done); a device is added on
-  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog);
+  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
+  **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
+  **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
+  select of every project or one, with Check again; then **Cost per merged task**, a list of
+  labelled values (the cost, the tasks merged, failed and in progress, the weighted tokens with
+  the share of cache reads), and one line, only when there are some, saying that the tasks of
+  projects with no forge have no known outcome and are left out; then the weighted tokens **By
+  day** (the newest first), **By model** and **By tuning** (the most used first), each part a row
+  with its amount, the share of it that was cache reads and a meter against the largest. Each part
+  waits behind its skeleton; a new period or project reads them again, the rows unfolding, folding
+  away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
+  the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with
   their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a

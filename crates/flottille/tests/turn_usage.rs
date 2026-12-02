@@ -297,3 +297,22 @@ fn a_cancelled_turn_records_what_it_used() {
     assert_eq!(rows[0].stop_reason, "cancelled");
     assert_eq!(rows[0].used, claude_default());
 }
+
+#[test]
+fn a_turn_records_the_tuning_that_was_on() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    // The optimisations on during the turn, a sorted list of names: none is on yet.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let tuning: Vec<String> = store
+        .prepare("SELECT tuning FROM turn_usage")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tuning, [""]);
+}

@@ -119,6 +119,8 @@ mod window_tunnels;
 mod window_unconfigured;
 #[path = "../window_update.rs"]
 mod window_update;
+#[path = "../window_usage.rs"]
+mod window_usage;
 #[path = "../window_vault.rs"]
 mod window_vault;
 #[path = "../window_vault_ask.rs"]
