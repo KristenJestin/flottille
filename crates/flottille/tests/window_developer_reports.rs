@@ -382,3 +382,35 @@ fn a_finding_is_marked_filed_with_its_address(cx: &mut TestAppContext) {
     // A filed finding is filed: it has no ⋯ to offer it again.
     assert!(!present(cx, "finding-2-more"));
 }
+
+#[gpui_kit::test]
+fn each_finding_shows_its_kind_as_a_chip(cx: &mut TestAppContext) {
+    let (user, mcp) = user_with_findings(&["Tickets list answers empty"]);
+    for (kind, title) in [
+        ("friction", "Tickets are shown one call at a time"),
+        ("idea", "A rename across files"),
+    ] {
+        let answer = mcp.call(
+            "services",
+            json!({"action": "report", "kind": kind, "title": title,
+                "task": "Reading the tickets.", "called": "tickets show",
+                "expected": "one call", "happened": "five calls"}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+    }
+
+    let (shell, cx) = window(&user, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the findings are listed", |cx| {
+        present(cx, "finding-3")
+    });
+    settle(cx);
+
+    // A `ListRow`'s tag is the kit's chip for a kind: `<row>-tag-0`.
+    for (id, kind) in [(1, "Bug"), (2, "Friction"), (3, "Idea")] {
+        assert_eq!(
+            label(cx, &format!("finding-{id}-tag-0")).as_deref(),
+            Some(kind)
+        );
+    }
+}

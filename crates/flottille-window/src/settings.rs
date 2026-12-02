@@ -326,8 +326,8 @@ pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, on
      secrets masked. For working on Flottille.";
 
 /// What the findings say under their title.
-const FINDINGS_HINT: &str = "What agents reported about Flottille itself, one finding per bug. \
-     Export them for the agent that files the issues.";
+const FINDINGS_HINT: &str = "What agents reported about Flottille itself: bugs, frictions and \
+     ideas. Export them for the agent that files the issues.";
 
 pub struct SettingsPage {
     shell: crate::commands::ShellOf,
@@ -1563,8 +1563,8 @@ impl SettingsPage {
                     EmptyLine::new(
                         "no-findings",
                         Icon::Warning,
-                        "No finding yet. An agent files one when Flottille itself got \
-                         something wrong.",
+                        "No finding yet. An agent files one when Flottille got something \
+                         wrong, cost it too much, or lacked something.",
                     ),
                 )
                 .space(space::MD),
