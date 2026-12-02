@@ -6,7 +6,7 @@
 //! machine's key folder. No window opens on a screen; the people are invented.
 
 use crate::common;
-use crate::remote::{Machine, NoKeyring, TestHub, set_up};
+use crate::remote::{Machine, NoKeyring, TestHub, pc_and_server, set_up};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -18,6 +18,7 @@ use flottille_link::{DeviceKey, Request};
 use flottille_window::Shell;
 use flottille_window::device::Device;
 use flottille_window::link::{Connect, Sign};
+use flottille_window::model::elsewhere_id;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -42,14 +43,28 @@ fn pc() -> (TestHub, Machine) {
     let hub = TestHub::new();
     let pc = Machine::of(User::with_fake_agent());
     set_up(&hub, &pc);
-    let folder = pc.user.path("work/app");
-    pc.user.git_init(&folder);
+    with_app(&pc);
+    share_notes(&pc);
+    (hub, pc)
+}
+
+/// A project `app` on `machine`.
+fn with_app(machine: &Machine) {
+    let folder = machine.user.path("work/app");
+    machine.user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
-    pc.user.git(&folder, &["add", "."]);
-    pc.user.git(&folder, &["commit", "--quiet", "-m", "start"]);
-    pc.user
+    machine.user.git(&folder, &["add", "."]);
+    machine
+        .user
+        .git(&folder, &["commit", "--quiet", "-m", "start"]);
+    machine
+        .user
         .call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+}
+
+/// About you's notes for all machines `NOTES`, signed by `pc`'s device.
+fn share_notes(pc: &Machine) {
     let request = Request::sign(
         &pc.device(),
         "before",
@@ -61,7 +76,6 @@ fn pc() -> (TestHub, Machine) {
     .unwrap();
     let answer = pc.raw(&serde_json::to_string(&request).unwrap());
     assert!(answer["error"].is_null(), "{answer}");
-    (hub, pc)
 }
 
 /// A session of the user's in `app` whose agent proposes `NOTE` for all machines: its id and the
@@ -176,12 +190,12 @@ fn present(cx: &mut VisualTestContext, name: String) -> bool {
     cx.update(|window, _| window.try_find(id(name)).is_some())
 }
 
-/// The page of the session `agent` open, its request `number`'s card shown.
-fn card(shell: &Entity<Shell>, agent: &str, number: u64, cx: &mut VisualTestContext) {
+/// The page of the session of the row `row` open, its request `number`'s card shown.
+fn card(shell: &Entity<Shell>, row: &str, number: u64, cx: &mut VisualTestContext) {
     until(shell, cx, "the session is in the tree", |cx| {
-        cx.update(|window, _| window.try_find(session_id(agent)).is_some())
+        cx.update(|window, _| window.try_find(session_id(row)).is_some())
     });
-    cx.update(|window, cx| window.click(session_id(agent), cx));
+    cx.update(|window, cx| window.click(session_id(row), cx));
     until(shell, cx, "the card is shown", |cx| {
         present(cx, format!("allow-{number}"))
     });
@@ -238,4 +252,32 @@ fn deny_on_a_note_for_all_machines_signs_nothing(cx: &mut TestAppContext) {
     let body = answer_of(&pc, number).unwrap();
     assert!(body.contains("was refused by the user"), "{body}");
     assert_eq!(about(&pc)["all"]["notes"], NOTES);
+}
+
+#[gpui_kit::test]
+fn allowing_a_note_for_all_machines_from_another_machine_s_card_shares_it_there(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server(User::with_fake_agent());
+    with_app(&server);
+    share_notes(&pc);
+    eventually("server carries the notes of all machines", || {
+        about(&server)["all"]["notes"] == NOTES
+    });
+    let (agent, number) = proposed(&server);
+
+    // The window of pc, showing server's page of the session.
+    let (shell, cx) = window(&pc, cx);
+    card(&shell, &elsewhere_id("server", &agent), number, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.machine_shown()),
+        Some("server".to_owned())
+    );
+
+    cx.update(|window, cx| window.click(id(format!("allow-{number}")), cx));
+    eventually("the call's answer", || answer_of(&server, number).is_some());
+    let body = answer_of(&server, number).unwrap();
+    assert!(body.contains("Saved for all machines."), "{body}");
+    assert_eq!(about(&server)["all"]["notes"], NOTE);
+    eventually("pc carries the note", || about(&pc)["all"]["notes"] == NOTE);
 }
