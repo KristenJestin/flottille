@@ -1,6 +1,7 @@
 //! The store: one SQLite file, its schema brought up to date by numbered migrations.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -4923,42 +4924,65 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The branch of the workspace `name` of `project`, and whether it is still there: once it
-    /// is removed, the branch it was created with, as its event says (`None` when nothing says).
-    pub fn workspace_branch(&self, project: &str, name: &str) -> Result<Option<(String, bool)>> {
-        let live: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT branch FROM workspaces WHERE project = ?1 AND name = ?2",
-                params![project, name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(branch) = live {
-            return Ok(Some((branch, true)));
+    /// The branch of each workspace of `project` (of every project when `None`), by project and
+    /// name, and whether it is still there: a removed one has the last branch its events say, the
+    /// one it was created with or the one a switch or a rename gave it since.
+    pub fn workspace_branches(
+        &self,
+        project: Option<&str>,
+    ) -> Result<HashMap<(String, String), (String, bool)>> {
+        let mut branches = HashMap::new();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
+             json_extract(data, '$.branch') FROM events \
+             WHERE name IN ('workspace.created', 'workspace.changed') \
+             AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            if let (Some(project), Some(name), Some(branch)) = row? {
+                branches.insert((project, name), (branch, false));
+            }
         }
-        let created: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT json_extract(data, '$.branch') FROM events \
-                 WHERE name = 'workspace.created' AND json_extract(data, '$.project') = ?1 \
-                 AND json_extract(data, '$.workspace') = ?2 ORDER BY seq DESC LIMIT 1",
-                params![project, name],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(created.map(|branch| (branch, false)))
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, name, branch FROM workspaces WHERE ?1 IS NULL OR project = ?1",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            let (project, name, branch) = row?;
+            branches.insert((project, name), (branch, true));
+        }
+        Ok(branches)
     }
 
-    /// Whether a pull request of `project` from `branch` was merged, as its forge was last read.
-    pub fn merged_pull_from(&self, project: &str, branch: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM items WHERE project = ?1 AND kind = 'pull' \
-             AND state = 'merged' AND json_extract(details, '$.head') = ?2)",
-            params![project, branch],
-            |row| row.get(0),
-        )?)
+    /// The branches of `project` (of every project when `None`) a pull request from them was
+    /// merged, as its forge was last read, by project and branch. A pull request from a fork is
+    /// no work of a workspace's branch.
+    pub fn merged_branches(&self, project: Option<&str>) -> Result<HashSet<(String, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, json_extract(details, '$.head') FROM items \
+             WHERE kind = 'pull' AND state = 'merged' \
+             AND json_extract(details, '$.cross') IS NOT 1 \
+             AND (?1 IS NULL OR project = ?1)",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut merged = HashSet::new();
+        for row in rows {
+            if let (project, Some(head)) = row? {
+                merged.insert((project, head));
+            }
+        }
+        Ok(merged)
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and

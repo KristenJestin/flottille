@@ -78,6 +78,13 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
     }
     let rows =
         daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
+    // The workspaces' branches and the merged pull requests are read once for the whole answer.
+    let (branches, merged) = daemon.read(|store| {
+        Ok((
+            store.workspace_branches(asked.project.as_deref())?,
+            store.merged_branches(asked.project.as_deref())?,
+        ))
+    })?;
     // Each project's forge is read once: whether it declares one.
     let mut forged: HashMap<&str, bool> = HashMap::new();
     let mut outcomes: HashMap<(String, String), Outcome> = HashMap::new();
@@ -93,17 +100,15 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             crate::projects::load_project(daemon, &row.project)
                 .is_ok_and(|project| project.repositories.iter().any(|r| r.forge.is_some()))
         });
-        let outcome = match has_forge {
-            false => Outcome::Unknown,
-            true => daemon.read(|store| {
-                Ok(match store.workspace_branch(&row.project, workspace)? {
-                    Some((branch, _)) if store.merged_pull_from(&row.project, &branch)? => {
-                        Outcome::Merged
-                    }
-                    Some((_, true)) => Outcome::InProgress,
-                    _ => Outcome::Failed,
-                })
-            })?,
+        let outcome = match (has_forge, branches.get(&task)) {
+            (false, _) => Outcome::Unknown,
+            (true, Some((branch, _)))
+                if merged.contains(&(row.project.clone(), branch.clone())) =>
+            {
+                Outcome::Merged
+            }
+            (true, Some((_, true))) => Outcome::InProgress,
+            (true, _) => Outcome::Failed,
         };
         outcomes.insert(task, outcome);
     }
