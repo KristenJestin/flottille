@@ -1167,7 +1167,13 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         None => instructions.push_str(&format!(
             "\n\n{}",
             flottille_core::secrets::mask(
-                &crate::project_map::map(project, &place, &folder, &branch),
+                &crate::project_map::map(
+                    project,
+                    &place,
+                    &folder,
+                    &branch,
+                    &crate::forge_scopes::runs_as(crate::across::own_name(daemon)),
+                ),
                 &std::env::vars_os().collect(),
             )
             .trim_end()
@@ -2498,6 +2504,8 @@ impl Recorder {
                     model: used.model.or_else(|| agent.taken.model.clone()),
                     ..used
                 },
+                // No optimisation exists yet to be on (`docs/usage.md`, "What was on").
+                tuning: flottille_core::usage::tuning([]),
             })
             .collect();
         if let Err(error) = self

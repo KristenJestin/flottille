@@ -20,9 +20,13 @@ fn forge_cli(forge: &RepositoryForge) -> &'static str {
 
 /// The map of `project` for an agent in `place` (`main`, or `workspace <name>`), in `folder`, on
 /// `branch` (empty in `main`).
-pub fn map(project: &Project, place: &str, folder: &Path, branch: &str) -> String {
-    let mut text = String::from(
+pub fn map(project: &Project, place: &str, folder: &Path, branch: &str, runs: &str) -> String {
+    let mut text = format!(
         "# Where this project's work lives\n\n\
+         Your commands run on {runs}. In Full, a sign-in a command is refused for (`gh`, `ssh`, \
+         git's credentials) is that machine's, for that user, not the one on the user's other \
+         machines. Say which command was refused, there, and what it said, rather than guessing \
+         (a copy of a login, the vault).\n\n\
          In Full mode, a command you run with `run` is the user's own, as in their terminal, and \
          nothing is held back from it: their git and ssh settings, their SSH agent, their keyring \
          and sign-ins, Flottille's vault and the key that signs as this device. Nothing stops a \
@@ -94,7 +98,8 @@ pub fn of_agent(
         }
         None => ("main".to_owned(), String::new()),
     };
-    Some(map(&project, &place, &agent.folder, &branch))
+    let runs = crate::forge_scopes::runs_as(crate::across::own_name(daemon));
+    Some(map(&project, &place, &agent.folder, &branch, &runs))
 }
 
 /// What the agents of a tree switched to Full are told, between turns: their commands are the

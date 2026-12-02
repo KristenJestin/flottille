@@ -36,6 +36,7 @@ pub mod shown;
 pub mod store;
 pub mod subscription;
 pub mod ticket;
+pub mod usage;
 pub mod variables;
 pub mod vault;
 pub mod workspace;

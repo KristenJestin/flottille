@@ -21,6 +21,8 @@ mod forge_follow;
 mod forge_pipelines;
 #[path = "../forge_review.rs"]
 mod forge_review;
+#[path = "../forge_scopes.rs"]
+mod forge_scopes;
 #[path = "../forge_threads.rs"]
 mod forge_threads;
 #[path = "../forges.rs"]

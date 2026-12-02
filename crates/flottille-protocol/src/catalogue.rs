@@ -267,6 +267,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("inbox.list", Read),
     ("notifications.list", Read),
     ("notifications.read", Drive),
+    ("usage.stats", Read),
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),

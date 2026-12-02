@@ -513,6 +513,36 @@ fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) {
+    // The session's turn is a row of the usage: the tab has a day, a model and a tuning to show.
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
+    until(&shell, cx, "the usage is read", |cx| {
+        cx.update(|window, _| {
+            window.try_find("usage-summary-cost-value").is_some()
+                && window.try_find("usage-tuning-none").is_some()
+        })
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_task_s_copy_dialog(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

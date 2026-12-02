@@ -1,0 +1,241 @@
+//! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
+//! machine used over a period, split by day, model, provider, role or tuning, and the tasks they
+//! went to, with the cost per merged task.
+
+use std::collections::{BTreeMap, HashMap};
+
+use flottille_core::agent::TurnUsage;
+use flottille_core::store::now_ms;
+use flottille_core::usage::{self, CACHE_READ, CACHE_WRITE, INPUT, OUTPUT};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::daemon::Daemon;
+use crate::projects::Failure;
+
+/// The period read when none is asked: the last 30 days.
+const DEFAULT_SPAN: u64 = 30 * 24 * 3_600_000;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    #[default]
+    Day,
+    Model,
+    Provider,
+    Role,
+    Tuning,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    project: Option<String>,
+    since: Option<u64>,
+    until: Option<u64>,
+    #[serde(default)]
+    by: By,
+    /// Other splits of the same rows, answered beside `groups` (`also` in the answer).
+    #[serde(default)]
+    also: Vec<By>,
+}
+
+/// How a task ended, as far as its project's forge says (`docs/usage.md`, "One task").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Merged,
+    Failed,
+    InProgress,
+    /// Its project has no forge: no outcome is known.
+    Unknown,
+}
+
+pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
+    match method {
+        "usage.stats" => stats(
+            daemon,
+            match params {
+                Value::Null => Asked::default(),
+                params => serde_json::from_value(params)?,
+            },
+        ),
+        method => Err(Failure::new(
+            "unknown-method",
+            format!("unknown method `{method}`"),
+        )),
+    }
+}
+
+fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
+    let until = asked.until.unwrap_or_else(now_ms);
+    let since = asked
+        .since
+        .unwrap_or_else(|| until.saturating_sub(DEFAULT_SPAN));
+    if since > until {
+        return Err(Failure::new(
+            "invalid-params",
+            "the period starts after it ends",
+        ));
+    }
+    let rows =
+        daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
+    // The workspaces' branches and the merged pull requests are read once for the whole answer.
+    let (branches, merged) = daemon.read(|store| {
+        Ok((
+            store.workspace_branches(asked.project.as_deref())?,
+            store.merged_branches(asked.project.as_deref())?,
+        ))
+    })?;
+    // Each project's forge is read once: whether it declares one.
+    let mut forged: HashMap<&str, bool> = HashMap::new();
+    let mut outcomes: HashMap<(String, String), Outcome> = HashMap::new();
+    for row in &rows {
+        let Some(workspace) = &row.workspace else {
+            continue;
+        };
+        let task = (row.project.clone(), workspace.clone());
+        if outcomes.contains_key(&task) {
+            continue;
+        }
+        let has_forge = *forged.entry(&row.project).or_insert_with(|| {
+            crate::projects::load_project(daemon, &row.project)
+                .is_ok_and(|project| project.repositories.iter().any(|r| r.forge.is_some()))
+        });
+        let outcome = match (has_forge, branches.get(&task)) {
+            (false, _) => Outcome::Unknown,
+            (true, Some((branch, _)))
+                if merged.contains(&(row.project.clone(), branch.clone())) =>
+            {
+                Outcome::Merged
+            }
+            (true, Some((_, true))) => Outcome::InProgress,
+            (true, _) => Outcome::Failed,
+        };
+        outcomes.insert(task, outcome);
+    }
+    let all: Vec<&TurnUsage> = rows.iter().collect();
+    let zone = TimeZone::system();
+    Ok(json!({
+        "project": asked.project,
+        "since": since,
+        "until": until,
+        "by": by_name(asked.by),
+        "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
+            "output": OUTPUT},
+        "total": sum(&all),
+        "tasks": tasks(&all, &outcomes),
+        "groups": groups(&rows, asked.by, &zone, &outcomes),
+        "also": asked.also.iter().map(|by| (by_name(*by).to_owned(), json!(groups(&rows, *by, &zone, &outcomes))))
+            .collect::<serde_json::Map<_, _>>(),
+    }))
+}
+
+/// `rows` split `by`: each part with its sums and its tasks, in the order of its key.
+fn groups(
+    rows: &[TurnUsage],
+    by: By,
+    zone: &TimeZone,
+    outcomes: &HashMap<(String, String), Outcome>,
+) -> Vec<Value> {
+    let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
+    for row in rows {
+        parts.entry(key(row, by, zone)).or_default().push(row);
+    }
+    parts
+        .iter()
+        .map(|(key, rows)| {
+            let mut group = sum(rows);
+            group["key"] = json!(key);
+            group["tasks"] = tasks(rows, outcomes);
+            group
+        })
+        .collect()
+}
+
+fn by_name(by: By) -> &'static str {
+    match by {
+        By::Day => "day",
+        By::Model => "model",
+        By::Provider => "provider",
+        By::Role => "role",
+        By::Tuning => "tuning",
+    }
+}
+
+/// The part of a split a row is in: a day is the machine's own (`docs/usage.md`).
+fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
+    match by {
+        By::Day => Timestamp::from_millisecond(row.started_at as i64)
+            .map(|at| at.to_zoned(zone.clone()).date().to_string())
+            .unwrap_or_default(),
+        By::Model => row.used.model.clone().unwrap_or_default(),
+        By::Provider => row.provider.clone(),
+        By::Role => row.role.clone(),
+        By::Tuning => row.tuning.clone(),
+    }
+}
+
+/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, and the share
+/// of the weighted tokens that were cache reads (`null` when there are none).
+fn sum(rows: &[&TurnUsage]) -> Value {
+    let (mut input, mut output, mut cache_read, mut cache_write, mut missing) = (0, 0, 0, 0, 0);
+    let mut weighted = 0.0;
+    for row in rows {
+        let used = &row.used;
+        weighted += usage::weighted(used);
+        input += used.input.unwrap_or(0);
+        output += used.output.unwrap_or(0);
+        cache_read += used.cache_read.unwrap_or(0);
+        cache_write += used.cache_write.unwrap_or(0);
+        missing += u64::from(usage::missing(used));
+    }
+    let share = (weighted > 0.0).then(|| CACHE_READ * cache_read as f64 / weighted);
+    json!({
+        "weighted": weighted,
+        "input": input,
+        "output": output,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "missing": missing,
+        "cache_read_share": share,
+    })
+}
+
+/// The tasks `rows` went to, by outcome, and the cost per merged task: the cost of the finished
+/// ones, merged and failed, over the number merged (`null` with none merged). A turn in `main`
+/// is in no task.
+fn tasks(rows: &[&TurnUsage], outcomes: &HashMap<(String, String), Outcome>) -> Value {
+    let mut cost: HashMap<(&str, &str), f64> = HashMap::new();
+    for row in rows {
+        if let Some(workspace) = &row.workspace {
+            *cost.entry((&row.project, workspace)).or_default() += usage::weighted(&row.used);
+        }
+    }
+    let (mut merged, mut failed, mut in_progress, mut unknown) = (0u64, 0u64, 0u64, 0u64);
+    let mut finished = 0.0;
+    for ((project, workspace), spent) in &cost {
+        let task = ((*project).to_owned(), (*workspace).to_owned());
+        match outcomes.get(&task).copied().unwrap_or(Outcome::Unknown) {
+            Outcome::Merged => {
+                merged += 1;
+                finished += spent;
+            }
+            Outcome::Failed => {
+                failed += 1;
+                finished += spent;
+            }
+            Outcome::InProgress => in_progress += 1,
+            Outcome::Unknown => unknown += 1,
+        }
+    }
+    json!({
+        "merged": merged,
+        "failed": failed,
+        "in_progress": in_progress,
+        "unknown": unknown,
+        "finished_cost": finished,
+        "cost_per_merged_task": (merged > 0).then(|| finished / merged as f64),
+    })
+}

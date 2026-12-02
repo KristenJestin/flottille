@@ -707,7 +707,8 @@ pub async fn settings(daemon: Arc<Daemon>, params: Value) -> std::result::Result
 pub async fn programs(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let ProjectName { name } = serde_json::from_value(params)?;
     let project = load_project(&daemon, &name)?;
-    Ok(crate::programs::of_project(&project).await)
+    let machine = crate::across::own_name(&daemon);
+    Ok(crate::programs::of_project(&project, machine).await)
 }
 
 /// Why `branch` cannot be the base of the repository at `path`, none when it can: it is a branch
