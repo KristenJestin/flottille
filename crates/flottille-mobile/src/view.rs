@@ -1786,8 +1786,8 @@ mod tests {
                 request(6, "ff0@d1caedbb9e00"),
             ]}),
         );
-        let said: Vec<(u64, &str, &str, &str)> = view
-            .state()
+        let state = view.state();
+        let said: Vec<(u64, &str, &str, &str)> = state
             .requests
             .iter()
             .map(|r| {
@@ -1800,12 +1800,7 @@ mod tests {
             })
             .collect();
         // Who asked is said by its session, never by the stand-in's id.
-        let sources: Vec<&str> = view
-            .state()
-            .requests
-            .iter()
-            .map(|r| r.source.as_str())
-            .collect();
+        let sources: Vec<&str> = state.requests.iter().map(|r| r.source.as_str()).collect();
         assert_eq!(
             sources,
             vec![
