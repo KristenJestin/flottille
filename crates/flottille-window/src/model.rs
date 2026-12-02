@@ -2463,8 +2463,37 @@ mod tests {
             .iter()
             .map(|s| s.id.as_str())
             .collect();
-        // Led from another machine, whose tree this window does not hold: its row stays.
-        assert!(app.contains(&"r1@pc") && app.contains(&"a1"), "{app:?}");
+        // Led from another machine, it is in its pilot's panel as a local one is: no row of the
+        // sidebar (#1537).
+        assert!(app.contains(&"r1@pc") && !app.contains(&"a1"), "{app:?}");
+        let lines = crate::leads::led_lines_of(&snapshot, "r1@pc");
+        let keys: Vec<&str> = lines.iter().map(|line| line.key.as_str()).collect();
+        assert_eq!(keys, ["a1"]);
+    }
+
+    #[test]
+    fn a_session_led_on_another_machine_is_in_its_pilot_s_panel_and_not_in_the_sidebar() {
+        let mut led = listed("s2", "app", 4);
+        led.pilot = Some("r1".to_owned());
+        let snapshot = build(json!({"agents": []}), json!({}), &[]).with_lists(
+            &machines_listing("server", vec![("pc", vec![listed("r1", "app", 5), led])]),
+            None,
+        );
+
+        let app: Vec<&str> = snapshot
+            .live_sessions_of("app")
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(app, ["r1@pc"]);
+        // Its pilot's page is that machine's: its tree holds it by its id there, and its title
+        // comes from its line.
+        let lines = crate::leads::led_lines_of(&snapshot, "r1@pc");
+        let keys: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|line| (line.key.as_str(), line.title.as_str()))
+            .collect();
+        assert_eq!(keys, [("s2", "Work s2")]);
     }
 
     #[test]

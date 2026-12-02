@@ -5893,8 +5893,7 @@ impl Shell {
     /// The sessions the session `id` leads, here and on other machines: the rows of its tree
     /// take their titles, and those its tree does not hold have a row of their own (#1537).
     fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
-        let read = &self.snapshot;
-        crate::leads::led_lines(id, read.sessions.iter().chain(read.elsewhere.iter()))
+        crate::leads::led_lines_of(&self.snapshot, id)
     }
 
     /// The pull request of a session: the daemon's, with what it is about, else the one of the

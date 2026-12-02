@@ -109,6 +109,11 @@ pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session
         .collect()
 }
 
+/// The sessions the session `pilot` leads, as its page's Agents list them.
+pub fn led_lines_of(snapshot: &crate::model::Snapshot, pilot: &str) -> Vec<LedLine> {
+    led_lines(pilot, snapshot.sessions.iter().chain(&snapshot.elsewhere))
+}
+
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as
 /// every client says it (`flottille_core::leads`): the same sessions its Agents list, wherever
 /// their rows sit, a check red when the pull request its line says has failing checks. A pilot
