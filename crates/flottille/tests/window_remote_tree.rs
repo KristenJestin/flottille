@@ -1534,7 +1534,7 @@ fn a_session_led_from_another_machine_opens_in_its_pilot_s_page_there(cx: &mut T
         Some("pc")
     );
     assert!(present(cx, led.clone()), "the panel stays");
-    assert!(present(cx, flottille_window::session::STOP_SHOWN));
+    assert!(present(cx, flottille_window::session::STOP_SHOWN.into()));
 
     cx.update(|window, cx| window.click("back-to-root", cx));
     until(&shell, cx, "the pilot's conversation", |cx| {

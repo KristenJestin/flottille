@@ -337,8 +337,9 @@ fn a_lasting_launch_of_another_project_is_listed_in_its_own() {
 }
 
 #[test]
-fn a_live_launch_of_an_ended_launcher_still_says_it_needs_the_user() {
+fn a_live_launch_of_a_failed_launcher_still_says_it_needs_the_user() {
     let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "die", "do": [{"die": 3}]}]}));
     let (lead, mcp) = lead(&user);
     let (led, led_mcp) = launch(
         &user,
@@ -346,8 +347,10 @@ fn a_live_launch_of_an_ended_launcher_still_says_it_needs_the_user() {
         json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
     );
     eventually("the led session's first turn", || turns(&user, &led) == 1);
-    user.call("agent.stop", json!({"agent": lead})).unwrap();
-    eventually("the launcher ended", || state(&user, &lead) == "ended");
+    // A launcher that failed can be resumed: the sessions it leads go on.
+    user.call("agent.send", json!({"agent": lead, "message": "die now"}))
+        .unwrap();
+    eventually("the launcher failed", || state(&user, &lead) == "failed");
     assert_ne!(state(&user, &led), "ended", "its launch lives on");
     // The led session asks the user's leave for a launch: a request held for the user.
     user.call("agent.mode", json!({"agent": led, "mode": "ask"}))
