@@ -7807,7 +7807,7 @@ const GAUGE: Pixels = px(64.);
 /// into its row from the line that comes down from its parent, and that line goes on below the
 /// turn while the parent has another child under this one, past every row between them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Lines {
+pub(crate) struct Lines {
     /// This row is its parent's first child listed: its line starts at the parent's row.
     first: bool,
     /// This row is a child and its parent has another child below it: the line goes on.
@@ -7905,6 +7905,40 @@ fn rail_tie(
                 .bottom_0()
                 .test_support()
         }))
+}
+
+/// A row of the rail at `depth`, indented and tied to its parent by the lines `tie` says, which
+/// come in over the row's own entrance: the one place a child's branch is drawn, whether the row
+/// is an agent of the tree, a session its pilot leads or its launch on another machine. A row
+/// that is no child (`child` false) carries only the lines that go on past it.
+pub(crate) fn tied(
+    key: &str,
+    depth: u64,
+    child: bool,
+    tie: &Lines,
+    p: Palette,
+    row: impl IntoElement,
+) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .pl(space::LG * depth as f32)
+        .when(child || !tie.through.is_empty(), |d| {
+            d.child(div().absolute().top_0().left_0().w_full().child(enter(
+                ElementId::Name(format!("elbow-{key}").into()),
+                0,
+                rail_tie(
+                    key,
+                    tie,
+                    child.then_some(depth),
+                    RAIL_ROW / 2.,
+                    Some(px(RAIL_ROW)),
+                    p.line2,
+                ),
+            )))
+        })
+        .child(row)
 }
 
 /// Whether a review still runs, from its pilot's facts.
@@ -8534,11 +8568,13 @@ fn launch_ink(p: &Palette, asked: Option<AgentState>, _mark: AgentState) -> gpui
 /// its machine's icon in its colour, its title, and the machine and its state. A click brings
 /// that machine in front on it. It unfolds as it comes and folds away as it goes, and fades while
 /// its machine is off. A session it leads says there too what it waits for, in place of its state,
-/// and its failing pull request (`led`), as the row of one of this machine does.
+/// and its failing pull request (`led`), as the row of one of this machine does, and sits under
+/// its pilot as its child does, indented and joined by its branch line (`branch`).
 fn remote_row(
     remote: &crate::model::RemoteAgent,
     present: bool,
     led: Option<crate::leads::Facts>,
+    branch: Option<&Lines>,
     shell: Option<WeakEntity<Shell>>,
     window: &mut Window,
     cx: &mut App,
@@ -8654,8 +8690,13 @@ fn remote_row(
             "{} on {}",
             remote.title, remote.machine
         )))
+        .when(branch.is_some(), |d| d.flex_1().min_w_0())
         .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
         .test_support();
+    let named = match branch {
+        Some(tie) => tied(&remote.key, 1, true, tie, p, named).into_any_element(),
+        None => named.into_any_element(),
+    };
     presence(
         ElementId::Name(format!("{id}-block").into()),
         present,
@@ -8709,8 +8750,21 @@ impl Render for SessionRail {
                 )
         });
         let listed = self.rows_among(&drawn_open);
+        // The live sessions and children this tree started on other machines: a row each, with
+        // its machine's icon. One that is gone, or ended among its parent's, folds away with its
+        // words.
+        let live: Vec<&crate::model::RemoteAgent> =
+            remote.iter().filter(|found| !found.ended).collect();
+        for found in &live {
+            self.remote_seen.insert(found.key.clone(), (*found).clone());
+        }
+        // The sessions it leads come last, as its children: those of this machine, then the
+        // launches on other machines of the sessions it leads, then what its tree launched there.
+        let mut seen: Vec<_> = self.remote_seen.values().cloned().collect();
+        seen.sort_by(|a, b| (a.kind != "led", &a.key).cmp(&(b.kind != "led", &b.key)));
+        self.led.sync(&self.remote_seen, cx);
         // The lines that tie each child to its parent, from the order the rows are drawn in.
-        let keys: Vec<String> = listed
+        let mut keys: Vec<String> = listed
             .iter()
             .map(|row| match row {
                 RailRow::Agent(id) => id.clone(),
@@ -8718,7 +8772,8 @@ impl Render for SessionRail {
                 RailRow::Review { pilot, .. } => pilot.clone(),
             })
             .collect();
-        let tied: Vec<Option<(&str, u64)>> = listed
+        let pilot = self.agents.iter().find(|a| a.depth == 0).map(|a| &a.id);
+        let mut tied: Vec<Option<(&str, u64)>> = listed
             .iter()
             .map(|row| match row {
                 RailRow::Agent(id) | RailRow::Review { pilot: id, .. } => self
@@ -8729,6 +8784,14 @@ impl Render for SessionRail {
                 RailRow::Ended { .. } => None,
             })
             .collect();
+        for key in self.led.keys().chain(
+            seen.iter()
+                .filter(|found| found.kind == "led")
+                .map(|found| found.key.as_str()),
+        ) {
+            keys.push(key.to_owned());
+            tied.push(pilot.map(|pilot| (pilot.as_str(), 1)));
+        }
         let lines: HashMap<String, Lines> = keys.into_iter().zip(rail_lines(&tied)).collect();
         let lines_of = |key: &str| lines.get(key).cloned().unwrap_or_default();
         // The chevrons of the "ended" rows turn as their level folds.
@@ -8805,7 +8868,15 @@ impl Render for SessionRail {
             Some(
                 div()
                     .pl(space::LG * depth as f32)
-                    .child(remote_row(found, true, None, shell.clone(), window, cx))
+                    .child(remote_row(
+                        found,
+                        true,
+                        None,
+                        None,
+                        shell.clone(),
+                        window,
+                        cx,
+                    ))
                     .into_any_element(),
             )
         };
@@ -8820,7 +8891,6 @@ impl Render for SessionRail {
             let page = self.page.clone();
             let target = agent.id.clone();
             let kid = agent.depth > 0;
-            let indent = space::LG * agent.depth as f32;
             let runs = agent.runs_on.clone();
             // The root has no name on screen: what it runs on says it, alone on its row.
             let top_id = match kid {
@@ -9113,33 +9183,18 @@ impl Render for SessionRail {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
-            div()
-                .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
-                .relative()
-                .flex()
-                .items_center()
-                .pl(indent)
-                .when(kid || !tie.through.is_empty(), |d| {
-                    // The lines come in over the row's own entrance, over its whole height.
-                    d.child(div().absolute().top_0().left_0().w_full().child(enter(
-                        ElementId::Name(format!("elbow-{}", agent.id).into()),
-                        0,
-                        rail_tie(
-                            &agent.id,
-                            tie,
-                            kid.then_some(agent.depth),
-                            RAIL_ROW / 2.,
-                            Some(px(RAIL_ROW)),
-                            p.line2,
-                        ),
-                    )))
-                })
-                .child(selectable(
-                    row,
-                    agent.id == self.selected,
-                    move |d, hover, chosen| d.bg(mix(p.hover.opacity(hover), p.card2, chosen)),
-                ))
-                .test_support()
+            tied(
+                &agent.id,
+                agent.depth,
+                kid,
+                tie,
+                p,
+                selectable(row, agent.id == self.selected, move |d, hover, chosen| {
+                    d.bg(mix(p.hover.opacity(hover), p.card2, chosen))
+                }),
+            )
+            .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
+            .test_support()
         };
         let ended_row =
             |parent: &str, count: usize, open: bool, turn: f32, tie: &Lines, cx: &Context<Self>| {
@@ -9321,26 +9376,19 @@ impl Render for SessionRail {
                 }
             }
         }
-        // The live sessions and children this tree started on other machines: a row each, with
-        // its machine's icon. One that is gone, or ended among its parent's, folds away with its
-        // words.
-        let live: Vec<&crate::model::RemoteAgent> =
-            remote.iter().filter(|found| !found.ended).collect();
-        for found in &live {
-            self.remote_seen.insert(found.key.clone(), (*found).clone());
-        }
-        let mut seen: Vec<_> = self.remote_seen.values().cloned().collect();
-        seen.sort_by(|a, b| a.key.cmp(&b.key));
-        // The sessions it leads that have no such row: those of this machine, and every one of a
-        // session of another machine.
-        rows.extend(self.led.draw(&self.remote_seen, shell.clone(), window, cx));
+        // The sessions it leads that have no such row (those of this machine, and every one of a
+        // session of another machine) and the launches on other machines of the sessions it
+        // leads sit under it as its children do, after its own.
+        rows.extend(self.led.draw(&lines, shell.clone(), window, cx));
         for found in seen {
             let here = live.iter().any(|now| now.key == found.key);
             let led = self.led.facts(&found.key, window, cx);
+            let tie = (found.kind == "led").then(|| lines_of(&found.key));
             rows.push(remote_row(
                 &found,
                 here,
                 Some(led),
+                tie.as_ref(),
                 shell.clone(),
                 window,
                 cx,

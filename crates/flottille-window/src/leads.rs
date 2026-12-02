@@ -2,8 +2,10 @@
 //! the summary on its sidebar row, and one short row each among its Agents, in the rail of its
 //! page: the state mark, the session's own title, what it waits for when that is the user or
 //! someone named, and its pull request when its checks failed. A click opens the session. A
-//! session launched on another machine has its row there already, which takes the last two. Rows
-//! unfold, fold away and slide; what they say fades as it changes and folds away as it leaves.
+//! session launched on another machine has its row there already, which takes the last two. A row
+//! sits under its pilot's, indented and joined by the branch line as a child's is, after the
+//! pilot's own children. Rows unfold, fold away and slide; what they say fades as it changes and
+//! folds away as it leaves.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::model::Session;
-use crate::session::RAIL_ROW;
+use crate::session::{Lines, RAIL_ROW, tied};
 use crate::shell::{Selection, Shell};
 use crate::state::{AgentState, StateIcon, Status};
 
@@ -215,7 +217,7 @@ impl LedRows {
     /// slides, and one that is missing folds away, be its session led no more or its launch's row
     /// come to say it. Only a drawn frame takes them, so that a row the launch's row says from the
     /// first is never one that folds away.
-    fn sync<T>(&mut self, listed: &HashMap<String, T>, cx: &App) {
+    pub(crate) fn sync<T>(&mut self, listed: &HashMap<String, T>, cx: &App) {
         let Some(lines) = &self.lines else {
             return;
         };
@@ -239,6 +241,11 @@ impl LedRows {
         self.statuses.retain(|key, _| kept.contains(key));
         self.asked.retain(|key, _| kept.contains(key));
         self.failed.retain(|key, _| kept.contains(key));
+    }
+
+    /// The keys of the rows drawn, in the order drawn.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.rows.rows().map(|row| row.key)
     }
 
     /// What the session `key` says beyond its title, while it is one the pilot leads.
@@ -288,16 +295,15 @@ impl LedRows {
         }
     }
 
-    /// The rows, but those of `listed`, which the rail lists already as launches on other
-    /// machines: one drawn before its launch's row came folds away.
-    pub(crate) fn draw<T>(
+    /// The rows [`LedRows::sync`] took, each tied to its pilot by the lines of `lines`, as a
+    /// child's row is.
+    pub(crate) fn draw(
         &mut self,
-        listed: &HashMap<String, T>,
+        lines: &HashMap<String, Lines>,
         shell: Option<WeakEntity<Shell>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        self.sync(listed, cx);
         let p = palette(cx);
         let mut drawn = Vec::new();
         for slot in self.rows.rows() {
@@ -395,8 +401,12 @@ impl LedRows {
             let named = div()
                 .id(led_row_id(key))
                 .aria_label(title)
+                .flex_1()
+                .min_w_0()
                 .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
                 .test_support();
+            let tie = lines.get(key).cloned().unwrap_or_default();
+            let named = tied(key, 1, true, &tie, p, named);
             drawn.push(Item::new(led_item_id(key), slot.placement, named).into_any_element());
         }
         drawn
