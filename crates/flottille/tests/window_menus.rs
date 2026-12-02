@@ -1,6 +1,7 @@
 //! The "⋯" menus of the session (#590), on GPUI's test platform in front of a real daemon whose
 //! agents are the fake ACP agent: the agent's menu in the rail has an icon of its own for each row
-//! and offers Detach to a led session. No window opens on a screen.
+//! and offers Detach to a led session, and the sidebar's Detach of a session an agent handed to
+//! the user is one short line whatever its launcher's title. No window opens on a screen.
 
 use crate::common;
 
@@ -11,7 +12,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::session_id;
+use flottille_window::tree::{session_detach_id, session_id, session_menu_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -21,11 +22,16 @@ use serde_json::json;
 /// What the lead's first message says: long, for the title the sidebar's Detach used to quote.
 const LONG: &str = "begin the docs session and bring every route of the public API under the new guard before the release";
 
+/// What the first message of a lead that hands its session to the user says: long too.
+const HANDING: &str = "hand over the docs session and bring every route of the public API under the new guard before the release";
+
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
-            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]}
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]},
+        {"when": "hand over the docs session", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "handed"}}}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     user
@@ -48,6 +54,12 @@ fn agents(user: &User) -> Vec<serde_json::Value> {
 
 /// A lead the user started in the project `atlas` and the session it leads: their ids.
 fn lead_and_led(user: &User) -> (String, String) {
+    lead_and_launched(user, LONG)
+}
+
+/// A lead the user started in the project `atlas` with `message`, and the session it launched:
+/// their ids.
+fn lead_and_launched(user: &User, message: &str) -> (String, String) {
     let folder = user.path("work/atlas");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "atlas\n").unwrap();
@@ -56,7 +68,10 @@ fn lead_and_led(user: &User) -> (String, String) {
     user.call("project.add", json!({"folder": folder, "name": "atlas"}))
         .unwrap();
     let lead = user
-        .call("agent.start", json!({"project": "atlas", "message": LONG}))
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": message}),
+        )
         .unwrap()["agent"]["id"]
         .as_str()
         .unwrap()
@@ -76,8 +91,8 @@ fn lead_and_led(user: &User) -> (String, String) {
     eventually("the session exists", || agents(user).len() == 2);
     let led = agents(user)
         .into_iter()
-        .find(|agent| agent["led_by"] == lead.as_str())
-        .expect("a session led by the lead")["id"]
+        .find(|agent| agent["launched_by"] == lead.as_str())
+        .expect("a session the lead launched")["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -231,4 +246,44 @@ fn a_session_nobody_leads_has_no_detach_in_its_rail_menu(cx: &mut TestAppContext
     settle(cx);
     assert!(present(cx, "rail-agent-end"), "the menu is open");
     assert!(!present(cx, "rail-agent-detach"));
+}
+
+fn said(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .try_find(id.to_owned())
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn detach_in_the_sidebar_menu_of_a_handed_session_is_one_line_whatever_its_launcher_s_title(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, handed) = lead_and_launched(&user, HANDING);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the handed session's row", |cx| {
+        present(cx, &session_id(&handed).to_string())
+    });
+    settle(cx);
+
+    cx.update(|window, cx| window.hover(session_id(&handed), cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(session_menu_id(&handed), cx));
+    settle(cx);
+    let detach = session_detach_id(&handed).to_string();
+    let row = cx.update(|window, _| window.find(detach.clone()).bounds());
+    assert!(row.size.height < px(56.), "{row:?} is two lines at most");
+    assert_eq!(
+        said(cx, &format!("{detach}-label")).as_deref(),
+        Some("Detach from its lead")
+    );
+    // The launcher's title is the fainter second line, one line high.
+    let title = said(cx, &format!("{detach}-detail")).expect("the launcher's title");
+    assert!(title.contains("hand over the docs session"), "{title}");
+    let detail = cx.update(|window, _| window.find(format!("{detach}-detail")).bounds());
+    assert!(detail.size.height < px(24.), "{detail:?} is one line");
+    let label = cx.update(|window, _| window.find(format!("{detach}-label")).bounds());
+    assert!(label.size.height < px(24.), "{label:?} is one line");
 }
