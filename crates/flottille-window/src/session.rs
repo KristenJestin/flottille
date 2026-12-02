@@ -430,12 +430,18 @@ pub struct Launch {
 /// A launch of another machine shown in the page, and the link that reads it there.
 struct Aside {
     launch: Launch,
+    /// Its machine (`None`: this one), whose answers to what it asks are the page's.
+    machine: Option<String>,
     /// Its machine's actions, and where its conversation is read.
     asks: crate::actions::Actions,
     follow: Follow,
     link: SessionLink,
-    /// Its state, as its machine's tree says it; `None` before it is read.
-    state: Option<String>,
+    /// It, as its machine's tree says it: its state and the questions it asks its launcher;
+    /// `None` before it is read.
+    agent: Option<TreeAgent>,
+    /// The decisions on requests its conversation says: numbers of its machine, never mixed
+    /// with those of the page's.
+    decisions: HashMap<u64, String>,
 }
 
 pub struct SessionPage {
@@ -1050,6 +1056,10 @@ impl SessionPage {
 
     /// The decision the page knows of a request.
     pub fn decision(&self, number: u64) -> Option<&str> {
+        // A launch of another machine's numbers are its machine's: the page's own say nothing.
+        if let Some(aside) = &self.aside {
+            return aside.decisions.get(&number).map(String::as_str);
+        }
         self.decisions
             .get(&number)
             .or_else(|| self.requests.get(&number)?.decision.as_ref())
@@ -1818,6 +1828,7 @@ impl SessionPage {
     /// machine (`asks` and `follow` are that machine's), and Stop goes there.
     pub fn show_launch(
         &mut self,
+        machine: Option<String>,
         launch: Launch,
         (asks, follow): (crate::actions::Actions, Follow),
         cx: &mut Context<Self>,
@@ -1853,13 +1864,47 @@ impl SessionPage {
         );
         self.aside = Some(Aside {
             launch,
+            machine,
             asks,
             follow,
             link,
-            state: None,
+            agent: None,
+            decisions: HashMap::new(),
         });
         self.refresh_conversation(cx);
         cx.notify();
+    }
+
+    /// Whether an answer of `machine` (`None`: this one) about `session` is for what the page
+    /// shows in its place: the launch of another machine than its own it shows.
+    pub fn shows_launch(&self, machine: Option<&str>, session: &str) -> bool {
+        self.aside.as_ref().is_some_and(|aside| {
+            aside.machine.as_deref() == machine && aside.launch.agent == session
+        })
+    }
+
+    /// The actions that reach the agent shown, and its id there: those of its machine for a
+    /// launch of another machine, the page's own otherwise.
+    fn shown_there(&self) -> (&crate::actions::Actions, String) {
+        match &self.aside {
+            Some(aside) => (&aside.asks, aside.launch.agent.clone()),
+            None => (&self.asks, self.shown.clone()),
+        }
+    }
+
+    /// The decisions the conversation shown says.
+    fn decisions_shown(&mut self) -> &mut HashMap<u64, String> {
+        match &mut self.aside {
+            Some(aside) => &mut aside.decisions,
+            None => &mut self.decisions,
+        }
+    }
+
+    /// What the machine of the agent shown answered to its Stop: a refusal is said.
+    pub fn stop_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        if let Some(why) = refused {
+            toast(Toast::failure(NOT_STOPPED).detail(why), cx);
+        }
     }
 
     /// A new link for the conversation shown: the page's own, or the one of the launch of another
@@ -1974,11 +2019,18 @@ impl SessionPage {
                     return;
                 }
                 SessionUpdate::Tree(tree) => {
-                    let state = tree.first().map(|agent| agent.state.clone());
-                    if let Some(aside) = &mut self.aside
-                        && aside.state != state
-                    {
-                        aside.state = state;
+                    let Some(aside) = &mut self.aside else {
+                        return;
+                    };
+                    let agent = tree
+                        .iter()
+                        .find(|agent| agent.id == aside.launch.agent)
+                        .or(tree.first())
+                        .cloned();
+                    if aside.agent != agent {
+                        aside.agent = agent;
+                        self.refresh_conversation(cx);
+                        self.ask_dock.update(cx, |_, cx| cx.notify());
                         cx.notify();
                     }
                     return;
@@ -2013,11 +2065,11 @@ impl SessionPage {
             }
             SessionUpdate::Earlier { events, earlier } => {
                 // What newer events decided stands.
-                let known = self.decisions.clone();
+                let known = self.decisions_shown().clone();
                 for event in &events {
                     self.note_decision(event);
                 }
-                self.decisions.extend(known);
+                self.decisions_shown().extend(known);
                 let mut events = events;
                 let shown = self.conversation.update(cx, |view, _| view.take_events());
                 events.extend(shown);
@@ -2246,7 +2298,7 @@ impl SessionPage {
             _ => None,
         };
         if let (Some(decision), Some(number)) = (decision, event.data["number"].as_u64()) {
-            self.decisions.insert(number, decision.to_owned());
+            self.decisions_shown().insert(number, decision.to_owned());
         }
     }
 
@@ -2304,11 +2356,8 @@ impl SessionPage {
             .collect();
         for name in wanted {
             self.asked_pictures.insert(name.clone());
-            let command = Command::Image {
-                session: self.shown.clone(),
-                name,
-            };
-            self.asks.send(command);
+            let (asks, session) = self.shown_there();
+            asks.send(Command::Image { session, name });
         }
     }
 
@@ -2322,11 +2371,9 @@ impl SessionPage {
             return;
         }
         self.text_wanted = Some(file.to_owned());
-        let command = Command::Image {
-            session: self.shown.clone(),
-            name: file.to_owned(),
-        };
-        self.asks.send(command);
+        let (asks, session) = self.shown_there();
+        let name = file.to_owned();
+        asks.send(Command::Image { session, name });
     }
 
     /// A picture read back from the daemon: the rows that show it draw it. A pasted text comes
@@ -2596,12 +2643,12 @@ impl SessionPage {
         answers: Vec<flottille_core::question::Answer>,
         _: &mut Context<Self>,
     ) {
-        let command = Command::AnswerQuestion {
-            session: self.shown.clone(),
+        let (asks, session) = self.shown_there();
+        asks.send(Command::AnswerQuestion {
+            session,
             seq,
             answers,
-        };
-        self.asks.send(command);
+        });
     }
 
     /// What the daemon answered to the answer of the question of `seq`.
@@ -2635,6 +2682,12 @@ impl SessionPage {
     /// The questions of the agent shown the user may answer: the root's to the user, or those an
     /// agent the session launched asked its launcher.
     fn shown_questions(&self) -> Option<&[crate::model::OpenQuestion]> {
+        if let Some(aside) = &self.aside {
+            return aside
+                .agent
+                .as_ref()
+                .map(|agent| agent.launcher_questions.as_slice());
+        }
         let shown = self.tree.iter().find(|a| a.id == self.shown)?;
         Some(match shown.parent.is_none() {
             true => &shown.questions,
@@ -3339,7 +3392,7 @@ impl SessionPage {
     /// Why Stop is not offered for the agent shown, `None` while it runs and can be stopped.
     pub fn stop_refusal(&self) -> Option<&'static str> {
         let state = match &self.aside {
-            Some(aside) => aside.state.as_deref()?,
+            Some(aside) => aside.agent.as_ref()?.state.as_str(),
             None => self
                 .tree
                 .iter()
@@ -3352,19 +3405,14 @@ impl SessionPage {
 
     /// Stop in the bar of an agent the session launched: it is stopped, with what it launched,
     /// on its own machine, and its launcher is told.
-    pub fn stop_shown(&mut self, cx: &mut Context<Self>) {
+    pub fn stop_shown(&mut self, _: &mut Context<Self>) {
         if self.shown == self.opened.id || self.stop_refusal().is_some() {
             return;
         }
         // A launch of another machine is stopped there, as one of the page's own machine is
         // here.
-        if let Some(aside) = &self.aside {
-            let session = aside.launch.agent.clone();
-            aside.asks.send(Command::Stop { session });
-            return;
-        }
-        let session = self.shown.clone();
-        self.perform(Command::Stop { session }, cx);
+        let (asks, session) = self.shown_there();
+        asks.send(Command::Stop { session });
     }
 
     /// "launched by <launcher>" in the header while an agent the session launched is shown: a
@@ -7840,6 +7888,9 @@ pub const LAUNCHER_ANSWERS: &str =
 /// The element id of Stop in the bar of an agent the session launched.
 pub const STOP_SHOWN: &str = "stop-shown";
 
+/// The toast of a Stop of an agent the session launched that its machine refused.
+pub const NOT_STOPPED: &str = "The agent was not stopped";
+
 /// What a led session's page says above its composer, before its pilot's name.
 /// The line above a led session's composer: it names no session, whose title would make it a
 /// paragraph.
@@ -9016,7 +9067,7 @@ fn remote_row(
         .aria_label(said)
         .child(words)
         .test_support();
-    let machine = remote.machine.clone();
+    let machine = Some(remote.machine.clone());
     let launch = Launch {
         key: remote.key.clone(),
         agent: remote.agent.clone(),
@@ -9079,7 +9130,7 @@ fn remote_row(
         // (#1537).
         .on_click(move |_, _, cx| {
             if let (Some(shell), Some(page)) = (&shell, page.upgrade()) {
-                let (machine, launch) = (Some(machine.clone()), launch.clone());
+                let (machine, launch) = (machine.clone(), launch.clone());
                 shell
                     .update(cx, |shell, cx| {
                         shell.show_launch(&page, machine, launch, cx)

@@ -2095,11 +2095,11 @@ impl Shell {
             Some(reach) => reach.clone(),
             None => {
                 let reach = self.connections_to(machine.as_deref());
-                self.reaches.insert(machine, reach.clone());
+                self.reaches.insert(machine.clone(), reach.clone());
                 reach
             }
         };
-        page.update(cx, |page, cx| page.show_launch(launch, reach, cx));
+        page.update(cx, |page, cx| page.show_launch(machine, launch, reach, cx));
     }
 
     /// The machine (`None`: this one) and the id there of the session of the row `row`.
@@ -3835,6 +3835,9 @@ impl Shell {
     }
 
     fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if self.to_a_launch_shown(&update, window, cx) {
+            return;
+        }
         match update {
             Update::Machine { machine, update } => self.apply_of(machine, *update, window, cx),
             // This machine's: what fills its pages goes to them, wherever they wait.
@@ -3843,6 +3846,62 @@ impl Shell {
             }
             update => self.take(update, window, cx),
         }
+    }
+
+    /// What the machine of a launch a page shows in its launcher's page answered to what the page
+    /// asked of it (its Stop, an answer, a picture): it goes to that page, as a local one's does,
+    /// whichever machine's pages are in front. Whether it did.
+    fn to_a_launch_shown(
+        &mut self,
+        update: &Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (machine, outcome) = match update {
+            Update::Machine { machine, update } => match update.as_ref() {
+                Update::Done(outcome) => (Some(machine.as_str()), outcome),
+                _ => return false,
+            },
+            Update::Done(outcome) => (None, outcome),
+            _ => return false,
+        };
+        let (Outcome::Stopped { session, .. }
+        | Outcome::QuestionAnswered { session, .. }
+        | Outcome::ImageRead { session, .. }) = outcome
+        else {
+            return false;
+        };
+        let Some(page) = self
+            .session_page
+            .iter()
+            .chain(self.kept_pages.values())
+            .find(|page| page.read(cx).shows_launch(machine, session))
+            .cloned()
+        else {
+            return false;
+        };
+        match outcome.clone() {
+            Outcome::Stopped { refused, .. } => {
+                page.update(cx, |page, cx| page.stop_answered(refused, cx));
+            }
+            Outcome::QuestionAnswered {
+                session,
+                seq,
+                refused,
+            } => {
+                if refused.is_none() {
+                    crate::question_card::answers_sent(&session, seq, cx);
+                }
+                page.update(cx, |page, cx| {
+                    page.question_answered(seq, refused, window, cx)
+                });
+            }
+            Outcome::ImageRead { name, image, .. } => {
+                page.update(cx, |page, cx| page.picture_read(name, image, cx));
+            }
+            _ => {}
+        }
+        true
     }
 
     /// An update of another machine's connections: what its pages asked fills its pages only,
@@ -4262,11 +4321,11 @@ impl Shell {
                 if refused.is_none() {
                     crate::question_card::answers_sent(&session, seq, cx);
                 }
-                if let Some(page) = self
-                    .session_page
-                    .clone()
-                    .filter(|page| page.read(cx).id() == session)
-                {
+                // The page of the session, or the one that shows the agent it launched that asked.
+                if let Some(page) = self.session_page.clone().filter(|page| {
+                    let page = page.read(cx);
+                    page.id() == session || page.shown() == session
+                }) {
                     page.update(cx, |page, cx| {
                         page.question_answered(seq, refused, window, cx)
                     });
@@ -4343,6 +4402,11 @@ impl Shell {
                     && page.read(cx).id() == session
                 {
                     page.update(cx, |page, cx| page.end_answered(refused, cx));
+                } else if let Some(page) = self.session_page.clone()
+                    && page.read(cx).shown() == session
+                {
+                    // An agent the session launched, stopped from its page: the page says it.
+                    page.update(cx, |page, cx| page.stop_answered(refused, cx));
                 }
             }
             Outcome::EndingRead { session, read } => {
