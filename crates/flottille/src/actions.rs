@@ -545,7 +545,10 @@ pub async fn prepared(
                 "set_settings" => settings_says(&project, &call),
                 "rules" | "about" => Ok(Vec::new()),
                 "set_rules" => rules_say(&project, &call),
-                "set_about" => about_says(daemon, &call),
+                "set_about" => {
+                    about_shown_whole(&call, &grant.place)?;
+                    about_says(daemon, &call)
+                }
                 other => Err(unknown("project", other, PROJECT_ACTIONS)),
             }
         }
@@ -2621,6 +2624,54 @@ pub fn about_carried(daemon: &Daemon, args: &Value) -> Result<(), String> {
             missing.join(", ")
         )),
     }
+}
+
+/// Whether the user reads each field of a `set_about` on its card as it would be kept: a field
+/// the card masks (a secret, a value of the environment or the vault) would be shown, and signed
+/// for all machines, as other than what the agent proposed; an invisible character (zero width,
+/// a bidi control) would hide or reorder what the user reads. Refused at once, never saying the
+/// value.
+fn about_shown_whole(call: &ProjectCall, place: &Place) -> Result<(), Outcome> {
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        let Some(text) = text else { continue };
+        let holds = match key {
+            "notes" => "hold",
+            _ => "holds",
+        };
+        if text.chars().any(invisible) {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} an invisible character (zero width or a \
+                 direction control), which the user could not see on the card: send the text \
+                 without it"
+            )));
+        }
+        if crate::mcp::masked(text, place) != *text {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} a value Flottille masks (a secret, or a value of \
+                 the environment or the vault), which the user could not read on the card: keep \
+                 secrets in the vault and name the entry instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A character that takes no width or changes the direction of what follows it.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// What `set_about` changes, each field before and after, or the refusal `about.set` would give
