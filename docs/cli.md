@@ -122,10 +122,22 @@ trackers use only (`gh`, `bkt`, `acli`; `docs/forges.md`, "The programs it needs
 not, its version and whether it is signed in. A missing one or one signed out is a warning that
 says what to do (the installation page, and a command where one fits most systems; the sign-in
 command), never a failure, and `ready` stays the providers'. `--json` adds `"forges_and_trackers":
-[{"program", "host", "found", "path", "version", "signed_in", "install", "sign_in", "problem",
-"used_by", "warning"}]`, a state of `project.programs` (`docs/protocol.md`) with the repositories
-and trackers that use it (`"shop: api"`, `"shop: tracker"`) and its `warning` (`null` when
-nothing is wrong), the warnings also being in `"warnings"`.
+[{"program", "host", "found", "path", "version", "signed_in", "account", "scopes",
+"missing_scopes", "install", "sign_in", "problem", "used_by", "warning"}]`, a state of
+`project.programs` (`docs/protocol.md`) with the repositories and trackers that use it (`"shop:
+api"`, `"shop: tracker"`) and its `warning` (`null` when nothing is wrong), the warnings also being
+in `"warnings"`. For `gh`, `account` is the account it is signed in with, masked to its first
+letter (`o***`), `scopes` the scopes its token lists (`null` when it lists none: a fine-grained
+token, whose scopes are then not known), and `missing_scopes` those a push of the registered
+projects needs and it lacks: `repo`, and `workflow` for a repository that has `.github/workflows/`.
+A missing scope is a warning, never a failure, saying whose `gh` it is and what to run there
+(`gh on server (user flottille) lacks the workflow scope: run `gh auth refresh -s workflow`
+there`): the sign-in of a machine is that machine's and its user's. `workflow` is asked for only
+of a repository pushed over HTTPS: GitHub checks it of a token, and an SSH push has none. For a
+host other than `github.com` the command names it (`gh auth refresh -h <host> -s workflow`).
+Doctor reports the `gh` of **the user who runs it**: a daemon that runs as another user (a
+server's system user) has its own `gh` and its own sign-in, which the project's Settings, Forge
+row, shows.
 
 The sandbox's state is the daemon's, asked of it; doctor starts no daemon (one that will not start
 is what it may be run to find out about). `--json` adds `"sandbox"`, as `daemon.status` gives it
@@ -142,7 +154,7 @@ ok   Claude login: ~/.claude/.credentials.json
 Claude agents can run.
 OpenCode agents cannot run: opencode is not enabled (`enabled = true` under [opencode] in providers.toml enables it)
 Forges and trackers:
-ok   gh: 2.60.0 (/usr/bin/gh), signed in to github.com
+ok   gh: 2.60.0 (/usr/bin/gh), signed in to github.com as o***
 warn acli is not on PATH, and example.atlassian.net (shop: tracker) needs it: install it from https://developer.atlassian.com/cloud/acli/guides/install-acli/; the rest of Flottille works without it
 warn claude is 2.1.300, and this Flottille was checked against 2.1.295: its stream-json mode may have changed
 ```

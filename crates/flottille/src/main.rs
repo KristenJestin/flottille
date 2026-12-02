@@ -45,6 +45,7 @@ mod files;
 mod findings;
 mod follow;
 mod forge;
+mod forge_scopes;
 mod gate;
 mod ghost;
 mod git;
