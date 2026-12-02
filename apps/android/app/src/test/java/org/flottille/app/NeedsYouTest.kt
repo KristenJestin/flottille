@@ -432,9 +432,9 @@ class NeedsYouTest {
 
         rule.onNodeWithTag("call-arg:4:text", useUnmergedTree = true).assertTextContains("line 1 of the message", substring = true)
         rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
-        rule.onNodeWithText("Show all").performClick()
+        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).assertTextContains("Show all").performClick()
         rule.onNodeWithTag("call-arg:4:text", useUnmergedTree = true).assertTextContains("line 40 of the message", substring = true)
-        rule.onNodeWithText("Show less").performClick()
+        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).assertTextContains("Show less").performClick()
         rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
     }
 
