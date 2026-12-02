@@ -1059,3 +1059,176 @@ fn the_only_led_row_of_a_pilot_is_tied_to_it(cx: &mut TestAppContext) {
     assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
     assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
 }
+
+/// A pilot in `atlas` with one live child, `Review`, and no led session: their ids.
+fn pilot_with_child(user: &User) -> (String, String) {
+    atlas(user);
+    let lead = user
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": "begin the docs session"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the child exists", || {
+        agents(user).iter().any(|a| a["parent"] == lead.as_str())
+    });
+    let child = agents(user)
+        .into_iter()
+        .find(|a| a["parent"] == lead.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (lead, child)
+}
+
+fn only_a_child_turns() -> Value {
+    json!([
+        {"when": DOCS, "do": [
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Review", "brief": "Review the pull request",
+                    "kind": "child"}}}]},
+        {"when": "Review the pull request", "do": [{"hang": true}]}
+    ])
+}
+
+/// What the window knows of a launch of `lead` on the machine `server`: its key is its row's id
+/// among the Agents.
+fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
+    RemoteAgent {
+        key: format!("server:{agent}"),
+        machine: "server".into(),
+        agent: agent.into(),
+        caller: lead.into(),
+        kind: kind.into(),
+        title: format!("Work of {agent}"),
+        state: if ended { "reported" } else { "running" }.into(),
+        mark: if ended {
+            AgentState::Completed
+        } else {
+            AgentState::Running
+        },
+        icon: "desktop".into(),
+        colour: "grey".into(),
+        offline: false,
+        ended,
+    }
+}
+
+/// The launches the window knows now, with no more poll, as it shares them.
+fn know(launches: Vec<RemoteAgent>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.set_global(RemoteAgents(launches));
+        cx.refresh_windows();
+    });
+}
+
+/// The window on `user`, its pilot `lead` opened, the row of its child `child` drawn.
+fn on_the_pilot<'a>(
+    user: &User,
+    lead: &str,
+    child: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(lead))
+    });
+    open(&shell, lead, cx);
+    let row = ElementId::Name(format!("rail-row-{child}").into());
+    until(&shell, cx, "the child's row", |cx| present(cx, row.clone()));
+    settle(cx);
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn a_led_launch_that_ends_leaves_no_line_under_the_last_child(cx: &mut TestAppContext) {
+    let user = user(only_a_child_turns());
+    let (lead, child) = pilot_with_child(&user);
+    let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+    let row = ElementId::Name("rail-remote-s1-row".into());
+
+    // A session the pilot leads on another machine comes under its child: the child's line goes
+    // on to it.
+    know(vec![launched(&lead, "s1", "led", false)], cx);
+    settle(cx);
+    assert!(present(cx, row.clone()), "the launch's row");
+    assert!(
+        present(cx, format!("elbow-below-{child}")),
+        "the child's line goes on to the launch"
+    );
+
+    // It ends, its row folds away: the child is the last again, its line stops at its row.
+    know(Vec::new(), cx);
+    settle(cx);
+    assert!(!present(cx, row), "the row is gone");
+    assert!(
+        !present(cx, format!("elbow-below-{child}")),
+        "a line that leads to nothing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_branch_line(
+    cx: &mut TestAppContext,
+) {
+    let user = user(only_a_child_turns());
+    let (lead, child) = pilot_with_child(&user);
+    let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+    let (row, key) = (
+        ElementId::Name("rail-remote-c1-row".into()),
+        launched(&lead, "c1", "child", false).key,
+    );
+
+    know(vec![launched(&lead, "c1", "child", false)], cx);
+    settle(cx);
+    assert!(present(cx, row.clone()), "the child's row");
+    let (pilot, kid, remote) = cx.update(|window, _| {
+        (
+            found(window, format!("rail-row-{lead}")).bounds(),
+            found(window, format!("rail-row-{child}")).bounds(),
+            found(window, row.clone()).bounds(),
+        )
+    });
+    // As indented as the child of this machine, after it, and no root.
+    assert!(remote.left() > pilot.left(), "{pilot:?} {remote:?}");
+    assert_eq!(remote.left(), kid.left(), "{kid:?} {remote:?}");
+    assert!(kid.bottom() <= remote.top(), "{kid:?} {remote:?}");
+    // Its branch line turns into it, and its sibling's goes on to it.
+    assert!(present(cx, format!("elbow-turn-{key}")), "no branch line");
+    assert!(
+        present(cx, format!("elbow-below-{child}")),
+        "the sibling's line stops"
+    );
+    assert!(
+        !present(cx, format!("elbow-below-{key}")),
+        "the last line goes on"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_of_another_machine_that_ended_keeps_its_branch_line(cx: &mut TestAppContext) {
+    let user = user(only_a_child_turns());
+    let (lead, child) = pilot_with_child(&user);
+    let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+    let key = launched(&lead, "c1", "child", true).key;
+
+    know(vec![launched(&lead, "c1", "child", true)], cx);
+    settle(cx);
+    // It is among the pilot's ended children: open the row that gathers them.
+    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
+    settle(cx);
+    let row = ElementId::Name("rail-remote-c1-row".into());
+    assert!(present(cx, row.clone()), "the ended child's row");
+    let (pilot, remote) = cx.update(|window, _| {
+        (
+            found(window, format!("rail-row-{lead}")).bounds(),
+            found(window, row.clone()).bounds(),
+        )
+    });
+    assert!(remote.left() > pilot.left(), "{pilot:?} {remote:?}");
+    assert!(present(cx, format!("elbow-turn-{key}")), "no branch line");
+}
