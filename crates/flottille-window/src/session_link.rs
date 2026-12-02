@@ -226,6 +226,17 @@ pub fn tree_of(entries: &Value) -> Vec<TreeAgent> {
             agent.lasting = true;
         }
     }
+    // Its depth in this tree, each agent one under its launcher: the tree lists a launcher before
+    // what it launched.
+    let mut depths: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for agent in &mut tree {
+        if let Some(parent) = &agent.parent
+            && let Some(depth) = depths.get(parent)
+        {
+            agent.depth = depth + 1;
+        }
+        depths.insert(agent.id.clone(), agent.depth);
+    }
     tree
 }
 

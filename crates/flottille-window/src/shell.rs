@@ -5890,17 +5890,11 @@ impl Shell {
         self.sessions.values().cloned().collect()
     }
 
-    /// What the page of the session `id` says of the sessions it leads that its tree does not
-    /// hold: those launched on another machine, whose row is their launch's. The sessions its
-    /// tree holds, of its own machine, are rows of that tree (#1537).
+    /// The sessions the session `id` leads, here and on other machines: the rows of its tree
+    /// take their titles, and those its tree does not hold have a row of their own (#1537).
     fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
-        let launched = self.snapshot.elsewhere.iter().filter(|session| {
-            session
-                .elsewhere
-                .as_ref()
-                .is_some_and(|there| !there.listed)
-        });
-        crate::leads::led_lines(id, launched)
+        let read = &self.snapshot;
+        crate::leads::led_lines(id, read.sessions.iter().chain(read.elsewhere.iter()))
     }
 
     /// The pull request of a session: the daemon's, with what it is about, else the one of the

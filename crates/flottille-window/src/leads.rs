@@ -250,6 +250,15 @@ impl LedRows {
         self.failed.retain(|key, _| kept.contains(key));
     }
 
+    /// The title of the led session `key`, as its pilot was last given it.
+    pub(crate) fn title_of(&self, key: &str) -> Option<&str> {
+        self.lines
+            .iter()
+            .flatten()
+            .find(|line| line.key == key)
+            .map(|line| line.title.as_str())
+    }
+
     /// The keys of the rows drawn, in the order drawn.
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.rows.rows().map(|row| row.key)

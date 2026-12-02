@@ -503,19 +503,25 @@ type MarkOf = (
 );
 
 impl Session {
-    /// Whether an agent launched it: led by one (here or on another machine), a child an agent of
-    /// another machine launched, or a session or a child an agent of this machine launched on
-    /// another. It belongs to its launcher's Agents panel, never to the sidebar, which holds the
-    /// user's sessions only (#1537, `docs/remote.md`, "Machines are one"); a session handed to the
-    /// user is theirs.
+    /// Whether an agent launched it and its launcher's Agents panel shows it: led by an agent of
+    /// its own machine, or a session or a child an agent of this machine launched on another. It
+    /// belongs to that panel, never to the sidebar, which holds the user's sessions only (#1537,
+    /// `docs/remote.md`, "Machines are one"); a session handed to the user is theirs.
     pub fn launched(&self) -> bool {
-        self.led_by.is_some()
+        // The machine of the session and that of its pilot's session: a session led from another
+        // machine has no panel this window draws it in yet, its pilot's tree being read there.
+        let machine = self.elsewhere.as_ref().map(|there| there.machine.as_str());
+        let pilot_machine = self
+            .pilot
+            .as_deref()
+            .map(|pilot| pilot.split_once('@').map(|(_, machine)| machine));
+        (self.led_by.is_some() && pilot_machine == Some(machine))
             || self.child
-            || self.child_of.is_some()
-            || self
-                .elsewhere
-                .as_ref()
-                .is_some_and(|there| !there.listed && !there.here)
+            || (self.pilot.is_some()
+                && self
+                    .elsewhere
+                    .as_ref()
+                    .is_some_and(|there| !there.listed && !there.here))
     }
 }
 
@@ -2457,6 +2463,7 @@ mod tests {
             .iter()
             .map(|s| s.id.as_str())
             .collect();
+        // Led from another machine, whose tree this window does not hold: its row stays.
         assert!(app.contains(&"r1@pc") && app.contains(&"a1"), "{app:?}");
     }
 
@@ -3814,7 +3821,8 @@ mod tests {
         .with_elsewhere(&machines)
         .with_lists(&machines, None);
 
-        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3"]);
+        // r1 and r3 here, and the user's own session on server.
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3", "s1@server"]);
         // Still known, for its launcher's Agents panel.
         assert!(snapshot.session("r2").is_some());
         assert!(snapshot.elsewhere.iter().any(|s| s.id == "a1@server"));

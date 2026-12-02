@@ -2375,7 +2375,12 @@ impl SessionPage {
     /// the user may answer too (#1537). Before its conversation is read, the page cannot say
     /// them: the dock keeps its cards, and drops those the tree says were answered.
     pub(crate) fn asks(&self, cx: &App) -> crate::ask_dock::Asks {
-        let waiting = self.read.then(|| {
+        // An agent the session launched that asks nothing leaves the root's cards as they are.
+        let own = self.shown == self.opened.id
+            || self
+                .shown_questions()
+                .is_some_and(|asked| !asked.is_empty());
+        let waiting = (self.read && own).then(|| {
             let view = self.conversation.read(cx);
             let mut waiting = Vec::new();
             for &at in &view.specials {
@@ -2399,9 +2404,15 @@ impl SessionPage {
             waiting.sort_by_key(|w| w.at);
             waiting
         });
-        let asking = self
-            .shown_questions()
-            .map(|questions| questions.iter().map(|q| q.seq).collect());
+        let asking = match own {
+            true => self.shown_questions(),
+            false => self
+                .tree
+                .iter()
+                .find(|a| a.parent.is_none())
+                .map(|root| root.questions.as_slice()),
+        }
+        .map(|questions| questions.iter().map(|q| q.seq).collect());
         crate::ask_dock::Asks {
             waiting,
             asking,
@@ -8950,7 +8961,15 @@ impl Render for SessionRail {
             .cloned()
             .collect();
         seen.sort_by(|a, b| (a.kind != "led", &a.key).cmp(&(b.kind != "led", &b.key)));
-        self.led.sync(&self.remote_seen, cx);
+        // A led session its tree holds is a row of that tree; one launched on another machine is
+        // its launch's row.
+        let held: HashMap<String, ()> = self
+            .remote_seen
+            .keys()
+            .chain(self.agents.iter().map(|a| &a.id))
+            .map(|key| (key.clone(), ()))
+            .collect();
+        self.led.sync(&held, cx);
         // The lines that tie each child to its parent, from the order the rows are drawn in.
         let mut keys: Vec<String> = listed
             .iter()
@@ -9094,7 +9113,18 @@ impl Render for SessionRail {
             let (name, said) = match kid {
                 false => (runs, None),
                 true if review => (agent.name.clone(), Some(review_said(&agent.extensions))),
-                true => (agent.name.clone(), Some(second_line(agent))),
+                // A session it leads is named by its own title, as the sidebar would.
+                true => (
+                    match agent.lasting {
+                        true => self
+                            .led
+                            .title_of(&agent.id)
+                            .unwrap_or(&agent.name)
+                            .to_owned(),
+                        false => agent.name.clone(),
+                    },
+                    Some(second_line(agent)),
+                ),
             };
             let waiting_line =
                 (agent.waits_on_subscription || agent.compacting || agent.out_of_quota.is_some())
