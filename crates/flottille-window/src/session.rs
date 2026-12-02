@@ -2046,6 +2046,7 @@ impl SessionPage {
             session: self.opened.id.clone(),
             number,
             fields,
+            aimed: false,
         };
         self.perform(command, cx);
     }

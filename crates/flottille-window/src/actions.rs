@@ -790,6 +790,9 @@ pub enum Command {
         session: String,
         number: u64,
         fields: Vec<(String, String)>,
+        /// The session is another machine's, reached through the aim, which signs each request
+        /// for it with the device key: `about.share` is asked plainly there, never signed here.
+        aimed: bool,
     },
 }
 
@@ -1834,6 +1837,17 @@ impl Actions {
                 method,
                 params,
                 then,
+            },
+            Command::AllowAbout {
+                session,
+                number,
+                fields,
+                ..
+            } if shown.is_some() => Command::AllowAbout {
+                session,
+                number,
+                fields,
+                aimed: true,
             },
             command => command,
         };
@@ -4281,6 +4295,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             number,
             fields,
+            aimed,
         } => {
             let params = Value::Object(
                 fields
@@ -4288,17 +4303,22 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     .map(|(key, text)| (key, Value::String(text)))
                     .collect(),
             );
-            let answered =
-                signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
-                    .map_err(|why| format!("About you was not shared with all machines: {why}"))
-                    .and_then(|_| {
-                        ask_alone(
-                            connect,
-                            "approval.approve",
-                            json!({"number": number}),
-                            bounds.quick,
-                        )?
-                    });
+            let shared = match aimed {
+                true => {
+                    ask_alone(connect, "about.share", params, bounds.quick).and_then(|asked| asked)
+                }
+                false => signed_by_device(connect, sign, None, "about.share", params, bounds.quick),
+            };
+            let answered = shared
+                .map_err(|why| format!("About you was not shared with all machines: {why}"))
+                .and_then(|_| {
+                    ask_alone(
+                        connect,
+                        "approval.approve",
+                        json!({"number": number}),
+                        bounds.quick,
+                    )?
+                });
             match answered {
                 Ok(answered) => Outcome::Answered {
                     session,
