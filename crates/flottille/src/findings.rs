@@ -340,7 +340,8 @@ struct Filed {
     issue: String,
 }
 
-/// Answers `developer.reports`, `developer.report_filed` and `developer.reports_export`.
+/// Answers `developer.reports`, `developer.report_filed` and `developer.reports_export` (the open
+/// findings only).
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
     let unavailable = |error: flottille_core::Error| Failure::new("unavailable", error.to_string());
     match method {
@@ -370,7 +371,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             Ok(json!({"id": id, "filed": issue}))
         }
         "developer.reports_export" => {
-            let findings = daemon.read(|store| store.findings()).map_err(unavailable)?;
+            // What the agent that files the issues needs: the findings nobody filed yet.
+            let findings: Vec<Finding> = daemon
+                .read(|store| store.findings())
+                .map_err(unavailable)?
+                .into_iter()
+                .filter(|finding| finding.filed.is_none())
+                .collect();
             let file = daemon.paths.state.join("findings.json");
             let body = serde_json::to_string_pretty(&json!({"findings": findings}))
                 .map_err(|e| Failure::new("unavailable", e.to_string()))?;

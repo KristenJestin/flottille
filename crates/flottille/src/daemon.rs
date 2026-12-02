@@ -365,6 +365,8 @@ pub struct Daemon {
     pub kept_searches: crate::reads::Kept<crate::tickets::Found>,
     /// The rounds of the items, the windows connected (`docs/items.md`).
     pub items: items::Items,
+    /// The state of the issues of the filed findings, read in the last 30 s.
+    pub kept_issues: crate::reads::Kept<crate::finding_issues::State>,
     /// The developer mode's log (`docs/developer.md`).
     pub developer: developer::Log,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
@@ -503,6 +505,7 @@ impl Daemon {
             kept_tickets: crate::reads::Kept::default(),
             kept_searches: crate::reads::Kept::default(),
             items: items::Items::default(),
+            kept_issues: crate::reads::Kept::default(),
             developer: developer::Log::open(paths),
             inactive_checked: AtomicU64::new(0),
             phone: crate::phone::Phone::default(),
@@ -1089,6 +1092,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.set_commit_checks",
                 "project.progress",
                 "task.run",
+                "developer.report_issues",
             ]
             .contains(&request.method.as_str())
             || extensions::answers(&request.method)
@@ -1152,6 +1156,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                     tickets::progress::call(daemon, request.params).await
                 } else if request.method == "task.run" {
                     tasks::run(&daemon, request.params).await
+                } else if request.method == "developer.report_issues" {
+                    crate::finding_issues::call(daemon, request.params).await
                 } else if extensions::answers(&request.method) {
                     extensions::call(daemon, &request.method, request.params).await
                 } else {
