@@ -492,6 +492,33 @@ pub struct Session {
     pub held: usize,
 }
 
+/// What [`Snapshot::carry_launched`] reads of a session: its id, its launcher's session, its
+/// mark, what it needs of the user and its title.
+type MarkOf = (
+    String,
+    Option<String>,
+    Option<AgentState>,
+    Option<&'static str>,
+    String,
+);
+
+impl Session {
+    /// Whether an agent launched it: led by one (here or on another machine), a child an agent of
+    /// another machine launched, or a session or a child an agent of this machine launched on
+    /// another. It belongs to its launcher's Agents panel, never to the sidebar, which holds the
+    /// user's sessions only (#1537, `docs/remote.md`, "Machines are one"); a session handed to the
+    /// user is theirs.
+    pub fn launched(&self) -> bool {
+        self.led_by.is_some()
+            || self.child
+            || self.child_of.is_some()
+            || self
+                .elsewhere
+                .as_ref()
+                .is_some_and(|there| !there.listed && !there.here)
+    }
+}
+
 /// Whether a request of `approval.list` is a held launch of a led session.
 fn is_held_launch(request: &Value) -> bool {
     request["tool"] == "agent_launch" && request["call"]["kind"] == "led"
@@ -1549,7 +1576,7 @@ impl Snapshot {
             .map(|record| Workspace::of(&record))
             .collect();
         workspaces.sort_by(|a, b| (&a.project, &a.name).cmp(&(&b.project, &b.name)));
-        Snapshot {
+        let mut snapshot = Snapshot {
             projects,
             unconfigured,
             sessions,
@@ -1564,7 +1591,9 @@ impl Snapshot {
                 .collect(),
             homes: Vec::new(),
             this_machine: None,
-        }
+        };
+        snapshot.carry_launched();
+        snapshot
     }
 
     /// Takes the notification centre as `notifications.list` answered it.
@@ -1604,7 +1633,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.project == project && !s.ended)
+            .filter(|s| s.project == project && !s.ended && !s.launched())
             .collect();
         live.sort_by(|a, b| {
             (b.exchanged_at, b.created_at)
@@ -1661,7 +1690,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.ended)
+            .filter(|s| s.ended && !s.launched())
             .collect();
         ended.sort_by(|a, b| b.ended_at.cmp(&a.ended_at).then(a.id.cmp(&b.id)));
         ended
@@ -1952,8 +1981,69 @@ impl Snapshot {
         self.arrange(machines, front);
         self.drop_pilot_loops();
         self.tie_across();
+        self.carry_launched();
         self.projects.sort_by(|a, b| a.name.cmp(&b.name));
         self
+    }
+
+    /// Each launcher's row carries the most urgent mark of its whole launched tree, at any depth
+    /// and on any machine (#1537): a launch that needs the user, else one that runs. Its tooltip
+    /// names that launch (`Needs you: a request of bench`).
+    pub fn carry_launched(&mut self) {
+        let all: Vec<MarkOf> = self
+            .sessions
+            .iter()
+            .chain(&self.elsewhere)
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.pilot.clone(),
+                    s.mark,
+                    s.needs,
+                    s.title.clone(),
+                )
+            })
+            .collect();
+        let rank = |mark: Option<AgentState>| match mark {
+            Some(AgentState::NeedsYou) => 2,
+            Some(AgentState::Running) => 1,
+            _ => 0,
+        };
+        for session in self.sessions.iter_mut().chain(self.elsewhere.iter_mut()) {
+            // The launches under it, depth first, each once.
+            let mut found: Option<(AgentState, Option<&'static str>, &str)> = None;
+            let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
+            let mut below: Vec<&str> = vec![session.id.as_str()];
+            while let Some(launcher) = below.pop() {
+                for (id, pilot, mark, needs, title) in &all {
+                    if pilot.as_deref() != Some(launcher) || !seen.insert(id) {
+                        continue;
+                    }
+                    below.push(id);
+                    if rank(*mark) > found.map_or(0, |(mark, _, _)| rank(Some(mark))) {
+                        found = Some((mark.unwrap_or(AgentState::Idle), *needs, title));
+                    }
+                }
+            }
+            let Some((mark, needs, title)) = found else {
+                continue;
+            };
+            // Its own need, said by its own words, stays; a need only a launch knows of is said
+            // with that launch's name.
+            let own_said = rank(session.mark) > rank(Some(mark))
+                || (rank(session.mark) == rank(Some(mark)) && session.needs.is_some())
+                || (mark == AgentState::Running && session.mark == Some(AgentState::Running));
+            if own_said {
+                continue;
+            }
+            session.mark = Some(mark);
+            session.mark_said = match mark {
+                AgentState::NeedsYou => {
+                    format!("Needs you: {} of {title}", needs.unwrap_or("a request"))
+                }
+                _ => format!("Running: {title}"),
+            };
+        }
     }
 
     /// Drops the pilot of a row that would close a loop, of any length, among the rows' pilots:
@@ -3690,6 +3780,78 @@ mod tests {
             });
         }
         machines
+    }
+
+    /// The ids of the sessions the sidebar lists in `app`, live and ended.
+    fn in_the_sidebar(snapshot: &Snapshot) -> Vec<String> {
+        let mut ids: Vec<String> = snapshot
+            .level_sessions("app", false)
+            .into_iter()
+            .chain(snapshot.ended_sessions())
+            .map(|session| session.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_session_an_agent_launched_is_not_in_the_sidebar() {
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        led["launched_by"] = json!("r1");
+        let mut led_ended = agent("r4", None, "ended", None);
+        led_ended["led_by"] = json!("r1");
+        led_ended["launched_by"] = json!("r1");
+        // Handed to the user: theirs.
+        let mut handed = agent("r3", None, "idle", None);
+        handed["launched_by"] = json!("r1");
+        let machines = led_on_server("started", None, Some("running"));
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, led_ended, handed]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3"]);
+        // Still known, for its launcher's Agents panel.
+        assert!(snapshot.session("r2").is_some());
+        assert!(snapshot.elsewhere.iter().any(|s| s.id == "a1@server"));
+    }
+
+    #[test]
+    fn a_launcher_s_row_carries_the_most_urgent_mark_of_its_tree() {
+        // r1 leads r2, which leads r3, which holds a request for the user.
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        let mut deeper = agent("r3", None, "idle", None);
+        deeper["led_by"] = json!("r2");
+        deeper["title"] = json!("bench");
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, deeper]}),
+            json!({"requests": [{"agent": "r3", "tool": "fs_write", "number": 1}]}),
+            &["r3"],
+        );
+
+        let session = |id: &str| snapshot.session(id).unwrap();
+        assert_eq!(session("r1").mark, Some(AgentState::NeedsYou));
+        assert_eq!(session("r1").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r2").mark, Some(AgentState::NeedsYou));
+        assert_eq!(session("r3").mark_said, "Needs you: a permission");
+
+        // On another machine too: a launch that runs there marks its launcher here.
+        let machines = led_on_server("started", Some("session-turn-ended"), Some("running"));
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+        let launcher = snapshot.session("r1").unwrap();
+        assert_eq!(launcher.mark, Some(AgentState::Running));
+        assert_eq!(launcher.mark_said, "Running: Finish the export");
     }
 
     /// The row of `a1` under its pilot `r1`, as the tree shows it with `machines`.

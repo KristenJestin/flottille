@@ -75,7 +75,7 @@ use crate::project::removal_refused;
 use crate::project_settings::Reveal as ProjectReveal;
 use crate::providers::Providers;
 use crate::queued::QueuedMessages;
-use crate::runs::{self, CommandList, CommandPanel, EndedFold, ended_row, rail_label};
+use crate::runs::{self, CommandList, CommandPanel, EndedFold, rail_label};
 use crate::session_link::{
     self, ForgeFacts, PlaceFacts, PullRequest, Quota, RepositoryFacts, Request, SessionLink,
     SessionUpdate, TicketFacts, TreeAgent, Where,
@@ -2301,6 +2301,9 @@ impl SessionPage {
                         .map(|quota| out_of_quota(quota.reset_at)),
                     status,
                     extensions: agent.extensions.clone(),
+                    lasting: agent.lasting,
+                    place: agent.workspace.clone(),
+                    asks: agent.asks.clone(),
                 })
             })
             .collect();
@@ -2328,10 +2331,11 @@ impl SessionPage {
         let (was_ended, now_ended) = (ended(&self.tree), ended(&tree));
         let root = |tree: &[TreeAgent]| older_tools(tree.iter().find(|a| a.parent.is_none()));
         let older_changed = root(&self.tree) != root(&tree);
+        // The root's questions, and those each agent it launched asks its launcher.
         let questions = |tree: &[TreeAgent]| {
             tree.iter()
-                .find(|a| a.parent.is_none())
-                .map(|root| root.questions.clone())
+                .map(|a| (a.questions.clone(), a.launcher_questions.clone()))
+                .collect::<Vec<_>>()
         };
         let asked_changed = questions(&self.tree) != questions(&tree);
         let was_waiting = self.reloads_after_turn();
@@ -2366,11 +2370,12 @@ impl SessionPage {
         }
     }
 
-    /// The asks of the root that wait for the user, oldest first, as the dock draws them. While
-    /// a sub-agent's conversation is shown, or before the root's is read, the page cannot say
+    /// The asks of the agent shown that wait for the user, oldest first, as the dock draws them:
+    /// the root's to the user, or those an agent the session launched asked its launcher, which
+    /// the user may answer too (#1537). Before its conversation is read, the page cannot say
     /// them: the dock keeps its cards, and drops those the tree says were answered.
     pub(crate) fn asks(&self, cx: &App) -> crate::ask_dock::Asks {
-        let waiting = (self.shown == self.opened.id && self.read).then(|| {
+        let waiting = self.read.then(|| {
             let view = self.conversation.read(cx);
             let mut waiting = Vec::new();
             for &at in &view.specials {
@@ -2395,10 +2400,8 @@ impl SessionPage {
             waiting
         });
         let asking = self
-            .tree
-            .iter()
-            .find(|a| a.parent.is_none())
-            .map(|root| root.questions.iter().map(|q| q.seq).collect());
+            .shown_questions()
+            .map(|questions| questions.iter().map(|q| q.seq).collect());
         crate::ask_dock::Asks {
             waiting,
             asking,
@@ -2428,7 +2431,7 @@ impl SessionPage {
         _: &mut Context<Self>,
     ) {
         let command = Command::AnswerQuestion {
-            session: self.opened.id.clone(),
+            session: self.shown.clone(),
             seq,
             answers,
         };
@@ -2459,10 +2462,18 @@ impl SessionPage {
 
     /// Whether the question of `seq` waits for the user's answer, as the daemon says it.
     fn asking(&self, seq: u64) -> bool {
-        self.tree
-            .iter()
-            .find(|a| a.parent.is_none())
-            .is_some_and(|root| root.questions.iter().any(|q| q.seq == seq))
+        self.shown_questions()
+            .is_some_and(|questions| questions.iter().any(|q| q.seq == seq))
+    }
+
+    /// The questions of the agent shown the user may answer: the root's to the user, or those an
+    /// agent the session launched asked its launcher.
+    fn shown_questions(&self) -> Option<&[crate::model::OpenQuestion]> {
+        let shown = self.tree.iter().find(|a| a.id == self.shown)?;
+        Some(match shown.parent.is_none() {
+            true => &shown.questions,
+            false => &shown.launcher_questions,
+        })
     }
 
     /// Brings the cards of running commands up to the rail's list, which is read each second while
@@ -2835,6 +2846,7 @@ impl Render for SessionPage {
                     .test_support(),
             )
             .child(self.by_line(window, cx))
+            .child(self.launched_by(cx))
             .child(div().flex_1())
             .children(self.end_error.clone().map(|error| {
                 div()
@@ -3121,20 +3133,95 @@ impl SessionPage {
             }))
     }
 
-    /// What the bar in place of the composer says while a sub-agent is read, and its button:
-    /// `None` while the root is shown.
+    /// What the bar in place of the composer says while an agent the session launched is read,
+    /// and its button back: `None` while the root is shown (#1537).
     pub fn read_only_text(&self) -> Option<(String, String)> {
         if self.shown == self.opened.id {
             return self.child_text().map(|said| (said, String::new()));
         }
-        Some((
-            format!(
-                "Reading {}. It belongs to {THE_CONVERSATION}: only {THE_CONVERSATION} takes \
-                 your messages.",
-                self.name(&self.shown)
-            ),
-            format!("Back to {THE_CONVERSATION}"),
-        ))
+        let mut said = format!(
+            "Launched by {}, which talks to it. You can answer its questions or stop it.",
+            self.launcher_name()
+        );
+        if self
+            .shown_questions()
+            .is_some_and(|asked| !asked.is_empty())
+        {
+            said.push(' ');
+            said.push_str(LAUNCHER_ANSWERS);
+        }
+        Some((said, "Back".to_owned()))
+    }
+
+    /// The agent that launched the agent shown, by the name the page gives it: `None` while the
+    /// root is shown.
+    pub fn launcher(&self) -> Option<String> {
+        (self.shown != self.opened.id)
+            .then(|| self.parent_of(&self.shown))
+            .flatten()
+    }
+
+    fn launcher_name(&self) -> String {
+        self.launcher()
+            .map(|id| self.said_name(&id))
+            .unwrap_or_else(|| THE_CONVERSATION.to_owned())
+    }
+
+    /// Why Stop is not offered for the agent shown, `None` while it runs and can be stopped.
+    pub fn stop_refusal(&self) -> Option<&'static str> {
+        let agent = self.tree.iter().find(|a| a.id == self.shown)?;
+        matches!(agent.state.as_str(), "ended" | "failed").then_some("It has ended.")
+    }
+
+    /// Stop in the bar of an agent the session launched: it is stopped, with what it launched,
+    /// on its own machine, and its launcher is told.
+    pub fn stop_shown(&mut self, cx: &mut Context<Self>) {
+        if self.shown == self.opened.id || self.stop_refusal().is_some() {
+            return;
+        }
+        let session = self.shown.clone();
+        self.perform(Command::Stop { session }, cx);
+    }
+
+    /// "launched by <launcher>" in the header while an agent the session launched is shown: a
+    /// link that opens its launcher. It unfolds and fades in, and folds away with the agent.
+    fn launched_by(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let launcher = self.launcher();
+        let link = launcher.map(|id| {
+            let said = SharedString::from(self.said_name(&id));
+            let label = SharedString::from(format!("launched by {said}"));
+            let link = div()
+                .id("session-launched-by-link")
+                .flex()
+                .gap(space::XS)
+                .mono(12.)
+                .cursor_pointer()
+                .aria_label(SharedString::from(format!("launched by {said}")))
+                .child(div().text_color(p.faint).child("launched by"))
+                .child(
+                    div()
+                        .id("session-launched-by-name")
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(said),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)));
+            div()
+                .id(LAUNCHED_BY)
+                .aria_label(label)
+                .child(hoverable(link, move |d, t| {
+                    d.text_color(mix(p.mute, p.text, t))
+                }))
+                .test_support()
+        });
+        let shown = link.is_some();
+        presence(
+            "session-launched-by-block",
+            shown,
+            div().min_w_0().children(link),
+        )
+        .into_any_element()
     }
 
     /// What the bar in place of the composer says of a root that is a child of an agent of
@@ -3172,11 +3259,18 @@ impl SessionPage {
             .aria_label(said.clone())
             .child(div().flex_1().min_w_0().child(SharedString::from(said)))
             .when(!back.is_empty(), |d| {
-                d.child(Button::quiet("back-to-root", back).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.select(&root, cx);
-                    },
-                )))
+                // Stop, secondary, says why it is not offered when the agent does not run.
+                let mut stop = Button::secondary(STOP_SHOWN, "Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_shown(cx)));
+                if let Some(why) = self.stop_refusal() {
+                    stop = stop.disabled(true).tooltip(why);
+                }
+                d.child(stop)
+                    .child(Button::quiet("back-to-root", back).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.select(&root, cx);
+                        },
+                    )))
             })
             .test_support()
     }
@@ -7552,6 +7646,16 @@ impl Row {
     }
 }
 
+/// The element id of "launched by <launcher>" in the header of an agent the session launched.
+pub const LAUNCHED_BY: &str = "session-launched-by";
+
+/// What the bar of an agent the session launched adds while its question waits for its launcher.
+pub const LAUNCHER_ANSWERS: &str =
+    "Its launcher answers at the end of its turn; you can answer here too.";
+
+/// The element id of Stop in the bar of an agent the session launched.
+pub const STOP_SHOWN: &str = "stop-shown";
+
 /// What a led session's page says above its composer, before its pilot's name.
 /// The line above a led session's composer: it names no session, whose title would make it a
 /// paragraph.
@@ -7692,30 +7796,32 @@ pub struct RailAgent {
     pub status: Entity<Status>,
     /// What the parts of Flottille the user can turn off say of it (`agent.tree`).
     pub extensions: serde_json::Value,
+    /// A session an agent of the tree leads: a lasting launch, its row says its place.
+    pub lasting: bool,
+    /// Its place, for a lasting launch: its workspace, `None` for the project's folder.
+    pub place: Option<String>,
+    /// What it asks its launcher, while it waits on it.
+    pub asks: Option<String>,
 }
 
-/// A row of the rail: an agent, the folded row that gathers the ended children of `parent`, or a
-/// review's own row, which folds from its right what is under it: its checks and its findings.
+/// A row of the rail: an agent, or the row of an agent that holds agents of its own, which folds
+/// from its right what is under it: a review's checks and its findings, a launch's own launches
+/// (#1537). An agent that ended has no row (`docs/design.md` §10, "The Agents panel").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailRow {
     Agent(String),
-    Ended {
-        parent: String,
-        /// The agents behind the row, the ended children's own ended children included.
-        count: usize,
-        open: bool,
-    },
-    Review {
-        pilot: String,
-        /// The agents behind the row: its checks, every one of them, ended or not.
+    Fold {
+        holder: String,
+        /// The rows behind it while it is unfolded: a review's checks, every one of them, ended
+        /// or not; a launch's live agents, and theirs behind their own folds.
         count: usize,
         open: bool,
     },
 }
 
-/// The key a review's fold is animated under, beside the "ended" rows' parents.
-pub fn review_key(pilot: &str) -> String {
-    format!("review:{pilot}")
+/// The key a row's fold is animated and kept under.
+pub fn fold_key(holder: &str) -> String {
+    format!("fold:{holder}")
 }
 
 /// What [`rail_rows`] needs of an agent.
@@ -7727,9 +7833,10 @@ struct Node<'a> {
     pilot: bool,
 }
 
-/// The rail's rows, in tree order. A child that ended is left out and counted in the "ended" row
-/// that closes its parent's children, unless one of its descendants has not ended: that one
-/// would be hidden with it. Those behind an open row follow it, in tree order.
+/// The rail's rows, in tree order. An agent that ended is left out, unless one of its
+/// descendants has not ended: that one would be hidden with it. An agent below the root that
+/// holds live agents of its own has a fold, as a review has: the rows behind an open one follow
+/// it, in tree order.
 fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
     fn children<'a, 'b>(
         nodes: &'b [Node<'a>],
@@ -7747,42 +7854,31 @@ fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
         }
     }
     fn walk(nodes: &[Node], open: &HashSet<String>, parent: &str, rows: &mut Vec<RailRow>) {
-        let mut gathered: Vec<&str> = Vec::new();
         for child in children(nodes, parent) {
-            if child.pilot {
-                let mut behind = Vec::new();
-                descendants(nodes, child.id, &mut behind);
-                let open = open.contains(&review_key(child.id));
-                rows.push(RailRow::Review {
-                    pilot: child.id.to_owned(),
-                    count: behind.len(),
-                    open,
-                });
-                if open {
-                    rows.extend(behind.into_iter().map(|id| RailRow::Agent(id.to_owned())));
-                }
+            if child.ended && all_ended(nodes, child.id) {
                 continue;
             }
-            if child.ended && all_ended(nodes, child.id) {
-                gathered.push(child.id);
-                descendants(nodes, child.id, &mut gathered);
+            let mut behind = Vec::new();
+            if child.pilot {
+                let mut ids = Vec::new();
+                descendants(nodes, child.id, &mut ids);
+                behind.extend(ids.into_iter().map(|id| RailRow::Agent(id.to_owned())));
             } else {
-                rows.push(RailRow::Agent(child.id.to_owned()));
-                walk(nodes, open, child.id, rows);
+                walk(nodes, open, child.id, &mut behind);
             }
-        }
-        if gathered.is_empty() {
-            return;
-        }
-        let open = open.contains(parent);
-        rows.push(RailRow::Ended {
-            parent: parent.to_owned(),
-            count: gathered.len(),
-            open,
-        });
-        if open {
-            // `gathered` is already in tree order: each agent, then its own descendants.
-            rows.extend(gathered.into_iter().map(|id| RailRow::Agent(id.to_owned())));
+            if behind.is_empty() && !child.pilot {
+                rows.push(RailRow::Agent(child.id.to_owned()));
+                continue;
+            }
+            let open = open.contains(&fold_key(child.id));
+            rows.push(RailRow::Fold {
+                holder: child.id.to_owned(),
+                count: behind.len(),
+                open,
+            });
+            if open {
+                rows.extend(behind);
+            }
         }
     }
     let known: HashSet<&str> = nodes.iter().map(|n| n.id).collect();
@@ -7796,6 +7892,12 @@ fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
     }
     rows
 }
+
+/// The element id of the Agents list, which scrolls within its height.
+pub const AGENTS_LIST: &str = "rail-agents-rows";
+
+/// The share of the window's height the Agents list takes at most.
+pub const AGENTS_SHARE: f32 = 0.5;
 
 /// The height of a child's row in the rail, which the lines that tie it to its parent run over.
 pub(crate) const RAIL_ROW: f32 = 44.;
@@ -7942,6 +8044,24 @@ pub(crate) fn tied(
 }
 
 /// Whether a review still runs, from its pilot's facts.
+/// What an agent's row says under its name (#1537): the question it asks its launcher while it
+/// waits on it; else, for a one-shot, its model and effort then what it does; for a lasting launch,
+/// its place then what it does.
+pub fn second_line(agent: &RailAgent) -> String {
+    if let Some(asks) = &agent.asks {
+        return format!("asks: {asks}");
+    }
+    let first = match agent.lasting {
+        true => agent.place.clone().unwrap_or_else(|| "main".to_owned()),
+        false => agent.model_effort.clone(),
+    };
+    match (first.as_str(), agent.doing.as_str()) {
+        (first, "") => first.to_owned(),
+        ("", doing) => doing.to_owned(),
+        (first, doing) => format!("{first} · {doing}"),
+    }
+}
+
 fn review_runs(facts: &serde_json::Value) -> bool {
     !matches!(facts["review"]["state"].as_str(), Some("done" | "failed"))
 }
@@ -8054,14 +8174,20 @@ pub struct SessionRail {
     page: WeakEntity<SessionPage>,
     agents: Vec<RailAgent>,
     marks: HashMap<String, Entity<StateIcon>>,
-    /// The parents whose "ended" row is open: kept while the window shows the session.
-    open_ended: HashSet<String>,
-    /// How far each "ended" row's children, and each review's, are unfolded: they stay drawn
-    /// until a fold ends.
+    /// How far each fold of a row is unfolded (a review's, a launch's): what is under it stays
+    /// drawn until a fold ends.
     ended_folds: HashMap<String, EndedFold>,
-    /// The reviews the user folded or unfolded by hand, by their pilot; the others are open while
-    /// they run and folded once they ended.
+    /// The rows the user folded or unfolded by hand, by their agent; the others are as they come:
+    /// a review open while it runs and folded once it ended, a launch's own launches folded.
     review_choice: HashMap<String, bool>,
+    /// The agents that came into the tree since it was first read: their rows unfold on the next
+    /// frame (#1537).
+    arriving: HashSet<String>,
+    /// When each agent that ended while its row was drawn ended: its row folds away over
+    /// [`PANEL`], then leaves the panel, which shows no ended agent (#1537).
+    leaving: HashMap<String, std::time::Instant>,
+    /// How far the Agents list is scrolled within its height.
+    agents_scroll: ScrollHandle,
     /// How far the bar of each agent's gauge is filled, following the use.
     gauges: HashMap<String, Motion>,
     /// How many task runs each agent last had going: its row says it while the count folds away.
@@ -8075,9 +8201,6 @@ pub struct SessionRail {
     /// The sessions the session leads: a row each among its Agents, but for those launched on
     /// another machine, whose row is their launch's.
     led: crate::leads::LedRows,
-    /// The children started on other machines that ended with their report, as the rail last
-    /// read them: each is an ended child of its parent, in its "N ended" (#1520).
-    remote_ended: Vec<crate::model::RemoteAgent>,
     selected: String,
     workspace: Option<String>,
     project: String,
@@ -8164,7 +8287,9 @@ impl SessionRail {
             scroll: ScrollHandle::new(),
             agents: Vec::new(),
             marks: HashMap::new(),
-            open_ended: HashSet::new(),
+            arriving: HashSet::new(),
+            leaving: HashMap::new(),
+            agents_scroll: ScrollHandle::new(),
             ended_folds: HashMap::new(),
             review_choice: HashMap::new(),
             gauges: HashMap::new(),
@@ -8172,7 +8297,6 @@ impl SessionRail {
             remote_seen: HashMap::new(),
             remote_left: HashMap::new(),
             led: crate::leads::LedRows::default(),
-            remote_ended: Vec::new(),
             menu,
             linked: false,
             removable,
@@ -8331,27 +8455,27 @@ impl SessionRail {
         self.rows_among(&self.open_keys())
     }
 
-    /// Whether a review's row is unfolded: as the user left it, else while the review runs.
+    /// Whether a row's fold is open: as the user left it, else a review while it runs, and a
+    /// launch's own launches folded.
     fn review_open(&self, pilot: &RailAgent) -> bool {
         self.review_choice
             .get(&pilot.id)
             .copied()
-            .unwrap_or_else(|| review_runs(&pilot.extensions))
+            .unwrap_or_else(|| {
+                pilot.extensions["review"]["kind"] == "pilot" && review_runs(&pilot.extensions)
+            })
     }
 
-    /// The keys of the rows that are unfolded: the "ended" rows' parents and the reviews'.
+    /// The keys of the folds that are open.
     fn open_keys(&self) -> HashSet<String> {
-        let mut open = self.open_ended.clone();
-        open.extend(
-            self.agents
-                .iter()
-                .filter(|a| a.extensions["review"]["kind"] == "pilot" && self.review_open(a))
-                .map(|a| review_key(&a.id)),
-        );
-        open
+        self.agents
+            .iter()
+            .filter(|a| self.review_open(a))
+            .map(|a| fold_key(&a.id))
+            .collect()
     }
 
-    /// Folds or unfolds a review's row, over [`PANEL`], and keeps what the user chose.
+    /// Folds or unfolds a row's fold, over [`PANEL`], and keeps what the user chose.
     pub fn toggle_review(&mut self, pilot: &str, cx: &mut Context<Self>) {
         let Some(agent) = self.agents.iter().find(|a| a.id == pilot) else {
             return;
@@ -8361,7 +8485,7 @@ impl SessionRail {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         self.ended_folds
-            .entry(review_key(pilot))
+            .entry(fold_key(pilot))
             .or_insert_with(|| EndedFold::at(!open))
             .animate(open, now, reduce);
         cx.notify();
@@ -8380,15 +8504,8 @@ impl SessionRail {
         children.into_iter()
     }
 
-    /// The children of other machines that ended, gathered in their parent's "N ended": those
-    /// that are not folding away in the tree first.
-    fn remote_gathered(&self) -> impl Iterator<Item = &crate::model::RemoteAgent> {
-        self.remote_ended
-            .iter()
-            .filter(|found| !self.remote_seen.contains_key(&found.key))
-    }
-
-    /// [`SessionRail::rows`] with the "ended" rows of `open` unfolded.
+    /// [`SessionRail::rows`] with the folds of `open` unfolded. An agent whose row folds away
+    /// keeps it until the fold ends.
     fn rows_among(&self, open: &HashSet<String>) -> Vec<RailRow> {
         let nodes: Vec<Node> = self
             .agents
@@ -8396,15 +8513,9 @@ impl SessionRail {
             .map(|a| Node {
                 id: &a.id,
                 parent: a.parent.as_deref(),
-                ended: a.ended,
+                ended: a.ended && !self.leaving.contains_key(&a.id),
                 pilot: a.extensions["review"]["kind"] == "pilot",
             })
-            .chain(self.remote_gathered().map(|remote| Node {
-                id: &remote.key,
-                parent: Some(&remote.caller),
-                ended: true,
-                pilot: false,
-            }))
             .chain(self.remote_children().map(|remote| Node {
                 id: &remote.key,
                 parent: Some(&remote.caller),
@@ -8415,23 +8526,6 @@ impl SessionRail {
         rail_rows(&nodes, open)
     }
 
-    /// Opens or folds the row that gathers the ended children of `parent`; they come and go over
-    /// [`PANEL`].
-    pub fn toggle_ended(&mut self, parent: &str, cx: &mut Context<Self>) {
-        let open = !self.open_ended.remove(parent);
-        if open {
-            self.open_ended.insert(parent.to_owned());
-        }
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let fold = self
-            .ended_folds
-            .entry(parent.to_owned())
-            .or_insert_with(EndedFold::new);
-        fold.animate(open, now, reduce);
-        cx.notify();
-    }
-
     /// The Workspace section's "⋯" menu.
     pub fn menu(&self) -> &Entity<Menu> {
         &self.menu
@@ -8439,6 +8533,11 @@ impl SessionRail {
 
     pub fn place(&self) -> Option<&PlaceFacts> {
         self.place.as_ref()
+    }
+
+    /// How far the Agents list can scroll within its height: zero when it holds all its rows.
+    pub fn agents_overflow(&self) -> f32 {
+        f32::from(self.agents_scroll.max_offset().y)
     }
 
     /// How far the rail is scrolled, in pixels from its top.
@@ -8471,11 +8570,28 @@ impl SessionRail {
         // The gauges of the agents that left the rail go with them.
         self.gauges
             .retain(|id, _| agents.iter().any(|agent| &agent.id == id));
+        // An agent that comes unfolds its row; one that ends folds its row away (#1537). The
+        // first tree read is simply there.
+        if !self.agents.is_empty() {
+            for agent in &agents {
+                match self.agents.iter().find(|before| before.id == agent.id) {
+                    None if !agent.ended => {
+                        self.arriving.insert(agent.id.clone());
+                    }
+                    Some(before) if agent.ended && !before.ended => {
+                        self.leaving.insert(agent.id.clone(), now);
+                    }
+                    _ => {}
+                }
+            }
+        }
         // So do a review's fold and the choice the user made of it.
         let here = |id: &str| agents.iter().any(|agent| agent.id == id);
+        self.leaving.retain(|id, _| here(id));
+        self.arriving.retain(|id| here(id));
         self.review_choice.retain(|id, _| here(id));
         for gone in self.agents.iter().filter(|agent| !here(&agent.id)) {
-            self.ended_folds.remove(&review_key(&gone.id));
+            self.ended_folds.remove(&fold_key(&gone.id));
         }
         for agent in &agents {
             let fill = agent.context.unwrap_or(0) as f32;
@@ -8520,7 +8636,7 @@ impl SessionRail {
             let open = self.review_open(&self.agents[at]);
             let fold = self
                 .ended_folds
-                .entry(review_key(&id))
+                .entry(fold_key(&id))
                 .or_insert_with(|| EndedFold::at(was.map_or(open, |(open, _)| open)));
             if was.is_some_and(|(was, _)| was != open) {
                 fold.animate(open, now, reduce);
@@ -8746,18 +8862,12 @@ impl Render for SessionRail {
         self.renders += 1;
         let p = palette(cx);
         // The sessions and children this tree started on other machines. A child among them that
-        // reported is an ended child of its parent, as one of this machine.
+        // reported has ended: it leaves the panel, as one of this machine (#1537).
         let remote = self
             .page
             .upgrade()
             .map(|page| page.read(cx).remote(cx))
             .unwrap_or_default();
-        let ended_remote: Vec<crate::model::RemoteAgent> = remote
-            .iter()
-            .filter(|found| found.ended && self.agents.iter().any(|a| a.id == found.caller))
-            .cloned()
-            .collect();
-        self.remote_ended = ended_remote;
         let now = cx.background_executor().now();
         // The live sessions and children this tree started on other machines: a row each, with
         // its machine's icon. One that is gone, or ended among its parent's, folds away with its
@@ -8784,7 +8894,25 @@ impl Render for SessionRail {
                 window.request_animation_frame();
             }
         }
-        // A folding "ended" row still has its children until the fold ends.
+        // An agent that ended keeps its row while it folds away, then leaves the panel.
+        let left: Vec<String> = self
+            .leaving
+            .iter()
+            .filter(|(_, at)| reduce || now.saturating_duration_since(**at) >= PANEL)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in left {
+            self.leaving.remove(&id);
+        }
+        if !self.leaving.is_empty() {
+            window.request_animation_frame();
+        }
+        // An agent that came unfolds its row from this frame on: drawn folded this once.
+        let arriving = std::mem::take(&mut self.arriving);
+        if !arriving.is_empty() {
+            window.request_animation_frame();
+        }
+        // A folding row still has what is under it until the fold ends.
         let open_now = self.open_keys();
         let mut drawn_open = open_now.clone();
         for (parent, fold) in &mut self.ended_folds {
@@ -8814,11 +8942,7 @@ impl Render for SessionRail {
         // The sessions it leads come last, as its children: those of this machine, then the
         // launches on other machines of the sessions it leads, then what its tree launched
         // there that no agent of the tree started.
-        let in_tree: Vec<crate::model::RemoteAgent> = self
-            .remote_children()
-            .chain(self.remote_gathered())
-            .cloned()
-            .collect();
+        let in_tree: Vec<crate::model::RemoteAgent> = self.remote_children().cloned().collect();
         let mut seen: Vec<_> = self
             .remote_seen
             .values()
@@ -8831,21 +8955,18 @@ impl Render for SessionRail {
         let mut keys: Vec<String> = listed
             .iter()
             .map(|row| match row {
-                RailRow::Agent(id) => id.clone(),
-                RailRow::Ended { parent, .. } => format!("ended-{parent}"),
-                RailRow::Review { pilot, .. } => pilot.clone(),
+                RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => id.clone(),
             })
             .collect();
         let pilot = self.agents.iter().find(|a| a.depth == 0).map(|a| &a.id);
         let mut parents: Vec<Option<(&str, u64)>> = listed
             .iter()
             .map(|row| match row {
-                RailRow::Agent(id) | RailRow::Review { pilot: id, .. } => self
+                RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => self
                     .agents
                     .iter()
                     .find(|a| &a.id == id)
                     .and_then(|a| (a.depth > 0).then_some((a.parent.as_deref()?, a.depth))),
-                RailRow::Ended { .. } => None,
             })
             .collect();
         // A child of another machine is a child of its caller, one level under it.
@@ -8870,15 +8991,12 @@ impl Render for SessionRail {
         }
         let lines: HashMap<String, Lines> = keys.into_iter().zip(rail_lines(&parents)).collect();
         let lines_of = |key: &str| lines.get(key).cloned().unwrap_or_default();
-        // The chevrons of the "ended" rows turn as their level folds.
+        // The chevrons of the rows that fold turn as what is under them folds.
         let turns: HashMap<String, f32> = listed
             .iter()
             .filter_map(|row| match row {
-                RailRow::Ended { parent, .. } => {
-                    Some((parent.clone(), format!("rail-ended-{parent}")))
-                }
-                RailRow::Review { pilot, .. } => {
-                    Some((review_key(pilot), format!("rail-review-{pilot}")))
+                RailRow::Fold { holder, .. } => {
+                    Some((fold_key(holder), format!("rail-review-{holder}")))
                 }
                 RailRow::Agent(_) => None,
             })
@@ -8972,18 +9090,11 @@ impl Render for SessionRail {
                 false => format!("rail-runs-on-{}", agent.id),
                 true => format!("rail-name-{}", agent.id),
             };
+            let review = agent.extensions["review"]["kind"] == "pilot";
             let (name, said) = match kid {
                 false => (runs, None),
-                true if fold.is_some() => {
-                    (agent.name.clone(), Some(review_said(&agent.extensions)))
-                }
-                true => (
-                    agent.name.clone(),
-                    Some(match agent.doing.as_str() {
-                        "" => agent.model_effort.clone(),
-                        doing => format!("{} · {doing}", agent.model_effort),
-                    }),
-                ),
+                true if review => (agent.name.clone(), Some(review_said(&agent.extensions))),
+                true => (agent.name.clone(), Some(second_line(agent))),
             };
             let waiting_line =
                 (agent.waits_on_subscription || agent.compacting || agent.out_of_quota.is_some())
@@ -9237,9 +9348,11 @@ impl Render for SessionRail {
                                 .flex_none()
                                 .cursor_pointer()
                                 .aria_expanded(open)
-                                .aria_label(match open {
-                                    true => "Fold the review",
-                                    false => "Unfold the review",
+                                .aria_label(match (open, review) {
+                                    (true, true) => "Fold the review",
+                                    (false, true) => "Unfold the review",
+                                    (true, false) => "Fold its agents",
+                                    (false, false) => "Unfold its agents",
                                 })
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -9258,7 +9371,7 @@ impl Render for SessionRail {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
-            tied(
+            let drawn = tied(
                 &agent.id,
                 agent.depth,
                 kid,
@@ -9269,154 +9382,83 @@ impl Render for SessionRail {
                 }),
             )
             .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
-            .test_support()
+            .test_support();
+            // It unfolds as it comes and folds away as it ends (#1537).
+            let present = !self.leaving.contains_key(&agent.id) && !arriving.contains(&agent.id);
+            presence(
+                ElementId::Name(format!("rail-agent-item-{}", agent.id).into()),
+                present,
+                drawn,
+            )
+            .into_any_element()
         };
-        let ended_row =
-            |parent: &str, count: usize, open: bool, turn: f32, tie: &Lines, cx: &Context<Self>| {
-                let depth = self
-                    .agents
-                    .iter()
-                    .find(|a| a.id == parent)
-                    .map_or(1, |a| a.depth + 1);
-                let indent = space::LG * depth as f32;
-                let target = parent.to_owned();
-                let said = SharedString::from(format!("{count} ended"));
-                div()
-                    .relative()
-                    .pl(indent)
-                    .when(!tie.through.is_empty(), |d| {
-                        d.child(rail_tie(
-                            &format!("ended-{parent}"),
-                            tie,
-                            None,
-                            0.,
-                            None,
-                            p.line2,
-                        ))
-                    })
-                    .child(ended_row(
-                        ElementId::Name(format!("rail-ended-{parent}").into()),
-                        said.clone(),
-                        said,
-                        open,
-                        turn,
-                        p,
-                        cx.listener(move |this, _, _, cx| this.toggle_ended(&target, cx)),
-                    ))
-            };
+        /// A fold open in the walk: the rows under its holder, gathered until it has them all.
+        struct Open {
+            holder: String,
+            left: usize,
+            children: Vec<AnyElement>,
+            last: String,
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut listed = listed.into_iter();
-        while let Some(row) = listed.next() {
-            match row {
-                RailRow::Agent(id) => {
-                    rows.extend(match self.agents.iter().find(|a| a.id == id) {
-                        Some(agent) => Some(
-                            agent_row(agent, &lines_of(&id), None, window, cx).into_any_element(),
-                        ),
-                        None => remote_child_row(&id, window, cx),
-                    });
-                }
-                RailRow::Ended {
-                    parent,
+        let mut opened: Vec<Open> = Vec::new();
+        for row in listed {
+            let (id, fold) = match &row {
+                RailRow::Agent(id) => (id.clone(), None),
+                RailRow::Fold {
+                    holder,
                     count,
                     open,
-                } => {
-                    rows.push(
-                        ended_row(
-                            &parent,
-                            count,
-                            self.open_ended.contains(&parent),
-                            turns.get(&parent).copied().unwrap_or(0.0),
-                            &lines_of(&format!("ended-{parent}")),
-                            cx,
+                } => (holder.clone(), Some((*count, *open))),
+            };
+            let drawn = match self.agents.iter().find(|a| a.id == id) {
+                Some(agent) => {
+                    let chevron = fold.map(|_| {
+                        (
+                            self.review_open(agent),
+                            turns.get(&fold_key(&id)).copied().unwrap_or(0.0),
                         )
-                        .into_any_element(),
-                    );
-                    if !open {
-                        continue;
-                    }
-                    // The children behind the row follow it, and fold with it.
-                    let children: Vec<AnyElement> = listed
-                        .by_ref()
-                        .take(count)
-                        .filter_map(|row| match row {
-                            RailRow::Agent(id) => match self.agents.iter().find(|a| a.id == id) {
-                                Some(agent) => Some(
-                                    agent_row(agent, &lines_of(&id), None, window, cx)
-                                        .into_any_element(),
-                                ),
-                                None => remote_child_row(&id, window, cx),
-                            },
-                            RailRow::Ended { .. } | RailRow::Review { .. } => None,
-                        })
-                        .collect();
-                    let Some(fold) = self.ended_folds.get(&parent) else {
-                        continue;
-                    };
-                    rows.push(
-                        fold_frame(
-                            ElementId::Name(format!("rail-ended-children-{parent}").into()),
-                            self.open_ended.contains(&parent),
-                            fold.motion.is_running(now),
-                            fold.motion.value(now),
-                            &fold.height,
-                            div().flex().flex_col().children(children),
-                        )
-                        .into_any_element(),
-                    );
+                    });
+                    Some(agent_row(agent, &lines_of(&id), chevron, window, cx))
                 }
-                RailRow::Review { pilot, count, open } => {
-                    let key = review_key(&pilot);
-                    let Some(pilot_agent) = self.agents.iter().find(|a| a.id == pilot) else {
-                        continue;
-                    };
-                    // The review's own row, with its chevron at the end.
-                    rows.push(
-                        agent_row(
-                            pilot_agent,
-                            &lines_of(&pilot),
-                            Some((
-                                self.review_open(pilot_agent),
-                                turns.get(&key).copied().unwrap_or(0.0),
-                            )),
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                    if !open {
-                        continue;
-                    }
-                    // Its checks behind the row follow it, and fold with it, then the findings.
-                    let mut last = pilot.clone();
-                    let mut children: Vec<AnyElement> = listed
-                        .by_ref()
-                        .take(count)
-                        .filter_map(|row| match row {
-                            RailRow::Agent(id) => {
-                                last = id.clone();
-                                match self.agents.iter().find(|a| a.id == id) {
-                                    Some(agent) => Some(
-                                        agent_row(agent, &lines_of(&id), None, window, cx)
-                                            .into_any_element(),
-                                    ),
-                                    // An ended child of another machine, of the pilot.
-                                    None => remote_child_row(&id, window, cx),
-                                }
-                            }
-                            RailRow::Ended { .. } | RailRow::Review { .. } => None,
-                        })
-                        .collect();
-                    let indent = space::LG * (pilot_agent.depth as f32 + 1.0);
-                    // The lines of the levels above go on past the findings.
-                    let through = lines_of(&last).through;
-                    let findings = review_findings(&pilot, &pilot_agent.extensions, p);
+                None => remote_child_row(&id, window, cx),
+            };
+            // The row is one of what the open folds hold.
+            for open in &mut opened {
+                open.left = open.left.saturating_sub(1);
+                open.last = id.clone();
+            }
+            match opened.last_mut() {
+                Some(open) => open.children.extend(drawn),
+                None => rows.extend(drawn),
+            }
+            if let Some((count, open)) = fold
+                && open
+                && self.ended_folds.contains_key(&fold_key(&id))
+            {
+                opened.push(Open {
+                    holder: id.clone(),
+                    left: count,
+                    children: Vec::new(),
+                    last: id.clone(),
+                });
+            }
+            // A fold that has all its rows closes, and those around it that do too.
+            while opened.last().is_some_and(|open| open.left == 0) {
+                let Some(mut open) = opened.pop() else {
+                    break;
+                };
+                let key = fold_key(&open.holder);
+                if let Some(holder) = self.agents.iter().find(|a| a.id == open.holder) {
+                    // A review's findings close what is under it; the lines above go on past.
+                    let findings = review_findings(&open.holder, &holder.extensions, p);
                     if !findings.is_empty() {
-                        children.push(
+                        let indent = space::LG * (holder.depth as f32 + 1.0);
+                        let through = lines_of(&open.last).through;
+                        open.children.push(
                             div()
                                 .relative()
                                 .child(rail_tie(
-                                    &format!("findings-{pilot}"),
+                                    &format!("findings-{}", open.holder),
                                     &Lines {
                                         through,
                                         ..Lines::default()
@@ -9434,20 +9476,22 @@ impl Render for SessionRail {
                                 .into_any_element(),
                         );
                     }
-                    let Some(fold) = self.ended_folds.get(&key) else {
-                        continue;
-                    };
-                    rows.push(
-                        fold_frame(
-                            ElementId::Name(format!("rail-review-children-{pilot}").into()),
-                            open_now.contains(&key),
-                            fold.motion.is_running(now),
-                            fold.motion.value(now),
-                            &fold.height,
-                            div().flex().flex_col().children(children),
-                        )
-                        .into_any_element(),
-                    );
+                }
+                let Some(fold) = self.ended_folds.get(&key) else {
+                    continue;
+                };
+                let frame = fold_frame(
+                    ElementId::Name(format!("rail-review-children-{}", open.holder).into()),
+                    open_now.contains(&key),
+                    fold.motion.is_running(now),
+                    fold.motion.value(now),
+                    &fold.height,
+                    div().flex().flex_col().children(open.children),
+                )
+                .into_any_element();
+                match opened.last_mut() {
+                    Some(around) => around.children.push(frame),
+                    None => rows.push(frame),
                 }
             }
         }
@@ -9469,13 +9513,25 @@ impl Render for SessionRail {
                 cx,
             ));
         }
+        // The list scrolls within about half the window's height: it never pushes the sections
+        // under it out of sight (#1537).
         let agents = div()
             .id("rail-agents")
             .flex()
             .flex_col()
             .pb(space::MD)
             .child(rail_label("Agents", None, cx))
-            .children(rows)
+            .child(
+                div()
+                    .id(AGENTS_LIST)
+                    .flex()
+                    .flex_col()
+                    .max_h(window.viewport_size().height * AGENTS_SHARE)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.agents_scroll)
+                    .children(rows)
+                    .test_support(),
+            )
             .test_support();
 
         // The workspace: one labelled line each, as its place on the project page.
@@ -12386,6 +12442,11 @@ mod tests {
             extensions: serde_json::Value::Null,
             compacting: false,
             quota: None,
+            led_by: None,
+            lasting: false,
+            asks: None,
+            launcher_questions: Vec::new(),
+            workspace: None,
         }
     }
 
@@ -12494,20 +12555,20 @@ mod tests {
             rail_rows(&nodes, &HashSet::new()),
             [
                 agent_row("lead"),
-                RailRow::Review {
-                    pilot: "pilot".into(),
+                RailRow::Fold {
+                    holder: "pilot".into(),
                     count: 2,
                     open: false
                 },
                 agent_row("helper"),
             ]
         );
-        let open: HashSet<String> = [review_key("pilot")].into();
+        let open: HashSet<String> = [fold_key("pilot")].into();
         assert_eq!(
             rail_rows(&nodes, &open)[1..4],
             [
-                RailRow::Review {
-                    pilot: "pilot".into(),
+                RailRow::Fold {
+                    holder: "pilot".into(),
                     count: 2,
                     open: true
                 },
@@ -12580,42 +12641,57 @@ mod tests {
         RailRow::Agent(id.to_owned())
     }
 
-    fn ended_row(parent: &str, count: usize, open: bool) -> RailRow {
-        RailRow::Ended {
-            parent: parent.to_owned(),
+    fn fold_row(holder: &str, count: usize, open: bool) -> RailRow {
+        RailRow::Fold {
+            holder: holder.to_owned(),
             count,
             open,
         }
     }
 
     #[test]
-    fn a_running_child_with_ended_children_of_its_own_gathers_them_under_it() {
+    fn an_agent_that_ended_leaves_the_panel() {
+        let nodes = [
+            node("lead", None, false),
+            node("live", Some("lead"), false),
+            node("old", Some("lead"), true),
+            node("older", Some("old"), true),
+        ];
+        assert_eq!(
+            rail_rows(&nodes, &HashSet::new()),
+            [agent_row("lead"), agent_row("live")],
+            "no row of the ended, and no `N ended`"
+        );
+    }
+
+    #[test]
+    fn a_launch_s_own_launches_fold_under_it_folded_by_default() {
+        // lead launched mid (a lasting launch), which launched a and b; a launched deep.
         let nodes = [
             node("lead", None, false),
             node("mid", Some("lead"), false),
-            node("a", Some("mid"), true),
+            node("a", Some("mid"), false),
+            node("deep", Some("a"), false),
             node("b", Some("mid"), true),
-            node("live", Some("mid"), false),
-            node("old", Some("lead"), true),
+            node("other", Some("lead"), false),
         ];
         assert_eq!(
             rail_rows(&nodes, &HashSet::new()),
             [
                 agent_row("lead"),
-                agent_row("mid"),
-                agent_row("live"),
-                ended_row("mid", 2, false),
-                ended_row("lead", 1, false),
+                fold_row("mid", 1, false),
+                agent_row("other")
             ]
         );
-        let open: HashSet<String> = ["mid".to_owned()].into();
+        let open: HashSet<String> = [fold_key("mid"), fold_key("a")].into();
         assert_eq!(
-            rail_rows(&nodes, &open)[3..],
+            rail_rows(&nodes, &open),
             [
-                ended_row("mid", 2, true),
-                agent_row("a"),
-                agent_row("b"),
-                ended_row("lead", 1, false)
+                agent_row("lead"),
+                fold_row("mid", 2, true),
+                fold_row("a", 1, true),
+                agent_row("deep"),
+                agent_row("other")
             ]
         );
     }
@@ -12629,13 +12705,13 @@ mod tests {
             node("old", Some("lead"), true),
             node("older", Some("old"), true),
         ];
+        let open: HashSet<String> = [fold_key("gone")].into();
         assert_eq!(
-            rail_rows(&nodes, &HashSet::new()),
+            rail_rows(&nodes, &open),
             [
                 agent_row("lead"),
-                agent_row("gone"),
-                agent_row("deep"),
-                ended_row("lead", 2, false),
+                fold_row("gone", 1, true),
+                agent_row("deep")
             ]
         );
     }

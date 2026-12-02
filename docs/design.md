@@ -1277,20 +1277,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its first message that says what the work is (a greeting or a single word does not: the session
   is `agent <id>` until a later message of the user does); a new title fades in over the old one in
   the row and the header; a session an agent started says it in
-  its page's header, "started by <agent>", not in the sidebar. **Replaced by the rule (#1517)**
-  ([Machines are one](remote.md#machines-are-one)): a session an agent launched, led or a child, on this machine or
-  another, belongs to its launcher and is shown in its launcher's Agents panel, not in the
-  sidebar, which holds the user's sessions only (those the user starts and those an agent handed
-  to the user); the look follows the prototype validated in its own issue. The led rows below are
-  kept until the code follows. A session an agent leads (`led`)
-  is the one exception to the flat list: its row sits right under its pilot's session's row,
-  indented one step, tied to it by a connector (the line from the pilot turning into the row,
-  ending there with no arrowhead); only a led row is indented, every root's title
-  starts at the same x. The pilot's row gains a chevron, at the end of the row beside its time and
-  "⋯", that folds its led rows away with it; **its led rows are folded by default** (the user's
-  unfolding is kept with the sidebar's folds), the pilot speaking for them; folded, its state mark
-  is the most urgent of its own and its hidden led sessions' (waits for the user, then running,
-  then its own); each led row keeps its own unread dot and draft pencil.
+  its page's header, "started by <agent>", not in the sidebar. **The sidebar holds the user's
+  sessions only** (#1537, [Machines are one](remote.md#machines-are-one), points 6 to 8): those
+  the user starts, on any machine, with the machine's mark, and those an agent handed to the user.
+  A session an agent launched, led or a child, on this machine or another, belongs to its launcher
+  and is a row of its launcher's Agents panel, never of the sidebar: no indented row, no
+  connector, no pilot's chevron. A launcher's row carries the most urgent mark of its whole
+  launched tree, at any depth and on any machine (a launch that needs the user, else one that
+  runs), its tooltip naming that launch (`Needs you: a permission of bench`); "Ended" at the
+  sidebar's foot holds the user's sessions only. A session handed to the user (detached from its
+  lead) leaves its launcher's panel and arrives in its project's rows.
   **A pilot sums up** what it leads, while it leads at least one live session: its first line
   keeps its own title, and its second line is its place then the summary, `main · leads 4 · 1
   needs you · 1 red check · 1 blocked by Maya`, each part in the ink of what it says, in place of
@@ -1307,30 +1303,29 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   row says what it is about, as any session's. The summary unfolds and fades in after the place
   when it first leads a session, its words fade as they change, and it folds away once it leads
   none.
-  **Its page lists them among its Agents**, in the rail, and nowhere else (#1610: no section of the
-  page repeats the panel): after the session's own tree of agents, one short row per live session it
-  leads, in launch order. It is the pilot's offspring and looks like one (#1618): it sits under the
-  pilot's row, indented as a child is and joined to it by the same branch line, which goes on from
-  the last child to it, its title in a child's size, never as a second root. Its row: its state mark
-  and its own title, on one line, cut; under it, only while
-  there is something the user can act on, what it waits for when that is the user or someone named,
-  in the ink of its mark (`needs you: a permission`, `waits for Maya · review of #12` as its row
-  says it when it is blocked, `paused, resumes when you write`; a need of the user that nothing here
-  names, as a session of another machine's, has no words, its mark says it); at the right of the
-  title, only while its checks failed, its pull request's number with a cross (`#12`). No state
-  word, no absent pull request, no ticket, workspace, model or effort: the session's own page says
-  them. A click opens it. A session launched on another machine keeps the one row of its launch (its
-  machine's icon and name), drawn at the same place, which says those two the same way, what it
-  waits for taking the place of its state (its state's words alone, such as `needs you`, stay as its
-  state, in the ink of its mark); a child an agent of the tree started on another machine sits under
-  that agent as its other children do, indented and joined by the branch line, ended or not, and its
-  line folds with its row; the pilot's own page
-  says the same of a pilot of another machine (`docs/remote.md`, "Machines are one"): both are read
-  from its ghost by the code that reads this machine's. A launch held for the user has no row until
-  it starts: it is asked in "Waiting for you", as any request. Rows unfold, fold away and slide, a
-  row that its launch's row comes to replace folding away as any other; the mark, the title and the
-  words fade as they change, the words fold away as they leave, the pull request unfolds and folds
-  away beside the title, and a row's hover fades over `HOVER`. A led session's page header says "led by <pilot>", and a line above its composer says
+  **The Agents panel of a session** (#1537) is one list of everything it launched: one-shot
+  children, reviews and lasting launched sessions, of this machine and of others, in one tree
+  (`agent.tree` holds the sessions an agent of the tree leads as that agent's children). **One row
+  shape**: a state mark, then the name on one line; line 2 says what it is doing, its model and
+  effort then what it does for a one-shot, its place then what it does for a lasting launch, `asks:
+  <question>` while it waits on its launcher; a machine's mark when it is not this machine (a
+  launch's row, its machine's icon and name, drawn at the same place, as before). A row that holds
+  agents of its own (a review's checks, a launch's own launches) has a chevron at its right: they
+  fold under it at any depth, a launch's own launches folded by default, a review's open while it
+  runs; the chevron turns and what is under it folds or unfolds over `PANEL`. A review is a row as
+  the others, `3/4 checks · 2 findings` on line 2, its checks under its chevron. **No ended agents
+  in the panel**: an agent that ended (reported, stopped, closed by its launcher) folds its row away
+  and leaves; there is no "N ended" row, the conversation says what it reported. The list scrolls
+  within about half the window's height, so that it never pushes the sections under it out of
+  sight. A launch arriving unfolds its row; a mark that changes cross-fades. A launch held for the
+  user has no row until it starts: it is asked in "Waiting for you", as any request. **Opening an
+  agent from the panel** shows its conversation in the page, the panel staying and its launcher in
+  view: the header says "launched by <launcher>", a link that opens the launcher, and in place of the
+  composer a bar says "Launched by <launcher>, which talks to it. You can answer its questions or
+  stop it.", with **Stop** (secondary, disabled with its reason once it ended; it stops the agent on
+  its own machine, its launcher hearing of it) and **Back**, no input. A question it asks its
+  launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
+  adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
   ellipsis, in emphasis, never wrapped into the sentence). The row's "⋯" menu of a
@@ -1976,11 +1971,16 @@ nothing built, in [`extensions.md`](extensions.md).
   project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
   only once it leads a session; a launch held for the user before that is said by its card and by
   the row's mark.
-- The Leads section is gone from a pilot's page (#1610): the Agents panel lists the sessions led,
-  one short row each. A session led on this machine had no row there before: it has one now, saying
-  only what the user can act on; the one list of everything a session launched is #1537. A
-  following paused until the user writes counts as a wait on the user. A wait on checks, a run, a
-  timer, a quota or another session is said by the row's mark and the sidebar, not on this row.
+- What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
+  led session among the roots of `agent.list` and of the light list another machine reads
+  (`remote.sessions`): its ghost is kept from them, so the sidebar's "user's sessions only" is the
+  window's choice of rows, and `agent.trees` alone leaves it out (its launcher's tree holds it). A
+  lasting launch's line 2 says its place, not yet its ticket's key (#1513). The note "Its launcher
+  answers at the end of its turn; you can answer here too." is said in the bar under the
+  conversation, not on the question's card. A launch on another machine is a row of its launcher's
+  panel but its own launches there are not drawn under it yet: its page, opened on its machine,
+  shows them. The words a led row said of what it waits for (`needs you: a permission`) and its
+  failing pull request are no longer drawn: its mark and line 2 say it, as any row's.
 - Two machines that dialled each other at once let the link they do not keep go rather than cut
   it (#1491, `docs/remote.md`): it stays open a second at the least (GRACE), so that what the
   other sent on it before it chose too is turned away or served, and ten at the most, while a

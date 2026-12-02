@@ -80,6 +80,16 @@ pub struct TreeAgent {
     pub quota: Option<Quota>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
     pub extensions: Value,
+    /// The agent that leads it, for a session an agent leads.
+    pub led_by: Option<String>,
+    /// A session an agent of the tree leads: its launcher's child in this tree, a lasting launch.
+    pub lasting: bool,
+    /// The short text of the question it asked its launcher, while it waits on it.
+    pub asks: Option<String>,
+    /// Those questions, with their answers to choose: the user may answer them too.
+    pub launcher_questions: Vec<OpenQuestion>,
+    /// The ticket of its place, for a lasting launch's row: its key.
+    pub workspace: Option<String>,
 }
 
 /// A root's wait for its quota's reset.
@@ -186,8 +196,37 @@ impl TreeAgent {
             extensions: entry["extensions"].clone(),
             compacting: agent["compacting"] == true,
             quota: Quota::of(&agent["quota"]),
+            led_by: text(&agent["led_by"]),
+            lasting: false,
+            asks: text(&entry["asks"]),
+            launcher_questions: OpenQuestion::of_entry(
+                &json!({"questions": entry["launcher_questions"]}),
+            ),
+            workspace: text(&agent["workspace"]),
         }
     }
+}
+
+/// The agents of a tree as `agent.tree` lists them. A session an agent of the tree leads (a
+/// lasting launch) is that agent's child here, as a one-shot child is: one row shape, one tree
+/// (#1537).
+pub fn tree_of(entries: &Value) -> Vec<TreeAgent> {
+    let mut tree: Vec<TreeAgent> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(TreeAgent::of)
+        .collect();
+    let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+    for agent in tree.iter_mut().skip(1) {
+        if agent.parent.is_none()
+            && let Some(launcher) = agent.led_by.clone().filter(|by| ids.contains(by))
+        {
+            agent.parent = Some(launcher);
+            agent.lasting = true;
+        }
+    }
+    tree
 }
 
 /// A request the user holds, asked by an agent of the session.
@@ -1008,12 +1047,7 @@ impl Link {
             return;
         };
         let view = &kept["view"];
-        let tree: Vec<TreeAgent> = view["tree"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(TreeAgent::of)
-            .collect();
+        let tree = tree_of(&view["tree"]);
         let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
         let requests = view["requests"]
             .as_array()
@@ -1073,12 +1107,7 @@ impl Link {
     /// The tree, sent; the ids of its agents.
     fn read_tree(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("agent.tree", json!({"agent": self.root}))?;
-        let agents: Vec<TreeAgent> = answer["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(TreeAgent::of)
-            .collect();
+        let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
         self.send(SessionUpdate::Tree(agents));
         Ok(ids)

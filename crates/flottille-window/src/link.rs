@@ -959,12 +959,23 @@ fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        for tree in trees {
-            let id = tree["status"]["agent"]["id"].as_str().unwrap_or_default();
-            if tree["status"]["needs_user"] == true {
+        // The root, and the sessions its agents lead, which its tree holds (#1537).
+        let sessions = trees.iter().flat_map(|tree| {
+            std::iter::once(&tree["status"]).chain(
+                tree["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .skip(1)
+                    .filter(|entry| entry["agent"]["parent"].is_null()),
+            )
+        });
+        for entry in sessions {
+            let id = entry["agent"]["id"].as_str().unwrap_or_default();
+            if entry["needs_user"] == true {
                 found.insert(id.to_owned());
             }
-            let open = OpenQuestion::of_entry(&tree["status"]);
+            let open = OpenQuestion::of_entry(entry);
             if !open.is_empty() {
                 questions.insert(id.to_owned(), open);
             }
