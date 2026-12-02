@@ -218,11 +218,25 @@ pub struct RequestView {
     /// one that waited before the link, the daemon's time of it, else the link's.
     pub at: u64,
     /// The session whose tree asked: the root of `agent`, `agent` itself when it is a session or
-    /// an agent the phone does not know.
+    /// an agent the phone does not know; empty for a caller of another machine that no machine
+    /// of the phone lists, which has no page to open.
     pub session: String,
     /// The child that asked, by its title (`agent <id>` without one); empty when the session
     /// asked itself.
     pub child: String,
+    /// The machine `session` lives on: the one the request waits on, except for a caller of
+    /// another machine stood in for there, whose session the phone lists on its own machine.
+    pub session_machine: String,
+    /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
+    /// the daemon's sentence, never the call's JSON.
+    pub arguments: Vec<ArgumentView>,
+}
+
+/// One argument of a held call, laid out: its name and its value as text, line breaks kept.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ArgumentView {
+    pub name: String,
+    pub value: String,
 }
 
 /// A question of an agent's that waits for the user's answer.
@@ -304,6 +318,7 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
+    arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
     judgement: Option<(String, String, String)>,
@@ -812,6 +827,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
+                arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
                     Some(kind) if !kind.is_empty() => kind.to_owned(),
@@ -841,6 +857,15 @@ impl View {
     /// How a request's card names an agent, as the window does: the followed session is the
     /// conversation, a child of its tree is its title, any other `agent <id>`.
     fn said_name(&self, machine: &str, id: &str) -> String {
+        // A caller of another machine is stood in for here by `<caller>@<its machine's key>`: its
+        // session's title when the phone lists it, never the id.
+        if let Some((caller, _)) = id.split_once('@') {
+            let title = self
+                .lives(caller)
+                .map(|(of, id)| self.title_of(&of, &id))
+                .filter(|title| !title.trim().is_empty());
+            return title.unwrap_or_else(|| "a session".to_owned());
+        }
         match &self.followed {
             Some(followed) if followed.machine == machine => {
                 if followed.agent == id {
@@ -855,6 +880,26 @@ impl View {
             _ => {}
         }
         format!("agent {id}")
+    }
+
+    /// Where the agent `id` is listed, a session or a child, on any machine: the one a caller of
+    /// another machine is, which its stand-in names by `id` alone.
+    fn lives(&self, id: &str) -> Option<(String, String)> {
+        self.sessions
+            .keys()
+            .chain(self.children.keys())
+            .find(|(_, of)| of == id)
+            .cloned()
+    }
+
+    /// The title the phone lists for the session or child `id` of `machine`; empty when none.
+    fn title_of(&self, machine: &str, id: &str) -> String {
+        let key = (machine.to_owned(), id.to_owned());
+        match (self.sessions.get(&key), self.children.get(&key)) {
+            (Some(session), _) => session.title.clone(),
+            (None, Some((_, title))) => title.clone(),
+            (None, None) => String::new(),
+        }
     }
 
     /// The request as the app draws it.
@@ -875,6 +920,16 @@ impl View {
             .iter()
             .map(|(by, _)| self.said_name(machine, by))
             .collect();
+        // The agent that asked, and the machine it is listed on: a stand-in's caller is a session
+        // or a child of another machine; one the phone does not list stays where it waits.
+        let (lives_on, caller) = match held.agent.split_once('@') {
+            Some((caller, _)) => self
+                .lives(caller)
+                .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
+            None => (machine.to_owned(), held.agent.clone()),
+        };
+        // A stand-in's id is no session: its card opens nothing, its answers are on the card.
+        let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
             machine: machine.to_owned(),
             number: held.number,
@@ -900,12 +955,17 @@ impl View {
             ),
             why,
             at: held.at,
-            session: self.session_of(machine, &held.agent),
-            child: match self.children.get(&(machine.to_owned(), held.agent.clone())) {
+            session: match unresolved {
+                true => String::new(),
+                false => self.session_of(&lives_on, &caller),
+            },
+            child: match self.children.get(&(lives_on.clone(), caller.clone())) {
                 Some((_, title)) if !title.trim().is_empty() => title.clone(),
-                Some(_) => format!("agent {}", held.agent),
+                Some(_) => format!("agent {caller}"),
                 None => String::new(),
             },
+            session_machine: lives_on,
+            arguments: held.arguments.clone(),
         }
     }
 
@@ -1258,6 +1318,72 @@ fn call_line(tool: &str, call: &Value) -> String {
             }
         }
         (tool, _) => format!("{tool} {call}"),
+    }
+}
+
+/// A call laid out by its arguments, as text: a command is its line, a connection's call its
+/// server, its action and the arguments of the action, any other tool the arguments it was given.
+fn arguments_of(tool: &str, call: &Value) -> Vec<ArgumentView> {
+    let argument = |name: &str, value: String| ArgumentView {
+        name: name.to_owned(),
+        value,
+    };
+    match (tool, call["line"].as_str()) {
+        ("run", Some(line)) => vec![argument("command", line.to_owned())],
+        (tool, _) if tool.starts_with(CONNECTION) => {
+            let mut laid = vec![
+                argument("connection", tool[CONNECTION.len()..].to_owned()),
+                argument("action", call["action"].as_str().unwrap_or("?").to_owned()),
+            ];
+            laid.extend(members(&call["arguments"]));
+            laid
+        }
+        _ => members(call),
+    }
+}
+
+/// The members of an object, each as text; any other value is one argument of its own.
+fn members(value: &Value) -> Vec<ArgumentView> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter_map(|(name, value)| {
+                plain(value).map(|value| ArgumentView {
+                    name: name.clone(),
+                    value,
+                })
+            })
+            .collect(),
+        other => plain(other)
+            .map(|value| ArgumentView {
+                name: "arguments".to_owned(),
+                value,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// A value as the text a person reads: a string as it is, a list one item to a line, an object
+/// one `name: value` to a line; nothing for `null`.
+fn plain(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(plain)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Value::Object(map) => Some(
+            map.iter()
+                .filter_map(|(name, value)| plain(value).map(|value| format!("{name}: {value}")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        other => Some(other.to_string()),
     }
 }
 
@@ -1637,6 +1763,155 @@ mod tests {
                 (7, "a1", "Write"),
                 // An agent the phone does not know is taken for a session.
                 (8, "x9", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_caller_of_another_machine_is_named_by_its_session() {
+        let mut view = View::default();
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "b1", "parent": null, "depth": 0, "title": "Release notes",
+                    "project": "docs"},
+                {"id": "b2", "parent": "b1", "depth": 1, "title": "Draft"},
+            ]}),
+            &serde_json::json!({"requests": []}),
+        );
+        let request = |number: u64, agent: &str| {
+            serde_json::json!({"number": number, "agent": agent, "tool": "session_send",
+                "call": {"session": "x1", "text": "hi"}})
+        };
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                request(4, "b1@d1caedbb9e00"),
+                request(5, "b2@d1caedbb9e00"),
+                request(6, "ff0@d1caedbb9e00"),
+            ]}),
+        );
+        let state = view.state();
+        let said: Vec<(u64, &str, &str, &str)> = state
+            .requests
+            .iter()
+            .map(|r| {
+                (
+                    r.number,
+                    r.session.as_str(),
+                    r.session_machine.as_str(),
+                    r.child.as_str(),
+                )
+            })
+            .collect();
+        // Who asked is said by its session, never by the stand-in's id.
+        let sources: Vec<&str> = state.requests.iter().map(|r| r.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            vec![
+                "asked by Release notes · #4",
+                "asked by Draft · #5",
+                "asked by a session · #6",
+            ]
+        );
+        assert_eq!(
+            said,
+            vec![
+                // A session of the laptop, which waits on the server's user.
+                (4, "b1", "laptop", ""),
+                // A child of that session names it and its session.
+                (5, "b1", "laptop", "Draft"),
+                // A caller no machine of the phone lists stays where it waits, with no page.
+                (6, "", "server", ""),
+            ]
+        );
+    }
+
+    /// A request of a caller no machine of the phone lists, as `server` holds it.
+    fn unresolved_state() -> ViewState {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 6, "agent": "ff0@d1caedbb9e00", "tool": "session_send",
+                    "call": {"session": "x1", "text": "hi"}},
+            ]}),
+        );
+        view.state()
+    }
+
+    #[test]
+    fn an_unresolved_caller_is_said_a_session() {
+        let state = unresolved_state();
+        // The words are the same on every machine (`docs/remote.md`, "Machines are one").
+        assert_eq!(state.requests[0].source, "asked by a session · #6");
+    }
+
+    #[test]
+    fn an_unresolved_card_opens_nothing_on_tap() {
+        let state = unresolved_state();
+        // No session to open: the stand-in's id is not one, and the card answers in place.
+        assert_eq!(state.requests[0].session, "");
+        assert_eq!(state.requests[0].session_machine, "server");
+    }
+
+    #[test]
+    fn a_call_is_laid_out_by_its_arguments_never_as_json() {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 4, "agent": "a1", "tool": "session_send", "call": {
+                    "session": "9732b1fad5b0",
+                    "text": "Done:\n\n- **F1** fixed",
+                    "urgent": true,
+                    "after": 3,
+                    "to": ["a", "b"],
+                    "options": {"mode": "full"},
+                    "empty": null,
+                }},
+                {"number": 5, "agent": "a1", "tool": "run", "call": {"line": "ls -la"}},
+                {"number": 6, "agent": "a1", "tool": "conn_wiki", "call": {
+                    "action": "read", "arguments": {"page": "Home"}}},
+            ]}),
+        );
+        let state = view.state();
+        let laid = |number: u64| -> Vec<(String, String)> {
+            state
+                .requests
+                .iter()
+                .find(|r| r.number == number)
+                .unwrap()
+                .arguments
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect()
+        };
+        let sent = laid(4);
+        let value = |name: &str| {
+            sent.iter()
+                .find(|(of, _)| of == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("session"), Some("9732b1fad5b0"));
+        // Text stays text: its line breaks and Markdown are the sender's, not escapes.
+        assert_eq!(value("text"), Some("Done:\n\n- **F1** fixed"));
+        assert_eq!(value("urgent"), Some("true"));
+        assert_eq!(value("after"), Some("3"));
+        assert_eq!(value("to"), Some("a\nb"));
+        assert_eq!(value("options"), Some("mode: full"));
+        assert_eq!(value("empty"), None);
+        assert!(sent.iter().all(|(_, value)| !value.contains('{')));
+        assert_eq!(laid(5), vec![("command".to_owned(), "ls -la".to_owned())]);
+        assert_eq!(
+            laid(6),
+            vec![
+                ("connection".to_owned(), "wiki".to_owned()),
+                ("action".to_owned(), "read".to_owned()),
+                ("page".to_owned(), "Home".to_owned()),
             ]
         );
     }

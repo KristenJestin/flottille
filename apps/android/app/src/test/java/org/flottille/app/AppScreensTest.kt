@@ -10,10 +10,13 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -371,5 +374,20 @@ class AppScreensTest {
         rule.onNodeWithText("Connect to your hub").assertIsDisplayed()
         rule.onNodeWithText("this phone was removed from the user's hub: pair it again").assertIsDisplayed()
     }
-}
 
+    @Test
+    fun settings_is_a_gear_and_back_an_icon_each_with_its_description() {
+        start(FakePhone(joined(members = listOf(Member("pixel", "controller", "phone", "blue", you = true, addedBy = "the hub")))))
+
+        // The tab's Settings entry is a gear, not a word; its description is for a screen reader.
+        rule.onNodeWithTag("open-settings").assert(hasContentDescription("Settings"))
+        rule.onAllNodesWithText("Settings").assertCountEquals(0)
+        rule.onNodeWithTag("open-settings").performClick()
+
+        // The page's Back is an arrow, not a word.
+        rule.onNodeWithTag("settings-back").assert(hasContentDescription("Back"))
+        rule.onAllNodesWithText("Back").assertCountEquals(0)
+        rule.onNodeWithTag("settings-back").performClick()
+        rule.onNodeWithTag("this-device").assertDoesNotExist()
+    }
+}

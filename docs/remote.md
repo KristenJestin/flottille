@@ -1717,7 +1717,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
   machine that is offline is greyed and not opened) and **Machines**
   (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
-  update`); **Settings**, from the top bar: this device's name and role, the
+  update`); **Settings**, from the top bar's gear icon: this device's name and role, the
   members, **Remove this device** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
 - **The core's view state** gives each session its `created` (what orders the list) and its `pilot`
@@ -1847,7 +1847,7 @@ recreated.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
 label: **Needs you**, **Sessions**, **Machines**; the app opens on Needs you (Settings stays in the
-top bar).
+top bar, a gear icon with its description; its page's Back is an arrow icon).
 
 - **What it lists**: the view's `requests` and `asks`, which are every linked machine's, each on the
   session page's own card (`RequestCard`, `AskCard`: one card pattern), under the session's title
@@ -1860,6 +1860,15 @@ top bar).
   (`Fix the build · Check the tests`), and a tap opens the root's page. The core names the root
   (`RequestView.session`, from the parents of `agent.list` and `agent.created`) and the child
   (`RequestView.child`, its title).
+- **A card names its session, never an id** (#1521): its head is the session's title and the machine
+  it lives on. A caller of another machine is stood in for by `<caller>@<key>`, which no list holds:
+  the core finds the caller (`RequestView.session`, `session_machine`, `child`) among the sessions
+  and children it lists on any machine, and who asked (`source`) is said by its title; a caller no
+  machine of the phone lists says `a session` on the machine the request waits on, has an empty
+  `session`, and its card opens nothing on a tap (its answers are on the card). The card says the daemon's sentence first, then the call laid out
+  (`RequestView.arguments`: the tool's name, then each argument under its name as text, line breaks
+  kept, long text cut to its first lines with **Show all** and **Show less**), never the call's
+  JSON. Cards are listed from the top.
 - **Newest first** reads `at` on a request and an ask: the time the mobile core saw it come, in the
   phone's clock. One that already waited when the runner linked takes the daemon's time of it (a
   request's `created_at`, a question's `at` in `agent.tree`), else the link's; one seen again keeps
