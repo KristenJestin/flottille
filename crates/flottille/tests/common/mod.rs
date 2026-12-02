@@ -1453,3 +1453,26 @@ pub fn unfold_pilots(
         row.update(cx, |row, cx| row.toggle(cx));
     }
 }
+
+/// Whether the window knows the session `id`, a row of the sidebar or not: a session an agent
+/// launched has none, its launcher's Agents panel holding it (#1537).
+pub fn known(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> bool {
+    shell.read_with(cx, |s, _| {
+        s.snapshot().session(id).is_some() || s.snapshot().elsewhere(id).is_some()
+    })
+}
+
+/// Opens the page of the session `id` of this machine, as a link of the window does (a
+/// notification, the bell): for a test of that page, of a session the sidebar has no row of.
+pub fn open_here(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    let id = id.to_owned();
+    shell.update_in(cx, |shell, window, cx| shell.open_here(id, window, cx));
+}

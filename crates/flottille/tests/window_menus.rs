@@ -1,7 +1,6 @@
 //! The "⋯" menus of the session (#590), on GPUI's test platform in front of a real daemon whose
 //! agents are the fake ACP agent: the agent's menu in the rail has an icon of its own for each row
-//! and offers Detach to a led session, and the sidebar's Detach is one short line whatever its
-//! lead's title. No window opens on a screen.
+//! and offers Detach to a led session. No window opens on a screen.
 
 use crate::common;
 
@@ -12,7 +11,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{session_detach_id, session_id, session_menu_id};
+use flottille_window::tree::session_id;
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -134,14 +133,6 @@ fn present(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.update(|window, _| window.try_find(id.to_owned()).is_some())
 }
 
-fn said(cx: &mut VisualTestContext, id: &str) -> Option<String> {
-    cx.update(|window, _| {
-        window
-            .try_find(id.to_owned())
-            .and_then(|found| found.label().map(str::to_owned))
-    })
-}
-
 fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -155,11 +146,15 @@ fn open_session<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(user, cx);
-    until(&shell, cx, "the session's row", |cx| {
-        present(cx, &session_id(id).to_string())
+    until(&shell, cx, "the session known", |cx| {
+        common::known(&shell, id, cx)
     });
     settle(cx);
-    cx.update(|window, cx| window.click(session_id(id), cx));
+    // A session an agent launched has no row of the sidebar (#1537): it opens as a link opens it.
+    match present(cx, &session_id(id).to_string()) {
+        true => cx.update(|window, cx| window.click(session_id(id), cx)),
+        false => common::open_here(&shell, id, cx),
+    }
     until(&shell, cx, "the agent's menu in the rail", |cx| {
         let _ = session_page(&shell, cx);
         present(cx, "rail-agent-menu")
@@ -236,34 +231,4 @@ fn a_session_nobody_leads_has_no_detach_in_its_rail_menu(cx: &mut TestAppContext
     settle(cx);
     assert!(present(cx, "rail-agent-end"), "the menu is open");
     assert!(!present(cx, "rail-agent-detach"));
-}
-
-#[gpui_kit::test]
-fn detach_in_the_sidebar_menu_is_one_line_whatever_the_leads_title(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, led) = lead_and_led(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        present(cx, &session_id(&led).to_string())
-    });
-    settle(cx);
-
-    cx.update(|window, cx| window.hover(session_id(&led), cx));
-    settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&led), cx));
-    settle(cx);
-    let detach = session_detach_id(&led).to_string();
-    let row = cx.update(|window, _| window.find(detach.clone()).bounds());
-    assert!(row.size.height < px(56.), "{row:?} is two lines at most");
-    assert_eq!(
-        said(cx, &format!("{detach}-label")).as_deref(),
-        Some("Detach from its lead")
-    );
-    // The lead's title is the fainter second line, one line high.
-    let title = said(cx, &format!("{detach}-detail")).expect("the lead's title");
-    assert!(title.contains("begin the docs session"), "{title}");
-    let detail = cx.update(|window, _| window.find(format!("{detach}-detail")).bounds());
-    assert!(detail.size.height < px(24.), "{detail:?} is one line");
-    let label = cx.update(|window, _| window.find(format!("{detach}-label")).bounds());
-    assert!(label.size.height < px(24.), "{label:?} is one line");
 }
