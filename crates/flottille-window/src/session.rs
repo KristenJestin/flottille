@@ -8194,8 +8194,8 @@ pub struct SessionRail {
     /// The agents that came into the tree since it was first read: their rows unfold on the next
     /// frame (#1537).
     arriving: HashSet<String>,
-    /// The rows that came, by key, and when they were first drawn folded.
-    coming: HashMap<String, std::time::Instant>,
+    /// The rows that came, drawn folded until a frame has passed.
+    coming: HashSet<String>,
     /// When each agent that ended while its row was drawn ended: its row folds away over
     /// [`PANEL`], then leaves the panel, which shows no ended agent (#1537).
     leaving: HashMap<String, std::time::Instant>,
@@ -8301,7 +8301,7 @@ impl SessionRail {
             agents: Vec::new(),
             marks: HashMap::new(),
             arriving: HashSet::new(),
-            coming: HashMap::new(),
+            coming: HashSet::new(),
             leaving: HashMap::new(),
             agents_scroll: ScrollHandle::new(),
             ended_folds: HashMap::new(),
@@ -8929,17 +8929,17 @@ impl Render for SessionRail {
         if !self.leaving.is_empty() {
             window.request_animation_frame();
         }
-        // An agent that came unfolds its row: drawn folded until the window's clock moved on,
-        // however many times the rail is built meanwhile, then unfolding from nothing.
+        // An agent that came unfolds its row: drawn folded until the frame that drew it so has
+        // passed, however many times the rail is built meanwhile, then unfolding from nothing.
         for id in std::mem::take(&mut self.arriving) {
-            self.coming.entry(id).or_insert(now);
+            if self.coming.insert(id.clone()) {
+                cx.on_next_frame(window, move |rail, _, cx| {
+                    rail.coming.remove(&id);
+                    cx.notify();
+                });
+            }
         }
-        self.coming
-            .retain(|_, at| now < *at + std::time::Duration::from_millis(1));
-        let arriving: HashSet<String> = self.coming.keys().cloned().collect();
-        if !arriving.is_empty() {
-            window.request_animation_frame();
-        }
+        let arriving = self.coming.clone();
         // A folding row still has what is under it until the fold ends.
         let open_now = self.open_keys();
         let mut drawn_open = open_now.clone();
