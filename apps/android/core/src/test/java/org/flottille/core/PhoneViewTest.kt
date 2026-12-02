@@ -1,5 +1,6 @@
 package org.flottille.core
 
+import org.flottille.core.ffi.ArgumentView
 import org.flottille.core.ffi.AskView
 import org.flottille.core.ffi.MachineView
 import org.flottille.core.ffi.MemberView
@@ -75,7 +76,7 @@ class PhoneViewTest {
                 RequestView(
                     machine = "server", number = 3uL, agent = "a1", tool = "shell", kind = "call",
                     call = "shell", base = false, says = emptyList(), judgement = "", why = "", always = "", source = "",
-                    at = 0uL, session = "a1", child = "",
+                    at = 0uL, session = "a1", child = "", sessionMachine = "server", arguments = emptyList(),
                 ),
             ),
             asks = listOf(
@@ -134,7 +135,8 @@ class PhoneViewTest {
                     machine = "server", number = 4uL, agent = "c1", tool = "connections", kind = "action",
                     call = "rm -rf build", base = true, says = listOf("Adds docs."), judgement = "The judge asks you: x",
                     why = "It deletes.", always = "It always asks.", source = "asked by Check · #4",
-                    at = 1_700uL, session = "a1", child = "Check",
+                    at = 1_700uL, session = "a1", child = "Check", sessionMachine = "laptop",
+                    arguments = listOf(ArgumentView("command", "rm -rf build")),
                 ),
             ),
             asks = listOf(
@@ -165,7 +167,8 @@ class PhoneViewTest {
         assertEquals(
             Request(
                 "server", 4, "c1", "connections", "action", "rm -rf build", true, "The judge asks you: x", "It deletes.",
-                "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check",
+                "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check", sessionMachine = "laptop",
+                arguments = listOf(Argument("command", "rm -rf build")),
             ),
             view.requests.single(),
         )
