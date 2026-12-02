@@ -8525,6 +8525,11 @@ impl SessionRail {
     }
 }
 
+/// The ink the words of a launch's row take: that of the mark of what it waits for, else faint.
+fn launch_ink(p: &Palette, asked: Option<AgentState>, _mark: AgentState) -> gpui_kit::Hsla {
+    asked.map_or(p.faint, |state| state.colors(p).0)
+}
+
 /// The row of a session or a child this tree started on another machine, in the rail's Agents:
 /// its machine's icon in its colour, its title, and the machine and its state. A click brings
 /// that machine in front on it. It unfolds as it comes and folds away as it goes, and fades while
@@ -8547,7 +8552,7 @@ fn remote_row(
     };
     // Its words take the ink of the mark of what it waits for, and give it back as it ends.
     let asking = fade(format!("{id}-asks"), waits.is_some(), HOVER, window, cx);
-    let ink = ink.map_or(p.faint, |state| state.colors(&p).0);
+    let ink = launch_ink(&p, ink, remote.mark);
     let said = SharedString::from(format!(
         "{} · {}",
         remote.machine,
@@ -12127,6 +12132,23 @@ mod tests {
             retried: false,
             reason: None,
         }
+    }
+
+    #[test]
+    fn the_words_of_a_launch_that_needs_the_user_take_the_ink_of_its_mark() {
+        let p = Palette::base();
+        // Held for the user there: nothing here names what it needs, its mark says it.
+        assert_eq!(
+            launch_ink(&p, None, AgentState::NeedsYou),
+            AgentState::NeedsYou.colors(&p).0
+        );
+        // What it waits for takes the ink of its own mark.
+        assert_eq!(
+            launch_ink(&p, Some(AgentState::Blocked), AgentState::Blocked),
+            AgentState::Blocked.colors(&p).0
+        );
+        // A launch that only runs keeps the muted ink.
+        assert_eq!(launch_ink(&p, None, AgentState::Running), p.faint);
     }
 
     #[test]

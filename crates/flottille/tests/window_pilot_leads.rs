@@ -941,3 +941,120 @@ fn a_pilot_s_waits_fade_out_as_its_summary_comes(cx: &mut TestAppContext) {
     );
     assert!(going.last() == Some(&false), "then leave: {going:?}");
 }
+
+/// A pilot in `atlas` with one child, `Review`, and one led session, `Docs`: their ids.
+fn pilot_with_child_and_docs(user: &User) -> (String, String, String) {
+    atlas(user);
+    let lead = user
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": "begin the docs session"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the led launch is held", || !requests(user).is_empty());
+    let number = requests(user)[0]["number"].as_u64().unwrap();
+    let led = allow(user, &lead, number);
+    eventually("the child exists", || {
+        agents(user).iter().any(|a| a["parent"] == lead.as_str())
+    });
+    let child = agents(user)
+        .into_iter()
+        .find(|a| a["parent"] == lead.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (lead, child, led)
+}
+
+fn pilot_with_child_turns() -> Value {
+    json!([
+        {"when": DOCS, "do": [
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Review", "brief": "Review the pull request",
+                    "kind": "child"}}},
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]},
+        {"when": "Write the docs", "do": [{"hang": true}]},
+        {"when": "Review the pull request", "do": [{"hang": true}]}
+    ])
+}
+
+#[gpui_kit::test]
+fn a_led_row_sits_under_its_pilot_indented_as_its_child_is_after_the_child(
+    cx: &mut TestAppContext,
+) {
+    let user = user(pilot_with_child_turns());
+    let (lead, child, led) = pilot_with_child_and_docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    let child_row = ElementId::Name(format!("rail-row-{child}").into());
+    let pilot_row = ElementId::Name(format!("rail-row-{lead}").into());
+    until(&shell, cx, "the child's row and the led row", |cx| {
+        present(cx, child_row.clone()) && present(cx, led_row_id(&led))
+    });
+    settle(cx);
+
+    let (pilot, kid, row, led_title, child_title) = cx.update(|window, _| {
+        (
+            found(window, pilot_row.clone()).bounds(),
+            found(window, child_row.clone()).bounds(),
+            found(
+                window,
+                ElementId::Name(format!("rail-led-row-{led}").into()),
+            )
+            .bounds(),
+            found(
+                window,
+                ElementId::Name(format!("rail-led-title-{led}").into()),
+            )
+            .bounds(),
+            found(window, ElementId::Name(format!("rail-name-{child}").into())).bounds(),
+        )
+    });
+    // Under the root, as indented as its child, after it.
+    assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
+    assert_eq!(row.left(), kid.left(), "{kid:?} {row:?}");
+    assert!(kid.bottom() <= row.top(), "{kid:?} {row:?}");
+    // Its title is a child's, not a larger one.
+    assert_eq!(led_title.size.height, child_title.size.height);
+    // The branch line turns into it, and the child's goes on to it.
+    assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
+    assert!(
+        present(cx, format!("elbow-below-{child}")),
+        "the child's line stops"
+    );
+    assert!(
+        !present(cx, format!("elbow-below-{led}")),
+        "the last line goes on"
+    );
+}
+
+#[gpui_kit::test]
+fn the_only_led_row_of_a_pilot_is_tied_to_it(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "the led row", |cx| {
+        present(cx, led_row_id(&led))
+    });
+    settle(cx);
+    let (pilot, row) = cx.update(|window, _| {
+        (
+            found(window, ElementId::Name(format!("rail-row-{lead}").into())).bounds(),
+            found(window, led_row_id(&led)).bounds(),
+        )
+    });
+    assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
+    assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
+}
