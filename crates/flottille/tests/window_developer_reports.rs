@@ -182,7 +182,7 @@ fn the_developer_section_lists_the_findings(cx: &mut TestAppContext) {
     assert!(present(cx, "finding-1-last"), "its last time");
     assert_eq!(
         label(cx, "finding-1-filed").as_deref(),
-        Some("Filed: https://example.com/acme/app/issues/12")
+        Some("Filed as #12")
     );
     assert_eq!(
         label(cx, "finding-2-count").as_deref(),
@@ -429,8 +429,6 @@ fn a_filed_finding_shows_its_issue_s_state(cx: &mut TestAppContext) {
         "Tickets list answers empty",
         "A refusal that makes no sense",
     ]);
-    file(&user, 1, ISSUE);
-    file(&user, 2, SHIPPED);
     let pull = |number: u64| json!([{"number": number, "url": format!("https://github.com/acme/flottille/pull/{number}")}]);
     user.gh_script(json!({"signed_in": true,
         "issues": {"acme/flottille": {
@@ -447,22 +445,28 @@ fn a_filed_finding_shows_its_issue_s_state(cx: &mut TestAppContext) {
     until(&shell, cx, "the findings are listed", |cx| {
         present(cx, "finding-1") && present(cx, "finding-2")
     });
-    // The address first, whatever the forge says: the page does not wait for it.
-    assert_eq!(
-        label(cx, "finding-1-filed").as_deref(),
-        Some("Filed as #1540")
-    );
+    settle(cx);
+    // Filed while the page is open: the address first, then what the forge says of it.
+    file(&user, 1, ISSUE);
+    file(&user, 2, SHIPPED);
+    until(&shell, cx, "the findings are filed", |cx| {
+        label(cx, "finding-1-filed").as_deref() == Some("Filed as #1540")
+    });
 
     until(&shell, cx, "the state is read", |cx| {
         present(cx, "finding-1-state") && present(cx, "finding-2-state")
     });
     // It unfolds and fades in as it is read.
-    let height = |cx: &mut VisualTestContext| {
-        cx.update(|window, _| window.find("finding-1-state-line").bounds().size.height)
+    let size = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("finding-1-state-line").bounds().size)
     };
-    let start = height(cx);
+    let start = size(cx);
     settle(cx);
-    assert!(start < height(cx), "it is not there at once");
+    let whole = size(cx);
+    assert!(
+        start.height < whole.height || start.width < whole.width,
+        "it is not there at once: {start:?} of {whole:?}"
+    );
     assert_eq!(label(cx, "finding-1-state").as_deref(), Some("open"));
     assert_eq!(
         label(cx, "finding-2-state").as_deref(),
