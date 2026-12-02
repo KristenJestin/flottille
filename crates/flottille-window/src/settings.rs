@@ -1,9 +1,10 @@
-//! The settings page, in six tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
+//! The settings page, in seven tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
 //! providers, the rules for every project, the long tool results, the sessions), Approvals (the
 //! Auto judge and what it is told), Features (a list of rows, each opening its page: the compaction
 //! here, the others drawn from their declaration, `crate::extensions`), Vault, Machines (Remote:
 //! whether it is on, where this machine is reached, the hub, the devices, the addresses) and
-//! General (the appearance, the workspaces folder, the developer mode). Every provider Flottille knows is
+//! General (the appearance, the workspaces folder, the developer mode), then Usage (what the
+//! agents used, and the cost per merged task: `crate::usage`). Every provider Flottille knows is
 //! enabled or not with a switch, as the daemon says it (`provider.list`). The window never writes
 //! `providers.toml` itself: a switch asks the daemon (`provider.enable`, `provider.disable`), and
 //! the page follows what the daemon lists next. The Auto judge is chosen here too
@@ -44,13 +45,14 @@ use crate::workspaces_folder::WorkspacesFolder;
 /// The tabs of the page, in order: each one's key and label. A part of Flottille gets a tab of its
 /// own when it fits (rule 13): a subject the user goes to on its own, with several sections of its
 /// own, as Machines; a smaller part is a row of Features or a section of its subject's tab.
-pub const SECTIONS: [(&str, &str); 6] = [
+pub const SECTIONS: [(&str, &str); 7] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
     ("vault", "Vault"),
     ("machines", "Machines"),
     ("general", "General"),
+    ("usage", "Usage"),
 ];
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
@@ -370,6 +372,8 @@ pub struct SettingsPage {
     version: Entity<crate::version::VersionSection>,
     /// What `flottille doctor` checks.
     check: Entity<crate::check::CheckSection>,
+    /// The Usage tab: what the agents used.
+    usage: Entity<crate::usage::UsageSection>,
     /// A judge chosen, until the daemon lists it.
     judge_pending: bool,
     /// The judge's switch flipped, until the daemon answers: what it was asked to become.
@@ -494,6 +498,7 @@ impl SettingsPage {
         hidden: Entity<crate::hidden_projects::HiddenProjects>,
         filing: Entity<crate::findings::Filing>,
         check: Entity<crate::check::CheckSection>,
+        usage: Entity<crate::usage::UsageSection>,
         all_settings: Entity<AllSettings>,
     ) -> Self {
         Self {
@@ -502,6 +507,7 @@ impl SettingsPage {
             sign_in,
             hidden,
             check,
+            usage,
             machines,
             version,
             rules,
@@ -1443,6 +1449,11 @@ impl SettingsPage {
         );
         self.findings = Some(listed);
         cx.notify();
+    }
+
+    /// The Usage tab.
+    pub fn usage(&self) -> &Entity<crate::usage::UsageSection> {
+        &self.usage
     }
 
     /// The Check Flottille section.
@@ -2776,6 +2787,9 @@ impl Render for SettingsPage {
         if SECTIONS[tab].0 == "general" {
             self.check.update(cx, |check, cx| check.ensure(cx));
         }
+        if SECTIONS[tab].0 == "usage" {
+            self.usage.update(cx, |usage, cx| usage.ensure(cx));
+        }
         let this_machine = self
             .of
             .clone()
@@ -2830,6 +2844,8 @@ impl Render for SettingsPage {
             "vault" => vec![("vault", self.vault.clone().into_any_element())],
             // Remote (#814, #1144): whether it is on, the hub, the devices.
             "machines" => vec![("machines", self.machines.clone().into_any_element())],
+            // What the agents used, and what a merged task cost (#547).
+            "usage" => vec![("usage", self.usage.clone().into_any_element())],
             _ => vec![
                 ("about", self.about.clone().into_any_element()),
                 ("appearance", self.appearance_section(cx).into_any_element()),

@@ -188,6 +188,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("inbox", Window(&["notifications.list"])),
     ("notifications", Window(&["notifications.list"])),
     ("notifications read", Window(&["notifications.read"])),
+    // The Usage tab of Settings.
+    ("usage", Window(&["usage.stats"])),
     ("runs list", Window(&["run.list"])),
     ("runs stop", Window(&["run.stop"])),
     ("runs restart", Window(&["run.restart"])),
