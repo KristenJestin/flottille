@@ -538,8 +538,8 @@ const SERVED: [Definition; 33] = [
             once the judge or the user allows it (the tracker and the rules: the user). \
             set_rules replaces the project's text whole (text, at most 8000 characters): send \
             every rule, never one alone. about reads About you, what every agent is told of the \
-            user; set_about {name?, pronouns?, notes?} changes it on this machine once the user \
-            allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
+            user; set_about {name?, pronouns?, notes?, all?} changes it on this machine, or with \
+            all: true for all machines, once the user allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
             or {kind: bitbucket-data-center, host, repository}, a tracker {kind: github, \
             repository} or {kind: jira, site, projects}. {\"action\": \"set_settings\", \"repositories\": [{\"path\": \"api\", \
             \"base\": [\"develop\", \"main\"], \"depends_on\": [\"lib\"]}]}.",
@@ -560,7 +560,8 @@ const SERVED: [Definition; 33] = [
                 "rules_alone": {"type": "boolean", "description": "set_rules: true to give the project's agents its rules alone, without the global ones; false for both. Text or rules_alone, at least one."},
                 "name": {"type": "string", "description": "set_about: what agents call the user, one line, at most 100 characters; empty clears it."},
                 "pronouns": {"type": "string", "description": "set_about: how to refer to the user, one line, at most 100 characters; empty clears it."},
-                "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."}
+                "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."},
+                "all": {"type": "boolean", "description": "set_about: true to change the values of all machines, which the user's device signs when they allow it (refused on a machine with no hub); left out, this machine's own."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1012,8 +1013,9 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     rules_alone, for the agents created after. about reads About you, what every agent \
     is told of the user, as about.show answers it; set_about {name?, pronouns?, notes?} \
     changes this machine's, each field given whole (empty clears it), for the agents \
-    started after, once the user allows it, in every mode; the values of all machines \
-    change only in the window, on All machines. A forge is \
+    started after, once the user allows it, in every mode; with all: true it proposes the \
+    values of all machines instead, which the user's device signs when they allow it \
+    (refused on a machine with no hub). A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
