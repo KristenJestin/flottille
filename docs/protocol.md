@@ -2357,7 +2357,8 @@ that started a root for the user (`null` for a root the user started, and for a 
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
 starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
 then `null`), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
-machine that started it here, `{"machine", "agent", "kind"}`, `null` for any other: with `kind`
+machine that started it here, `{"machine", "agent", "kind", "session"}` (`session` the root of
+that agent's tree there, whose Agents panel holds it), `null` for any other: with `kind`
 `child` it is that agent's child, at its depth plus one, its `parent` that agent stood in for here
 (`<agent>@<machine's key>`), and only that agent writes to it (`docs/remote.md`, "A tree across machines"), `reported_at` when it reported,
 `quiet_turns` its turns ended without a report in a row, `waiting_on_answer` whether a question of
