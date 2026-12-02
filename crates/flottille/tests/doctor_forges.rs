@@ -235,3 +235,88 @@ fn a_signed_out_program_gives_the_command_to_sign_in_in_the_doctor() {
         assert_ne!(call["args"][0], "auth", "{call}");
     }
 }
+
+/// A project `desk` whose GitHub repository `api` has workflows when `workflows` says so.
+fn desk(user: &User, workflows: bool) {
+    let folder = user.path("work/desk");
+    std::fs::create_dir_all(folder.join("api/.github")).unwrap();
+    if workflows {
+        std::fs::create_dir_all(folder.join("api/.github/workflows")).unwrap();
+        std::fs::write(folder.join("api/.github/workflows/ci.yml"), "name: ci\n").unwrap();
+    }
+    user.write_project_file(
+        "desk",
+        &format!(
+            "folder = \"{}\"\n\n[[repositories]]\npath = \"api\"\nforge = {{ kind = \"github\", repository = \"acme/api\" }}\n",
+            folder.display()
+        ),
+    );
+}
+
+#[test]
+fn doctor_says_the_gh_account_and_missing_scopes_of_this_machine() {
+    let user = user_with_all();
+    desk(&user, true);
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["gist", "repo"]}));
+
+    let (_, report, text) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    // The account as every sign-in is said, masked to its first letter; never a token.
+    assert_eq!(gh["account"], "o***", "{gh}");
+    assert_eq!(gh["scopes"], json!(["gist", "repo"]), "{gh}");
+    assert_eq!(gh["missing_scopes"], json!(["workflow"]), "{gh}");
+    let machine = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let os_user = std::process::Command::new("id").arg("-un").output().unwrap();
+    let said = format!(
+        "gh on {} (user {}) lacks the workflow scope: run `gh auth refresh -s workflow` there",
+        machine.trim(),
+        String::from_utf8(os_user.stdout).unwrap().trim()
+    );
+    assert!(gh["warning"].as_str().unwrap().contains(&said), "{gh}");
+    assert!(text.contains(&format!("warn {said}")), "{text}");
+    assert!(!report.to_string().contains("octocat"), "{report}");
+    assert!(!report.to_string().contains("gho_"), "{report}");
+    assert!(!text.contains("gho_"), "{text}");
+}
+
+#[test]
+fn doctor_asks_for_the_workflow_scope_only_of_a_repository_that_has_workflows() {
+    let user = user_with_all();
+    desk(&user, false);
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+
+    let (_, report, text) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    assert_eq!(gh["missing_scopes"], json!([]), "{gh}");
+    assert_eq!(gh["warning"], Value::Null, "{gh}");
+    assert!(text.contains("ok   gh"), "{text}");
+}
+
+#[test]
+fn doctor_asks_for_the_repo_scope_of_every_repository() {
+    let user = user_with_all();
+    desk(&user, false);
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["gist"]}));
+
+    let (_, report, _) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    assert_eq!(gh["missing_scopes"], json!(["repo"]), "{gh}");
+}
+
+#[test]
+fn doctor_says_nothing_of_scopes_a_token_does_not_list() {
+    // A fine-grained token has no scopes to list: nothing is known, so nothing is missing.
+    let user = user_with_all();
+    desk(&user, true);
+    user.gh_script(json!({"user": {"login": "octocat"}}));
+
+    let (_, report, _) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    assert_eq!(gh["scopes"], Value::Null, "{gh}");
+    assert_eq!(gh["missing_scopes"], json!([]), "{gh}");
+    assert_eq!(gh["warning"], Value::Null, "{gh}");
+}

@@ -152,6 +152,10 @@
 //! item-edit` answers nothing. `missing_scope: true` makes every `project` call, and an `issue
 //! view` asking `projectItems`, fail as `gh` does without the `project` scope.
 //!
+//! `scopes` (`["repo", "read:org"]`) is what `auth status` lists as `- Token scopes:` after the
+//! token, as gh does for a classic token; without it no such line is printed (a fine-grained
+//! token has none to list).
+//!
 //! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
 //! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
 //! which every fake program shares. Called through a link named `glab`, the fake is GitLab's
@@ -251,6 +255,16 @@ fn auth(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
                  true\n  - Git operations protocol: https\n  - Token: {token}",
                 login_name(script)
             );
+            // As gh lists a classic token's scopes; a token that has none to list (a fine-grained
+            // one) prints no line.
+            if let Some(scopes) = script["scopes"].as_array() {
+                let scopes: Vec<String> = scopes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|scope| format!("'{scope}'"))
+                    .collect();
+                eprintln!("  - Token scopes: {}", scopes.join(", "));
+            }
             0
         }
         ["auth", "login", ..] => sign_in::login(dir, script, args, |address, code| {
