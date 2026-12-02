@@ -2680,7 +2680,8 @@ does it with `agent_send` (`docs/tools.md`).
 `{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "extensions", "attention", "asks", "launcher_questions"}]}`.
 The sessions an agent of the tree leads (`led_by`, its lasting launches) are its children too,
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
-`docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees`. `agent` is the agent in short
+`docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
+its launcher's tree is listed there. `agent` is the agent in short
 (`id`, `provider`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
 `state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
@@ -2751,7 +2752,9 @@ messages, the oldest first, each cut at 600 characters.
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
 roots; `more` says whether roots follow, and `before` (the id of the last root of the page before)
 reads on after it, even if that root has ended since. `hidden` is how many ended roots a live-only
-listing leaves out. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
+listing leaves out. A session an agent leads is in its launcher's tree, unless that tree is not
+listed (another `project`, or a launcher that ended in a live-only listing): it is then a root of
+its own, so that what it needs of the user is still said. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
 `agent_status` are built on it.
 
 #### `agent.show`

@@ -3168,10 +3168,36 @@ pub const TREES_PAGE: usize = 20;
 /// listing leaves out.
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     let all = daemon.read(Store::agents)?;
-    // A session an agent of this machine leads is in its launcher's tree, not a root of its own.
+    let by_id: std::collections::HashMap<&str, &Agent> =
+        all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
+    fn root_in<'a>(
+        by_id: &std::collections::HashMap<&str, &'a Agent>,
+        agent: &'a Agent,
+    ) -> &'a Agent {
+        let mut at = agent;
+        while let Some(parent) = at.parent_here().and_then(|id| by_id.get(id)) {
+            at = parent;
+        }
+        at
+    }
+    let listed = |agent: &Agent| {
+        agent.parent_here().is_none()
+            && asked.project.as_ref().is_none_or(|p| &agent.project == p)
+            && (asked.ended || !agent.state.is_final())
+    };
+    // A session an agent of this machine leads is in its launcher's tree, not a root of its own,
+    // when that tree is listed here: else it is one, so that what it needs is still said (#1537).
+    let held = |agent: &Agent| {
+        agent.led
+            && agent
+                .launched_by
+                .as_deref()
+                .and_then(|launcher| by_id.get(launcher))
+                .is_some_and(|launcher| listed(root_in(&by_id, launcher)))
+    };
     let mut roots: Vec<Agent> = all
         .iter()
-        .filter(|agent| agent.parent_here().is_none() && !held_by_a_launcher(agent, &all))
+        .filter(|agent| agent.parent_here().is_none() && !held(agent))
         .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
         .cloned()
         .collect();
@@ -3344,13 +3370,6 @@ pub fn answered(daemon: &Daemon, id: &str, why: &str) {
 /// its child (`docs/remote.md`, "Machines are one", point 6).
 fn launched_lasting(agent: &Agent, launcher: &str) -> bool {
     agent.led && agent.parent_here().is_none() && agent.launched_by.as_deref() == Some(launcher)
-}
-
-/// Whether `agent` is a lasting launch of an agent of this machine: its launcher's tree holds it,
-/// so it is no root of its own in the list of trees.
-fn held_by_a_launcher(agent: &Agent, all: &[Agent]) -> bool {
-    all.iter()
-        .any(|launcher| launched_lasting(agent, &launcher.id))
 }
 
 /// The marks a node's `attention` says, the most urgent first.
