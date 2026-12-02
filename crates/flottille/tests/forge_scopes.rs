@@ -93,3 +93,44 @@ fn a_push_refused_for_another_reason_says_nothing_of_scopes() {
     assert!(pushed.text.contains("hook declined"), "{}", pushed.text);
     assert!(!pushed.text.contains("scope"), "{}", pushed.text);
 }
+
+#[test]
+fn a_failed_run_that_only_prints_the_words_of_a_refusal_says_nothing_of_scopes() {
+    // A test that prints the phrase, say, is not GitHub refusing a push.
+    let user = User::with_fake_agent().with_fake_gh();
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+    let mcp = session(
+        &user,
+        "assertion: the token was used without `workflow` scope",
+    );
+
+    let pushed = mcp.call("run", json!({"line": "git push origin main"}));
+
+    assert!(
+        pushed.text.contains("the token was used"),
+        "{}",
+        pushed.text
+    );
+    assert!(!pushed.text.contains("auth refresh"), "{}", pushed.text);
+}
+
+#[test]
+fn a_push_refused_for_a_personal_access_token_says_nothing_of_scopes() {
+    // A token from a credential helper: `gh auth refresh` does not change it.
+    let user = User::with_fake_agent().with_fake_gh();
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+    let mcp = session(
+        &user,
+        "refusing to allow a Personal Access Token to create or update workflow \
+         `.github/workflows/ci.yml` without `workflow` scope",
+    );
+
+    let pushed = mcp.call("run", json!({"line": "git push origin main"}));
+
+    assert!(
+        pushed.text.contains("Personal Access Token"),
+        "{}",
+        pushed.text
+    );
+    assert!(!pushed.text.contains("auth refresh"), "{}", pushed.text);
+}

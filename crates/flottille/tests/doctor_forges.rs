@@ -323,3 +323,67 @@ fn doctor_says_nothing_of_scopes_a_token_does_not_list() {
     assert_eq!(gh["missing_scopes"], json!([]), "{gh}");
     assert_eq!(gh["warning"], Value::Null, "{gh}");
 }
+
+/// The repository `api` of `desk`, a git repository whose `origin` is at `url`.
+fn pushed_to(user: &User, url: &str) {
+    let api = user.path("work/desk/api");
+    user.git_init(&api);
+    user.git(&api, &["remote", "add", "origin", url]);
+}
+
+#[test]
+fn a_repository_pushed_over_ssh_needs_no_workflow_scope() {
+    // GitHub checks `workflow` of a token on a push over HTTPS; over SSH there is none.
+    for url in [
+        "git@github.com:acme/api.git",
+        "ssh://git@github.com/acme/api.git",
+    ] {
+        let user = user_with_all();
+        desk(&user, true);
+        pushed_to(&user, url);
+        user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+
+        let (_, report, text) = doctor(&user);
+
+        let gh = entry(&report, "gh", "github.com");
+        assert_eq!(gh["missing_scopes"], json!([]), "{url}: {gh}");
+        assert_eq!(gh["warning"], Value::Null, "{url}: {gh}");
+        assert!(text.contains("ok   gh"), "{url}: {text}");
+    }
+}
+
+#[test]
+fn a_repository_pushed_over_https_still_needs_the_workflow_scope() {
+    let user = user_with_all();
+    desk(&user, true);
+    pushed_to(&user, "https://github.com/acme/api.git");
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+
+    let (_, report, _) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    assert_eq!(gh["missing_scopes"], json!(["workflow"]), "{gh}");
+}
+
+#[test]
+fn a_repository_fetched_over_https_and_pushed_over_ssh_needs_no_workflow_scope() {
+    let user = user_with_all();
+    desk(&user, true);
+    pushed_to(&user, "https://github.com/acme/api.git");
+    user.git(
+        &user.path("work/desk/api"),
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "git@github.com:acme/api.git",
+        ],
+    );
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+
+    let (_, report, _) = doctor(&user);
+
+    let gh = entry(&report, "gh", "github.com");
+    assert_eq!(gh["missing_scopes"], json!([]), "{gh}");
+}
