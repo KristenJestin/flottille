@@ -1994,9 +1994,8 @@ nothing built, in [`extensions.md`](extensions.md).
   led session is in its page's rail menu until that row menu comes (#1536); a lasting launch's row
   no longer shows its red check, its mark and line 2 say its state. A child an agent of another
   machine launched here leaves the sidebar once its launcher's session is a row of the window
-  (`launched_from.session`), and is in no panel of this window: its launcher's page is that
-  machine's. A launch of another machine opened in its launcher's page shows its conversation and
-  Stop, not yet the questions it asks its launcher (they are answered on its machine's page).
+  (`launched_from.session`), and is a row of its launcher's panel, under that agent
+  (`launched_from.agent`), as on its launcher's machine.
 - What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
   led session among the roots of `agent.list` and of the light list another machine reads
   (`remote.sessions`): its ghost is kept from them, so the sidebar's "user's sessions only" is the
