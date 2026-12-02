@@ -332,8 +332,14 @@ fn a_lasting_launch_of_another_project_is_listed_in_its_own() {
     assert!(!roots(&user).contains(&led));
     assert!(ids(&tree(&user, &lead)).contains(&led));
     // Its own project's list, which its launcher is not in, still has it.
-    assert_eq!(roots_of(&user, json!({"project": "docs"})), [led.clone()]);
-    assert_eq!(roots_of(&user, json!({"project": "app"})), [lead.clone()]);
+    assert_eq!(
+        roots_of(&user, json!({"project": "docs"})),
+        std::slice::from_ref(&led)
+    );
+    assert_eq!(
+        roots_of(&user, json!({"project": "app"})),
+        std::slice::from_ref(&lead)
+    );
 }
 
 #[test]
