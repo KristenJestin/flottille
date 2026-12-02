@@ -311,11 +311,13 @@ fn choosing_another_machine_in_a_project_s_settings_shows_it_loading_never_empty
             shell.read_with(cx, |s, _| s.selected().cloned()),
             Some(Selection::ProjectSettings("app".into()))
         );
+        // Their own skeleton, not the veil over the main area: the page is already there.
         assert!(
-            present(cx, VEIL) || present(cx, "tracker-skeleton"),
+            present(cx, "tracker-skeleton"),
             "nothing says the server's settings are loading, on {:?}",
             shell.read_with(cx, |s, cx| s.main().read(cx).page().clone())
         );
+        assert!(!present(cx, VEIL), "the main area is veiled");
     }
 
     relay.release();
@@ -402,5 +404,73 @@ fn a_silent_machine_chosen_in_settings_says_so(cx: &mut TestAppContext) {
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("app".into()))
+    );
+}
+
+/// A throwaway repository at `home/code/<name>` of `machine`.
+fn repository(machine: &Machine, name: &str) {
+    let user = &machine.user;
+    let folder = user.path(&format!("home/code/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "reports\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+}
+
+#[gpui_kit::test]
+fn a_project_added_on_another_machine_shows_its_settings_never_empty(cx: &mut TestAppContext) {
+    let relay = Relay::default();
+    let (machines, shell, cx) = on_app_s_settings(&relay, cx);
+    let (_hub, _pc, server) = &machines;
+    repository(server, "reports");
+
+    // Add project, the server chosen in it, its folder picked there.
+    shell.update_in(cx, |s, window, cx| s.add_project(window, cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("add-project-machine-server", cx));
+    until(&shell, cx, "the server is chosen", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.add_project_form().read(cx).machine() == Some("server")
+        })
+    });
+    cx.update(|window, cx| window.click("add-project-step-next", cx));
+    until(&shell, cx, "the server's home is listed", |cx| {
+        present(cx, "add-project-folder-code")
+    });
+    cx.update(|window, cx| window.click("add-project-folder-code", cx));
+    until(&shell, cx, "its code folder is listed", |cx| {
+        present(cx, "add-project-folder-reports")
+    });
+    cx.update(|window, cx| window.click("add-project-folder-reports", cx));
+    until(&shell, cx, "the folder is detected there", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.add_project_form()
+                .read(cx)
+                .detected()
+                .is_some_and(|found| found.name == "reports")
+        })
+    });
+    cx.update(|window, cx| window.click("add-project-next", cx));
+
+    // Its settings, on the server, at once: every step of the window is checked never to draw
+    // the empty page (`step`), and the page ends loaded.
+    until(&shell, cx, "the server's settings of reports", |cx| {
+        shown(&shell, cx).as_deref() == Some("server")
+            && shell.read_with(cx, |s, cx| {
+                s.main().read(cx).page()
+                    == &Page::ProjectSettings {
+                        name: "reports".into(),
+                    }
+                    && s.main()
+                        .read(cx)
+                        .project_settings_page()
+                        .is_some_and(|page| {
+                            page.read(cx).name() == "reports" && page.read(cx).is_loaded()
+                        })
+            })
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::ProjectSettings("reports".into()))
     );
 }
