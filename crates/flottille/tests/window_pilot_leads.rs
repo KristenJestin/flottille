@@ -1045,8 +1045,9 @@ fn the_only_led_row_of_a_pilot_is_tied_to_it(cx: &mut TestAppContext) {
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
-    until(&shell, cx, "the led row", |cx| {
-        present(cx, led_row_id(&led))
+    let pilot_row = ElementId::Name(format!("rail-row-{lead}").into());
+    until(&shell, cx, "the pilot's row and the led row", |cx| {
+        present(cx, pilot_row.clone()) && present(cx, led_row_id(&led))
     });
     settle(cx);
     let (pilot, row) = cx.update(|window, _| {
