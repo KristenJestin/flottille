@@ -622,6 +622,11 @@ runs cannot be removed. The project's Settings, Tasks tab, adds, edits and remov
 (`task.copy`): the same name, line and flags, and where it runs when that project has a
 repository of that path, else the place's folder; a name the project already has is refused.
 
+A task may change what every workspace of the project shares: a seed resets the database the
+other workspaces' servers read. An agent that reads a task (`tasks`) or runs it is told its
+recent runs and where it runs now, whoever started them, by names, places, times and states only
+(`docs/tools.md`, "Tasks and runs").
+
 A task may also say when a run of it is ready and where it answers; nothing is guessed:
 
 | Key | |

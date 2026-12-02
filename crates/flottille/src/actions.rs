@@ -1580,8 +1580,14 @@ async fn performed(
                 crate::tasks::call(daemon, method, params).map_err(refusal)
             };
             let task = call.name.clone().unwrap_or_default();
+            let unread = |error: flottille_core::Error| Outcome::Failed(error.to_string());
             match call.action.as_str() {
-                "list" => Ok(tasks_text(&project)),
+                "list" => {
+                    let running =
+                        crate::runs::running_elsewhere(daemon, &grant.agent, &grant.place)
+                            .map_err(unread)?;
+                    Ok(tasks_text(&project, &running))
+                }
                 "show" => {
                     let shown = project.tasks.get(&task).ok_or_else(|| {
                         Outcome::Refused(format!(
@@ -1589,8 +1595,11 @@ async fn performed(
                             listed(project.tasks.keys())
                         ))
                     })?;
+                    let history =
+                        crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
+                            .map_err(unread)?;
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.",
+                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -2873,7 +2882,7 @@ fn text_of(daemon: &Daemon, project: &Project, name: &str, skill: &Skill) -> Opt
     })
 }
 
-fn tasks_text(project: &Project) -> String {
+fn tasks_text(project: &Project, running: &BTreeMap<String, String>) -> String {
     if project.tasks.is_empty() {
         return format!(
             "Project {} has no task: run a line with run {{\"line\": …}}; tasks {{\"action\": \
@@ -2886,7 +2895,8 @@ fn tasks_text(project: &Project) -> String {
         project.name
     );
     for (name, task) in &project.tasks {
-        text.push_str(&format!("- {name}: {}\n", task_said(task)));
+        let running = running.get(name).map_or("", String::as_str);
+        text.push_str(&format!("- {name}: {}{running}\n", task_said(task)));
     }
     text
 }
