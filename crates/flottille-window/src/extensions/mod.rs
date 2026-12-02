@@ -270,6 +270,8 @@ pub enum Then {
     Findings(crate::findings::Then),
     /// The health check's own: the shell gives the answer to Check Flottille in Settings.
     Check(crate::check::Then),
+    /// Usage's own: the shell gives the answer to the Usage tab of Settings.
+    Usage(crate::usage::Then),
     /// The tunnels' own: the shell gives the answer to the Tunnels section of the services page.
     Tunnels(crate::tunnels::Then),
 }
@@ -634,6 +636,7 @@ impl Registry {
             | Then::ConnectionRequest(_)
             | Then::Findings(_)
             | Then::Check(_)
+            | Then::Usage(_)
             | Then::Tunnels(_) => {}
         }
     }

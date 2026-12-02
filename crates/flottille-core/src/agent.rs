@@ -166,6 +166,9 @@ pub struct TurnUsage {
     pub ended_at: u64,
     pub stop_reason: String,
     pub used: Used,
+    /// The optimisations on during the turn, sorted and joined by commas
+    /// (`crate::usage::tuning`); empty when none was.
+    pub tuning: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

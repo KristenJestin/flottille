@@ -1544,12 +1544,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   unfolding and folding away, and an empty list says so. A field saved
   on its own shows its Save only once it changed (rule 4);
 - Settings, in tabs by subject (`reference/gpui.md`, rule 13): **Agents**, **Approvals**,
-  **Features**, **Vault**, **Machines** and **General**, one shown at a time, as in a project's
-  settings. It opens on Agents; a link to a section opens its tab with the section in view (an old
-  link to General's machines section, `general#machines`, opens Machines); Usage will be a
-  seventh tab and the last. A part of Flottille gets a tab of its own when it fits: a subject the
-  user goes to on its own, with several sections of its own (Machines now; Usage and
-  Notifications later). A smaller part stays a row of Features, which the user turns on or off,
+  **Features**, **Vault**, **Machines**, **General** and **Usage**, one shown at a time, as in a
+  project's settings. It opens on Agents; a link to a section opens its tab with the section in
+  view (an old link to General's machines section, `general#machines`, opens Machines). A part of
+  Flottille gets a tab of its own when it fits: a subject the user goes to on its own, with
+  several sections of its own (Machines, Usage; Notifications later). A smaller part stays a row of Features, which the user turns on or off,
   or a section of the tab of its subject. The limit is the mess, not a number: when the tabs are
   no longer readable at a glance the structure is reviewed (#1145).
   **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
@@ -1632,7 +1631,18 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   hub (`remote.md`, decision 3). While this machine is in no hub,
   **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
   machine proposes, the refusal under its fields, a toast when it is done); a device is added on
-  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog);
+  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
+  **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
+  **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
+  select of every project or one, with Check again; then **Cost per merged task**, a list of
+  labelled values (the cost, the tasks merged, failed and in progress, the weighted tokens with
+  the share of cache reads), and one line, only when there are some, saying that the tasks of
+  projects with no forge have no known outcome and are left out; then the weighted tokens **By
+  day** (the newest first), **By model** and **By tuning** (the most used first), each part a row
+  with its amount, the share of it that was cache reads and a meter against the largest. Each part
+  waits behind its skeleton; a new period or project reads them again, the rows unfolding, folding
+  away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
+  the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with
   their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a

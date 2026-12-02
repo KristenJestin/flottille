@@ -634,6 +634,7 @@ fn settings_of(
         cx.new(|_| ConnectionsSection::new(asks.clone(), vault.clone(), modals.clone()));
     let filing = cx.new(|cx| crate::findings::Filing::new(asks.clone(), window, cx));
     let check = cx.new(|_| crate::check::CheckSection::new(asks.clone()));
+    let usage = cx.new(|_| crate::usage::UsageSection::new(asks.clone()));
     let all_settings = cx.new(|_| crate::all_settings::AllSettings::new(asks.clone()));
     let settings = cx.new(|cx| {
         // Its blocks' marks and the sections of All machines follow what it read.
@@ -656,6 +657,7 @@ fn settings_of(
             hidden,
             filing,
             check,
+            usage,
             all_settings,
         )
         .of_machine(machine.map(str::to_owned))
@@ -4881,6 +4883,13 @@ impl Shell {
             } => {
                 let check = self.settings.read(cx).check().clone();
                 check.update(cx, |check, cx| check.answered(then, answer, cx));
+            }
+            Outcome::Asked {
+                then: crate::extensions::Then::Usage(then),
+                answer,
+            } => {
+                let usage = self.settings.read(cx).usage().clone();
+                usage.update(cx, |usage, cx| usage.answered(then, answer, cx));
             }
             Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),

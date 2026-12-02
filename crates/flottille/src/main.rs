@@ -124,6 +124,8 @@ mod turn_failures;
 mod update;
 mod updates;
 mod uploads;
+mod usage;
+mod usage_command;
 mod vault;
 mod vault_command;
 mod watchdog;
@@ -287,6 +289,21 @@ enum Command {
         json: bool,
         #[command(subcommand)]
         action: Option<NotificationsAction>,
+    },
+    /// What the agents used, in weighted tokens, and the cost per merged task
+    Usage {
+        /// Only this project's
+        #[arg(long, value_name = "P")]
+        project: Option<String>,
+        /// From this many days back (7d) or this day (2026-11-01); the last 30 days without
+        #[arg(long, value_name = "D")]
+        since: Option<String>,
+        /// Split by day, model, provider, role or tuning
+        #[arg(long, value_name = "B", default_value = "day",
+            value_parser = ["day", "model", "provider", "role", "tuning"])]
+        by: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Serve the pilot MCP door on standard input and output, for an agent outside Flottille
     Mcp,
@@ -705,6 +722,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             None => notifications_command::list(&paths, unread, json)?,
         },
+        Command::Usage {
+            project,
+            since,
+            by,
+            json,
+        } => usage_command::run(&paths, project, since, by, json)?,
         Command::Mcp => pilot::run(&paths)?,
         Command::Extensions(command) => return extensions::run(&paths, command),
         Command::Changes { since, json } => changes_command::run(&paths, since, json)?,
