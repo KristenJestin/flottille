@@ -1,5 +1,6 @@
 package org.flottille.app
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onAllNodesWithText
 import java.time.ZoneOffset
 import org.flottille.core.Argument
@@ -432,9 +434,10 @@ class NeedsYouTest {
 
         rule.onNodeWithTag("call-arg:4:text", useUnmergedTree = true).assertTextContains("line 1 of the message", substring = true)
         rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
-        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).performClick()
+        // Whole, the card is taller than the screen: its button may be out of sight, not out of reach.
+        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithTag("call-arg:4:text", useUnmergedTree = true).assertTextContains("line 40 of the message", substring = true)
-        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).performClick()
+        rule.onNodeWithTag("call-fold:4:text", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
         rule.onAllNodesWithText("line 40 of the message", substring = true).assertCountEquals(0)
     }
 
