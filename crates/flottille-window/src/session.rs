@@ -8194,6 +8194,8 @@ pub struct SessionRail {
     /// The agents that came into the tree since it was first read: their rows unfold on the next
     /// frame (#1537).
     arriving: HashSet<String>,
+    /// The rows that came, by key, and when they were first drawn folded.
+    coming: HashMap<String, std::time::Instant>,
     /// When each agent that ended while its row was drawn ended: its row folds away over
     /// [`PANEL`], then leaves the panel, which shows no ended agent (#1537).
     leaving: HashMap<String, std::time::Instant>,
@@ -8299,6 +8301,7 @@ impl SessionRail {
             agents: Vec::new(),
             marks: HashMap::new(),
             arriving: HashSet::new(),
+            coming: HashMap::new(),
             leaving: HashMap::new(),
             agents_scroll: ScrollHandle::new(),
             ended_folds: HashMap::new(),
@@ -8885,8 +8888,16 @@ impl Render for SessionRail {
         // words, and is forgotten, with the lines it was in, once it has.
         let live: Vec<&crate::model::RemoteAgent> =
             remote.iter().filter(|found| !found.ended).collect();
+        // One that comes unfolds its row into the panel (#1537); the first frame of the rail
+        // draws what it holds as it is.
         for found in &live {
-            self.remote_seen.insert(found.key.clone(), (*found).clone());
+            let new = self
+                .remote_seen
+                .insert(found.key.clone(), (*found).clone())
+                .is_none();
+            if new && self.renders > 1 {
+                self.arriving.insert(found.key.clone());
+            }
             self.remote_left.remove(&found.key);
         }
         let reduce = cx.reduce_motion();
@@ -8918,8 +8929,14 @@ impl Render for SessionRail {
         if !self.leaving.is_empty() {
             window.request_animation_frame();
         }
-        // An agent that came unfolds its row from this frame on: drawn folded this once.
-        let arriving = std::mem::take(&mut self.arriving);
+        // An agent that came unfolds its row: drawn folded until the window's clock moved on,
+        // however many times the rail is built meanwhile, then unfolding from nothing.
+        for id in std::mem::take(&mut self.arriving) {
+            self.coming.entry(id).or_insert(now);
+        }
+        self.coming
+            .retain(|_, at| now < *at + std::time::Duration::from_millis(1));
+        let arriving: HashSet<String> = self.coming.keys().cloned().collect();
         if !arriving.is_empty() {
             window.request_animation_frame();
         }
@@ -9080,8 +9097,9 @@ impl Render for SessionRail {
                 .find(|a| a.id == found.caller)
                 .map_or(1, |a| a.depth + 1);
             // One that ended and is not folding away in the tree is gathered as it is.
-            let here = live.iter().any(|now| now.key == found.key)
-                || !self.remote_seen.contains_key(&found.key);
+            let here = (live.iter().any(|now| now.key == found.key)
+                || !self.remote_seen.contains_key(&found.key))
+                && !arriving.contains(&found.key);
             Some(remote_row(
                 found,
                 here,
@@ -9530,7 +9548,8 @@ impl Render for SessionRail {
         // leads sit under it as its children do, after its own.
         rows.extend(self.led.draw(&lines, shell.clone(), window, cx));
         for found in seen {
-            let here = live.iter().any(|now| now.key == found.key);
+            let here =
+                live.iter().any(|now| now.key == found.key) && !arriving.contains(&found.key);
             let led = self.led.facts(&found.key, window, cx);
             let tie = (found.kind == "led").then(|| (lines_of(&found.key), 1));
             rows.push(remote_row(
