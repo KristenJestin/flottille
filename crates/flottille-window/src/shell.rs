@@ -6334,6 +6334,23 @@ impl Shell {
                 .update(cx, |sidebar, cx| sidebar.set_ended(group, present, cx));
         }
         self.say_unlisted(cx);
+        // What an agent launched has no row of the sidebar (#1537), but a row all the same, never
+        // drawn: its state, for its page opened from its launcher's panel, a link or the bell.
+        let launched: Vec<&crate::model::Session> = snapshot
+            .sessions
+            .iter()
+            .chain(&snapshot.elsewhere)
+            .filter(|s| snapshot.launched(s) && !sessions.contains_key(&s.id))
+            .collect();
+        let mut unshown = Vec::new();
+        self.session_rows(
+            launched.into_iter(),
+            &snapshot.homes,
+            &mut sessions,
+            &mut unshown,
+            now,
+            cx,
+        );
         match grouped {
             true => {
                 // The user's list folds away as it was, and its rows come back when it does: the
