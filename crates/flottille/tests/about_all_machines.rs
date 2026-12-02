@@ -221,13 +221,12 @@ fn a_note_for_all_machines_changed_since_the_allow_is_not_executed() {
 #[test]
 fn a_note_for_all_machines_holding_a_masked_value_is_refused_at_once() {
     let (_hub, pc, _server) = machines();
-    // A value of the vault, which every card and signed field masks.
-    pc.user
-        .call(
-            "vault.set",
-            json!({"name": "staging-db", "secret": "harbour-lantern-2291"}),
-        )
-        .unwrap();
+    // A value of the project's `.env`, which the session's cards and signed fields mask.
+    std::fs::write(
+        pc.user.path("work/app/.env"),
+        "STAGING_PASSWORD=harbour-lantern-2291\n",
+    )
+    .unwrap();
     let (_, mcp) = root(&pc.user);
     for all in [true, false] {
         let answer = mcp.call(
