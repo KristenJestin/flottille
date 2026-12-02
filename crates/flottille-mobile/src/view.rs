@@ -1642,6 +1642,131 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_of_another_machine_is_named_by_its_session() {
+        let mut view = View::default();
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "b1", "parent": null, "depth": 0, "title": "Release notes",
+                    "project": "docs"},
+                {"id": "b2", "parent": "b1", "depth": 1, "title": "Draft"},
+            ]}),
+            &serde_json::json!({"requests": []}),
+        );
+        let request = |number: u64, agent: &str| {
+            serde_json::json!({"number": number, "agent": agent, "tool": "session_send",
+                "call": {"session": "x1", "text": "hi"}})
+        };
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                request(4, "b1@d1caedbb9e00"),
+                request(5, "b2@d1caedbb9e00"),
+                request(6, "ff0@d1caedbb9e00"),
+            ]}),
+        );
+        let said: Vec<(u64, &str, &str, &str)> = view
+            .state()
+            .requests
+            .iter()
+            .map(|r| {
+                (
+                    r.number,
+                    r.session.as_str(),
+                    r.session_machine.as_str(),
+                    r.child.as_str(),
+                )
+            })
+            .collect();
+        // Who asked is said by its session, never by the stand-in's id.
+        let sources: Vec<&str> = view
+            .state()
+            .requests
+            .iter()
+            .map(|r| r.source.as_str())
+            .collect();
+        assert_eq!(
+            sources,
+            vec![
+                "asked by Release notes · #4",
+                "asked by Draft · #5",
+                "asked by a session of another machine · #6",
+            ]
+        );
+        assert_eq!(
+            said,
+            vec![
+                // A session of the laptop, which waits on the server's user.
+                (4, "b1", "laptop", ""),
+                // A child of that session names it and its session.
+                (5, "b1", "laptop", "Draft"),
+                // A caller no machine of the phone lists stays where it waits.
+                (6, "ff0@d1caedbb9e00", "server", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_is_laid_out_by_its_arguments_never_as_json() {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 4, "agent": "a1", "tool": "session_send", "call": {
+                    "session": "9732b1fad5b0",
+                    "text": "Done:\n\n- **F1** fixed",
+                    "urgent": true,
+                    "after": 3,
+                    "to": ["a", "b"],
+                    "options": {"mode": "full"},
+                    "empty": null,
+                }},
+                {"number": 5, "agent": "a1", "tool": "run", "call": {"line": "ls -la"}},
+                {"number": 6, "agent": "a1", "tool": "conn_wiki", "call": {
+                    "action": "read", "arguments": {"page": "Home"}}},
+            ]}),
+        );
+        let state = view.state();
+        let laid = |number: u64| -> Vec<(String, String)> {
+            state
+                .requests
+                .iter()
+                .find(|r| r.number == number)
+                .unwrap()
+                .arguments
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect()
+        };
+        let sent = laid(4);
+        let value = |name: &str| {
+            sent.iter()
+                .find(|(of, _)| of == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("session"), Some("9732b1fad5b0"));
+        // Text stays text: its line breaks and Markdown are the sender's, not escapes.
+        assert_eq!(value("text"), Some("Done:\n\n- **F1** fixed"));
+        assert_eq!(value("urgent"), Some("true"));
+        assert_eq!(value("after"), Some("3"));
+        assert_eq!(value("to"), Some("a\nb"));
+        assert_eq!(value("options"), Some("mode: full"));
+        assert_eq!(value("empty"), None);
+        assert!(sent.iter().all(|(_, value)| !value.contains('{')));
+        assert_eq!(laid(5), vec![("command".to_owned(), "ls -la".to_owned())]);
+        assert_eq!(
+            laid(6),
+            vec![
+                ("connection".to_owned(), "wiki".to_owned()),
+                ("action".to_owned(), "read".to_owned()),
+                ("page".to_owned(), "Home".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_phone_removed_from_the_list_claims_no_role_and_says_so() {
         let (owner, phone) = (DeviceKey::make().unwrap(), DeviceKey::make().unwrap());
         let mut list = MemberList::default();
