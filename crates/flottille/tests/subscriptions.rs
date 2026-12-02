@@ -1252,7 +1252,7 @@ fn the_live_read_of_a_jira_item_has_its_status_category() {
     );
     assert_eq!(
         changes["status"],
-        json!({"from": "Done", "to": "In Progress"}),
+        json!({"from": "Done", "to": "In Progress", "actor": {"unknown": true}}),
         "{changes}"
     );
 }
