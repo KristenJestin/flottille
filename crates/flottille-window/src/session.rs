@@ -8073,6 +8073,11 @@ pub fn second_line(agent: &RailAgent) -> String {
     }
 }
 
+/// Whether a row's fold is open until the user folds or unfolds it: a review's while it runs.
+fn opens_by_default(_lasting: bool, facts: &serde_json::Value) -> bool {
+    facts["review"]["kind"] == "pilot" && review_runs(facts)
+}
+
 fn review_runs(facts: &serde_json::Value) -> bool {
     !matches!(facts["review"]["state"].as_str(), Some("done" | "failed"))
 }
@@ -8475,9 +8480,7 @@ impl SessionRail {
         self.review_choice
             .get(&pilot.id)
             .copied()
-            .unwrap_or_else(|| {
-                pilot.extensions["review"]["kind"] == "pilot" && review_runs(&pilot.extensions)
-            })
+            .unwrap_or_else(|| opens_by_default(pilot.lasting, &pilot.extensions))
     }
 
     /// The keys of the folds that are open.
@@ -8547,6 +8550,12 @@ impl SessionRail {
 
     pub fn place(&self) -> Option<&PlaceFacts> {
         self.place.as_ref()
+    }
+
+    /// The state the mark of `agent`'s row in the Agents list is drawn with.
+    pub fn mark_of(&self, agent: &str, cx: &App) -> Option<AgentState> {
+        let icon = self.marks.get(agent)?;
+        Some(icon.read(cx).status().read(cx).state())
     }
 
     /// How far the Agents list can scroll within its height: zero when it holds all its rows.
@@ -12561,6 +12570,40 @@ mod tests {
         assert_eq!(state_of(&child), AgentState::Waiting);
         child.waiting_on = None;
         assert_eq!(state_of(&child), AgentState::Running);
+    }
+
+    #[test]
+    fn a_lasting_launch_needs_the_user_and_waits_on_its_launcher() {
+        // A session an agent leads is its launcher's child in the tree, and a root of its own.
+        let mut led = agent(Some("r"), "idle");
+        led.lasting = true;
+        led.needs_user = true;
+        led.waiting_on = Some("user".into());
+        assert_eq!(state_of(&led), AgentState::NeedsYou);
+        led.needs_user = false;
+        led.waiting_on = Some("pilot".into());
+        assert_eq!(state_of(&led), AgentState::Waiting);
+    }
+
+    #[test]
+    fn a_launch_s_own_launches_are_folded_by_default_and_a_child_s_agents_are_not() {
+        let row = |lasting: bool, review: Option<bool>| {
+            let mut extensions = serde_json::json!({});
+            if let Some(runs) = review {
+                extensions = serde_json::json!({"review": {"kind": "pilot",
+                    "state": if runs { "running" } else { "done" }}});
+            }
+            (lasting, extensions)
+        };
+        let (lasting, extensions) = row(true, None);
+        assert!(!opens_by_default(lasting, &extensions));
+        let (lasting, extensions) = row(false, None);
+        assert!(opens_by_default(lasting, &extensions));
+        let (lasting, extensions) = row(false, Some(false));
+        assert!(
+            !opens_by_default(lasting, &extensions),
+            "a review that ended"
+        );
     }
 
     #[test]

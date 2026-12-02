@@ -275,6 +275,77 @@ fn a_session_an_agent_launched_is_not_in_the_sidebar(cx: &mut TestAppContext) {
     );
 }
 
+/// The state the mark of `agent`'s row among the Agents of the page open is drawn with.
+fn rail_mark(shell: &Entity<Shell>, agent: &str, cx: &mut VisualTestContext) -> Option<AgentState> {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .session_page()
+            .and_then(|page| page.read(cx).rail().read(cx).mark_of(agent, cx))
+    })
+}
+
+#[gpui_kit::test]
+fn a_led_row_of_the_agents_panel_says_it_needs_the_user(cx: &mut TestAppContext) {
+    // The led session asks the user to allow a launch of its own.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
+    ]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "its row says it needs the user", |cx| {
+        rail_mark(&shell, &led, cx) == Some(AgentState::NeedsYou)
+    });
+}
+
+#[gpui_kit::test]
+fn a_folded_row_takes_the_most_urgent_mark_it_hides(cx: &mut TestAppContext) {
+    // The led session leads one of its own, which works on.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "led"}}}]},
+        {"when": "Proofread the docs", "do": [{"hang": true}]}
+    ]));
+    let (lead, led) = docs(&user);
+    eventually("its own launch is held", || !requests(&user).is_empty());
+    let number = requests(&user)[0]["number"].as_u64().unwrap();
+    let proofs = allow(&user, &led, number);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    let proofs_row = ElementId::Name(format!("rail-row-{proofs}").into());
+
+    // A launch's own launches are folded: its row says that one runs.
+    until(&shell, cx, "the folded row says what it hides runs", |cx| {
+        rail_mark(&shell, &led, cx) == Some(AgentState::Running)
+    });
+    settle(cx);
+    assert!(!present(cx, proofs_row.clone()), "folded");
+
+    // Unfolded, it says its own state, and the launch says its own.
+    cx.update(|window, cx| {
+        window.click(
+            toggle_id(ElementId::Name(format!("rail-row-{led}").into())),
+            cx,
+        )
+    });
+    until(&shell, cx, "its own launch's row", |cx| {
+        present(cx, proofs_row.clone())
+    });
+    settle(cx);
+    assert_eq!(rail_mark(&shell, &led, cx), Some(AgentState::Idle));
+    assert_eq!(rail_mark(&shell, &proofs, cx), Some(AgentState::Running));
+}
+
 #[gpui_kit::test]
 fn a_launcher_s_row_carries_the_most_urgent_mark_of_its_tree(cx: &mut TestAppContext) {
     let user = user(json!([

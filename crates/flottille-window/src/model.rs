@@ -2488,6 +2488,67 @@ mod tests {
         assert_eq!(keys, [("s2", "Work s2")]);
     }
 
+    /// `c1` of this machine, a child `b1` of `pc` launched here, whose tree's root there is `b0`.
+    fn child_from_pc() -> Value {
+        let mut child = agent("c1", None, "working", None);
+        child["depth"] = json!(1);
+        child["launched_from"] =
+            json!({"machine": "pc", "agent": "b1", "kind": "child", "session": "b0"});
+        json!({"agents": [agent("r1", None, "idle", None), child]})
+    }
+
+    #[test]
+    fn a_child_launched_from_another_machine_leaves_the_sidebar_once_its_launcher_is_a_row() {
+        // `pc` does not list its launcher's session yet: the child keeps a row, as any session
+        // whose launcher is no row does.
+        let machines = machines_listing("server", vec![("pc", vec![])]);
+        let snapshot = build(child_from_pc(), json!({}), &[])
+            .with_elsewhere(&machines)
+            .with_lists(&machines, None);
+        assert_eq!(in_the_sidebar(&snapshot), ["c1", "r1"]);
+
+        let machines = machines_listing("server", vec![("pc", vec![listed("b0", "app", 5)])]);
+        let snapshot = build(child_from_pc(), json!({}), &[])
+            .with_elsewhere(&machines)
+            .with_lists(&machines, None);
+        assert_eq!(in_the_sidebar(&snapshot), ["b0@pc", "r1"]);
+        assert!(snapshot.session("c1").is_some(), "still known");
+    }
+
+    #[test]
+    fn a_child_launched_on_another_machine_is_in_its_launcher_s_panel_and_not_in_the_sidebar() {
+        // On `pc`, its launcher's machine: the launch of `r1` on `server` is its child.
+        let mut machines = two_machines("online");
+        machines.launches = vec![crate::machines::Launched {
+            machine: "server".into(),
+            caller: "r1".into(),
+            kind: "child".into(),
+            title: "Render the year".into(),
+            agent: "c1".into(),
+            state: "started".into(),
+            heard: None,
+            heard_at: None,
+            at: 1,
+            making: None,
+        }];
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        assert!(!in_the_sidebar(&snapshot).contains(&"c1@server".to_owned()));
+        let agents = remote_agents(&machines);
+        assert!(
+            agents
+                .iter()
+                .any(|found| found.agent == "c1" && found.caller == "r1"),
+            "{agents:?}"
+        );
+    }
+
     #[test]
     fn a_session_led_from_a_machine_that_does_not_list_its_pilot_says_who_leads_it() {
         let snapshot = build(led_from_pc(), json!({}), &[])
@@ -3881,6 +3942,30 @@ mod tests {
         let launcher = snapshot.session("r1").unwrap();
         assert_eq!(launcher.mark, Some(AgentState::Running));
         assert_eq!(launcher.mark_said, "Running: Finish the export");
+    }
+
+    #[test]
+    fn a_launcher_s_tooltip_names_the_launch_that_needs_the_user_through_both_passes() {
+        // r1 leads r2, which leads bench, which holds a permission: the lists of the machines,
+        // read again, carry the marks a second time.
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        let mut deeper = agent("r3", None, "idle", None);
+        deeper["led_by"] = json!("r2");
+        deeper["title"] = json!("bench");
+        let machines = two_machines("online");
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, deeper]}),
+            json!({"requests": [{"agent": "r3", "tool": "fs_write", "number": 1}]}),
+            &["r3"],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        let session = |id: &str| snapshot.session(id).unwrap();
+        assert_eq!(session("r1").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r2").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r3").mark_said, "Needs you: a permission");
     }
 
     /// The row of `a1` under its pilot `r1`, as the tree shows it with `machines`.
