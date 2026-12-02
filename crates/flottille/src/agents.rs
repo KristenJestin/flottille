@@ -2487,6 +2487,8 @@ impl Recorder {
                     model: used.model.or_else(|| agent.taken.model.clone()),
                     ..used
                 },
+                // No optimisation exists yet to be on (`docs/usage.md`, "What was on").
+                tuning: flottille_core::usage::tuning([]),
             })
             .collect();
         if let Err(error) = self

@@ -1112,6 +1112,11 @@ const MIGRATIONS: &[&str] = &[
     -- so, never only that it stopped. `NULL` for any other end, and for a run stopped before.
     ALTER TABLE runs ADD COLUMN stopped_by TEXT;
 ",
+    "
+    -- The optimisations on during each turn (`docs/usage.md`, \"What was on\"): their names,
+    -- sorted, joined by commas. A row recorded before reads as empty: none was on.
+    ALTER TABLE turn_usage ADD COLUMN tuning TEXT NOT NULL DEFAULT '';
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4824,8 +4829,9 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 cache_write, reasoning, cost_usd, tuning) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+                 ?18)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -4846,7 +4852,8 @@ impl Store {
                     used.cache_read,
                     used.cache_write,
                     used.reasoning,
-                    used.cost_usd
+                    used.cost_usd,
+                    row.tuning
                 ])?;
             }
         }
@@ -4856,12 +4863,34 @@ impl Store {
 
     /// Every row of the turns' usage, in the order they were recorded.
     pub fn turn_usage(&self) -> Result<Vec<TurnUsage>> {
-        let mut statement = self.connection.prepare_cached(
+        self.turn_usage_where("1", params![])
+    }
+
+    /// The rows of the turns that started in `[since, until)`, of `project` or of every project,
+    /// in the order they were recorded.
+    pub fn turn_usage_between(
+        &self,
+        project: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> Result<Vec<TurnUsage>> {
+        self.turn_usage_where(
+            "started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR project = ?3)",
+            params![since, until, project],
+        )
+    }
+
+    fn turn_usage_where(
+        &self,
+        filter: &str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<TurnUsage>> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
-             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd \
-             FROM turn_usage ORDER BY id",
-        )?;
-        let rows = statement.query_map([], |row| {
+             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
+             tuning FROM turn_usage WHERE {filter} ORDER BY id"
+        ))?;
+        let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
                 agent: row.get(0)?,
                 title: row.get(1)?,
@@ -4882,9 +4911,48 @@ impl Store {
                     reasoning: row.get(15)?,
                     cost_usd: row.get(16)?,
                 },
+                tuning: row.get(17)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The branch of the workspace `name` of `project`, and whether it is still there: once it
+    /// is removed, the branch it was created with, as its event says (`None` when nothing says).
+    pub fn workspace_branch(&self, project: &str, name: &str) -> Result<Option<(String, bool)>> {
+        let live: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT branch FROM workspaces WHERE project = ?1 AND name = ?2",
+                params![project, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(branch) = live {
+            return Ok(Some((branch, true)));
+        }
+        let created: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(data, '$.branch') FROM events \
+                 WHERE name = 'workspace.created' AND json_extract(data, '$.project') = ?1 \
+                 AND json_extract(data, '$.workspace') = ?2 ORDER BY seq DESC LIMIT 1",
+                params![project, name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(created.map(|branch| (branch, false)))
+    }
+
+    /// Whether a pull request of `project` from `branch` was merged, as its forge was last read.
+    pub fn merged_pull_from(&self, project: &str, branch: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM items WHERE project = ?1 AND kind = 'pull' \
+             AND state = 'merged' AND json_extract(details, '$.head') = ?2)",
+            params![project, branch],
+            |row| row.get(0),
+        )?)
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and
@@ -9982,6 +10050,7 @@ mod tests {
                 reasoning: None,
                 cost_usd: Some(0.0125),
             },
+            tuning: "filtered,outline".into(),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -9993,6 +10062,36 @@ mod tests {
 
         assert_eq!(store.agent(&agent.id).unwrap(), None);
         assert_eq!(store.turn_usage().unwrap(), [row]);
+    }
+
+    #[test]
+    fn a_turn_recorded_before_the_tuning_reads_as_none_on() {
+        let store = Store::open_in_memory().unwrap();
+        // What the daemon wrote before the column: no tuning named.
+        store
+            .connection
+            .execute(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason) VALUES ('a', 'a', 'app', 'claude', 'lead', 5, 6, 'end_turn')",
+                [],
+            )
+            .unwrap();
+
+        let rows = store.turn_usage_between(Some("app"), 0, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tuning, "");
+        assert!(
+            store
+                .turn_usage_between(Some("app"), 6, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .turn_usage_between(Some("other"), 0, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
