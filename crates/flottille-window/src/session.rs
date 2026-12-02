@@ -415,6 +415,29 @@ pub struct Opened {
     pub child_of: Option<String>,
 }
 
+/// A launch of another machine than the page's, as its row in the Agents list names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launch {
+    /// Its row's key among the Agents: the page's `shown` while it is shown.
+    pub key: String,
+    /// Its id on its machine.
+    pub agent: String,
+    /// The agent of the page's tree that launched it.
+    pub launcher: String,
+    pub title: String,
+}
+
+/// A launch of another machine shown in the page, and the link that reads it there.
+struct Aside {
+    launch: Launch,
+    /// Its machine's actions, and where its conversation is read.
+    asks: crate::actions::Actions,
+    follow: Follow,
+    link: SessionLink,
+    /// Its state, as its machine's tree says it; `None` before it is read.
+    state: Option<String>,
+}
+
 pub struct SessionPage {
     shell: WeakEntity<Shell>,
     /// Its session's machine (`None`: this one), and the actions it asks that machine with:
@@ -442,6 +465,9 @@ pub struct SessionPage {
     /// The agent whose conversation is shown: the root, or a sub-agent read.
     shown: String,
     link: Option<SessionLink>,
+    /// An agent the session launched on another machine than the page's, shown in the page as an
+    /// agent of its own tree is (#1537): its conversation is read there, and Stop goes there.
+    aside: Option<Aside>,
     tree: Vec<TreeAgent>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
@@ -662,6 +688,7 @@ impl SessionPage {
             status,
             shown,
             link: None,
+            aside: None,
             tree: Vec::new(),
             providers: Providers::default(),
             unchecked: false,
@@ -995,6 +1022,21 @@ impl SessionPage {
 
     pub fn token(&self) -> Option<u64> {
         self.link.as_ref().map(SessionLink::token)
+    }
+
+    /// Whether what a link of `token` sends is the page's: its own link's, or the one that reads a
+    /// launch of another machine it shows.
+    pub fn takes(&self, token: u64) -> bool {
+        self.token() == Some(token)
+            || self
+                .aside
+                .as_ref()
+                .is_some_and(|aside| aside.link.token() == token)
+    }
+
+    /// The launch of another machine the page shows, as its row names it.
+    pub fn aside(&self) -> Option<&Launch> {
+        self.aside.as_ref().map(|aside| &aside.launch)
     }
 
     pub fn renders(&self) -> usize {
@@ -1699,9 +1741,13 @@ impl SessionPage {
         }
         // Only the page before the oldest event shown is read, beside the link.
         let oldest = self.conversation.read(cx).oldest();
-        match (&self.link, oldest) {
+        let link = match &self.aside {
+            Some(aside) => Some(&aside.link),
+            None => self.link.as_ref(),
+        };
+        match (link, oldest) {
             (Some(link), Some(before)) => link.earlier(before),
-            _ => self.relink(),
+            _ => self.relink_shown(),
         }
         cx.notify();
     }
@@ -1709,7 +1755,7 @@ impl SessionPage {
     /// The first page of the shown conversation, which could not be read, is asked again.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
         self.conversation.update(cx, |view, cx| view.read_again(cx));
-        self.relink();
+        self.relink_shown();
         cx.notify();
     }
 
@@ -1738,6 +1784,7 @@ impl SessionPage {
 
     pub fn show(&mut self, agent: &str, cx: &mut Context<Self>) {
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        let aside = self.aside.take().is_some();
         // An agent that left the tree has no conversation to show: the session's is. Before the
         // tree is read nothing is known, and `set_tree` looks again.
         let known = self.tree.is_empty() || self.tree.iter().any(|a| a.id == agent);
@@ -1746,7 +1793,7 @@ impl SessionPage {
             false => self.opened.id.clone(),
         };
         self.unchecked = self.tree.is_empty() && agent != self.opened.id;
-        if self.shown == agent {
+        if self.shown == agent && !aside {
             return;
         }
         let agent = agent.as_str();
@@ -1764,6 +1811,71 @@ impl SessionPage {
         self.relink();
         self.refresh_conversation(cx);
         cx.notify();
+    }
+
+    /// Shows `launch`, an agent the session launched on another machine than the page's, as an
+    /// agent of its own tree is shown (#1537): the panel stays, its conversation is read on its
+    /// machine (`asks` and `follow` are that machine's), and Stop goes there.
+    pub fn show_launch(
+        &mut self,
+        launch: Launch,
+        (asks, follow): (crate::actions::Actions, Follow),
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.launch == launch)
+        {
+            return;
+        }
+        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.unchecked = false;
+        self.shown = launch.key.clone();
+        self.pages = 1;
+        self.read = false;
+        let parent = Some(self.said_name(&launch.launcher));
+        let page = cx.entity().downgrade();
+        let (shown, name, project) = (
+            launch.key.clone(),
+            launch.title.clone(),
+            self.opened.project.clone(),
+        );
+        self.conversation =
+            cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
+        self.rail
+            .update(cx, |rail, cx| rail.set_selected(shown.clone(), cx));
+        let link = session_link::spawn_conversation(
+            follow.connect.clone(),
+            follow.updates.clone(),
+            launch.agent.clone(),
+            follow.ghost.clone(),
+        );
+        self.aside = Some(Aside {
+            launch,
+            asks,
+            follow,
+            link,
+            state: None,
+        });
+        self.refresh_conversation(cx);
+        cx.notify();
+    }
+
+    /// A new link for the conversation shown: the page's own, or the one of the launch of another
+    /// machine it shows.
+    fn relink_shown(&mut self) {
+        let Some(aside) = &mut self.aside else {
+            self.relink();
+            return;
+        };
+        self.read = false;
+        aside.link = session_link::spawn_conversation(
+            aside.follow.connect.clone(),
+            aside.follow.updates.clone(),
+            aside.launch.agent.clone(),
+            aside.follow.ghost.clone(),
+        );
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -1836,7 +1948,45 @@ impl SessionPage {
 
     /// What the page's link read or saw; what an older link sends is not for it.
     pub fn apply(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
-        if self.token() != Some(token) {
+        let aside = self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.link.token() == token);
+        if !aside && self.token() != Some(token) {
+            return;
+        }
+        let conversation = matches!(
+            update,
+            SessionUpdate::History { .. }
+                | SessionUpdate::Earlier { .. }
+                | SessionUpdate::EarlierFailed(_)
+                | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Live(_)
+        );
+        // While a launch of another machine is shown, its link fills the conversation; it says
+        // nothing else of the page but its state.
+        if aside {
+            match update {
+                SessionUpdate::Ghost(updates) => {
+                    for update in updates {
+                        self.apply(token, update, cx);
+                    }
+                    return;
+                }
+                SessionUpdate::Tree(tree) => {
+                    let state = tree.first().map(|agent| agent.state.clone());
+                    if let Some(aside) = &mut self.aside
+                        && aside.state != state
+                    {
+                        aside.state = state;
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ if !conversation => return,
+                _ => {}
+            }
+        } else if conversation && self.aside.is_some() {
             return;
         }
         match update {
@@ -3172,6 +3322,9 @@ impl SessionPage {
     /// The agent that launched the agent shown, by the name the page gives it: `None` while the
     /// root is shown.
     pub fn launcher(&self) -> Option<String> {
+        if let Some(aside) = &self.aside {
+            return Some(aside.launch.launcher.clone());
+        }
         (self.shown != self.opened.id)
             .then(|| self.parent_of(&self.shown))
             .flatten()
@@ -3185,14 +3338,29 @@ impl SessionPage {
 
     /// Why Stop is not offered for the agent shown, `None` while it runs and can be stopped.
     pub fn stop_refusal(&self) -> Option<&'static str> {
-        let agent = self.tree.iter().find(|a| a.id == self.shown)?;
-        matches!(agent.state.as_str(), "ended" | "failed").then_some("It has ended.")
+        let state = match &self.aside {
+            Some(aside) => aside.state.as_deref()?,
+            None => self
+                .tree
+                .iter()
+                .find(|a| a.id == self.shown)?
+                .state
+                .as_str(),
+        };
+        matches!(state, "ended" | "failed").then_some("It has ended.")
     }
 
     /// Stop in the bar of an agent the session launched: it is stopped, with what it launched,
     /// on its own machine, and its launcher is told.
     pub fn stop_shown(&mut self, cx: &mut Context<Self>) {
         if self.shown == self.opened.id || self.stop_refusal().is_some() {
+            return;
+        }
+        // A launch of another machine is stopped there, as one of the page's own machine is
+        // here.
+        if let Some(aside) = &self.aside {
+            let session = aside.launch.agent.clone();
+            aside.asks.send(Command::Stop { session });
             return;
         }
         let session = self.shown.clone();
@@ -8800,7 +8968,7 @@ fn remote_row(
     present: bool,
     led: Option<crate::leads::Facts>,
     branch: Option<(&Lines, u64)>,
-    shell: Option<WeakEntity<Shell>>,
+    (shell, page): (Option<WeakEntity<Shell>>, WeakEntity<SessionPage>),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -8848,7 +9016,13 @@ fn remote_row(
         .aria_label(said)
         .child(words)
         .test_support();
-    let (machine, agent) = (remote.machine.clone(), remote.agent.clone());
+    let machine = remote.machine.clone();
+    let launch = Launch {
+        key: remote.key.clone(),
+        agent: remote.agent.clone(),
+        launcher: remote.caller.clone(),
+        title: remote.title.clone(),
+    };
     let mark = crate::machines::mark(
         format!("{id}-mark"),
         &remote.icon,
@@ -8901,11 +9075,14 @@ fn remote_row(
                 )
                 .child(state),
         )
-        .on_click(move |_, window, cx| {
-            if let Some(shell) = &shell {
+        // It opens in its launcher's page, as an agent of its tree does, read on its machine
+        // (#1537).
+        .on_click(move |_, _, cx| {
+            if let (Some(shell), Some(page)) = (&shell, page.upgrade()) {
+                let (machine, launch) = (Some(machine.clone()), launch.clone());
                 shell
                     .update(cx, |shell, cx| {
-                        shell.open_elsewhere(machine.clone(), agent.clone(), window, cx)
+                        shell.show_launch(&page, machine, launch, cx)
                     })
                     .ok();
             }
@@ -9165,7 +9342,7 @@ impl Render for SessionRail {
                 here,
                 None,
                 Some((&lines_of(&found.key), depth)),
-                shell.clone(),
+                (shell.clone(), self.page.clone()),
                 window,
                 cx,
             ))
@@ -9606,7 +9783,10 @@ impl Render for SessionRail {
         // The sessions it leads that have no such row (those of this machine, and every one of a
         // session of another machine) and the launches on other machines of the sessions it
         // leads sit under it as its children do, after its own.
-        rows.extend(self.led.draw(&lines, shell.clone(), window, cx));
+        rows.extend(
+            self.led
+                .draw(&lines, shell.clone(), self.page.clone(), window, cx),
+        );
         for found in seen {
             let here =
                 live.iter().any(|now| now.key == found.key) && !arriving.contains(&found.key);
@@ -9617,7 +9797,7 @@ impl Render for SessionRail {
                 here,
                 Some(led),
                 tie.as_ref().map(|(lines, depth)| (lines, *depth)),
-                shell.clone(),
+                (shell.clone(), self.page.clone()),
                 window,
                 cx,
             ));

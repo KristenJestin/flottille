@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::model::Session;
-use crate::session::{Lines, RAIL_ROW, tied};
+use crate::session::{Launch, Lines, RAIL_ROW, SessionPage, tied};
 use crate::shell::{Selection, Shell};
 use crate::state::{AgentState, StateIcon, Status};
 
@@ -350,6 +350,7 @@ impl LedRows {
         &mut self,
         lines: &HashMap<String, Lines>,
         shell: Option<WeakEntity<Shell>>,
+        page: WeakEntity<SessionPage>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -402,7 +403,8 @@ impl LedRows {
                 facts.waits.is_some(),
                 div().children(waits),
             );
-            let (shell, session) = (shell.clone(), key.to_owned());
+            let (shell, page, session) = (shell.clone(), page.clone(), key.to_owned());
+            let named_title = line.title.clone();
             let row = div()
                 .id(ElementId::Name(format!("rail-led-row-{key}").into()))
                 .w_full()
@@ -437,15 +439,28 @@ impl LedRows {
                         )
                         .child(below),
                 )
+                // It opens in its pilot's page, as an agent of its tree does, read on its own
+                // machine (#1537).
                 .on_click(move |_, window, cx| {
-                    if let Some(shell) = &shell {
-                        let session = session.clone();
-                        shell
-                            .update(cx, |shell, cx| {
-                                shell.open(Selection::Session(session), window, cx)
-                            })
-                            .ok();
-                    }
+                    let (Some(shell), Some(page)) = (shell.as_ref(), page.upgrade()) else {
+                        return;
+                    };
+                    let (session, title) = (session.clone(), named_title.clone());
+                    let launcher = page.read(cx).id().to_owned();
+                    shell
+                        .update(cx, |shell, cx| match shell.launch_of_row(&session) {
+                            Some((machine, agent)) => {
+                                let launch = Launch {
+                                    key: session,
+                                    agent,
+                                    launcher,
+                                    title,
+                                };
+                                shell.show_launch(&page, machine, launch, cx)
+                            }
+                            None => shell.open(Selection::Session(session), window, cx),
+                        })
+                        .ok();
                 });
             let named = div()
                 .id(led_row_id(key))

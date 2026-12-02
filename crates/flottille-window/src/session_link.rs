@@ -732,24 +732,61 @@ pub fn spawn(
     pages: usize,
     ghost: Option<Ghosted>,
 ) -> SessionLink {
-    let token = TOKENS.fetch_add(1, Ordering::Relaxed);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stream = Arc::new(Mutex::new(None));
-    let watched = Arc::new(Mutex::new(None));
     let updates = updates.into();
     let link = Link {
         connect: connect.clone(),
         updates: updates.clone(),
-        token,
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
         root,
         shown: shown.clone(),
         place,
         pages: pages.max(1),
         ghost,
-        stop: stop.clone(),
-        stream: stream.clone(),
-        watched: watched.clone(),
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: false,
     };
+    start(link, connect, updates, shown)
+}
+
+/// A link that follows the conversation of the session `agent` alone, and its tree for its state:
+/// an agent a session launched on another machine, read there and shown in its launcher's page
+/// (#1537). `ghost` is where that machine's ghost of it is read first.
+pub fn spawn_conversation(
+    connect: Connect,
+    updates: impl Into<Updates>,
+    agent: String,
+    ghost: Option<Ghosted>,
+) -> SessionLink {
+    let updates = updates.into();
+    let link = Link {
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
+        root: agent.clone(),
+        shown: agent.clone(),
+        place: Where {
+            project: String::new(),
+            workspace: None,
+        },
+        pages: 1,
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: true,
+    };
+    start(link, connect, updates, agent)
+}
+
+fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> SessionLink {
+    let (token, stop, stream, watched) = (
+        link.token,
+        link.stop.clone(),
+        link.stream.clone(),
+        link.watched.clone(),
+    );
     std::thread::Builder::new()
         .name("flottille-session".into())
         .spawn(move || link.run())
@@ -777,6 +814,8 @@ struct Link {
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     watched: Arc<Mutex<Option<String>>>,
+    /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
+    conversation_only: bool,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -881,13 +920,18 @@ impl Link {
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
         let mut tree = self.read_tree(&mut conn)?;
-        self.read_requests(&mut conn, &tree)?;
+        if !self.conversation_only {
+            self.read_requests(&mut conn, &tree)?;
+        }
         if !resume.read {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
                 return Ok(());
             }
             resume.read = true;
+        }
+        if self.conversation_only {
+            return self.follow_conversation(&mut conn, tree, resume);
         }
         // The runs and the subscriptions never wait for the place, whose forge and tracker are
         // reads of seconds.
@@ -1037,6 +1081,40 @@ impl Link {
                 if !self.send(SessionUpdate::Decided { number, decision }) {
                     return Ok(());
                 }
+            }
+            if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Follows the shown agent's conversation and its tree's states alone, until the connection
+    /// breaks (an error) or the link is stopped (`Ok`).
+    fn follow_conversation(
+        &self,
+        conn: &mut Conn,
+        mut tree: HashSet<String>,
+        resume: &mut Resume,
+    ) -> Result<(), String> {
+        let mut stale = None;
+        loop {
+            if self.stopped() {
+                return Ok(());
+            }
+            let wait = quiet_wait(stale).unwrap_or(COMMANDS_EVERY);
+            let Some(event) = conn.next_event(Some(wait))? else {
+                if stale.take().is_some() {
+                    tree = self.read_tree(conn)?;
+                }
+                continue;
+            };
+            resume.last = Some(event.seq);
+            let agent = event.data["agent"].as_str().unwrap_or_default();
+            if !tree.contains(agent) {
+                continue;
+            }
+            if TREE_EVENTS.contains(&event.name.as_str()) {
+                stale.get_or_insert_with(Instant::now);
             }
             if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {
                 return Ok(());

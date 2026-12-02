@@ -439,6 +439,9 @@ pub struct Shell {
     /// The pages of the sessions last shown, the one shown and the one left before it on each
     /// machine, still following their session: coming back shows it at once.
     kept_pages: HashMap<String, Entity<SessionPage>>,
+    /// The connections a page shows a launch of another machine through, by machine (`None`:
+    /// this one), made the first time one is shown (#1537).
+    reaches: HashMap<Option<String>, (Actions, Follow)>,
     /// Whether the machine of the page shown said anything since it was shown, and the wait past
     /// which its page says it does not answer.
     heard: bool,
@@ -1058,6 +1061,7 @@ impl Shell {
             marked_there: HashSet::new(),
             asked_there: HashMap::new(),
             kept_pages: HashMap::new(),
+            reaches: HashMap::new(),
             heard: true,
             silent: None,
             pages_read: true,
@@ -2035,17 +2039,11 @@ impl Shell {
         self.listen(cx);
     }
 
-    /// The pages of `machine`, made the first time it is shown: its own connections, signed
-    /// with the device key, its own Settings. Nothing is read before a page asks.
-    fn pages_for(
-        &mut self,
-        machine: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Pages {
-        let this = cx.entity().downgrade();
+    /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
+    /// and how a page follows a session there.
+    fn connections_to(&self, machine: Option<&str>) -> (Actions, Follow) {
         let updates = link::Updates::from(self.sender.clone());
-        let (actions, follow) = match (machine, self.key.clone()) {
+        match (machine, self.key.clone()) {
             (Some(name), Some(key)) => {
                 let aim = crate::machines::Aim::default();
                 aim.set(Some((name.to_owned(), key)));
@@ -2079,7 +2077,51 @@ impl Shell {
                 }
                 (actions, follow)
             }
+        }
+    }
+
+    /// Shows in `page`, its launcher's page, a launch of `machine` (`None`: this one) that is
+    /// not of the page's machine: it opens there as an agent of the page's own tree does, and is
+    /// read and stopped on its machine through the same paths (#1537, `docs/remote.md`,
+    /// "Machines are one").
+    pub fn show_launch(
+        &mut self,
+        page: &Entity<SessionPage>,
+        machine: Option<String>,
+        launch: crate::session::Launch,
+        cx: &mut Context<Self>,
+    ) {
+        let reach = match self.reaches.get(&machine) {
+            Some(reach) => reach.clone(),
+            None => {
+                let reach = self.connections_to(machine.as_deref());
+                self.reaches.insert(machine, reach.clone());
+                reach
+            }
         };
+        page.update(cx, |page, cx| page.show_launch(launch, reach, cx));
+    }
+
+    /// The machine (`None`: this one) and the id there of the session of the row `row`.
+    pub fn launch_of_row(&self, row: &str) -> Option<(Option<String>, String)> {
+        if self.snapshot.session(row).is_some() {
+            return Some((None, row.to_owned()));
+        }
+        let there = self.snapshot.elsewhere(row)?.elsewhere.as_ref()?;
+        let machine = (!there.here).then(|| there.machine.clone());
+        Some((machine, there.agent.clone()))
+    }
+
+    /// The pages of `machine`, made the first time it is shown: its own connections, signed
+    /// with the device key, its own Settings. Nothing is read before a page asks.
+    fn pages_for(
+        &mut self,
+        machine: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pages {
+        let this = cx.entity().downgrade();
+        let (actions, follow) = self.connections_to(machine);
         let (settings, rules) = settings_of(&this, machine, &self.shared, window, cx);
         let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
         let extensions = cx.new(|_| Registry::new(asks));
@@ -4042,7 +4084,7 @@ impl Shell {
                     .session_page
                     .iter()
                     .chain(self.kept_pages.values())
-                    .find(|page| page.read(cx).token() == Some(token))
+                    .find(|page| page.read(cx).takes(token))
                     .cloned();
                 if let Some(page) = page {
                     page.update(cx, |page, cx| page.apply(token, update, cx));
