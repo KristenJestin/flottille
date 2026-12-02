@@ -63,6 +63,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("developer.set", Drive),
     ("developer.reports", Read),
     ("developer.report_filed", Drive),
+    ("developer.report_issues", Read),
     ("developer.reports_export", Drive),
     ("update.show", Read),
     ("update.set", Drive),

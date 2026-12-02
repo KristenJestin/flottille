@@ -42,6 +42,7 @@ mod exception_command;
 mod exceptions;
 mod extensions;
 mod files;
+mod finding_issues;
 mod findings;
 mod follow;
 mod forge;

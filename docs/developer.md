@@ -53,13 +53,26 @@ refused.
   daemon's secrets and those of the agent's place become `[masked]`, so neither the store nor the
   export ever holds one.
 - **Exported, not filed by Flottille.** `flottille developer reports` lists them (`--json` prints
-  the export, `--export` writes it to `findings.json` in the state folder and says where), by kind
-  (bugs first, then frictions, then ideas; the open ones of a kind first), the Developer section of
-  Settings lists them, each with its kind as a chip, with the same export button, and `flottille developer
-  reports filed <id> <address>` marks a finding filed with its issue's address: a filed finding is
-  no longer searched, and a bug that comes back after its issue is a new finding.
+  every finding, `--export` writes the open ones to `findings.json` in the state folder and says
+  where: a filed finding is the lead agent's no more), by kind (bugs first, then frictions, then
+  ideas; the open ones of a kind first), the Developer section of Settings lists them, each with
+  its kind as a chip, says how many are open, and has the same export button. `flottille developer
+  reports filed <id> <address>` marks a finding filed with its issue's address, and so does
+  **Mark filed…** in the finding's "⋯" in Settings (the same `developer.report_filed`, on the
+  machine whose findings these are): a filed finding is no longer searched, and a bug that comes
+  back after its issue is a new finding.
+- **What became of the issue.** A filed finding's row says "Filed as #1540" and, once Flottille
+  has read it, the state of the issue: `open`, `closed`, or `fixed in 0.4.5`. It is read through the
+  user's own `gh` when the page opens (`developer.report_issues`), kept for 30 s, and never holds
+  the page: a forge that cannot be reached, or an address that is not a GitHub issue's, leaves the
+  address alone (only an address `https://github.com/<owner>/<name>/issues/<n>` is asked of `gh`).
+  `fixed in` is said only when Flottille can tell for sure: the issue was closed by a pull request
+  that was merged, and the merge commit is in a **stable** release of that repository, the first
+  one that holds it, named only once every stable release before it is known not to; else it says
+  `closed`, never a guess. Betas and other pre-releases (and drafts) are left out on purpose: a
+  fix that only a beta holds says `closed` until a stable release ships it.
 
-The export is one JSON document, `{"findings": [...]}`, each finding `{id, kind, title, expected,
+The export is one JSON document, `{"findings": [...]}` (the file holds the open findings, `--json` all of them), each finding `{id, kind, title, expected,
 count, first_at, last_at, filed, occurrences: [{id, at, session, called, happened, differs,
 task}]}` (`kind` `"bug"`, `"friction"` or `"idea"`, times in milliseconds since the Unix epoch,
 `filed` the issue's address or `null`, `differs` and `task` a text or `null`). A reader ignores a field it does not know, and a field is never renamed. It holds nothing

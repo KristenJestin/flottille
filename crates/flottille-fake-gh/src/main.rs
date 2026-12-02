@@ -102,6 +102,15 @@
 //! The name a person set is on the pull requests (`author`, `reviews`, `reviewRequests`,
 //! `assignees`: `{"login": "jdoe", "name": "Jane Doe"}`), which `pr list --json` gives.
 //!
+//! `releases` (`{"acme/app": ["v0.4.5", {"tag": "v0.5.0-beta.1", "prerelease": true}]}`) is what
+//! `api repos/<owner>/<name>/releases?per_page=<n>&page=<p>` lists, newest first, a page at a
+//! time as the forge pages it (`per_page` at most 100, `page` from 1). A line is `tag`, `draft`
+//! and `prerelease` separated by tabs, which is what the `--jq` Flottille gives prints. `contains`
+//! (`{"acme/app": {"v0.4.5": ["abc123"]}}`) is the commits each tag holds, which `api
+//! repos/<owner>/<name>/compare/<commit>...<tag> --jq .status` says (`ahead`, or `diverged` for a
+//! commit the tag does not hold). A pull request's `mergeCommit` is part of the object `pulls`
+//! gives.
+//!
 //! `run_fail` (`{"acme/app": "HTTP 502: Bad Gateway"}`) makes `run list` alone fail that way, the
 //! pull request calls still working.
 //!
@@ -703,6 +712,67 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 eprintln!("fake gh: item-edit needs --id, --project-id, --field-id and an option");
                 return 2;
             }
+            0
+        }
+        ["api", path, rest @ ..]
+            if path.starts_with("repos/")
+                && path
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with("/releases")) =>
+        {
+            // The releases of a repository, newest first, one page of them (`releases`: see the
+            // top of this file), each as `tag<TAB>draft<TAB>prerelease`.
+            let _ = rest;
+            let (route, query) = path.split_once('?').unwrap_or((path, ""));
+            let parts: Vec<&str> = route.split('/').collect();
+            let [_, owner, name, "releases"] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some(releases) = script["releases"][format!("{owner}/{name}")].as_array() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            let number = |key: &str, default: usize| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(default)
+            };
+            let per_page = number("per_page", 30).clamp(1, 100);
+            let page = number("page", 1).max(1);
+            for release in releases.iter().skip((page - 1) * per_page).take(per_page) {
+                let (tag, draft, prerelease) = match release {
+                    Value::String(tag) => (tag.as_str(), false, false),
+                    object => (
+                        object["tag"].as_str().unwrap_or_default(),
+                        object["draft"].as_bool().unwrap_or(false),
+                        object["prerelease"].as_bool().unwrap_or(false),
+                    ),
+                };
+                println!("{tag}\t{draft}\t{prerelease}");
+            }
+            0
+        }
+        ["api", path, ..] if path.starts_with("repos/") && path.contains("/compare/") => {
+            // `repos/<owner>/<name>/compare/<commit>...<tag>`: the `--jq .status` of the tag
+            // against the commit, `ahead` when the script's `contains` says the tag holds the
+            // commit, `diverged` when it does not.
+            let parts: Vec<&str> = path.split('/').collect();
+            let [_, owner, name, "compare", range] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some((commit, tag)) = range.split_once("...") else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let held = script["contains"][format!("{owner}/{name}")][tag]
+                .as_array()
+                .is_some_and(|commits| commits.iter().any(|held| held == commit));
+            println!("{}", if held { "ahead" } else { "diverged" });
             0
         }
         ["api", "graphql", ..] => graphql(script, &words),

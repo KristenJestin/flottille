@@ -162,6 +162,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `developer.reports` | read |
 | `developer.report_filed` | drive |
 | `developer.reports_export` | drive |
+| `developer.report_issues` | read |
 | `update.show` | read |
 | `update.set` | drive |
 | `update.check` | drive |
@@ -900,15 +901,25 @@ configuration folder.
 does.
 
 The findings agents filed about Flottille itself (`docs/developer.md`, "The findings") are read and
-marked by three more, whether or not the mode is on:
+marked by four more, whether or not the mode is on:
 
 - `developer.reports` answers `{"findings": [...]}`, each `{id, kind, title, expected, count,
   first_at, last_at, filed, occurrences: [{id, at, session, called, happened, differs, task}]}`
   (`kind` `bug`, `friction` or `idea`), the oldest first.
 - `developer.report_filed {id, issue}` marks a finding filed with its issue's address and answers
   `{id, filed}`; `not-found` for a finding there is not, `invalid-params` for an empty address.
-- `developer.reports_export` writes `developer.reports`' answer to `findings.json` in the state
-  folder (`$XDG_STATE_HOME/flottille/`) and answers `{file, count}`.
+- `developer.reports_export` writes the open findings of `developer.reports`' answer (those with
+  no `filed`) to `findings.json` in the state folder (`$XDG_STATE_HOME/flottille/`) and answers
+  `{file, count}`, `count` being how many it holds.
+- `developer.report_issues` answers `{"issues": [{id, issue, state, fixed_in}]}`, one for each
+  filed finding: `state` is `open` or `closed` as the issue's forge says it, `fixed_in` the version
+  of the first **stable** release that holds the merge of the pull request that closed it (drafts
+  and pre-releases are not looked at; the releases before it are known not to hold it), both `null`
+  when Flottille cannot tell (the address is not `https://github.com/<owner>/<name>/issues/<n>`,
+  the forge cannot be reached, the issue was closed by no merged pull request, no stable release
+  holds it yet). It reads through the user's own `gh`, the list of a repository's releases once
+  for all its findings, and keeps what it read for 30 s; it never fails for a forge that does not
+  answer.
 
 An agent's report, and the marking, emit `developer.reported`.
 

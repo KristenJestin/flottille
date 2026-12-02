@@ -98,7 +98,7 @@ fn open_developer(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<S
 }
 
 /// A project `app` and the session of an agent of it, which reports findings.
-fn agent(user: &User) -> Mcp {
+pub fn agent(user: &User) -> Mcp {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -113,7 +113,7 @@ fn agent(user: &User) -> Mcp {
     Mcp::initialize(&url, &authorization)
 }
 
-fn report(mcp: &Mcp, title: &str) {
+pub fn report(mcp: &Mcp, title: &str) {
     let answer = mcp.call(
         "services",
         json!({"action": "report", "title": title, "called": "tickets list",
@@ -123,7 +123,7 @@ fn report(mcp: &Mcp, title: &str) {
 }
 
 fn user_with_findings(titles: &[&str]) -> (User, Mcp) {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_fake_gh();
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let output = user.run(&["developer", "on"]);
     assert!(output.status.success());
@@ -182,7 +182,7 @@ fn the_developer_section_lists_the_findings(cx: &mut TestAppContext) {
     assert!(present(cx, "finding-1-last"), "its last time");
     assert_eq!(
         label(cx, "finding-1-filed").as_deref(),
-        Some("Filed: https://example.com/acme/app/issues/12")
+        Some("Filed as #12")
     );
     assert_eq!(
         label(cx, "finding-2-count").as_deref(),
@@ -300,7 +300,7 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 #[gpui_kit::test]
-fn a_finding_is_marked_filed_with_its_address(cx: &mut TestAppContext) {
+fn mark_filed_from_the_window_files_the_finding(cx: &mut TestAppContext) {
     let (user, _mcp) = user_with_findings(&[
         "Tickets list answers empty",
         "A refusal that makes no sense",
@@ -377,7 +377,7 @@ fn a_finding_is_marked_filed_with_its_address(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         label(cx, "finding-2-filed").as_deref(),
-        Some("Filed: https://example.com/acme/app/issues/12")
+        Some("Filed as #12")
     );
     // A filed finding is filed: it has no ⋯ to offer it again.
     assert!(!present(cx, "finding-2-more"));
@@ -413,4 +413,143 @@ fn each_finding_shows_its_kind_as_a_chip(cx: &mut TestAppContext) {
             Some(kind)
         );
     }
+}
+
+const ISSUE: &str = "https://github.com/acme/flottille/issues/1540";
+const SHIPPED: &str = "https://github.com/acme/flottille/issues/1541";
+
+fn file(user: &User, id: u64, issue: &str) {
+    user.call("developer.report_filed", json!({"id": id, "issue": issue}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_filed_finding_shows_its_issue_s_state(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&[
+        "Tickets list answers empty",
+        "A refusal that makes no sense",
+    ]);
+    let pull = |number: u64| json!([{"number": number, "url": format!("https://github.com/acme/flottille/pull/{number}")}]);
+    user.gh_script(json!({"signed_in": true,
+        "issues": {"acme/flottille": {
+            "1540": {"state": "OPEN", "closedByPullRequestsReferences": []},
+            "1541": {"state": "CLOSED", "closedByPullRequestsReferences": pull(77)},
+        }},
+        "pulls": {"acme/flottille": {"fix/1541-a": {"number": 77, "state": "MERGED",
+            "mergeCommit": {"oid": "aaa111"}}}},
+        "releases": {"acme/flottille": ["v0.4.5", "v0.4.4"]},
+        "contains": {"acme/flottille": {"v0.4.5": ["aaa111"]}},
+    }));
+    let (shell, cx) = window(&user, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the findings are listed", |cx| {
+        present(cx, "finding-1") && present(cx, "finding-2")
+    });
+    settle(cx);
+    // Filed while the page is open: the address first, then what the forge says of it.
+    file(&user, 1, ISSUE);
+    file(&user, 2, SHIPPED);
+    until(&shell, cx, "the findings are filed", |cx| {
+        label(cx, "finding-1-filed").as_deref() == Some("Filed as #1540")
+    });
+
+    until(&shell, cx, "the state is read", |cx| {
+        present(cx, "finding-1-state") && present(cx, "finding-2-state")
+    });
+    // It unfolds and fades in as it is read.
+    let size = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("finding-1-state-line").bounds().size)
+    };
+    let start = size(cx);
+    settle(cx);
+    let whole = size(cx);
+    assert!(
+        start.height < whole.height || start.width < whole.width,
+        "it is not there at once: {start:?} of {whole:?}"
+    );
+    assert_eq!(label(cx, "finding-1-state").as_deref(), Some("open"));
+    assert_eq!(
+        label(cx, "finding-2-state").as_deref(),
+        Some("fixed in 0.4.5")
+    );
+    assert_eq!(
+        label(cx, "finding-1-filed").as_deref(),
+        Some("Filed as #1540")
+    );
+}
+
+#[gpui_kit::test]
+fn a_forge_out_of_reach_shows_the_address_only(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&["Tickets list answers empty"]);
+    file(&user, 1, ISSUE);
+    user.gh_script(json!({"signed_in": true,
+        "fail": {"acme/flottille": "HTTP 502: Bad Gateway"}}));
+    let (shell, cx) = window(&user, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the finding is listed", |cx| {
+        present(cx, "finding-1")
+    });
+    until(&shell, cx, "the forge was asked", |_| {
+        user.gh_received()
+            .iter()
+            .any(|call| call["args"][0] == "issue")
+    });
+    settle(cx);
+
+    assert_eq!(
+        label(cx, "finding-1-filed").as_deref(),
+        Some("Filed as #1540")
+    );
+    assert!(!present(cx, "finding-1-state"));
+    // No error, no toast: the state is a nicety, not a failure.
+    assert_eq!(toasts(&shell, cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn export_findings_exports_the_open_ones(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&[
+        "Tickets list answers empty",
+        "A refusal that makes no sense",
+    ]);
+    file(&user, 1, ISSUE);
+    let (shell, cx) = window(&user, cx);
+    let page = open_developer(&shell, cx);
+    until(&shell, cx, "the findings are listed", |cx| {
+        present(cx, "finding-1") && present(cx, "finding-2")
+    });
+    settle(cx);
+    // The page says how many are open, of how many it lists.
+    assert_eq!(label(cx, "findings-open").as_deref(), Some("1 open"));
+    assert_eq!(page.read_with(cx, |p, _| p.findings().len()), 2);
+
+    click(cx, "findings-export");
+    let file = user.path("state/flottille/findings.json");
+    until(&shell, cx, "the file is written", |_| file.exists());
+
+    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let ids: Vec<Value> = exported["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(2)]);
+}
+
+#[gpui_kit::test]
+fn marking_the_last_open_finding_filed_leaves_nothing_to_export(cx: &mut TestAppContext) {
+    let (user, _mcp) = user_with_findings(&["Tickets list answers empty"]);
+    file(&user, 1, ISSUE);
+    let (shell, cx) = window(&user, cx);
+    open_developer(&shell, cx);
+    until(&shell, cx, "the finding is listed", |cx| {
+        present(cx, "finding-1")
+    });
+    settle(cx);
+
+    assert_eq!(label(cx, "findings-open").as_deref(), Some("0 open"));
+    // Nothing open, nothing to hand the agent: the button is disabled, a click writes nothing.
+    click(cx, "findings-export");
+    settle(cx);
+    assert!(!user.path("state/flottille/findings.json").exists());
 }

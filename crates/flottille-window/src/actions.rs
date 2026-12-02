@@ -205,6 +205,8 @@ pub enum Command {
     },
     /// The findings agents filed about Flottille itself (`developer.reports`).
     FindingsRead,
+    /// The state of the issues of the filed findings, as the forge says it.
+    FindingsIssuesRead,
     /// Writes them to a file (`developer.reports_export`).
     FindingsExport,
     /// A request of the update's (`update.show`, `.set`, `.check`, `.download`, `.restart`).
@@ -1249,6 +1251,8 @@ pub enum Outcome {
     },
     /// The findings as the daemon lists them.
     Findings(Result<Vec<crate::findings::Finding>, String>),
+    /// The forge's word on each filed finding's issue, by finding.
+    FindingsIssues(Result<Vec<(u64, String)>, String>),
     /// Where the findings were exported, or why not.
     FindingsExported(Result<String, String>),
     /// The daemon's answer to a [`Command::Update`]: what `update.show` says, or why not.
@@ -2954,6 +2958,24 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             ))
             .map(|said| crate::findings::Finding::all(&said)),
+        ),
+        Command::FindingsIssuesRead => Outcome::FindingsIssues(
+            answer(ask_alone(
+                connect,
+                "developer.report_issues",
+                json!({}),
+                bounds.quick,
+            ))
+            .map(|said| {
+                said["issues"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|issue| {
+                        Some((issue["id"].as_u64()?, crate::findings::state_said(issue)?))
+                    })
+                    .collect()
+            }),
         ),
         Command::FindingsExport => Outcome::FindingsExported(
             answer(ask_alone(

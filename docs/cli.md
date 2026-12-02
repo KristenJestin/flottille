@@ -249,7 +249,8 @@ Turns it off: nothing more is written. The log stays where it is.
 The findings agents filed about Flottille itself, with their occurrences (`docs/developer.md`, "The
 findings"): by kind, bugs first, then frictions, then ideas, the open ones of a kind first, one
 block each. `--json` prints the export, `{"findings": [...]}`
-(`developer.reports`); `--export` writes it to `findings.json` in the state folder and says where.
+(`developer.reports`, every finding); `--export` writes the open ones to `findings.json` in the
+state folder (`developer.reports_export`) and says where.
 
 ```
 $ flottille developer reports
