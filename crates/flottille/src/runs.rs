@@ -2419,6 +2419,21 @@ fn stored_end(daemon: &Daemon, run: &Run) -> End {
     }
 }
 
+/// When a run that failed was refused by the forge for a scope of its token (a push of a workflow
+/// with a `gh` that lacks `workflow`), whose `gh` lacks it and what to run there (#1615): the
+/// machine and the user a run's commands use are the daemon's, and the user's other machines have
+/// their own sign-in.
+fn scope_refusal(daemon: &Daemon, end: Option<End>, output: &str) -> Option<String> {
+    let failed = end.is_some_and(|end| end.exit_code.is_some_and(|code| code != 0));
+    let scope = crate::forge_scopes::refused_for(output).filter(|_| failed)?;
+    // The run's output does not say the host: GitHub's refusal, github.com's.
+    Some(crate::forge_scopes::lacks(
+        crate::across::own_name(daemon),
+        flottille_core::declared::GITHUB,
+        &[scope],
+    ))
+}
+
 /// How a run as the store holds it is: `None` while it runs.
 fn end_of_stored(daemon: &Daemon, run: &Run) -> Option<End> {
     (run.state != RunState::Running).then(|| stored_end(daemon, run))
@@ -2666,6 +2681,9 @@ fn describe(
     let state = state_text(end);
     let seconds = (run.ended_at.unwrap_or_else(now_ms) - run.started_at) as f64 / 1000.0;
     let mut text = format!("run {}: {label} {state} after {seconds:.1} s", run.id);
+    if let Some(line) = scope_refusal(daemon, end, &output) {
+        text.push_str(&format!("\n{line}"));
+    }
     let told = going
         .as_ref()
         .is_some_and(|going| going.notify.load(Ordering::SeqCst));

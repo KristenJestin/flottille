@@ -164,9 +164,24 @@ fn on_app_s_settings<'a>(
     Entity<Shell>,
     &'a mut VisualTestContext,
 ) {
-    let (hub, pc, server) = pc_and_server_on(Machine::of(fake_user()), fake_user());
-    add(&pc, "app", APP);
-    add(&server, "app", APP);
+    on_app_s_settings_of(relay, fake_user(), APP, cx)
+}
+
+/// `on_app_s_settings`, the server being `server` (a user of its own), `app` on `remote` on both
+/// machines (a project is the same on two machines by its remote).
+fn on_app_s_settings_of<'a>(
+    relay: &Relay,
+    server: User,
+    remote: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    (crate::remote::TestHub, Machine, Machine),
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+) {
+    let (hub, pc, server) = pc_and_server_on(Machine::of(fake_user()), server);
+    add(&pc, "app", remote);
+    add(&server, "app", remote);
     session(&server, "app", "Tidy the readme");
     session(&server, "app", "Write the release notes");
     eventually("pc is told the server's projects", || {
@@ -472,5 +487,49 @@ fn a_project_added_on_another_machine_shows_its_settings_never_empty(cx: &mut Te
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("reports".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn the_forge_row_of_another_machine_says_its_gh_account(cx: &mut TestAppContext) {
+    // Only the server has a `gh`, signed in as `octocat` with a token that has no `workflow`
+    // scope, and its repository has workflows: what its Forge row says is what its `gh` says.
+    let server = fake_user().with_fake_gh();
+    server.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+    let relay = Relay::default();
+    let (machines, shell, cx) =
+        on_app_s_settings_of(&relay, server, "https://github.com/acme/app.git", cx);
+    let (_hub, _pc, server) = &machines;
+    let folder = server.user.path("work/app");
+    std::fs::create_dir_all(folder.join(".github/workflows")).unwrap();
+    std::fs::write(folder.join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories": [
+                {"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}
+            ]}),
+        )
+        .unwrap();
+
+    choose_the_server(&shell, cx);
+    until(&shell, cx, "the server's settings of app", |cx| {
+        on_the_server_s_settings(&shell, cx)
+    });
+    until(&shell, cx, "the server's gh is read", |cx| {
+        label(cx, "repository-forge-.").is_some_and(|said| said.contains("o***"))
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        label(cx, "repository-forge-.").as_deref(),
+        Some("GitHub · gh · o***")
+    );
+    let said = label(cx, "repository-program-.-state").unwrap();
+    assert!(
+        said.starts_with("gh on server (user ")
+            && said.ends_with("lacks the workflow scope: run `gh auth refresh -s workflow` there"),
+        "{said}"
     );
 }
