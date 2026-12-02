@@ -83,6 +83,8 @@ mod window_project_page;
 mod window_project_sessions;
 #[path = "../window_project_settings.rs"]
 mod window_project_settings;
+#[path = "../window_project_settings_machines.rs"]
+mod window_project_settings_machines;
 #[path = "../window_project_vault.rs"]
 mod window_project_vault;
 #[path = "../window_raise.rs"]

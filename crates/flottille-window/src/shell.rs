@@ -6490,10 +6490,14 @@ impl Shell {
     /// While a project's page of another machine waits for that machine's first read, its pane
     /// says it is reading, never another machine's values.
     fn say_reading(&mut self, cx: &mut Context<Self>) {
-        let project_page = matches!(
-            self.selected,
-            Some(Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. })
-        );
+        // A project's settings wait for no read of the machine when its list of projects has the
+        // project: their sections load as here. A project it does not list yet (just added) is
+        // read from the machine itself.
+        let project_page = match &self.selected {
+            Some(Selection::Project(_) | Selection::Spec { .. }) => true,
+            Some(selection @ Selection::ProjectSettings(_)) => !self.listed_there(selection, cx),
+            _ => false,
+        };
         let reading = project_page
             && self
                 .front
@@ -7303,13 +7307,17 @@ impl Shell {
             self.read_settings();
             self.read_pages(cx);
         }
-        // A project's pages of another machine read what was read of it, by its own link.
+        // A project's pages of another machine read what was read of it, by its own link. Its
+        // settings read only themselves: what they show is the project's, not the machine's
+        // sessions (#1614).
         if let (
             Some(front),
             Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. },
         ) = (self.front.clone(), &selection)
         {
-            self.copy_of(&front);
+            if !self.listed_there(&selection, cx) {
+                self.copy_of(&front);
+            }
             self.read_pages(cx);
         }
         // A copy is read only while a project's page of its machine is shown: left, its link
@@ -7382,6 +7390,21 @@ impl Shell {
         page.update(cx, |page, cx| page.set_sessions(sessions, workspaces, cx));
     }
 
+    /// Whether `selection` is a project's settings on another machine whose list of projects
+    /// already has it: they open at once, read alone. A project just added is not listed yet, and
+    /// the machine itself is read for it, so that its page is never the empty one (#1614).
+    fn listed_there(&self, selection: &Selection, cx: &App) -> bool {
+        let Selection::ProjectSettings(name) = selection else {
+            return false;
+        };
+        self.front.as_deref().is_some_and(|front| {
+            self.machines
+                .read(cx)
+                .machines()
+                .is_some_and(|read| read.has_project(Some(front), name))
+        })
+    }
+
     /// The page of what is selected, as the daemon last gave it.
     fn page_of(&self, selection: &Selection, cx: &App) -> Page {
         match selection {
@@ -7394,7 +7417,12 @@ impl Shell {
                     .project_settings
                     .as_ref()
                     .is_some_and(|page| page.read(cx).name() == name);
-                if open || self.pages().projects.iter().any(|p| &p.name == name) {
+                // Another machine's project is known from the list of its projects: its settings
+                // open without a read of the whole machine, their sections loading as here (#1614).
+                if open
+                    || self.listed_there(selection, cx)
+                    || self.pages().projects.iter().any(|p| &p.name == name)
+                {
                     Page::ProjectSettings { name: name.clone() }
                 } else {
                     Page::Empty
