@@ -1118,6 +1118,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE findings ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug';
     ALTER TABLE finding_occurrences ADD COLUMN task TEXT;
 ",
+    "
+    -- What is said of a task's runs looks them up by their project and name: a scan reads past
+    -- the output of every run to find a project.
+    CREATE INDEX runs_by_task ON runs (project, name);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -1161,6 +1166,12 @@ const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, 
 
 const RUN_COLUMNS: &str = "id, agent, name, line, folder, state, exit_code, signal, started_at, \
     ended_at, output, dismissed, project, ready, url, url_error, workspace";
+
+/// A run's row as what is said of a task's runs needs it, in the order of `RUN_COLUMNS`: its line,
+/// folder and what it printed are left unread (an output is up to 80 KiB a row). `?1` is the
+/// project the query filters on.
+const TASK_RUN_COLUMNS: &str = "id, agent, name, '', '', state, exit_code, signal, started_at, \
+    ended_at, '', 0, ?1, NULL, NULL, NULL, workspace";
 
 const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, state, state_reason, \
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
@@ -2387,6 +2398,41 @@ impl Store {
              ORDER BY started_at, id"
         ))?;
         let rows = statement.query_map(params![project, limit as u64], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The runs of the task `name` of the project, whoever started them, dismissed ones included:
+    /// those running, and the `limit` last started of those that ended at `since` or later; the
+    /// newest started first. Each holds only what is said of it (`TASK_RUN_COLUMNS`).
+    pub fn task_runs(
+        &self,
+        project: &str,
+        name: &str,
+        since: u64,
+        limit: usize,
+    ) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK_RUN_COLUMNS} FROM runs \
+             WHERE project = ?1 AND name = ?2 AND (state = 'running' \
+             OR id IN (SELECT id FROM runs WHERE project = ?1 AND name = ?2 \
+             AND state != 'running' AND ended_at >= ?3 \
+             ORDER BY started_at DESC, id DESC LIMIT ?4)) \
+             ORDER BY started_at DESC, id DESC"
+        ))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = statement.query_map(params![project, name, since, limit], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The runs of the project's tasks still running, the oldest first, each as `task_runs`
+    /// gives it.
+    pub fn running_task_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK_RUN_COLUMNS} FROM runs \
+             WHERE project = ?1 AND name IS NOT NULL AND state = 'running' \
+             ORDER BY started_at, id"
+        ))?;
+        let rows = statement.query_map(params![project], run_row)?;
         rows.map(|row| row?).collect()
     }
 
@@ -8151,6 +8197,46 @@ mod tests {
             .unwrap();
         assert_eq!(ids(store.user_runs_of("app", 30, 100).unwrap()), ["r2"]);
         assert!(store.agents_with_runs().unwrap().is_empty());
+
+        // A task's runs: those running, and those ended since a time, newest first.
+        let runs = store.task_runs("app", "test", 0, 5).unwrap();
+        assert!(runs.iter().all(|r| r.output.is_empty()), "{runs:?}");
+        // Dismissed from the list of commands, it ran all the same.
+        assert_eq!(ids(runs), ["r2", "r1"]);
+        // The limit is of the ended ones: a running run is always read.
+        assert_eq!(
+            ids(store.task_runs("app", "test", 0, 1).unwrap()),
+            ["r2", "r1"]
+        );
+        assert_eq!(ids(store.task_runs("app", "test", 0, 0).unwrap()), ["r2"]);
+        let later = now_ms() + 60_000;
+        assert_eq!(
+            ids(store.task_runs("app", "test", later, 5).unwrap()),
+            ["r2"]
+        );
+        assert!(store.task_runs("app", "build", 0, 5).unwrap().is_empty());
+        let going = store.running_task_runs("app").unwrap();
+        assert_eq!(ids(going), ["r2"]);
+    }
+
+    #[test]
+    fn the_runs_of_a_task_are_read_by_their_index_and_never_with_their_output() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!TASK_RUN_COLUMNS.contains("output"), "{TASK_RUN_COLUMNS}");
+        let plan: Vec<String> = store
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE project = 'app' AND name = 'test'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("runs_by_task")),
+            "{plan:?}"
+        );
     }
 
     #[test]

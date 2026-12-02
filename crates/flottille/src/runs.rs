@@ -469,6 +469,8 @@ pub async fn run(
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
     }
+    let (task, from) = (name.clone(), now_ms());
+    let said_elsewhere = || elsewhere_before(daemon, place, task.as_deref(), from);
     if !approved && let Verdict::Deny(why) = gate::contained(std::slice::from_ref(&folder)) {
         return Outcome::Refused(why);
     }
@@ -496,7 +498,8 @@ pub async fn run(
             going.notify.store(true, Ordering::SeqCst);
         }
         crate::mcp::started_run(&going.run.id);
-        return Outcome::Done(describe(daemon, &going.run.id, None, None, true));
+        let described = describe(daemon, &going.run.id, None, None, true);
+        return Outcome::Done(format!("{}{described}", said_elsewhere()));
     }
     // The project's checks of a commit's message, then the commit checks of its repository,
     // before git makes it.
@@ -737,16 +740,19 @@ pub async fn run(
     if serve {
         detach(daemon, &id);
         let described = describe(daemon, &id, None, None, true);
-        return Outcome::Done(format!("{services_said}{described}"));
+        return Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()));
     }
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
     let ended = wait_for_end(daemon, &id);
-    // What the answer would leave of a result for notes, were it given now.
+    // What the answer would leave of a result for notes, were it given now. What comes before
+    // the run is measured once: the room is measured at each note, and the line reads the store.
+    let before = std::sync::LazyLock::new(|| {
+        said_elsewhere().chars().count() + services_said.chars().count()
+    });
     let room = || {
         let answer = describe(daemon, &id, None, None, true);
-        crate::mcp::RESULT_LIMIT
-            .saturating_sub(services_said.chars().count() + answer.chars().count())
+        crate::mcp::RESULT_LIMIT.saturating_sub(*before + answer.chars().count())
     };
     // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
     // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
@@ -769,7 +775,7 @@ pub async fn run(
         () = deliveries::pinned_for(daemon, agent, room) => detach(daemon, &id),
     }
     let described = describe(daemon, &id, None, None, true);
-    Outcome::Done(format!("{services_said}{described}"))
+    Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()))
 }
 
 /// A task the user runs from the window, in the project folder (`main`): a run of no agent's,
@@ -2354,7 +2360,7 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             continue;
         };
         let run = view.run;
-        let end = (run.state != RunState::Running).then(|| stored_end(daemon, &run));
+        let end = end_of_stored(daemon, &run);
         let label = match &run.name {
             Some(name) => format!("{name} (`{}`)", run.line),
             None => format!("`{}`", run.line),
@@ -2424,6 +2430,221 @@ fn scope_refusal(daemon: &Daemon, end: Option<End>, output: &str) -> Option<Stri
         crate::across::own_name(daemon),
         &[scope],
     ))
+}
+
+/// How a run as the store holds it is: `None` while it runs.
+fn end_of_stored(daemon: &Daemon, run: &Run) -> Option<End> {
+    (run.state != RunState::Running).then(|| stored_end(daemon, run))
+}
+
+// What an agent is told of a task's runs, whoever started them (`docs/tools.md`, "Tasks and
+// runs"): names, places, times and states, never a line, an argument or an output.
+
+/// The runs `tasks show` lists, at most.
+const HISTORY_RUNS: usize = 5;
+/// How long after its end a run is still listed by `tasks show`.
+const HISTORY_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long after its end `run` still says a run of its task in another workspace.
+const RECENT_MS: u64 = 10 * 60 * 1000;
+
+/// A run of a task, as another is told of it.
+struct Told {
+    run: Run,
+    /// `None` while it runs.
+    end: Option<End>,
+    /// The workspace it is in; `None` for the project folder.
+    workspace: Option<String>,
+}
+
+fn told(daemon: &Daemon, run: Run) -> Told {
+    let agent = run
+        .agent
+        .as_deref()
+        .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten());
+    Told {
+        end: end_of_stored(daemon, &run),
+        workspace: crate::run_methods::workspace_of(agent.as_ref(), &run),
+        run,
+    }
+}
+
+/// The runs of the task in the place's project: those running and the `limit` last started of
+/// those that ended at `since` or later, the newest started first.
+fn task_runs(
+    daemon: &Daemon,
+    place: &Place,
+    task: &str,
+    since: u64,
+    limit: usize,
+) -> flottille_core::Result<Vec<Told>> {
+    let runs = daemon.read(|store| store.task_runs(&place.project, task, since, limit))?;
+    Ok(runs.into_iter().map(|run| told(daemon, run)).collect())
+}
+
+fn workspace_said(workspace: Option<&str>) -> String {
+    match workspace {
+        Some(name) => format!("workspace {name}"),
+        None => "main".to_owned(),
+    }
+}
+
+/// Who started a run, as the agent `caller` is told: `you`, `the user`, or the session, by its
+/// title, by its id while it has none.
+fn starter_said(daemon: &Daemon, caller: &str, run: &Run) -> String {
+    let Some(starter) = run.agent.as_deref() else {
+        return "the user".to_owned();
+    };
+    if starter == caller {
+        return "you".to_owned();
+    }
+    let root = crate::tree::root_of(daemon, starter);
+    let title = daemon
+        .read(|store| store.agent(&root))
+        .ok()
+        .flatten()
+        .and_then(|agent| agent.title);
+    match title {
+        Some(title) => format!("session \"{title}\""),
+        // A caller of another machine stood in for here is `<id>@<its machine's key>`.
+        None => format!("session {}", root.split('@').next().unwrap_or(&root)),
+    }
+}
+
+/// A time of the daemon's machine: `14:02`, with its day once it is a day old.
+fn time_said(ms: u64) -> String {
+    let format = match now_ms().saturating_sub(ms) < HISTORY_MS {
+        true => "%H:%M",
+        false => "%Y-%m-%d %H:%M",
+    };
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .map(|at| {
+            at.to_zoned(jiff::tz::TimeZone::system())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and(parts: &[String]) -> String {
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// That the task runs now in other workspaces than the place's, or, for `ended` runs, that it
+/// did, each workspace said once, with its latest run; `None` when no run of `runs` is elsewhere.
+fn elsewhere(place: &Place, runs: &[Told], ended: bool) -> Option<String> {
+    let mut others: Vec<&Told> = runs
+        .iter()
+        .filter(|told| told.workspace != place.workspace && told.end.is_some() == ended)
+        .collect();
+    if ended {
+        others.sort_by_key(|told| std::cmp::Reverse(told.run.ended_at));
+    }
+    let mut seen = Vec::new();
+    let mut parts = Vec::new();
+    for told in others {
+        if seen.contains(&&told.workspace) {
+            continue;
+        }
+        seen.push(&told.workspace);
+        let mut part = format!("in {}", workspace_said(told.workspace.as_deref()));
+        if ended {
+            let at = told.run.ended_at.unwrap_or(told.run.started_at);
+            part.push_str(&format!(" until {}", time_said(at)));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let places = and(&parts);
+    Some(match ended {
+        false => {
+            format!("It runs now {places}: what it changes may change under you until it ends.")
+        }
+        true => format!("It ran {places}: what it changed may have changed under you."),
+    })
+}
+
+/// What `tasks show` says after a task: that it runs now in another workspace, then its last
+/// runs. Empty for a task not run lately.
+pub(crate) fn history_said(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+    task: &str,
+) -> flottille_core::Result<String> {
+    let since = now_ms().saturating_sub(HISTORY_MS);
+    let runs = task_runs(daemon, place, task, since, HISTORY_RUNS)?;
+    let mut text = String::new();
+    if let Some(said) = elsewhere(place, &runs, false) {
+        text.push_str(&format!("\n{said}"));
+    }
+    if !runs.is_empty() {
+        text.push_str("\nLast runs:");
+    }
+    for told in runs.iter().take(HISTORY_RUNS) {
+        text.push_str(&format!(
+            "\n- {}, {}, in {} ({})",
+            time_said(told.run.started_at),
+            state_text(told.end),
+            workspace_said(told.workspace.as_deref()),
+            starter_said(daemon, caller, &told.run),
+        ));
+    }
+    Ok(text)
+}
+
+/// What `tasks list` adds to a task's line, by task: its runs going on now in other workspaces
+/// than the place's, the oldest first.
+pub(crate) fn running_elsewhere(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+) -> flottille_core::Result<BTreeMap<String, String>> {
+    let mut said: BTreeMap<String, String> = BTreeMap::new();
+    for run in daemon.read(|store| store.running_task_runs(&place.project))? {
+        let Some(task) = run.name.clone() else {
+            continue;
+        };
+        let told = told(daemon, run);
+        if told.end.is_some() || told.workspace == place.workspace {
+            continue;
+        }
+        let who = starter_said(daemon, caller, &told.run);
+        said.entry(task).or_default().push_str(&format!(
+            "; running now in {} for {who} since {}",
+            workspace_said(told.workspace.as_deref()),
+            time_said(told.run.started_at),
+        ));
+    }
+    Ok(said)
+}
+
+/// What `run` says before its answer of a task that another workspace runs now, or ran in the
+/// 10 minutes before `from`: the line, with its end of line; empty otherwise.
+fn elsewhere_before(daemon: &Daemon, place: &Place, task: Option<&str>, from: u64) -> String {
+    let Some(task) = task else {
+        return String::new();
+    };
+    // Every one that ended lately: each workspace is said once, with the last end of its runs.
+    let since = from.saturating_sub(RECENT_MS);
+    let runs = match task_runs(daemon, place, task, since, usize::MAX) {
+        Ok(runs) => runs,
+        // The run goes on all the same: its answer is not lost for what it says of others.
+        Err(error) => {
+            eprintln!("flottille daemon: cannot read the runs of the task {task}: {error}");
+            return String::new();
+        }
+    };
+    elsewhere(place, &runs, false)
+        .or_else(|| elsewhere(place, &runs, true))
+        .map(|said| format!("{said}\n"))
+        .unwrap_or_default()
 }
 
 /// What an answer says of a run: its state, then lines of its output, the last `tail` or those
@@ -3120,6 +3341,59 @@ mod tests {
         assert!(
             !ending.contains("signal_group"),
             "follow signals a reaped leader's group by its pid:\n{ending}"
+        );
+    }
+
+    /// Of two runs a workspace ended, the one started last is not the one that ended last.
+    #[test]
+    fn a_workspace_is_said_once_with_the_latest_end_of_its_runs() {
+        let now = now_ms();
+        let minutes_ago = |minutes: u64| now - minutes * 60_000;
+        let ran = |started: u64, ended: u64| Told {
+            run: Run {
+                id: format!("r{started}"),
+                agent: None,
+                name: Some("seed".into()),
+                line: "make seed".into(),
+                folder: "/p".into(),
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                started_at: minutes_ago(started),
+                ended_at: Some(minutes_ago(ended)),
+                output: String::new(),
+                dismissed: false,
+                project: "app".into(),
+                ready: None,
+                url: None,
+                url_error: None,
+                workspace: Some("x".into()),
+            },
+            end: Some(End {
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                by: None,
+            }),
+            workspace: Some("x".into()),
+        };
+        let place = Place {
+            project: "app".into(),
+            workspace: None,
+            root: "/p".into(),
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: BTreeMap::new(),
+            home: None,
+        };
+        // The newest started first, as the store gives them.
+        let runs = [ran(3, 2), ran(8, 1)];
+        assert_eq!(
+            elsewhere(&place, &runs, true).unwrap(),
+            format!(
+                "It ran in workspace x until {}: what it changed may have changed under you.",
+                time_said(minutes_ago(1))
+            )
         );
     }
 

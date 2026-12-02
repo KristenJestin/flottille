@@ -176,6 +176,15 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
     Ok(json!({"commands": commands}))
 }
 
+/// The workspace a run is in: its agent's, or the one the user ran it from; `None` for the
+/// project folder.
+pub(crate) fn workspace_of(agent: Option<&Agent>, run: &Run) -> Option<String> {
+    match agent {
+        Some(agent) => agent.workspace.clone(),
+        None => run.workspace.clone(),
+    }
+}
+
 /// A run of a list: the run, where it is, its last line and the lines of its output a card shows.
 fn listed(
     daemon: &Daemon,
@@ -192,11 +201,7 @@ fn listed(
         .map(|agent| tree::root_of(daemon, agent))
         .into();
     shown["project"] = run.project.clone().into();
-    shown["workspace"] = match agent {
-        Some(agent) => agent.workspace.clone(),
-        None => run.workspace.clone(),
-    }
-    .into();
+    shown["workspace"] = workspace_of(agent.copied(), run).into();
     shown["last_line"] = last_line.into();
     shown["tail"] = tail.into();
     // What it needs that stopped while it runs.
