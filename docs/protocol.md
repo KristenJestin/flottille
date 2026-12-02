@@ -2421,10 +2421,9 @@ runs if one does, starting its process again when it was released: `{"agent", "a
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
 it, so that a client follows the turn of its own message even when another client writes to the
 agent at the same time.
-`refused` when the agent is in a final state, the message is empty, or the agent is a child that
-waits on no answer: only its parent writes to it, and the sentence names its root. A child whose
-question waits for its parent takes the user's message as its answer, as a led session takes it
-(#1537).
+`refused` when the agent is in a final state, the message is empty, or the agent is a child: only
+its parent writes to it, and the sentence names its root. A question it asks its parent the user
+answers with `agent.answer` (#1537).
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it

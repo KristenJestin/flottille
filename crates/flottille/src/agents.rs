@@ -205,11 +205,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.send" => {
             let mut asked: AgentSend = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            // Its launcher talks to a child; the user answers what it asks, as its launcher
-            // would (#1537).
-            if !agent.waiting_on_answer {
-                refuse_any_child(daemon, &agent, "writes to it")?;
-            }
+            // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
+            // has no input (#1537).
+            refuse_any_child(daemon, &agent, "writes to it")?;
             refuse_final(&agent)?;
             let upload = asked.upload.take();
             take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
