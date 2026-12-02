@@ -376,6 +376,33 @@ fn a_task_whose_branch_was_renamed_then_removed_after_its_merge_is_a_success() {
 }
 
 #[test]
+fn a_merged_pull_request_from_a_fork_is_not_the_workspace_s() {
+    let user = forge_user();
+    project(&user, "app");
+    let login = workspace(&user, "app", "login");
+    user.git(
+        &user.path("work/app"),
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    // Someone's fork merged a pull request from a branch of the same name.
+    let mut forked = pull(1, &login, "MERGED");
+    forked["isCrossRepository"] = json!(true);
+    user.gh_script(json!({"pulls": {"acme/api": {login.clone(): forked}}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/api"}}]}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    write(&user, &[spent("app", Some("login"), "s1", "s1", 1)]);
+    remove(&user, "app", "login");
+
+    assert_eq!(tasks(&stats(&user, None, "day")), (0, 1, 0, 0));
+}
+
+#[test]
 fn a_failed_task_s_cost_counts_against_the_cost_per_merged_task() {
     let user = forge_user();
     three_tasks(&user);
