@@ -1468,7 +1468,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   machines that have it, this one first, each with its state; choosing one shows that machine's
   settings of the project at once, their sections loading as they do here until that machine
   answers (never "No project yet."): the switch reads the project's settings, not the machine's
-  sessions (#1614). With the project on one machine only, it narrows away.
+  sessions (#1614); a project just added there, which its machine's list does not carry yet,
+  is read from that machine, under the loading veil. With the project on one machine only, it narrows away.
   **Pull requests** and **Tickets** (`items.md`) each count what they list, filtered on one row:
   `Open | Closed | All`, **Mine**, a repository for the pull requests, and a search by key or
   title (the quick switcher's matching, what matched in the accent); a line under the row says
