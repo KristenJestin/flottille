@@ -223,6 +223,19 @@ pub struct RequestView {
     /// The child that asked, by its title (`agent <id>` without one); empty when the session
     /// asked itself.
     pub child: String,
+    /// The machine `session` lives on: the one the request waits on, except for a caller of
+    /// another machine stood in for there, whose session the phone lists on its own machine.
+    pub session_machine: String,
+    /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
+    /// the daemon's sentence, never the call's JSON.
+    pub arguments: Vec<ArgumentView>,
+}
+
+/// One argument of a held call, laid out: its name and its value as text, line breaks kept.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ArgumentView {
+    pub name: String,
+    pub value: String,
 }
 
 /// A question of an agent's that waits for the user's answer.
@@ -304,6 +317,7 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
+    arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
     judgement: Option<(String, String, String)>,
@@ -812,6 +826,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
+                arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
                     Some(kind) if !kind.is_empty() => kind.to_owned(),
@@ -841,6 +856,15 @@ impl View {
     /// How a request's card names an agent, as the window does: the followed session is the
     /// conversation, a child of its tree is its title, any other `agent <id>`.
     fn said_name(&self, machine: &str, id: &str) -> String {
+        // A caller of another machine is stood in for here by `<caller>@<its machine's key>`: its
+        // session's title when the phone lists it, never the id.
+        if let Some((caller, _)) = id.split_once('@') {
+            let title = self
+                .lives(caller)
+                .map(|(of, id)| self.title_of(&of, &id))
+                .filter(|title| !title.trim().is_empty());
+            return title.unwrap_or_else(|| "a session of another machine".to_owned());
+        }
         match &self.followed {
             Some(followed) if followed.machine == machine => {
                 if followed.agent == id {
@@ -855,6 +879,26 @@ impl View {
             _ => {}
         }
         format!("agent {id}")
+    }
+
+    /// Where the agent `id` is listed, a session or a child, on any machine: the one a caller of
+    /// another machine is, which its stand-in names by `id` alone.
+    fn lives(&self, id: &str) -> Option<(String, String)> {
+        self.sessions
+            .keys()
+            .chain(self.children.keys())
+            .find(|(_, of)| of == id)
+            .cloned()
+    }
+
+    /// The title the phone lists for the session or child `id` of `machine`; empty when none.
+    fn title_of(&self, machine: &str, id: &str) -> String {
+        let key = (machine.to_owned(), id.to_owned());
+        match (self.sessions.get(&key), self.children.get(&key)) {
+            (Some(session), _) => session.title.clone(),
+            (None, Some((_, title))) => title.clone(),
+            (None, None) => String::new(),
+        }
     }
 
     /// The request as the app draws it.
@@ -875,6 +919,14 @@ impl View {
             .iter()
             .map(|(by, _)| self.said_name(machine, by))
             .collect();
+        // The agent that asked, and the machine it is listed on: a stand-in's caller is a session
+        // or a child of another machine; one the phone does not list stays where it waits.
+        let (lives_on, caller) = match held.agent.split_once('@') {
+            Some((caller, _)) => self
+                .lives(caller)
+                .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
+            None => (machine.to_owned(), held.agent.clone()),
+        };
         RequestView {
             machine: machine.to_owned(),
             number: held.number,
@@ -900,12 +952,14 @@ impl View {
             ),
             why,
             at: held.at,
-            session: self.session_of(machine, &held.agent),
-            child: match self.children.get(&(machine.to_owned(), held.agent.clone())) {
+            session: self.session_of(&lives_on, &caller),
+            child: match self.children.get(&(lives_on.clone(), caller.clone())) {
                 Some((_, title)) if !title.trim().is_empty() => title.clone(),
-                Some(_) => format!("agent {}", held.agent),
+                Some(_) => format!("agent {caller}"),
                 None => String::new(),
             },
+            session_machine: lives_on,
+            arguments: held.arguments.clone(),
         }
     }
 
@@ -1258,6 +1312,72 @@ fn call_line(tool: &str, call: &Value) -> String {
             }
         }
         (tool, _) => format!("{tool} {call}"),
+    }
+}
+
+/// A call laid out by its arguments, as text: a command is its line, a connection's call its
+/// server, its action and the arguments of the action, any other tool the arguments it was given.
+fn arguments_of(tool: &str, call: &Value) -> Vec<ArgumentView> {
+    let argument = |name: &str, value: String| ArgumentView {
+        name: name.to_owned(),
+        value,
+    };
+    match (tool, call["line"].as_str()) {
+        ("run", Some(line)) => vec![argument("command", line.to_owned())],
+        (tool, _) if tool.starts_with(CONNECTION) => {
+            let mut laid = vec![
+                argument("connection", tool[CONNECTION.len()..].to_owned()),
+                argument("action", call["action"].as_str().unwrap_or("?").to_owned()),
+            ];
+            laid.extend(members(&call["arguments"]));
+            laid
+        }
+        _ => members(call),
+    }
+}
+
+/// The members of an object, each as text; any other value is one argument of its own.
+fn members(value: &Value) -> Vec<ArgumentView> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter_map(|(name, value)| {
+                plain(value).map(|value| ArgumentView {
+                    name: name.clone(),
+                    value,
+                })
+            })
+            .collect(),
+        other => plain(other)
+            .map(|value| ArgumentView {
+                name: "arguments".to_owned(),
+                value,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// A value as the text a person reads: a string as it is, a list one item to a line, an object
+/// one `name: value` to a line; nothing for `null`.
+fn plain(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(plain)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Value::Object(map) => Some(
+            map.iter()
+                .filter_map(|(name, value)| plain(value).map(|value| format!("{name}: {value}")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        other => Some(other.to_string()),
     }
 }
 
