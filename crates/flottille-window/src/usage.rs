@@ -249,11 +249,11 @@ impl UsageSection {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
                     .child(list)
                     .child(
                         div()
                             .id("usage-summary-period-note")
+                            .pt(space::SM)
                             .aria_label(PERIOD_NOTE)
                             .text_size(px(12.5))
                             .text_color(p.mute)
