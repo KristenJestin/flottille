@@ -1112,7 +1112,9 @@ it, after the checks.
   newest five of a round at most;
 - `merged`, `closed` (`item.merged`, `item.closed`): the pull request's state became that; either
   ends every subscription to it, said (`The pull request #12 of api was merged: your subscription
-  to checks is over.`).
+  to checks is over.`); on GitHub it says who did it (`was merged by maya`), as the issue's events
+  give it (`docs/items.md`, "Who did it"), and `by someone the forge does not name` when they
+  cannot be read.
 
 `forge subscribe` reads the pull request once and stores it before the subscription opens: what
 is already so is no event. It finds the pull request by the workspace's branch, or by `number` and

@@ -662,6 +662,13 @@ A pull request's checks ended: none runs now, and one was running, or its head c
 The pull request was merged; the pull request, the issue or the work item (its status in the
 done category) was closed.
 
+| Field | |
+|---|---|
+| `actor` | Who did it, when a round read it (`docs/items.md`, "Who did it"): `{name, bot, you}`, or `{"unknown": true}`; absent when no one was asked. |
+
+`item.changed` carries the same `actor` inside each of its `changes` that someone makes (`state`,
+`status`, `assignees`).
+
 #### `items.forgotten`
 
 The items of a source went from the store: the project no longer declares it (a repository's
