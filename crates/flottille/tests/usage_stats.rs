@@ -344,6 +344,38 @@ fn a_merged_workspace_is_a_success_and_a_removed_one_a_failure() {
 }
 
 #[test]
+fn a_task_whose_branch_was_renamed_then_removed_after_its_merge_is_a_success() {
+    let user = forge_user();
+    project(&user, "app");
+    workspace(&user, "app", "login");
+    user.git(
+        &user.path("work/app"),
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    // The workspace was made on `login`; its pull request is from the branch it was renamed to.
+    user.call(
+        "workspace.rename_branch",
+        json!({"project": "app", "name": "login", "branch": "fix/login-redirect"}),
+    )
+    .unwrap();
+    user.gh_script(json!({"pulls": {"acme/api": {
+        "fix/login-redirect": pull(1, "fix/login-redirect", "MERGED"),
+    }}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/api"}}]}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    write(&user, &[spent("app", Some("login"), "s1", "s1", 1)]);
+    remove(&user, "app", "login");
+
+    assert_eq!(tasks(&stats(&user, None, "day")), (1, 0, 0, 0));
+}
+
+#[test]
 fn a_failed_task_s_cost_counts_against_the_cost_per_merged_task() {
     let user = forge_user();
     three_tasks(&user);
