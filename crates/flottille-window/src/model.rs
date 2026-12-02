@@ -493,9 +493,19 @@ pub struct Session {
     /// Its own mark and its words, while it carries a launch's (`Snapshot::carry_launched`):
     /// carrying again starts from them, never from what it carried.
     pub own_mark: Option<(Option<AgentState>, String)>,
-    /// For a child an agent of another machine launched here: that machine's name and the root of
-    /// that agent's tree there, whose Agents panel holds it once its row is known (#1537).
-    pub launcher: Option<(String, String)>,
+    /// For a child an agent of another machine launched here: that agent, whose Agents panel
+    /// holds it once its row is known (#1537).
+    pub launcher: Option<Launcher>,
+}
+
+/// The agent of another machine that launched a child here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launcher {
+    pub machine: String,
+    /// The root of its tree there, whose page lists the child.
+    pub session: String,
+    /// Its id there: the child's row sits under its own in that page.
+    pub agent: String,
 }
 
 /// What [`Snapshot::carry_launched`] reads of a session: its id, its launcher's session, its
@@ -705,6 +715,11 @@ pub struct RemoteAgent {
     pub offline: bool,
     /// A child that ended with its report: the rail gathers it in its parent's "N ended".
     pub ended: bool,
+    /// The machine of the agent that launched it, `None` for this one: only a page of that
+    /// machine lists it.
+    pub from: Option<String>,
+    /// It runs on this machine, launched by an agent of another one: it is read here.
+    pub here: bool,
 }
 
 /// What [`remote_agents`] says now, kept where a page reads it with no read of the shell, which
@@ -756,7 +771,64 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
                 colour,
                 offline,
                 ended: reported(launched),
+                from: None,
+                here: false,
             }
+        })
+        .collect()
+}
+
+/// The children agents of other machines launched on this one, which live: each is a row of its
+/// launcher's page here, as on its launcher's machine (#1537, `docs/remote.md`, "Machines are
+/// one"), read on this machine.
+pub fn launched_here(
+    snapshot: &Snapshot,
+    machines: &crate::machines::Machines,
+) -> Vec<RemoteAgent> {
+    use crate::state::AgentState;
+    let Some(this) = machines
+        .this
+        .clone()
+        .or_else(|| snapshot.this_machine.clone())
+    else {
+        return Vec::new();
+    };
+    let (icon, colour) = machines
+        .members
+        .iter()
+        .find(|member| member.name == this)
+        .map_or_else(
+            || ("desktop".to_owned(), "grey".to_owned()),
+            crate::machines::Member::look,
+        );
+    snapshot
+        .sessions
+        .iter()
+        .filter(|session| !session.ended)
+        .filter_map(|session| {
+            let launcher = session.launcher.as_ref()?;
+            let state = match session.mark {
+                Some(AgentState::Running) => "running",
+                Some(AgentState::NeedsYou) => "needs you",
+                Some(AgentState::Waiting) => "waiting",
+                _ => "idle",
+            };
+            Some(RemoteAgent {
+                key: session.id.clone(),
+                machine: this.clone(),
+                agent: session.id.clone(),
+                caller: launcher.agent.clone(),
+                kind: "child".to_owned(),
+                title: session.title.clone(),
+                state: state.to_owned(),
+                mark: session.mark.unwrap_or(AgentState::Idle),
+                icon: icon.clone(),
+                colour: colour.clone(),
+                offline: false,
+                ended: false,
+                from: Some(launcher.machine.clone()),
+                here: true,
+            })
         })
         .collect()
 }
@@ -1018,14 +1090,17 @@ fn child_of(agent: &Value) -> Option<String> {
     })
 }
 
-/// The machine and the session of the agent of another machine whose child the root `agent` is,
-/// from its `launched_from`.
-fn launcher_of(agent: &Value) -> Option<(String, String)> {
+/// The agent of another machine whose child the root `agent` is, from its `launched_from`.
+fn launcher_of(agent: &Value) -> Option<Launcher> {
     let from = &agent["launched_from"];
     let session = from["session"]
         .as_str()
         .filter(|_| from["kind"] == "child")?;
-    Some((text(from, "machine"), session.to_owned()))
+    Some(Launcher {
+        machine: text(from, "machine"),
+        session: session.to_owned(),
+        agent: text(from, "agent"),
+    })
 }
 
 fn number(value: &Value, key: &str) -> u64 {
@@ -1743,7 +1818,8 @@ impl Snapshot {
         };
         session.child
             || session.pilot.as_deref().is_some_and(known)
-            || session.launcher.as_ref().is_some_and(|(machine, root)| {
+            || session.launcher.as_ref().is_some_and(|launcher| {
+                let (machine, root) = (&launcher.machine, &launcher.session);
                 known(&elsewhere_id(machine, root))
                     || (self.this_machine.as_deref() == Some(machine.as_str()) && known(root))
             })

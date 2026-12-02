@@ -1894,6 +1894,8 @@ fn an_ended_child_of_another_machine_under_a_review_pilot_leaves_the_panel(
                 colour: "grey".into(),
                 offline: false,
                 ended: true,
+                from: None,
+                here: false,
             },
         ]));
         cx.refresh_windows();

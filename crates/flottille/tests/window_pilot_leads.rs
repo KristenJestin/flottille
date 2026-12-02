@@ -1145,6 +1145,8 @@ fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
         colour: "grey".into(),
         offline: false,
         ended,
+        from: None,
+        here: false,
     }
 }
 

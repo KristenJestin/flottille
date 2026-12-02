@@ -2845,7 +2845,10 @@ impl SessionPage {
             .unwrap_or_default();
         launched
             .into_iter()
-            .filter(|remote| self.tree.iter().any(|agent| agent.id == remote.caller))
+            .filter(|remote| {
+                remote.from.as_deref() == self.machine.as_deref()
+                    && self.tree.iter().any(|agent| agent.id == remote.caller)
+            })
             .collect()
     }
 
@@ -9095,7 +9098,8 @@ fn remote_row(
         .aria_label(said)
         .child(words)
         .test_support();
-    let machine = Some(remote.machine.clone());
+    // One launched here by an agent of another machine is read here.
+    let machine = (!remote.here).then(|| remote.machine.clone());
     let launch = Launch {
         key: remote.key.clone(),
         agent: remote.agent.clone(),

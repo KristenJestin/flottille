@@ -1152,6 +1152,7 @@ impl Shell {
         };
         let mut launched = crate::model::remote_agents(read);
         launched.retain(|remote| !self.closing.contains(&remote.key));
+        launched.extend(crate::model::launched_here(&self.snapshot, read));
         if cx
             .try_global::<crate::model::RemoteAgents>()
             .is_none_or(|now| now.0 != launched)
@@ -6569,6 +6570,8 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_leads(led, cx));
             }
         }
+        // A child launched here by an agent of another machine is a row of its launcher's page.
+        self.share_remote_agents(cx);
         // The sessions on other machines are found there, not here: they are not in `sessions`.
         let read = self.snapshot.clone();
         let hidden = self.hidden.clone();
