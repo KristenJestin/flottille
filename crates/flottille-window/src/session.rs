@@ -8778,7 +8778,7 @@ impl Render for SessionRail {
             })
             .collect();
         let pilot = self.agents.iter().find(|a| a.depth == 0).map(|a| &a.id);
-        let mut tied: Vec<Option<(&str, u64)>> = listed
+        let mut parents: Vec<Option<(&str, u64)>> = listed
             .iter()
             .map(|row| match row {
                 RailRow::Agent(id) | RailRow::Review { pilot: id, .. } => self
@@ -8795,9 +8795,9 @@ impl Render for SessionRail {
                 .map(|found| found.key.as_str()),
         ) {
             keys.push(key.to_owned());
-            tied.push(pilot.map(|pilot| (pilot.as_str(), 1)));
+            parents.push(pilot.map(|pilot| (pilot.as_str(), 1)));
         }
-        let lines: HashMap<String, Lines> = keys.into_iter().zip(rail_lines(&tied)).collect();
+        let lines: HashMap<String, Lines> = keys.into_iter().zip(rail_lines(&parents)).collect();
         let lines_of = |key: &str| lines.get(key).cloned().unwrap_or_default();
         // The chevrons of the "ended" rows turn as their level folds.
         let turns: HashMap<String, f32> = listed
