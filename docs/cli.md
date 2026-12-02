@@ -1557,6 +1557,25 @@ at once. `flottille inbox` stays what it was: the agents' view of the stored eve
 Marks a notification read by its number, or all of them with `--all`, and says how many changed.
 The window's bell follows (`notifications.changed`). Reading a request does not answer it.
 
+### `flottille usage [--project <P>] [--since <D>] [--by <B>] [--json]`
+
+What the agents of this machine used, in weighted tokens (`docs/usage.md`), and what a merged
+task cost: the tasks merged, failed and in progress, and the cost of the finished ones over the
+number merged. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
+last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
+default), `model`, `provider`, `role` or `tuning`. `--json` prints `usage.stats`
+(`docs/protocol.md`). The window's **Usage** tab of Settings shows the same.
+
+```
+$ flottille usage --since 7d --by model
+Usage of every project, 2026-11-25 to 2026-12-02
+Weighted tokens: 1,204,310 (cache reads 41%)
+Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
+By model:
+  claude-fable-5  1,104,310 (cache reads 43%)
+  gpt-5  100,000 (cache reads 18%)
+```
+
 ### `flottille runs list [project]`
 
 The commands running now, of a project or of all of them: the run, the agent that started it

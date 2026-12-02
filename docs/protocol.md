@@ -340,6 +340,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `inbox.list` | read |
 | `notifications.list` | read |
 | `notifications.read` | drive |
+| `usage.stats` | read |
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
@@ -3244,6 +3245,36 @@ session or clicks a row; what arrives in the session already open stays unread, 
 perhaps open with nobody looking. Reading a request does not answer it: it stays `resolved:
 false` until it is decided. Every change is told by the event `notifications.changed`
 (`docs/events.md`), so that every client follows.
+
+### `usage.stats`
+
+`{"project"?, "since"?, "until"?, "by"?}`. What the agents of this machine used over a period, in
+weighted tokens, and the tasks they went to (`docs/usage.md`). `since` and `until` are in
+milliseconds: the turns that started in `[since, until)` count; `until` is now and `since` 30 days
+before it when left out (`invalid-params` when `since` is after `until`). `project` keeps one
+project's turns, every project's without. `by` splits them: `day` (the default, a day of the
+machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`. It answers:
+
+```json
+{
+  "project": null, "since": 1793000000000, "until": 1795592000000, "by": "tuning",
+  "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
+  "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
+            "cache_write": 40, "missing": 0, "cache_read_share": 0.074},
+  "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
+            "cost_per_merged_task": 1250.0},
+  "groups": [{"key": "outline", "weighted": 1350.0, "input": 300, "...": "...",
+              "tasks": {"merged": 1, "...": "..."}}]
+}
+```
+
+`total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
+(the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
+was cache reads (`null` with nothing used). `tasks` counts the workspaces the turns were in by
+outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
+cost of the finished ones and the cost per merged task (`null` when none was merged). Each of
+`groups`, in the order of its `key` (an empty key is a model not said, or no tuning on), has the
+same parts as `total` and its own `tasks`. The cost in US dollars is never in it.
 
 ### `test.advance`
 
