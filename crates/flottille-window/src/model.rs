@@ -490,6 +490,9 @@ pub struct Session {
     /// How many launches of led sessions its root asked wait for the user's approval: each needs
     /// the user in its summary.
     pub held: usize,
+    /// Its own mark and its words, while it carries a launch's (`Snapshot::carry_launched`):
+    /// carrying again starts from them, never from what it carried.
+    pub own_mark: Option<(Option<AgentState>, String)>,
 }
 
 /// What [`Snapshot::carry_launched`] reads of a session: its id, its launcher's session, its
@@ -1501,6 +1504,7 @@ impl Snapshot {
                     subject: Subject::of(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
+                    own_mark: None,
                     id,
                 }
             })
@@ -1812,6 +1816,7 @@ impl Snapshot {
                 subject: there.subject,
                 renamed: false,
                 held: 0,
+                own_mark: None,
             });
         }
         self.elsewhere = added;
@@ -1953,6 +1958,7 @@ impl Snapshot {
                     subject: there.subject,
                     renamed: false,
                     held: 0,
+                    own_mark: None,
                 });
                 if !self
                     .projects
@@ -1988,6 +1994,12 @@ impl Snapshot {
     /// and on any machine (#1537): a launch that needs the user, else one that runs. Its tooltip
     /// names that launch (`Needs you: a request of bench`).
     pub fn carry_launched(&mut self) {
+        for session in self.sessions.iter_mut().chain(self.elsewhere.iter_mut()) {
+            if let Some((mark, said)) = session.own_mark.take() {
+                session.mark = mark;
+                session.mark_said = said;
+            }
+        }
         let all: Vec<MarkOf> = self
             .sessions
             .iter()
@@ -2034,6 +2046,7 @@ impl Snapshot {
             if own_said {
                 continue;
             }
+            session.own_mark = Some((session.mark, session.mark_said.clone()));
             session.mark = Some(mark);
             session.mark_said = match mark {
                 AgentState::NeedsYou => {
