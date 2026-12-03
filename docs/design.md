@@ -477,10 +477,15 @@ review) subscribes to it instead of reading again and again. Four parts, each it
 Left for later: relaunching an agent that has ended when an event comes; a rhythm faster than
 the rounds' for a subscription that needs it.
 
-The window shows them: the session page's rail lists the session's open subscriptions (the pull
-request or the ticket, the events, since when and until when: `until merged or closed`,
-`until closed` for a ticket, or the deadline the agent gave; a wake, `Wake: <why>` and when it is due), each with a Cancel that ends it through the daemon
-(`subscription.cancel`); the following of a session an agent started, `Following <title>`, since
+The window shows them: the session page's rail lists the session's open subscriptions, the
+agents' business more than the user's, so each takes one line (#1640): its icon, the pull request
+or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel that ends it through
+the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
+closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
+title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
+and how many are open; a click unfolds it, kept with the page as the rail's other folds are), and
+its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
+stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
 a vault entry asked: staging-login: …`), unfolding when a request comes, its words fading into the
 next when one comes or goes, and folding away once nothing of the user's waits (#1305), and, paused because the two sessions wrote to each other fifty times without the user, a line
@@ -1053,7 +1058,8 @@ with `exception`, its reason, saying exactly what the rule refuses and why it is
   call runs there through the code it runs through locally, its ask included. Kept until the code
   follows.
 - Allowed, the call is done and the rule no longer stops **that session** until it ends (even to
-  be resumed) or the user withdraws it, in the window (the session's rail, Exceptions) or with
+  be resumed) or the user withdraws it, in the window (the session's rail, Exceptions, whose list
+  stops at the rail's one height and scrolls inside, as Subscriptions does) or with
   `flottille exception withdraw`. Other sessions and the session's own sub-agents still ask for
   themselves. Denied or left unanswered, nothing changes. The exception and the answer stay in the
   session's history (`exception.granted`, `exception.withdrawn`). A session holds one exception

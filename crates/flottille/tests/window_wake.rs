@@ -112,6 +112,12 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
+/// A click on the rail's Subscriptions heading, which is folded at first (#1640).
+fn unfold_subscriptions(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click("rail-subscriptions-heading", cx));
+    settle(cx);
+}
+
 fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -155,19 +161,22 @@ fn the_rail_shows_the_wake_with_its_time_and_cancel(cx: &mut TestAppContext) {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
 
     let id = rows(&page, cx)[0].id.clone();
+    let title = format!("subscription-pull-{id}");
     assert_eq!(
-        label(cx, &format!("subscription-pull-{id}")).as_deref(),
+        label(cx, &title).as_deref(),
         Some("Wake: the deploy of api")
     );
+    // When it is due is in the title's tooltip, with no events to name (#1640).
+    cx.update(|window, cx| window.hover(title.clone(), cx));
+    for _ in 0..3 {
+        settle(cx);
+    }
     assert_eq!(
-        label(cx, &format!("subscription-times-{id}")),
+        label(cx, &format!("{title}-tooltip")),
         Some(format!("at {at}"))
-    );
-    assert!(
-        !present(cx, &format!("subscription-events-{id}")),
-        "a wake has no events to name"
     );
     assert_eq!(
         label(cx, &format!("subscription-cancel-{id}")).as_deref(),
@@ -185,6 +194,7 @@ fn cancel_removes_the_wake_and_its_row_folds_away(cx: &mut TestAppContext) {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
 
     cx.update(|window, cx| window.click(format!("subscription-cancel-{id}"), cx));
