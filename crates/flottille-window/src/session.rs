@@ -8215,6 +8215,13 @@ pub const AGENTS_SHARE: f32 = 0.5;
 /// The height of a child's row in the rail, which the lines that tie it to its parent run over.
 pub(crate) const RAIL_ROW: f32 = 44.;
 
+/// The height of a one-line row of the rail's lists: a subscription.
+pub const RAIL_LINE: f32 = 28.;
+
+/// The most a list of the rail is tall (Subscriptions, Exceptions, Write access), about six
+/// lines, past which it scrolls inside: the sections under it stay in sight (#1640).
+pub const RAIL_LIST_MAX: f32 = 6. * RAIL_LINE;
+
 /// The column of a row's context gauge, the same on every row so that the gauges line up.
 const GAUGE: Pixels = px(64.);
 

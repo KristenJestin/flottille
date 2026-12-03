@@ -17,8 +17,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::runs::rail_label;
-use crate::session::{SessionPage, said_at};
-use crate::subscriptions::LIST_MAX;
+use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// A leave that names the session, as `leave.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -218,7 +217,9 @@ impl Render for LeaveList {
                     .child(rail_label("Write access", None, cx))
                     .test_support(),
             )
-            .child(ScrollArea::new("rail-leaves-list", &self.scroll, LIST_MAX).children(rows))
+            .child(
+                ScrollArea::new("rail-leaves-list", &self.scroll, px(RAIL_LIST_MAX)).children(rows),
+            )
             .test_support();
         presence("rail-leaves-presence", present, section)
     }

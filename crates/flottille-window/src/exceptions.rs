@@ -17,8 +17,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::runs::rail_label;
-use crate::session::{SessionPage, said_at};
-use crate::subscriptions::LIST_MAX;
+use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// An exception the session holds, as `exception.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -252,7 +251,10 @@ impl Render for ExceptionList {
                     .child(rail_label("Exceptions", None, cx))
                     .test_support(),
             )
-            .child(ScrollArea::new("rail-exceptions-list", &self.scroll, LIST_MAX).children(rows))
+            .child(
+                ScrollArea::new("rail-exceptions-list", &self.scroll, px(RAIL_LIST_MAX))
+                    .children(rows),
+            )
             .test_support();
         presence("rail-exceptions-presence", present, section)
     }

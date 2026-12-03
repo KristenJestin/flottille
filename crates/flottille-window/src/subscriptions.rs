@@ -4,8 +4,8 @@
 //! each on one line with a Cancel that the daemon carries out (`subscription.cancel`); the events,
 //! since when and until when (`until merged or closed`, or the deadline the agent gave) are in the
 //! line's tooltip. They are the agents' business more than the user's: the section is folded at
-//! first under its heading and its count, and its list stops at [`LIST_MAX`] and scrolls inside,
-//! so the sections under it stay in sight (#1640). Nothing is drawn while the session waits for
+//! first under its heading and its count, and its list stops at [`RAIL_LIST_MAX`] and scrolls
+//! inside, so the sections under it stay in sight (#1640). Nothing is drawn while the session waits for
 //! nothing; a row unfolds when a subscription opens and folds away when it ends, whatever ended it.
 
 use std::time::Duration;
@@ -16,14 +16,14 @@ use gpui_design_system::{
     presence, presence_of, space, tipped,
 };
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::project::repository_label;
-use crate::session::{SessionPage, clock, said_at};
+use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, clock, said_at};
 use crate::shell::now_ms;
 
 /// A subscription of the session, as `subscription.list` gives it.
@@ -170,13 +170,6 @@ impl SubscriptionRow {
         format!("since {since} · expires in {left}")
     }
 }
-
-/// The height of a subscription's line.
-pub const ROW: Pixels = px(28.);
-
-/// The most a list of the rail is tall, about six subscriptions, past which it scrolls: the
-/// sections under it stay in sight (#1640).
-pub const LIST_MAX: Pixels = px(6. * 28.);
 
 /// What a paused following says, above its Resume.
 pub const PAUSED: &str = "Paused: the two sessions wrote to each other fifty times without you. \
@@ -330,14 +323,14 @@ impl SubscriptionList {
             .text_ellipsis()
             .aria_label(SharedString::from(row.pull.clone()))
             .child(SharedString::from(row.pull.clone()));
-        let title = tipped(title, row.details(now), 18., window, cx);
+        let title = tipped(title, row.details(now), RAIL_LINE, window, cx);
         div()
             .flex()
             .flex_col()
             .child(
                 div()
                     .id(id("row"))
-                    .h(ROW)
+                    .h(px(RAIL_LINE))
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -420,7 +413,7 @@ impl Render for SubscriptionList {
                         .ok();
                     })
                     .child(
-                        ScrollArea::new("rail-subscriptions-list", &self.scroll, LIST_MAX)
+                        ScrollArea::new("rail-subscriptions-list", &self.scroll, px(RAIL_LIST_MAX))
                             .children(rows),
                     ),
             )
