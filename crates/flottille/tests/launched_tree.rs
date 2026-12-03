@@ -257,6 +257,40 @@ fn the_user_answers_a_child_s_question_from_its_card() {
 }
 
 #[test]
+fn the_user_answers_a_question_a_led_session_asks_its_pilot() {
+    let user = User::with_fake_agent();
+    let (lead, mcp) = lead(&user);
+    let (led, led_mcp) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    eventually("the led session's first turn", || turns(&user, &led) == 1);
+    let asked = led_mcp.call(
+        "ask",
+        json!({"questions": [{"question": "Which provider?",
+            "options": [{"label": "The first"}, {"label": "Another"}]}]}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    eventually("the session waits on its pilot", || {
+        entry(&user, &lead, &led)["waiting_on"] == "pilot"
+    });
+    let seq = entry(&user, &lead, &led)["launcher_questions"][0]["seq"]
+        .as_u64()
+        .unwrap();
+
+    user.call(
+        "agent.answer",
+        json!({"agent": led, "question": seq, "answers": [{"choices": ["The first"]}]}),
+    )
+    .unwrap();
+
+    eventually("the session waits no more", || {
+        entry(&user, &lead, &led)["waiting_on"].is_null()
+    });
+}
+
+#[test]
 fn the_user_stops_a_child_a_session_launched() {
     let user = User::with_fake_agent();
     let (lead, mcp) = lead(&user);
