@@ -785,6 +785,17 @@ pub enum Command {
         needs: crate::waiting::Needs,
         from_step: usize,
     },
+    /// Allow on an agent's change of About you for all machines: the `fields` the card shows
+    /// signed as `about.share` with this device's key, as Save on All machines signs them, then
+    /// the request allowed; the daemon answers the agent once all machines carry them.
+    AllowAbout {
+        session: String,
+        number: u64,
+        fields: Vec<(String, String)>,
+        /// The session is another machine's, reached through the aim, which signs each request
+        /// for it with the device key: `about.share` is asked plainly there, never signed here.
+        aimed: bool,
+    },
 }
 
 /// What is imported from a project's `.claude` folder.
@@ -1830,6 +1841,17 @@ impl Actions {
                 method,
                 params,
                 then,
+            },
+            Command::AllowAbout {
+                session,
+                number,
+                fields,
+                ..
+            } if shown.is_some() => Command::AllowAbout {
+                session,
+                number,
+                fields,
+                aimed: true,
             },
             command => command,
         };
@@ -4284,6 +4306,49 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     refused: None,
                 },
                 Ok(Err(why)) | Err(why) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: None,
+                    refused: Some(why),
+                },
+            }
+        }
+        Command::AllowAbout {
+            session,
+            number,
+            fields,
+            aimed,
+        } => {
+            let params = Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::String(text)))
+                    .collect(),
+            );
+            let shared = match aimed {
+                true => {
+                    ask_alone(connect, "about.share", params, bounds.quick).and_then(|asked| asked)
+                }
+                false => signed_by_device(connect, sign, None, "about.share", params, bounds.quick),
+            };
+            let answered = shared
+                .map_err(|why| format!("About you was not shared with all machines: {why}"))
+                .and_then(|_| {
+                    ask_alone(
+                        connect,
+                        "approval.approve",
+                        json!({"number": number}),
+                        bounds.quick,
+                    )?
+                });
+            match answered {
+                Ok(answered) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: answered["request"]["decision"].as_str().map(str::to_owned),
+                    refused: None,
+                },
+                Err(why) => Outcome::Answered {
                     session,
                     number,
                     decision: None,

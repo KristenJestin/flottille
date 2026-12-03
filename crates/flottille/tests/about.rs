@@ -302,3 +302,28 @@ fn an_about_you_change_past_the_limit_is_refused() {
     );
     assert!(!user.path("config/flottille/about.toml").exists());
 }
+
+#[test]
+fn a_note_for_all_machines_without_a_hub_is_refused() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = root(&user, None);
+
+    // Refused at once, as `about.share` refuses it: nothing is held, nothing written.
+    let refused = mcp.call(
+        "project",
+        json!({"action": "set_about", "notes": NOTES, "all": true}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused.text.contains("this machine has no hub"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(
+        user.call("approval.list", json!({})).unwrap()["requests"],
+        json!([])
+    );
+    assert!(!user.path("config/flottille/about.toml").exists());
+    assert_eq!(user.call("about.show", json!({})).unwrap()["notes"], "");
+}

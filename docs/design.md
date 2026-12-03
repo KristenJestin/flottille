@@ -1103,8 +1103,9 @@ Flottille enforces** is fixed text that states what the gate does, so that an ag
 it for its own discipline. **About the user** is what the user says of themselves (`about.toml` in
 the configuration folder, edited in the window's Settings, "About you"): their name, how to refer
 to them and anything every agent should know, each optional; none set, no block. An agent reads
-it and proposes a change of this machine's with `project {action: about | set_about}`, which only
-the user allows, in every mode (`tools.md`, "The project"). It comes before
+it and proposes a change of this machine's with `project {action: about | set_about}`, or of the
+values of all machines with `set_about {all: true}`, which only the user allows, in every mode
+(`tools.md`, "The project"). It comes before
 the rules, in the part every project shares, so that every agent and every child has it, and what
 a lead writes for another agent follows it. **How to work** is the user's: a default text, the user's own for all
 projects, with a project's own added after them (`projects.md`, "Rules"). The global rules sit in

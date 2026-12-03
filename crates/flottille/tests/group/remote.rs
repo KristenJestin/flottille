@@ -9,6 +9,8 @@ mod common;
 #[path = "../remote/mod.rs"]
 mod remote;
 
+#[path = "../about_all_machines.rs"]
+mod about_all_machines;
 #[path = "../connection_requests.rs"]
 mod connection_requests;
 #[path = "../connection_secrets.rs"]
