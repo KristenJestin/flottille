@@ -22,6 +22,7 @@ use flottille_window::model::elsewhere_id;
 use flottille_window::project::{SessionLine, session_end_id, session_menu_id, session_row_id};
 use flottille_window::session_link::SessionUpdate;
 use flottille_window::shell::Selection;
+use flottille_window::state::{Mark, mark_id};
 use flottille_window::tree::{session_id, session_mark_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -291,13 +292,7 @@ fn a_session_on_another_machine_shows_in_its_pilot_s_panel_with_the_machine(
     let (_shell, cx, row) = the_led_row(&pc, &agent, cx);
 
     // Among its pilot's Agents, tied to it, with its title.
-    assert!(
-        present(
-            cx,
-            gpui_kit::ElementId::Name(format!("elbow-turn-{row}").into())
-        ),
-        "tied to its pilot"
-    );
+    assert!(present(cx, turn_of(&row)), "tied to its pilot");
     let named = label(cx, launch_id(&agent)).unwrap_or_default();
     assert_eq!(named, "Finish the export on server");
     // Its machine's name and its state, as that machine lists it or as last known.
@@ -1111,13 +1106,97 @@ fn a_session_led_on_another_machine_is_indented_under_its_pilot_with_its_branch_
     });
     assert!(launch.left() > root_row.left(), "{root_row:?} {launch:?}");
     assert!(launch.top() >= root_row.bottom(), "{root_row:?} {launch:?}");
+    assert!(present(cx, turn_of(&key)), "no branch line");
+}
+
+/// The turn of the kit's connector on the rail's row `row`.
+fn turn_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// That `turn` ends against the left side of the drawn `icon`, at its middle.
+fn ends_at(turn: gpui_kit::Bounds<gpui_kit::Pixels>, icon: gpui_kit::Bounds<gpui_kit::Pixels>) {
     assert!(
-        present(
-            cx,
-            gpui_kit::ElementId::Name(format!("elbow-turn-{key}").into())
-        ),
-        "no branch line"
+        near(turn.right(), icon.left()),
+        "against the left side of the drawn icon: {turn:?} {icon:?}"
     );
+    assert!(
+        near(turn.bottom() - px(0.5), icon.center().y),
+        "at the middle of the drawn icon: {turn:?} {icon:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_launch_on_another_machine_s_turn_ends_at_its_machine_icon(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    eventually("the session runs on server", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": agent}))
+            .is_ok()
+    });
+    let (shell, cx, key) = the_led_row(&pc, &agent, cx);
+    open_page(&shell, &pilot, cx);
+    let row = gpui_kit::ElementId::Name(format!("rail-remote-{agent}-row").into());
+    until(&shell, cx, "its row in the rail's Agents", |cx| {
+        present(cx, row.clone())
+    });
+    settle(&shell, cx);
+
+    let (turn, icon) = cx.update(|window, _| {
+        (
+            window.find(turn_of(&key)).bounds(),
+            window.find(format!("rail-remote-{agent}-mark")).bounds(),
+        )
+    });
+    ends_at(turn, icon);
+}
+
+#[gpui_kit::test]
+fn a_led_session_s_turn_ends_at_its_icon(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on_one_repository();
+    let (pilot, mcp) = root(&pc, "full");
+    let (shell, cx) = window(&server, cx);
+    let pilot_row = elsewhere_id("pc", &pilot);
+    until(&shell, cx, "the pilot's row on server", |cx| {
+        present(cx, session_id(&pilot_row))
+    });
+    let agent = led_on_server(&mcp);
+    until(&shell, cx, "it is known on server", |cx| {
+        common::known(&shell, &agent, cx)
+    });
+    cx.update(|window, cx| window.click(session_id(&pilot_row), cx));
+    let led = led_row_id(&agent);
+    until(&shell, cx, "its row among its pilot's Agents", |cx| {
+        present(cx, led.clone())
+    });
+    settle(&shell, cx);
+
+    let (turn, icon) = cx.update(|window, _| {
+        let turn = window.find(turn_of(&agent)).bounds();
+        let within = window.within(led.clone());
+        let icon = [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| within.try_find(mark_id(mark)).map(|found| found.bounds()))
+        .expect("its state icon");
+        (turn, icon)
+    });
+    ends_at(turn, icon);
 }
 
 #[gpui_kit::test]
