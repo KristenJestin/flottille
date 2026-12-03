@@ -1703,7 +1703,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   row's mark (a spinner, a pulsing dot for what needs the user, the time of the last exchange at
   rest), so that a row never moves when its session reports; a session an agent launched under its
   launcher, on any machine, indented with the window's connector, **folded by default**, the
-  launcher's row saying `leads 3 · 1 waiting` of the launched sessions that live and, folded,
+  launcher's row saying `leads 3 · 1 waiting` of the sessions it launched and, folded,
   carrying the most urgent mark of its own and theirs; the ended sessions out of the list, in one
   **Ended** group pinned at the bottom, folded by default, by project, each row with its machine's
   mark, and the group saying once of a machine that is not online that its ended sessions are not
