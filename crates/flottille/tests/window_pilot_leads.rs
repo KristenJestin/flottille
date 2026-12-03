@@ -15,7 +15,8 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::leads::led_row_id;
 use flottille_window::link::Connect;
-use flottille_window::model::{RemoteAgent, RemoteAgents};
+use flottille_window::machines::{Launched, Machines};
+use flottille_window::model::{RemoteAgent, RemoteAgents, remote_agents};
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
     SessionRow, session_id, session_place_id, session_summary_id, session_summary_part_id,
@@ -1281,6 +1282,40 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
         !present(cx, format!("elbow-below-{key}")),
         "the last line goes on"
     );
+}
+
+#[gpui_kit::test]
+fn a_child_of_another_machine_that_ended_leaves_the_panel(cx: &mut TestAppContext) {
+    let user = user(only_a_child_turns());
+    let (lead, child) = pilot_with_child(&user);
+    let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+
+    // As the window learns it: the launches of `remote.launches`, through `Machines`.
+    let launch = |agent: &str, state: &str, heard: Option<&str>| Launched {
+        machine: "server".into(),
+        caller: lead.clone(),
+        kind: "child".into(),
+        title: format!("Work of {agent}"),
+        agent: agent.into(),
+        state: state.into(),
+        heard: heard.map(str::to_owned),
+        heard_at: None,
+        at: 1,
+        making: None,
+    };
+    let machines = Machines {
+        launches: vec![
+            launch("c1", "ended", Some("child-report")),
+            launch("c2", "started", None),
+        ],
+        ..Machines::default()
+    };
+    know(remote_agents(&machines), cx);
+    settle(cx);
+
+    assert!(present(cx, ElementId::Name("rail-remote-c2-row".into())));
+    assert!(!present(cx, ElementId::Name("rail-remote-c1-row".into())));
+    assert!(!present(cx, format!("rail-ended-{lead}")), "no `N ended`");
 }
 
 #[gpui_kit::test]
