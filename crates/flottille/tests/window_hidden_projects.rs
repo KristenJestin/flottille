@@ -405,6 +405,69 @@ fn a_hidden_project_is_still_shown_on_another_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_row_menu_opens_the_settings_of_another_machine_s_project(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), user());
+    add(&pc.user, "notes", "");
+    add(&server.user, "deploy", "");
+    let (shell, cx) = window(&pc.user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("notes".into()), window, cx)
+    });
+    until(&shell, cx, "the server's project in the sidebar", |cx| {
+        present(cx, project_id("deploy"))
+            && shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
+    });
+    settle(&shell, cx);
+    let behind = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .map(|page| page.entity_id())
+    });
+
+    // The same entry as for a project of this machine, the same modal: the server's settings.
+    cx.update(|window, cx| window.hover(project_id("deploy"), cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(project_options_id("deploy"), cx));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, "project-open-settings-deploy-label").as_deref(),
+        Some("Settings…")
+    );
+    cx.update(|window, cx| window.click("project-open-settings-deploy", cx));
+    until(&shell, cx, "the server's project settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_settings_page()
+                .is_some_and(|page| page.read(cx).name() == "deploy")
+        })
+    });
+    settle(&shell, cx);
+    assert!(present(cx, "project-settings-dialog-title"), "a modal");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
+        Some("server"),
+        "the server's own settings"
+    );
+
+    // Closed, the pc's page is where it was.
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(!present(cx, "project-settings-dialog-title"));
+    assert_eq!(shell.read_with(cx, |s, _| s.machine_shown()), None);
+    assert_eq!(
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_page()
+                .map(|page| page.entity_id())
+        }),
+        behind
+    );
+}
+
+#[gpui_kit::test]
 fn a_session_of_a_hidden_project_that_needs_the_user_is_still_in_needs_you(
     cx: &mut TestAppContext,
 ) {

@@ -3991,6 +3991,159 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
     });
 }
 
+/// Whether Settings' modal is drawn open.
+fn settings_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+#[gpui_kit::test]
+fn settings_open_as_a_modal_over_the_session_that_stays_behind(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let lead = start(&user, "atlas", None, "Hello");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    settle(cx);
+    let before = session_page(&shell, cx);
+
+    // The top bar's Settings: a modal over the session, which is still drawn behind it.
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "Settings is open", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx), "Settings is a modal");
+    assert!(
+        cx.update(|window, _| window.find("settings-dialog-scrim").visible()),
+        "over a scrim"
+    );
+    assert_eq!(
+        session_page(&shell, cx).entity_id(),
+        before.entity_id(),
+        "the session stays behind it"
+    );
+    cx.update(|window, _| {
+        assert!(window.find("settings-tabs-agents").visible());
+        assert!(window.find(session_id(&lead)).visible(), "the sidebar too");
+    });
+
+    // Escape closes it: the session is where it was, the same page.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx), "Escape closes it");
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead.clone())),
+        "the session is the page again"
+    );
+
+    // Its close button closes it too.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    cx.update(|window, cx| window.click("settings-dialog-close", cx));
+    settle(cx);
+    assert!(!settings_modal_open(cx), "the close button closes it");
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+}
+
+#[gpui_kit::test]
+fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
+    cx: &mut TestAppContext,
+) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let editor = page.read_with(cx, |p, _| p.about().clone());
+    until(&shell, cx, "About you is read", |cx| {
+        editor.read_with(cx, |e, _| e.shown().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let (dialog, settings) = cx.update(|window, _| {
+        (
+            window.find("about-dialog").bounds(),
+            window.find("settings-dialog").bounds(),
+        )
+    });
+    assert!(settings_modal_open(cx));
+    assert!(
+        dialog.size.width < settings.size.width,
+        "the dialog is over Settings"
+    );
+    let about_open = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("about-dialog-title")
+                .is_some_and(|title| title.visible())
+        })
+    };
+    assert!(about_open(cx), "About you's dialog is open");
+
+    // Escape closes the dialog on top, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!about_open(cx), "the dialog closed");
+    assert!(settings_modal_open(cx), "Settings is still open");
+    // Then Settings.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
+    use flottille_window::settings::Reveal as At;
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let tab_of = |key: &str| settings_keys().iter().position(|k| *k == key).unwrap();
+    let close = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!settings_modal_open(cx));
+    };
+    let shown_tab = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).tab())
+        })
+    };
+    // A link to a section: Machines, the version (General), the judge (Approvals).
+    for (at, key) in [
+        (At::Machines, "machines"),
+        (At::Version, "general"),
+        (At::Judge, "approvals"),
+    ] {
+        shell.update_in(cx, |s, window, cx| s.open_settings_at(at, window, cx));
+        settle(cx);
+        assert!(settings_modal_open(cx), "{key}");
+        assert_eq!(shown_tab(cx), Some(tab_of(key)), "{key}");
+        close(cx);
+    }
+    // A tab asked by its place (Usage).
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_tab(tab_of("usage"), window, cx)
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(tab_of("usage")));
+    close(cx);
+    // The top bar's button opens it on its first tab.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(0));
+}
+
 #[gpui_kit::test]
 fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
     let user = providers_user();
