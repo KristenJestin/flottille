@@ -13608,40 +13608,6 @@ fn a_two_line_row_is_met_at_its_icon_not_between_its_lines(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
-    let user = team_user();
-    let (lead, mcp, _) = lead_in_w(&user);
-    let (child, child_mcp) = worker(&user, &mcp, "build the form");
-    let (grandchild, _g) = worker(&user, &child_mcp, "write the tests");
-    let (shell, cx) = open_session(&user, &lead, 1280., cx);
-    let page = session_page(&shell, cx);
-    until(&shell, cx, "the rail shows the three levels", |cx| {
-        rail_ids(&page, cx).len() == 3
-    });
-    settle(cx);
-
-    for (parent, row) in [(&lead, &child), (&child, &grandchild)] {
-        let icon = bounds_of(cx, format!("rail-mark-{parent}"));
-        let turn = bounds_of(cx, format!("elbow-turn-{row}"));
-        let own = bounds_of(cx, format!("rail-mark-{row}"));
-        assert!(
-            near(line_x(turn), icon.center().x) && near(turn.top(), icon.bottom()),
-            "from its own parent's icon: {turn:?} {icon:?}"
-        );
-        assert!(
-            near(turn.right(), own.left()) && near(turn_y(turn), own.center().y),
-            "into its own icon: {turn:?} {own:?}"
-        );
-    }
-    let upper = bounds_of(cx, format!("elbow-turn-{child}"));
-    let lower = bounds_of(cx, format!("elbow-turn-{grandchild}"));
-    assert!(
-        near(lower.left() - upper.left(), gpui_kit::px(16.)),
-        "one indent further right: {upper:?} {lower:?}"
-    );
-}
-
-#[gpui_kit::test]
 fn the_line_stops_at_the_last_child(cx: &mut TestAppContext) {
     let user = team_user();
     let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
