@@ -14,7 +14,7 @@
 //! The root agent has no name on screen: where a text names it, it is "the conversation".
 
 use crate::glyphs;
-use crate::state::{AgentState, Pill, StateIcon, Status, glyph};
+use crate::state::{AgentState, Pill, StateIcon, Status};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -9454,11 +9454,13 @@ impl Render for SessionRail {
             Some(a) if a.depth == 0 => root_second,
             _ => 1.,
         };
+        // A parent's icon as drawn in this frame, swaps included. Every agent of the rail has
+        // its icon; a parent the rail does not list has none drawn, and no row of its own for a
+        // line to leave from.
         let glyph_of = |id: &str| {
-            self.agents
-                .iter()
-                .find(|a| a.id == id)
-                .map_or(MARK, |a| glyph(a.status.read(cx).state().mark()))
+            self.marks
+                .get(id)
+                .map_or(0., |mark| mark.read(cx).drawn(cx))
         };
         let lines: HashMap<String, Lines> = keys
             .into_iter()
@@ -9890,7 +9892,7 @@ impl Render for SessionRail {
                 // A child's row always has its second line.
                 kid.then(|| Turn {
                     second: 1.,
-                    glyph: glyph(agent.status.read(cx).state().mark()),
+                    glyph: self.marks[&agent.id].read(cx).drawn(cx),
                 }),
                 tie,
                 p,

@@ -467,7 +467,9 @@ impl LedRows {
                 .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
                 .test_support();
             let tie = lines.get(key).cloned().unwrap_or_default();
-            // Its icon moves up with its first line as what it waits for unfolds under it.
+            // Its icon moves up with its first line as what it waits for unfolds under it. The
+            // line under the title is drawn whenever `waits` is set: `set` keeps what it says
+            // (`asked`) for every line whose `waits` is set, before any frame draws it.
             let second = fade(
                 format!("rail-led-lines-{key}"),
                 facts.waits.is_some(),
@@ -475,9 +477,12 @@ impl LedRows {
                 window,
                 cx,
             );
-            let glyph = self.marks.get(key).map_or(16., |mark| {
-                crate::state::glyph(mark.read(cx).status().read(cx).state().mark())
-            });
+            // Its icon as drawn in this frame, swaps included; a row has its icon from its first
+            // line on.
+            let glyph = self
+                .marks
+                .get(key)
+                .map_or(0., |mark| mark.read(cx).drawn(cx));
             let turn = crate::session::Turn { second, glyph };
             let named = tied(key, 1, Some(turn), &tie, p, named, cx);
             drawn.push(Item::new(led_item_id(key), slot.placement, named).into_any_element());

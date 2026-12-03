@@ -309,6 +309,20 @@ impl StateIcon {
     pub fn status(&self) -> &Entity<Status> {
         &self.shown.status
     }
+
+    /// The side its shape is drawn at in the frame being built: its mark's [`glyph`] times how
+    /// far the swap from the last state has come, a state not yet taken in starting its swap
+    /// from [`SWAP_FROM`]. A line that ties the icon to another meets it there while it swaps
+    /// (#1641).
+    pub fn drawn(&self, cx: &App) -> f32 {
+        let state = self.shown.status.read(cx).state();
+        let scale = match state == self.shown.state {
+            true => self.shown.swap.value(cx.background_executor().now()),
+            false if cx.reduce_motion() => 1.0,
+            false => SWAP_FROM,
+        };
+        glyph(state.mark()) * scale
+    }
 }
 
 /// The element id of a state's icon, the same everywhere (`state-icon-running`, …).
