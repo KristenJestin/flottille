@@ -3,7 +3,7 @@
 //! (`whatsnew.show`): the highlights when the release has some, then one section per area (Remote,
 //! Window, Agents, Tools, Projects, Other, the fixes last), each note a row of the list with its
 //! pull request a quiet link at the end, and the raw list of subjects in a fold closed at the
-//! foot. It is a page of the window, opened by the mark at the foot of the sidebar or from
+//! foot. It is a page of the window, opened by the top bar's button or from
 //! Settings, General, Version, never by itself.
 //!
 //! What moves: the page's blocks enter one after another, the fold of the raw list opens and
@@ -147,13 +147,14 @@ impl Notes {
         }
     }
 
-    /// What the sidebar's mark says: only while there is something new that was not opened.
-    pub fn mark(&self) -> Option<String> {
-        (self.since.is_some() && !self.seen).then(|| "What's new".to_owned())
+    /// What the top bar's button says: only while there is something new that was not opened.
+    pub fn unread(&self) -> Option<String> {
+        let since = self.since.as_ref().filter(|_| !self.seen)?;
+        Some(format!("{}: since {since}", self.title()))
     }
 
     /// The page's title: `What's new in 0.4`, the version's major and minor.
-    fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         let line = self
             .version
             .as_deref()
@@ -190,6 +191,10 @@ impl WhatsNewPage {
             scroll: ScrollHandle::new(),
             narrow: false,
         }
+    }
+
+    pub fn notes(&self) -> Option<&Notes> {
+        self.notes.as_ref()
     }
 
     pub fn set_notes(&mut self, notes: Notes, cx: &mut Context<Self>) {

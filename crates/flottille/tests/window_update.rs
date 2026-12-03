@@ -215,9 +215,12 @@ fn the_download_s_progress_moves_its_amount_not_its_lines() {
         }))
     };
     let (start, later) = (at(1_000_000), at(20_000_000));
-    // The sidebar's foot says it once, not every amount.
-    assert_eq!(start.foot_line().as_deref(), Some("Downloading…"));
-    assert_eq!(later.foot_line(), start.foot_line());
+    // The top bar's tooltip says the share, which the ring shows too; the line never the amount.
+    assert_eq!(
+        start.mark(None).unwrap().tooltip,
+        format!("Downloading {NEWER} · 3 %")
+    );
+    assert_eq!(later.mark(None).unwrap().share, Some(0.5));
     // The section's line says the state alone; the amount is beside the bar.
     assert_eq!(start.state_line(), "Downloading…");
     assert_eq!(later.state_line(), start.state_line());
@@ -949,7 +952,7 @@ fn the_top_bar_s_dot_says_each_state_of_the_update(cx: &mut TestAppContext) {
         cx,
     );
     said(cx, None, "Downloading 0.4.5-beta.6 · 41 %");
-    let share = seen::seen("update-ring").expect("the ring is drawn");
+    let share = seen::seen("update-ring-1").expect("the ring is drawn");
     assert!((share - 0.41).abs() < 0.01, "{share}");
 
     say(&shell, build_says(json!({"staged": LATEST})), cx);
@@ -1014,9 +1017,13 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
     advance(cx, PANEL * 2);
     assert_eq!(width(cx, "update-slot"), Some(28.));
     assert!(
-        left(cx, "top-search") < search,
-        "the bar's other controls slide over: {} then {search}",
-        left(cx, "top-search")
+        left(cx, "update-slot") + 28. <= left(cx, "top-search"),
+        "the button is left of Search"
+    );
+    assert_eq!(
+        left(cx, "top-search"),
+        search,
+        "the controls at its right stay"
     );
 
     say(&shell, build_says(json!({})), cx);
@@ -1025,7 +1032,6 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
     assert!(0.0 < part && part < 28., "it folds away: {part}");
     advance(cx, PANEL * 2);
     assert!(!visible(cx, "update"));
-    assert_eq!(left(cx, "top-search"), search, "the bar is as it was");
     assert_eq!(pending(cx), 0);
 }
 
@@ -1195,15 +1201,19 @@ fn download_from_the_popover_shows_its_progress_and_cancel(cx: &mut TestAppConte
         label(cx, "update-amount").as_deref(),
         Some("25.1 MB of 93.1 MB")
     );
-    assert!(visible(cx, "update-bar-1"));
-    assert!((filled(cx, "update-bar-1") - 0.27).abs() < 0.01);
+    // A download of its own: the one the daemon failed to start was the first.
+    let bar = shell.read_with(cx, |s, cx| {
+        format!("update-bar-{}", s.version().read(cx).downloads())
+    });
+    assert!(visible(cx, &bar));
+    assert!((filled(cx, &bar) - 0.27).abs() < 0.01);
     assert!(visible(cx, "update-cancel"));
     assert!(!visible(cx, "update-download"), "no second download");
 
     click(cx, "update-cancel");
     until(&shell, cx, "the bar folds away", |cx| {
         advance(cx, Duration::from_millis(300));
-        !visible(cx, "update-bar-1")
+        !visible(cx, &bar)
     });
     assert!(!visible(cx, "update-cancel"));
 }
@@ -1242,6 +1252,8 @@ fn restart_from_the_popover_asks_when_an_agent_runs(cx: &mut TestAppContext) {
 
     click(cx, "update-restart");
 
+    // The panel gives way to the dialog.
+    assert!(gone(cx, "update-popover-menu"));
     let section = shell.read_with(cx, |s, _| s.version().clone());
     until(&shell, cx, "the restart asks first", |cx| {
         section.read_with(cx, |section, _| section.is_confirming())

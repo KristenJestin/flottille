@@ -253,7 +253,7 @@ pub enum Reveal {
     Vault,
     /// The page of a feature, by its name: its row of Features opened.
     Feature(String),
-    /// This build's version and its update (the sidebar's foot): General, scrolled to it.
+    /// This build's version and its update (the top bar's button): General, scrolled to it.
     Version,
     /// The user's machines: their tab.
     Machines,
