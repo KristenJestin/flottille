@@ -17,10 +17,9 @@ use std::collections::HashMap;
 use gpui_design_system::appearance::{self, Appearance, Source};
 use gpui_design_system::theme::Shade;
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, PageHeader,
-    Section, Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _,
-    awaiting, enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast,
-    turning,
+    Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, Section,
+    Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting,
+    enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -2854,7 +2853,6 @@ impl SettingsPage {
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let pad = if self.narrow { space::LG } else { space::XXL };
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);
         // All machines is shown on this machine's page: it is what this machine's daemon keeps.
@@ -2865,7 +2863,6 @@ impl Render for SettingsPage {
             .position(|(key, _)| *key == "general")
             .expect("Settings has a General tab");
         let tab = if all { general } else { tab };
-        let header = PageHeader::new("settings-header", "Settings");
         if SECTIONS[tab].0 == "general" {
             self.check.update(cx, |check, cx| check.ensure(cx));
         }
@@ -2967,16 +2964,6 @@ impl Render for SettingsPage {
                     .unwrap_or(0);
                 this.update(cx, |this, cx| this.choose(entry, cx)).ok();
             });
-        // The machine's picker sits on the title's line, at the header's right: the title is its
-        // label. The kit's header has no place right after the title; beside it, the picker
-        // stays level with the title whether or not the path line is above it.
-        let header = div()
-            .id("settings-header-line")
-            .flex()
-            .items_end()
-            .child(div().flex_1().min_w_0().child(header))
-            .children(self.machine_chooser(window, cx))
-            .test_support();
         // Each machine's parts have their own, and All machines its own: chosen, its page enters.
         let key = |part: &str| match &self.of {
             None if all => ElementId::Name(format!("enter-settings-all-{part}").into()),
@@ -2993,18 +2980,14 @@ impl Render for SettingsPage {
                 .flex_none()
                 .child(element)
         };
-        // The header and the tabs stay in place; the section under them scrolls.
+        // Settings is a modal (#1145): its title and the machine's picker are the modal's
+        // header. The tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
-            .pt(space::XXL)
-            .child(column(
-                enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
-            ))
             .child(column(enter(key("tabs"), 1, tabs).into_any_element()));
         // Each section enters as it is shown (its state is dropped while it is not drawn, so it
         // plays again), after the tabs.
@@ -3018,7 +3001,6 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XL)
             .pb(space::XXXL)
             // The sentence of another machine's page is the first line of what scrolls: it goes
@@ -3111,7 +3093,12 @@ impl SettingsPage {
     /// that run agents, each with its state; choosing one shows it (`Shell::choose_machine`), as
     /// opening one of its sessions does. None while this machine is in no member list or knows no
     /// other runner.
-    fn machine_chooser(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The machine's picker, in the modal's header beside its title, which is its label.
+    pub fn machine_chooser(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (choices, present) = crate::machines::kept(
             "settings-machine-kept",
             self.machines

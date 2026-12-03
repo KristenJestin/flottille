@@ -2,7 +2,7 @@
 //! ([`SessionPage`]).
 
 use crate::state::Status;
-use gpui_design_system::{Type, palette, presence_of, space};
+use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
@@ -87,6 +87,12 @@ pub struct MainArea {
     reading: bool,
     /// The machine of the page shown does not answer: the page says so, nothing else does.
     machine_silent: Option<String>,
+    /// Settings or a project's settings, open as a modal over the page, which stays (#1145).
+    modal: Option<Page>,
+    /// The last modal opened, drawn while it closes.
+    last_modal: Option<Page>,
+    /// The project's settings of the last modal, drawn while it closes.
+    last_project_settings: Option<Entity<ProjectSettingsPage>>,
 }
 
 impl MainArea {
@@ -115,6 +121,9 @@ impl MainArea {
             reachable: true,
             reading: false,
             machine_silent: None,
+            modal: None,
+            last_modal: None,
+            last_project_settings: None,
         }
     }
 
@@ -211,13 +220,27 @@ impl MainArea {
         (self.page == Page::Services).then_some(&self.services)
     }
 
-    /// The settings page, when it is the one shown.
+    /// Settings, while their modal is open.
     pub fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
-        (self.page == Page::Settings).then_some(&self.settings)
+        matches!(self.modal, Some(Page::Settings)).then_some(&self.settings)
     }
 
+    /// What is shown: the modal open, else the page.
     pub fn page(&self) -> &Page {
+        self.modal.as_ref().unwrap_or(&self.page)
+    }
+
+    /// The page under the modal, or the page shown when none is open.
+    pub fn page_behind(&self) -> &Page {
         &self.page
+    }
+
+    /// Closes the modal open: the page behind it is where it was.
+    pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        if self.modal.take().is_some() {
+            self.project_settings = None;
+            cx.notify();
+        }
     }
 
     /// The project's settings page, when it is the one shown.
@@ -251,6 +274,17 @@ impl MainArea {
             let narrow = self.layout == Layout::Narrow;
             settings.update(cx, |page, cx| page.set_narrow(narrow, cx));
         }
+        // Settings and a project's settings are a modal over the page, which stays as it is.
+        if matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
+            if self.project_settings.is_some() {
+                self.last_project_settings = self.project_settings.clone();
+            }
+            self.modal = Some(page.clone());
+            self.last_modal = Some(page);
+            cx.notify();
+            return;
+        }
+        self.modal = None;
         // Another project's page is a new one: its content enters, the old one is gone.
         self.project = match (&page, forms) {
             (Page::Project { name }, Some((composer, new_workspace))) => {
@@ -368,19 +402,82 @@ impl Render for MainArea {
             ),
             Page::Project { .. } => page.children(self.project.clone()),
             Page::Session { .. } => page.children(self.session.clone()),
-            Page::Settings => page.child(self.settings.clone()),
+            // A modal, never the page under it.
+            Page::Settings | Page::ProjectSettings { .. } => page,
             Page::Services => page.child(self.services.clone()),
             Page::WhatsNew => page.child(self.whats_new.clone()),
-            Page::ProjectSettings { .. } => page.children(self.project_settings.clone()),
             Page::Spec { .. } => page.children(self.spec.clone()),
         };
         let page = page.children(veil);
+        let modal = self.modal_layer(window, cx);
         root.flex()
             .flex_col()
             .child(self.not_answering_banner(not_answering, cx))
             .child(held_line(holding.map(|holding| holding.line), cx))
             .child(silent_line(self.machine_silent.clone(), cx))
             .child(page)
+            .children(modal)
+    }
+}
+
+impl MainArea {
+    /// Settings or a project's settings as the kit's modal over the page: it opens and closes
+    /// with the kit's motion (the scrim fades, the dialog fades and rises), and Escape, its close
+    /// button and a click outside close it. The dialogs of its edits are the window's host's,
+    /// drawn after it: they stack over it, and Escape closes the top one first.
+    fn modal_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Modal> {
+        let open = self.modal.is_some();
+        let last = self.last_modal.clone()?;
+        let viewport = window.viewport_size();
+        // The window stays in sight around it.
+        let width = (viewport.width - px(96.)).min(px(1040.)).max(px(240.));
+        let height = (viewport.height - px(200.)).max(px(240.));
+        let shell = self.shell.clone();
+        let close = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            shell
+                .update(cx, |shell, cx| shell.close_modal(window, cx))
+                .ok();
+        };
+        let body = |view: gpui_kit::AnyView| {
+            div()
+                .id("settings-modal-body")
+                .w(width)
+                .h(height)
+                .flex()
+                .flex_col()
+                .child(view)
+        };
+        match last {
+            Page::ProjectSettings { name } => {
+                let page = self.last_project_settings.clone()?;
+                let (path, actions) = page.update(cx, |page, cx| page.modal_header(window, cx));
+                let modal = Modal::new("project-settings-dialog", name)
+                    .fitting()
+                    .open(open)
+                    .on_close(close)
+                    .under_title(Some(path));
+                Some(
+                    actions
+                        .into_iter()
+                        .fold(modal, |modal, action| modal.action(action))
+                        .child(body(page.into())),
+                )
+            }
+            _ => {
+                let chooser = self
+                    .settings
+                    .update(cx, |page, cx| page.machine_chooser(window, cx));
+                let modal = Modal::new("settings-dialog", "Settings")
+                    .fitting()
+                    .open(open)
+                    .on_close(close);
+                let modal = match chooser {
+                    Some(chooser) => modal.action(chooser),
+                    None => modal,
+                };
+                Some(modal.child(body(self.settings.clone().into())))
+            }
+        }
     }
 }
 

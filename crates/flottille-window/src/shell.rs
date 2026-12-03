@@ -192,6 +192,14 @@ impl Sharing {
 /// (`Shell::page_name`): false when there is no other file to start from.
 pub type Reexec = Arc<dyn Fn(Option<String>) -> bool + Send + Sync>;
 
+/// Whether `selection` is shown as a modal over the page: Settings and a project's settings.
+fn is_modal(selection: &Selection) -> bool {
+    matches!(
+        selection,
+        Selection::Settings | Selection::ProjectSettings(_)
+    )
+}
+
 /// The page a name of [`Shell::page_name`] is, and the tab of Settings it names.
 fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
     let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
@@ -452,6 +460,9 @@ pub struct Shell {
     nothing: Snapshot,
     /// The machine in front when the page was last shown, and the tab of its Settings then.
     selected_on: Option<(Option<String>, usize)>,
+    /// While Settings or a project's settings are open as a modal, the page under it and its
+    /// machine: closing the modal goes back to it as it was (#1145).
+    behind: Option<(Option<String>, Option<Selection>)>,
     /// The pages in the shell's fields are not those of the page shown: a machine's that is not
     /// in front, taking what it was answered ([`Shell::on_pages`]).
     aside: bool,
@@ -1093,6 +1104,7 @@ impl Shell {
             pages_read: true,
             nothing: Snapshot::default(),
             selected_on: None,
+            behind: None,
             aside: false,
             closing: HashSet::new(),
             read: None,
@@ -7368,8 +7380,50 @@ impl Shell {
     }
 
     fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.open(selection.clone(), self.front.clone());
+        // A modal is no place of the history: Back goes to the pages under it.
+        if !is_modal(&selection) {
+            self.history.open(selection.clone(), self.front.clone());
+        }
         self.show_selection(selection, window, cx);
+    }
+
+    /// Closes Settings or a project's settings: the page under the modal, of the machine it was
+    /// of, is in front again as it was, never drawn anew.
+    pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selected.as_ref().is_some_and(is_modal) {
+            return;
+        }
+        let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
+        self.bring(machine, window, cx);
+        self.selected = selection;
+        let tab = self.settings.read(cx).tab();
+        self.selected_on = Some((self.front.clone(), tab));
+        self.main.update(cx, |main, cx| main.close_modal(cx));
+        self.say_reading(cx);
+        self.refresh_project(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Opens the settings of the project of a row of the sidebar, on the machine its row opens
+    /// the project on: a project of another machine has that machine's (Machines are one).
+    pub fn open_project_settings_of_row(
+        &mut self,
+        row: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = self.machine_of(&Selection::Project(row.to_owned()), cx);
+        let name = self
+            .name_on(row, machine.as_deref())
+            .unwrap_or_else(|| row.to_owned());
+        let selection = Selection::ProjectSettings(name);
+        if machine == self.front {
+            self.select(selection, window, cx);
+        } else {
+            self.reach(machine, selection, window, cx);
+        }
+        self.left.update(cx, |drawer, cx| drawer.close(cx));
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
@@ -7452,7 +7506,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A modal over the page: the page, its row and what it reads stay as they are.
+        let modal = is_modal(&selection);
+        let from_a_modal = self.selected.as_ref().is_some_and(is_modal);
+        if modal && !from_a_modal {
+            self.behind = Some((self.front.clone(), self.selected.clone()));
+        } else if !modal {
+            self.behind = None;
+        }
         if let Some(Selection::Session(old)) = &self.selected
+            && !modal
             && let Some(row) = self.sessions.get(old)
         {
             row.update(cx, |row, cx| row.set_selected(false, cx));
@@ -7505,10 +7568,13 @@ impl Shell {
             Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. }
         );
         let front = self.front.clone();
-        self.copies
-            .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        if !modal {
+            self.copies
+                .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        }
         // Left, the services page stops reading the output it shows: nothing is in sight.
-        if self.selected == Some(Selection::Services) && selection != Selection::Services {
+        if self.selected == Some(Selection::Services) && selection != Selection::Services && !modal
+        {
             self.services.update(cx, |page, cx| page.close_output(cx));
         }
         // Opened, what is new is seen for good: the daemon keeps it, and the mark goes.

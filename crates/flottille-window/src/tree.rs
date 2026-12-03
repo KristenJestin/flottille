@@ -124,6 +124,14 @@ pub fn project_hide_id(key: &str) -> ElementId {
 /// What the menu of a project's row says of hiding it.
 pub const HIDE_LABEL: &str = "Hide on this machine";
 
+/// Settings…, first in the menu of a project's row: the project's settings, as a modal (#1145).
+pub fn project_open_settings_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-open-settings-{key}").into())
+}
+
+/// What the menu of a project's row says of its settings.
+pub const SETTINGS_LABEL: &str = "Settings…";
+
 /// The element id of a machine's section header (Group by machine).
 pub fn machine_id(machine: &str) -> ElementId {
     ElementId::Name(format!("machine-{machine}").into())
@@ -1324,21 +1332,37 @@ impl ProjectNode {
             None => name.clone(),
         };
         let fold = cx.new(|_| Fold::new(format!("fold-project-{key}"), sessions.clone(), open));
-        // Hiding works on any project of the list, whichever machine has it: one entry, the row's.
+        // Its settings and hiding work on any project of the list, whichever machine has it: the
+        // same entries, the row's (Machines are one).
         let menu = {
             let (shell, name, key) = (shell.clone(), name.clone(), key.clone());
+            let (settings_of, settings_name) = (shell.clone(), name.clone());
             cx.new(|cx| {
-                Menu::new(project_options_id(&key), "Project actions", cx).entry(
-                    project_hide_id(&key),
-                    HIDE_LABEL,
-                    Some(glyphs::HIDE),
-                    move |window, cx| {
-                        let name = name.clone();
-                        shell
-                            .update(cx, |shell, cx| shell.hide_project(&name, window, cx))
-                            .ok();
-                    },
-                )
+                Menu::new(project_options_id(&key), "Project actions", cx)
+                    .entry(
+                        project_open_settings_id(&key),
+                        SETTINGS_LABEL,
+                        Some(Icon::Settings),
+                        move |window, cx| {
+                            let name = settings_name.clone();
+                            settings_of
+                                .update(cx, |shell, cx| {
+                                    shell.open_project_settings_of_row(&name, window, cx)
+                                })
+                                .ok();
+                        },
+                    )
+                    .entry(
+                        project_hide_id(&key),
+                        HIDE_LABEL,
+                        Some(glyphs::HIDE),
+                        move |window, cx| {
+                            let name = name.clone();
+                            shell
+                                .update(cx, |shell, cx| shell.hide_project(&name, window, cx))
+                                .ok();
+                        },
+                    )
             })
         };
         // The row keeps the menu in sight while it is open: it draws again as it changes.
