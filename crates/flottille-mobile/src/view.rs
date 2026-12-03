@@ -335,8 +335,11 @@ struct Session {
     state: String,
     last: u64,
     created: u64,
-    /// The agent that leads it (`led_by`), of the same machine.
+    /// The agent that leads it (`led_by`): of the same machine, or the stand-in of one of
+    /// another (`<agent>@<machine's key>`).
     led_by: Option<String>,
+    /// The machine whose agent launched it (`launched_from`), for a session launched across.
+    launched_from: Option<String>,
     subject: Option<SubjectView>,
     /// The user named it (`titled_by`).
     renamed: bool,
@@ -536,6 +539,9 @@ impl View {
                     last,
                     created: agent["created_at"].as_u64().unwrap_or(last),
                     led_by: agent["led_by"].as_str().map(str::to_owned),
+                    launched_from: agent["launched_from"]["machine"]
+                        .as_str()
+                        .map(str::to_owned),
                     subject: subject_view(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                 },
@@ -698,6 +704,7 @@ impl View {
                         last: at,
                         created: at,
                         led_by: data["led_by"].as_str().map(str::to_owned),
+                        launched_from: None,
                         subject: None,
                         renamed: false,
                     },
@@ -758,7 +765,10 @@ impl View {
         }
         let state = match name {
             "agent.started" | "agent.prompted" => Some("working"),
-            "agent.turn_ended" | "agent.released" => Some("idle"),
+            // `stopped` says the process of a session that ended is gone: still ended, never at
+            // rest (the list the window reads says `ended`, and so does the phone's).
+            "agent.released" if data["reason"] == "stopped" => None,
+            "agent.turn_ended" | "agent.released" | "agent.resumed" => Some("idle"),
             "agent.ended" | "agent.failed" => Some("ended"),
             _ => None,
         };
@@ -985,10 +995,31 @@ impl View {
         id
     }
 
+    /// The session that leads `session` of `machine`, and the machine it is listed on: the root
+    /// of its leader's tree. A leader of another machine is stood in for there by
+    /// `<agent>@<its machine's key>`; it is found on the machine the session says it was launched
+    /// from (`launched_from`), else by the agent's id alone, as a request's caller is. None for a
+    /// session no agent leads (the user's own, one handed to the user), and for one whose leader
+    /// the phone does not list.
+    fn pilot_of(&self, machine: &str, session: &Session) -> Option<(String, String)> {
+        let lead = session.led_by.as_deref()?;
+        let Some((caller, _)) = lead.split_once('@') else {
+            return Some((machine.to_owned(), self.root_of(machine, lead)));
+        };
+        let named = session
+            .launched_from
+            .as_deref()
+            .map(|from| (from.to_owned(), caller.to_owned()))
+            .filter(|key| self.sessions.contains_key(key) || self.children.contains_key(key));
+        let (of, caller) = named.or_else(|| self.lives(caller))?;
+        Some((of.clone(), self.root_of(&of, &caller)))
+    }
+
     /// The state the app draws.
     pub(crate) fn state(&self) -> ViewState {
         let mut projects: BTreeMap<&str, Vec<SessionView>> = BTreeMap::new();
         for ((machine, agent), session) in &self.sessions {
+            let (pilot_machine, pilot) = self.pilot_of(machine, session).unwrap_or_default();
             projects
                 .entry(&session.project)
                 .or_default()
@@ -999,12 +1030,8 @@ impl View {
                     state: session.state.clone(),
                     last: session.last,
                     created: session.created,
-                    pilot: session
-                        .led_by
-                        .as_deref()
-                        .map(|lead| self.root_of(machine, lead))
-                        .unwrap_or_default(),
-                    pilot_machine: String::new(),
+                    pilot,
+                    pilot_machine,
                     subject: session.subject.clone(),
                     renamed: session.renamed,
                 });
@@ -1796,7 +1823,7 @@ mod tests {
     #[test]
     fn a_resumed_session_is_idle_again() {
         let mut view = two_runners();
-        for name in ["agent.ended", "agent.released", "agent.resumed"] {
+        for name in ["agent.ended", "agent.resumed"] {
             view.apply(
                 "server",
                 &serde_json::json!({"name": name, "at": 40,
