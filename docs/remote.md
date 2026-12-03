@@ -1589,7 +1589,9 @@ As built (#818):
   while it is off, one message of the launch waits for it at a time, the latest listing every
   answer not sent yet (the newest that fit, when they do not all fit), replacing the one waiting
   in the same write, so that it is kept even when as many messages wait as may. Only a `led`
-  launch takes one.
+  launch takes one. The user's answer to a question it was asked is told the same way, its
+  id naming `question`: until the pilot has read that notice, a `session_send` of it is refused
+  by its own machine, once, as for a pilot of the same machine (#1635).
 - When the pilot's machine links again, each led session it leads here sends it one
   `session-meanwhile` delivery: each question it asked the user while that machine was off, with
   the user's answer or `not answered yet`; kept, ordered and sent once as every delivery
