@@ -651,7 +651,7 @@ is the old one or the new one, never half of one.
   be read (not TOML, or another value) means never too, and the section says why. **Nothing is ever
   downloaded or applied without the user's click** (Download, Restart to update), whatever the
   setting.
-- **The window says it**: the update's button of the top bar, left of Search, there only while a build waits (a dot on its corner, a ring while it downloads, its popover with the state and its action: `0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: restart to update`; `docs/design.md` §10) and Settings, General, **Version**: this build's version, channel and commit, the
+- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for no agent to run, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
   `--channel` does, and checks for an update at once, the result fading in on the Update row (it
