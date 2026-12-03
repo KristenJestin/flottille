@@ -1,8 +1,9 @@
 //! What the user says of themselves, edited in the window (`docs/design.md` §8): the "About you"
 //! section of Settings, General. Three fields, each optional: what agents call the user, how to
-//! refer to them, and anything every agent should know. The window writes nothing itself: Save
-//! and Reset are the daemon's (`about.set`, `about.reset`), and the editor shows what the daemon
-//! says next.
+//! refer to them, and anything every agent should know. The page says them and holds Edit and
+//! Reset; they are typed in a dialog of the window's host, never on the page (#1145). The window
+//! writes nothing itself: Save and Reset are the daemon's (`about.set`, `about.reset`), and the
+//! editor shows what the daemon says next.
 //!
 //! The text is frozen in an agent when it is created, so a change reaches the agents created
 //! after it only: the toast that follows a save says so.
@@ -16,18 +17,27 @@
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Field, Section, Toast, follow_theme, palette, presence, presence_of, space, tint, toast,
+    Button, Field, Modal, Section, Toast, changing, follow_theme, palette, presence_of, space,
+    tint, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::actions::Command;
-use crate::commands::{boxed_edged, line_field, perform_later, spaced, stack};
+use crate::commands::{boxed, line_field, perform_later, spaced, stack};
+use crate::modals::Modals;
 use crate::shared_mark::SharedMark;
+
+/// The id of the dialog About you is typed in.
+pub const MODAL: &str = "about-dialog";
+
+/// What a field with no value says on the page.
+pub const NOT_SET: &str = "Not set";
 
 /// The way back of a field changed on a machine.
 pub const USE_ALL: &str = "Use all machines' value";
@@ -104,6 +114,10 @@ impl Shown {
 
 pub struct AboutEditor {
     shell: crate::commands::ShellOf,
+    /// The window's host, which draws the dialog.
+    modals: Entity<Modals>,
+    /// The dialog is open.
+    editing: bool,
     /// Made when first drawn, since a text field needs a window.
     fields: Option<Fields>,
     shown: Option<Shown>,
@@ -132,9 +146,11 @@ struct Fields {
 }
 
 impl AboutEditor {
-    pub fn new(shell: crate::commands::ShellOf) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
             shell,
+            modals,
+            editing: false,
             fields: None,
             shown: None,
             waiting: false,
@@ -229,6 +245,41 @@ impl AboutEditor {
             cx,
         );
         cx.notify();
+    }
+
+    /// Opens the dialog, its fields holding what the page says.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = match self.fields.clone() {
+            Some(fields) => fields,
+            None => self.make_fields(window, cx),
+        };
+        if let Some(shown) = self.shown.clone() {
+            let (name, pronouns, notes) = self.values_of(&shown);
+            Self::put(&fields, [&name, &pronouns, &notes], window, cx);
+        }
+        self.editing = true;
+        self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
+        cx.notify();
+    }
+
+    /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing {
+            self.editing = false;
+            cx.notify();
+        }
+    }
+
+    /// Whether the dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.editing
+    }
+
+    /// The name's field takes the focus when the dialog is on top.
+    pub fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.fields
+            .as_ref()
+            .map(|fields| fields.name.read(cx).focus_handle(cx))
     }
 
     /// Asks the daemon for what the user said.
@@ -380,8 +431,12 @@ impl AboutEditor {
                 cx,
             );
         }
+        // A save that went through closes the dialog; a refusal keeps it, and what is typed.
+        if written && said.is_ok() && !resetting {
+            self.editing = false;
+        }
         if let Ok(shown) = said {
-            let keep = !written && self.is_edited(cx);
+            let keep = !written && self.editing && self.is_edited(cx);
             if !keep && let Some(fields) = self.fields.clone() {
                 let (name, pronouns, notes) = self.values_of(&shown);
                 Self::put(&fields, [&name, &pronouns, &notes], window, cx);
@@ -455,61 +510,148 @@ impl AboutEditor {
     }
 }
 
-impl Render for AboutEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl AboutEditor {
+    /// The dialog About you is typed in, drawn by the window's host: open while editing.
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let fields = match self.fields.clone() {
             Some(fields) => fields,
             None => self.make_fields(window, cx),
         };
         let limit = self.shown.as_ref().map_or(8_000, |shown| shown.limit);
-        let edges = KEYS.map(|key| self.edge(key, window, cx));
-        // On a machine that has a hub, each field says where its value comes from.
-        let follows = !self.on_all
-            && self.hub
-            && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
-        let [name_mark, pronouns_mark, notes_mark] = KEYS.map(|key| self.mark_of(key, follows, cx));
+        let this = cx.entity().downgrade();
+        let title = match self.on_all {
+            true => "About you, for all machines",
+            false => "About you",
+        };
         let name = Field::new(
-            "about-name",
+            "about-name-field",
             "Name",
-            boxed_edged("about-name-box", Input::new(&fields.name), edges[0], cx),
+            boxed("about-name-field-box", Input::new(&fields.name), cx),
         )
         .optional()
-        .trailing(name_mark)
         .hint("What agents call you.");
         let pronouns = Field::new(
-            "about-pronouns",
+            "about-pronouns-field",
             "How to refer to you",
-            boxed_edged(
-                "about-pronouns-box",
-                Input::new(&fields.pronouns),
-                edges[1],
-                cx,
-            ),
+            boxed("about-pronouns-field-box", Input::new(&fields.pronouns), cx),
         )
         .optional()
-        .trailing(pronouns_mark)
         .hint("One line: he/him, she/her, they.");
         let notes = Field::new(
-            "about-notes",
+            "about-notes-field",
             "Anything every agent should know",
             div()
-                .id("about-notes-box")
+                .id("about-notes-field-box")
                 .min_h(px(120.))
                 .px(space::MD)
                 .py(space::MD)
                 .rounded(px(10.))
                 .bg(p.field)
                 .border_1()
-                .border_color(edges[2])
+                .border_color(p.line2)
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .child(fields.notes.clone())
                 .test_support(),
         )
         .optional()
-        .trailing(notes_mark)
         .hint(format!("At most {limit} characters."));
+        Modal::new(MODAL, title)
+            .open(self.editing)
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .sentence(SENTENCE)
+            .child(
+                stack(space::MD)
+                    .child(spaced(space::MD, name))
+                    .child(spaced(space::MD, pronouns))
+                    .child(spaced(space::MD, notes)),
+            )
+            .action(
+                Button::primary("about-save", "Save")
+                    .disabled(self.waiting || !self.is_edited(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+    }
+
+    /// The value of `key` as the page says it: its box, whose edge says whether the machine holds
+    /// it itself, and its words, which fade back in when they change.
+    fn value(
+        &self,
+        key: &'static str,
+        text: String,
+        edge: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = palette(cx);
+        let set = !text.trim().is_empty();
+        let said = SharedString::from(if set { text } else { NOT_SET.to_owned() });
+        let ink = if set { p.text } else { p.faint };
+        let value = changing(
+            ElementId::Name(format!("about-{key}-value-change").into()),
+            said,
+            move |said| {
+                div()
+                    .id(ElementId::Name(format!("about-{key}-value").into()))
+                    .aria_label(said.clone())
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(ink)
+                    .line_clamp(4)
+                    .text_ellipsis()
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        );
+        div()
+            .id(ElementId::Name(format!("about-{key}-box").into()))
+            .min_h(px(32.))
+            .px(space::MD)
+            .py(space::XS)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(edge)
+            .flex()
+            .items_center()
+            .child(value)
+            .test_support()
+    }
+}
+
+impl Render for AboutEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        if self.fields.is_none() {
+            self.make_fields(window, cx);
+        }
+        let edges = KEYS.map(|key| self.edge(key, window, cx));
+        // On a machine that has a hub, each field says where its value comes from.
+        let follows = !self.on_all
+            && self.hub
+            && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
+        let [name_mark, pronouns_mark, notes_mark] = KEYS.map(|key| self.mark_of(key, follows, cx));
+        let (name, pronouns, notes) = self
+            .shown
+            .clone()
+            .map(|shown| self.values_of(&shown))
+            .unwrap_or_default();
+        let name = Field::new("about-name", "Name", self.value("name", name, edges[0], cx))
+            .trailing(name_mark);
+        let pronouns = Field::new(
+            "about-pronouns",
+            "How to refer to you",
+            self.value("pronouns", pronouns, edges[1], cx),
+        )
+        .trailing(pronouns_mark);
+        let notes = Field::new(
+            "about-notes",
+            "Anything every agent should know",
+            self.value("notes", notes, edges[2], cx),
+        )
+        .trailing(notes_mark);
         let footer = div()
             .flex()
             .items_center()
@@ -520,16 +662,10 @@ impl Render for AboutEditor {
                     .disabled(!self.is_set() || self.waiting)
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
-            // Save is not drawn at rest: it unfolds beside Reset once a field differs from what
-            // is saved, and folds away after it is saved or set back.
             .child(
-                div().flex_none().child(presence(
-                    "about-save-block",
-                    self.is_edited(cx),
-                    Button::primary("about-save", "Save")
-                        .disabled(self.waiting)
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                )),
+                Button::secondary("about-edit", "Edit")
+                    .disabled(self.shown.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             );
         Section::new("about", "About you")
             .sentence(SENTENCE)

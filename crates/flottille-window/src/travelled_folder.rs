@@ -5,21 +5,28 @@
 //! the section shows what that daemon says next.
 //!
 //! Only the projects made after a change go there: the section says so.
+//!
+//! The page says the folder and holds Change and Use the data folder; the folder is typed in a
+//! dialog of the window's host, never on the page (#1145).
 
 use gpui_design_system::{
-    Button, Field, Section, Skeleton, Type as _, awaiting, changing, follow_theme, palette,
+    Button, Field, Modal, Section, Skeleton, Type as _, awaiting, changing, follow_theme, palette,
     presence, presence_of, space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::actions::Command;
-use crate::commands::perform_later;
+use crate::commands::{boxed, perform_later};
+use crate::modals::Modals;
+
+/// The id of the dialog the folder is typed in.
+pub const MODAL: &str = "travelled-folder-dialog";
 
 /// What the section says of which projects a change reaches.
 pub const REACH: &str = "A change applies to the projects made from now on. The ones that exist \
@@ -49,6 +56,10 @@ impl Shown {
 
 pub struct TravelledFolder {
     shell: crate::commands::ShellOf,
+    /// The window's host, which draws the dialog.
+    modals: Entity<Modals>,
+    /// The dialog is open.
+    editing: bool,
     /// Made when first drawn, since a text field needs a window.
     field: Option<Entity<InputState>>,
     shown: Option<Shown>,
@@ -60,9 +71,11 @@ pub struct TravelledFolder {
 }
 
 impl TravelledFolder {
-    pub fn new(shell: crate::commands::ShellOf) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
             shell,
+            modals,
+            editing: false,
             field: None,
             shown: None,
             waiting: false,
@@ -88,6 +101,42 @@ impl TravelledFolder {
         self.field
             .as_ref()
             .map(|field| field.read(cx).value().to_string())
+    }
+
+    /// Opens the dialog, its field holding the folder kept.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match self.field.clone() {
+            Some(field) => field,
+            None => self.make_field(window, cx),
+        };
+        if let Some(shown) = &self.shown {
+            field.update(cx, |field, cx| field.set_value(&shown.folder, window, cx));
+        }
+        self.problem = None;
+        self.editing = true;
+        self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
+        cx.notify();
+    }
+
+    /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing {
+            self.editing = false;
+            self.problem = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether the dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.editing
+    }
+
+    /// The field takes the focus when the dialog is on top.
+    pub fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.field
+            .as_ref()
+            .map(|field| field.read(cx).focus_handle(cx))
     }
 
     /// Asks the daemon.
@@ -145,8 +194,12 @@ impl TravelledFolder {
         match said {
             Ok(shown) => {
                 self.problem = None;
+                // A write that went through closes the dialog.
+                if written {
+                    self.editing = false;
+                }
                 if let Some(field) = self.field.clone()
-                    && (written || field.read(cx).value().is_empty())
+                    && (written || !self.editing)
                 {
                     field.update(cx, |field, cx| field.set_value(&shown.folder, window, cx));
                 }
@@ -185,39 +238,96 @@ impl TravelledFolder {
     }
 }
 
-impl Render for TravelledFolder {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl TravelledFolder {
+    /// The dialog the folder is typed in, drawn by the window's host: open while editing. A
+    /// refusal is said under its field, and the dialog stays.
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let field = match self.field.clone() {
             Some(field) => field,
             None => self.make_field(window, cx),
         };
+        let this = cx.entity().downgrade();
+        let path = Field::new(
+            "travelled-folder-field",
+            "Folder",
+            boxed("travelled-folder-path", Input::new(&field), cx),
+        )
+        .hint(REACH);
+        let problem = presence_of(
+            "travelled-folder-problem-block",
+            self.problem.clone(),
+            move |problem| {
+                div()
+                    .id("travelled-folder-problem")
+                    .aria_label(problem.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.fail)
+                    .child(problem)
+                    .test_support()
+                    .into_any_element()
+            },
+        )
+        .space(space::MD);
+        Modal::new(MODAL, "Projects from other machines")
+            .open(self.editing)
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .sentence(
+                "Where this machine makes a project that comes with another machine's launch.",
+            )
+            .child(div().flex().flex_col().child(path).child(problem))
+            .action(
+                Button::primary("travelled-folder-save", "Save")
+                    .disabled(!self.savable(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+    }
+}
+
+impl Render for TravelledFolder {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let id = |part: &str| ElementId::Name(format!("travelled-folder-{part}").into());
         let known = self.shown.is_some();
         let own = self.shown.as_ref().is_some_and(|shown| shown.own.is_some());
-
+        let folder = SharedString::from(
+            self.shown
+                .as_ref()
+                .map(|shown| shown.folder.clone())
+                .unwrap_or_default(),
+        );
+        // The folder kept, read only: its words fade back in when it changes.
+        let value = changing(id("value-change"), folder, move |folder| {
+            div()
+                .id("travelled-folder-value")
+                .aria_label(folder.clone())
+                .mono(12.5)
+                .text_color(p.text)
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(folder)
+                .test_support()
+                .into_any_element()
+        });
         let frame = div()
-            .id(id("path"))
+            .id(id("box"))
             .h(px(32.))
             .px(space::MD)
             .rounded(px(8.))
-            .bg(p.field)
             .border_1()
             .border_color(p.line2)
             .flex()
             .items_center()
-            .mono(12.5)
-            .child(Input::new(&field))
+            .child(div().min_w_0().child(value))
             .test_support();
-        let save = Button::secondary(id("save"), "Save")
-            .disabled(!self.savable(cx))
-            .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
-        // Save shows once what is typed differs from what is kept (rule 4). A presence is as
+        let change = Button::secondary(id("change"), "Change")
+            .disabled(!known)
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
+        // "Use the data folder" shows while a folder of the user's is kept. A presence is as
         // wide as its parent: the button keeps its own width.
-        let save = div()
-            .flex_none()
-            .child(presence(id("save-block"), self.savable(cx), save));
-        // "Use the data folder" shows while a folder of the user's is kept.
         let default = Button::quiet(id("default"), "Use the data folder")
             .disabled(self.waiting)
             .on_click(cx.listener(|this, _, _, cx| this.use_default(cx)));
@@ -232,24 +342,12 @@ impl Render for TravelledFolder {
                 .items_center()
                 .gap(space::SM)
                 .child(div().flex_1().min_w_0().child(frame))
-                .child(save)
+                .child(div().flex_none().child(change))
                 .child(default),
         );
 
         let named = |part: &'static str| move || id(part);
-        let (problem_id, error_id) = (named("problem"), named("error"));
-        let (change_id, made_id) = (named("made-change"), named("made"));
-        let problem = presence_of(id("problem-block"), self.problem.clone(), move |problem| {
-            div()
-                .id(problem_id())
-                .aria_label(problem.clone())
-                .text_size(px(12.5))
-                .text_color(p.fail)
-                .child(problem)
-                .test_support()
-                .into_any_element()
-        })
-        .space(space::MD);
+        let (error_id, change_id, made_id) = (named("error"), named("made-change"), named("made"));
         let unread = presence_of(
             id("error-block"),
             self.shown
@@ -294,6 +392,22 @@ impl Render for TravelledFolder {
             .into_any_element()
         })
         .space(space::MD);
+        // A refusal of the first read has no dialog to be said in: it is said on the page.
+        let unknown = presence_of(
+            id("unknown-block"),
+            self.problem.clone().filter(|_| !known),
+            move |problem| {
+                div()
+                    .id("travelled-folder-unknown")
+                    .aria_label(problem.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.fail)
+                    .child(problem)
+                    .test_support()
+                    .into_any_element()
+            },
+        )
+        .space(space::MD);
 
         Section::new("travelled-folder", "Projects from other machines")
             .sentence(
@@ -303,14 +417,14 @@ impl Render for TravelledFolder {
                 div()
                     .flex()
                     .flex_col()
-                    // A skeleton stands for the field until the daemon says it.
+                    // A skeleton stands for the folder until the daemon says it.
                     .child(awaiting(
                         id("waiting"),
                         !known && self.problem.is_none(),
                         Skeleton::new(id("skeleton")).h(px(56.)),
                         path,
                     ))
-                    .child(problem)
+                    .child(unknown)
                     .child(unread)
                     .child(made),
             )

@@ -42,17 +42,16 @@ use crate::rules::RulesEditor;
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
-/// The tabs of the page, in order: each one's key and label. A part of Flottille gets a tab of its
-/// own when it fits (rule 13): a subject the user goes to on its own, with several sections of its
-/// own, as Machines; a smaller part is a row of Features or a section of its subject's tab.
+/// The tabs of the page, in order (layout A, #1145): each one's key and label. A new part of
+/// Flottille is a section of one of them until it grows sections of its own (rule 13).
 pub const SECTIONS: [(&str, &str); 7] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
     ("vault", "Vault"),
     ("machines", "Machines"),
-    ("general", "General"),
     ("usage", "Usage"),
+    ("general", "General"),
 ];
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
@@ -66,16 +65,17 @@ const AGENTS_BLOCKS: [&str; 6] = [
     "sessions",
 ];
 
-/// The blocks of the General tab, top to bottom.
+/// The blocks of the General tab, top to bottom: About you first, Developer mode last, under the
+/// version and the update (#1145).
 const GENERAL_BLOCKS: [&str; 8] = [
     "about",
     "appearance",
     "workspaces",
     "hidden",
     "travelled",
-    "developer",
     "check",
     "version",
+    "developer",
 ];
 
 /// What comes before the blocks among the children of what scrolls: the line of another
@@ -2924,9 +2924,9 @@ impl Render for SettingsPage {
                 ("workspaces", self.workspaces.clone().into_any_element()),
                 ("hidden", self.hidden.clone().into_any_element()),
                 ("travelled", self.travelled.clone().into_any_element()),
-                ("developer", self.developer_section(cx).into_any_element()),
                 ("check", self.check.clone().into_any_element()),
                 ("version", self.version.clone().into_any_element()),
+                ("developer", self.developer_section(cx).into_any_element()),
             ],
         };
         // What this machine hides is its own: another machine's page does not draw it.

@@ -625,11 +625,13 @@ fn settings_of(
     // it does (a dialog left open, a toast's action, a timer).
     let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
     let rules = cx.new(|_| RulesEditor::new(asks.clone(), None));
-    let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone()));
+    let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone(), modals.clone()));
     let judge_guidance = cx.new(|_| RulesEditor::judge(asks.clone()));
     let compaction_guidance = cx.new(|_| RulesEditor::compaction(asks.clone()));
-    let workspaces = cx.new(|_| WorkspacesFolder::new(asks.clone(), None));
-    let travelled = cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone()));
+    let workspaces =
+        cx.new(|_| WorkspacesFolder::new(asks.clone(), None).with_dialog(modals.clone()));
+    let travelled =
+        cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone(), modals.clone()));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
     let sign_in = cx.new(|_| crate::sign_in::SignInSection::new(asks.clone(), modals.clone()));
     let hidden = cx.new(|_| crate::hidden_projects::HiddenProjects::new(asks.clone()));
@@ -666,6 +668,30 @@ fn settings_of(
         .of_machine(machine.map(str::to_owned))
     });
     modals.update(cx, |modals, cx| {
+        modals.add(
+            crate::about::MODAL,
+            &about,
+            |about, window, cx| about.dialog(window, cx),
+            crate::about::AboutEditor::is_open,
+            crate::about::AboutEditor::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::travelled_folder::MODAL,
+            &travelled,
+            |section, window, cx| section.dialog(window, cx),
+            crate::travelled_folder::TravelledFolder::is_open,
+            crate::travelled_folder::TravelledFolder::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::workspaces_folder::MODAL,
+            &workspaces,
+            |section, window, cx| section.dialog(window, cx),
+            WorkspacesFolder::is_open,
+            WorkspacesFolder::focus_handle,
+            cx,
+        );
         modals.add(
             crate::vault::MODAL,
             &vault,
