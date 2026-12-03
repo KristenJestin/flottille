@@ -2663,6 +2663,49 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_launch_is_in_no_panel_on_any_machine() {
+        // On its launcher's machine: a child that ended with its report is no row of the panel.
+        let mut machines = two_machines("online");
+        let launch = |agent: &str, state: &str, heard: Option<&str>| crate::machines::Launched {
+            machine: "server".into(),
+            caller: "r1".into(),
+            kind: "child".into(),
+            title: "Render the year".into(),
+            agent: agent.into(),
+            state: state.into(),
+            heard: heard.map(str::to_owned),
+            heard_at: None,
+            at: 1,
+            making: None,
+        };
+        machines.launches = vec![
+            launch("c1", "ended", Some("child-report")),
+            launch("c2", "started", None),
+        ];
+        let live: Vec<String> = remote_agents(&machines)
+            .into_iter()
+            .map(|found| found.agent)
+            .collect();
+        assert_eq!(live, ["c2"]);
+
+        // On the machine it runs on: the same child, ended, is none either.
+        let mut ended = agent("c3", None, "ended", None);
+        ended["launched_from"] =
+            json!({"machine": "pc", "agent": "b1", "session": "s9", "kind": "child"});
+        let mut live = agent("c4", None, "idle", None);
+        live["launched_from"] =
+            json!({"machine": "pc", "agent": "b1", "session": "s9", "kind": "child"});
+        let snapshot = build(json!({"agents": [ended, live]}), json!({}), &[]);
+        let mut here = two_machines("online");
+        here.this = Some("server".into());
+        let there: Vec<String> = launched_here(&snapshot, &here)
+            .into_iter()
+            .map(|found| found.agent)
+            .collect();
+        assert_eq!(there, ["c4"]);
+    }
+
+    #[test]
     fn a_session_led_from_a_machine_that_does_not_list_its_pilot_says_who_leads_it() {
         let snapshot = build(led_from_pc(), json!({}), &[])
             .with_lists(&machines_listing("server", vec![("pc", vec![])]), None);

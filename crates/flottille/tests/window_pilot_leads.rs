@@ -275,6 +275,48 @@ fn a_session_an_agent_launched_is_not_in_the_sidebar(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    let highlighted = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find(session_id(&lead))
+                .and_then(|row| row.selected())
+        })
+    };
+    assert_eq!(highlighted(cx), Some(false), "nothing is open yet");
+
+    // The launch has no row of the sidebar: its page opens from a link or the bell.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Session(led.clone()),
+            window,
+            cx,
+        )
+    });
+    until(
+        &shell,
+        cx,
+        "the launcher's row takes the selected state",
+        |cx| highlighted(cx) == Some(true),
+    );
+    assert!(!present(cx, session_id(&led)), "the launch has no row");
+
+    // Another page: the launcher's row lets it go.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(flottille_window::shell::Selection::Settings, window, cx)
+    });
+    until(&shell, cx, "the launcher's row lets the state go", |cx| {
+        highlighted(cx) == Some(false)
+    });
+}
+
 /// The state the mark of `agent`'s row among the Agents of the page open is drawn with.
 fn rail_mark(shell: &Entity<Shell>, agent: &str, cx: &mut VisualTestContext) -> Option<AgentState> {
     shell.read_with(cx, |s, cx| {
