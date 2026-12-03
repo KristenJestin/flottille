@@ -864,6 +864,11 @@ fn last_known(
         _ => false,
     };
     if let Some(listed) = listed.filter(|listed| !says_less(&listed.state)) {
+        // Idle in its list, it may wait between turns for what happens outside: its ghost says
+        // so, read as a session of this machine is.
+        if listed.state == "idle" && carried(Some(listed)).waiting.is_some() {
+            return ("waiting".to_owned(), Some(AgentState::Waiting));
+        }
         return (listed.state.clone(), listed_mark(&listed.state));
     }
     // A held launch is `held` until the user's answer there comes back: allowed, it is `started`.
@@ -1254,6 +1259,10 @@ struct Carried {
     subject: Option<Subject>,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
+    /// While it waits between turns for what happens outside (a wake, a pull request, a run, a
+    /// session it follows): its mark's words and its row's line of it. Its machine's list says
+    /// such a session `idle`.
+    waiting: Option<(String, String)>,
 }
 
 impl Carried {
@@ -1272,6 +1281,12 @@ impl Carried {
                 if online && matches!(mark, None | Some(AgentState::Waiting)) =>
             {
                 (Some(AgentState::Blocked), said, waits, Some(blocked))
+            }
+            _ if online
+                && mark.is_none()
+                && let Some((said, waits)) = self.waiting.take() =>
+            {
+                (Some(AgentState::Waiting), said, waits, None)
             }
             _ => (mark, said, String::new(), None),
         }
@@ -1306,6 +1321,8 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
     .into_iter()
     .find(|session| session.id == listed.id)
     .map(|session| Carried {
+        waiting: (session.mark == Some(AgentState::Waiting))
+            .then(|| (session.mark_said.clone(), session.waits.clone())),
         blocked: session
             .blocked
             .map(|blocked| (blocked, session.mark_said, session.waits)),
