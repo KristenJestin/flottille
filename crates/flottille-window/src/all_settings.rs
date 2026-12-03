@@ -13,7 +13,8 @@ use gpui_design_system::follow_theme;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, Chosen, EmptyLine, Field, Icon, Item, Listing, ModelChoice, ModelEntry, Section,
-    Segmented, Switch, Toast, fade, palette, presence, presence_of, space, toast,
+    Segmented, Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of, space,
+    toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -1177,24 +1178,29 @@ impl AllSettings {
                     UPDATES.iter().position(|v| *v == value).unwrap_or(0)
                 });
                 let this = cx.entity().downgrade();
-                let check = Segmented::new(
-                    "all-update-check",
+                // Four choices: a select, as the kit's segmented control takes three at most.
+                let check = Field::new(
+                    "all-update-check-field",
                     "Updates",
-                    [
-                        ("own", "Each machine's own"),
-                        ("automatically", "Check only"),
-                        ("install", "Install when idle"),
-                        ("never", "Never"),
-                    ],
-                    chosen,
-                )
-                .on_choose(move |index, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.edits.updates = Some(index);
-                        cx.notify();
-                    })
-                    .ok();
-                });
+                    Select::new(
+                        "all-update-check",
+                        [
+                            ("own", "Each machine's own"),
+                            ("automatically", "Check only"),
+                            ("install", "Install when idle"),
+                            ("never", "Never"),
+                        ]
+                        .map(|(key, title)| SelectOption::new(key, title)),
+                        chosen,
+                    )
+                    .on_choose(move |index, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.edits.updates = Some(index);
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                );
                 (
                     "Updates",
                     CHANNEL_STAYS,
