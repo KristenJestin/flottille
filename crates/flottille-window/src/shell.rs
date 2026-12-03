@@ -58,7 +58,7 @@ use crate::session_link::PullRequest;
 use crate::settings::{Reveal, SettingsPage};
 use crate::tree::{Arranged, ArrangedGroup};
 use crate::tree::{EndedNode, MachineNode, ProjectNode, SessionRow, Sidebar};
-use crate::update_bar::{RestartAsk, UpdateBar};
+use crate::update_bar::{RESTART_DIALOG, RestartAsk, UpdateBar};
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
@@ -235,8 +235,6 @@ pub struct Shell {
     reopen: Option<(Selection, Option<usize>)>,
     /// The Version section of Settings, General.
     version: Entity<crate::version::VersionSection>,
-    /// The restart's confirmation, which the Version section and the top bar both ask.
-    restart_ask: Entity<RestartAsk>,
     snapshot: Snapshot,
     layout: Layout,
     selected: Option<Selection>,
@@ -866,6 +864,9 @@ impl Shell {
         let update = cx.new(|cx| UpdateBar::new(version.clone(), whats_new.clone(), cx));
         let top = cx.new(|_| TopBar::new(this.clone(), update));
         let restart_ask = cx.new(|cx| RestartAsk::new(version.clone(), cx));
+        modals.update(cx, |modals, cx| {
+            modals.add_view(RESTART_DIALOG, &restart_ask, RestartAsk::is_open, cx)
+        });
         let main = {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
             let whats_new = whats_new.clone();
@@ -974,7 +975,6 @@ impl Shell {
             history: History::default(),
             focus,
             top,
-            restart_ask,
             sidebar,
             main,
             left,
@@ -8074,7 +8074,6 @@ impl Render for Shell {
                 )
             })
             .child(self.modals.clone())
-            .child(self.restart_ask.clone())
             .child(self.toasts.clone())
     }
 }

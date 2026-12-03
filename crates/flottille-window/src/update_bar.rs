@@ -200,20 +200,33 @@ impl Render for UpdateBar {
     }
 }
 
-/// The restart's confirmation, drawn by the shell: the Version section of Settings and the top
-/// bar's panel both ask it, and Settings may not be open.
+/// The id of the restart's confirmation, in the window's one host of dialogs.
+pub const RESTART_DIALOG: &str = "version-restart";
+
+/// The restart's confirmation, drawn by the window's host of dialogs (`modals.rs`) over any page:
+/// the Version section of Settings and the top bar's panel both ask it, and Settings may not be
+/// open.
 pub struct RestartAsk {
     version: Entity<VersionSection>,
+    open: bool,
     _follows: Subscription,
 }
 
 impl RestartAsk {
     pub fn new(version: Entity<VersionSection>, cx: &mut Context<Self>) -> Self {
-        let follows = cx.observe(&version, |_, _, cx| cx.notify());
+        let follows = cx.observe(&version, |this, version, cx| {
+            this.open = version.read(cx).is_confirming();
+            cx.notify();
+        });
         Self {
             version,
+            open: false,
             _follows: follows,
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 }
 
