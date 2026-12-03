@@ -328,7 +328,7 @@ class SessionsTabTest {
     }
 
     @Test
-    fun a_session_launched_from_another_project_keeps_its_row_in_its_own() {
+    fun a_session_launched_from_another_project_is_under_its_launcher() {
         val phone = FakePhone(
             joinedTwo(
                 Project("atlas", listOf(session("r1", 100, machine = "laptop"))),
@@ -338,12 +338,18 @@ class SessionsTabTest {
         start(phone)
         rule.waitForIdle()
 
+        // As the window's Agents panel: the pilot of atlas launched it in docs, which lists nothing
+        // of its own: it has no row but under its launcher.
+        assertEquals(listOf("session:laptop:r1"), rows())
+        rule.onNodeWithTag("session:laptop:r1").assertTextContains("leads 1")
+        assertTrue(!exists("project:docs"))
+        rule.onNodeWithTag("fold:laptop:r1").performClick()
+        rule.waitForIdle()
         assertEquals(listOf("session:laptop:r1", "session:server:s1"), rows())
-        assertTrue(!exists("fold:laptop:r1"))
     }
 
     @Test
-    fun an_ended_session_a_lead_launched_is_not_a_live_row_above_its_lead() {
+    fun an_ended_session_a_live_lead_launched_is_under_its_lead_and_not_in_ended() {
         val phone = FakePhone(
             joined(
                 Project(
@@ -359,13 +365,34 @@ class SessionsTabTest {
         start(phone)
         rule.waitForIdle()
 
-        // The live row says what it leads alive only; the ended one is in "Ended", never a row of the list.
+        // The window's "Ended" holds nothing of it, so the phone's holds nothing either: its lead
+        // says what it leads, the ended one among them.
         assertEquals(listOf("session:server:r1"), rows())
-        rule.onNodeWithTag("session:server:r1").assertTextContains("leads 1")
+        rule.onNodeWithTag("session:server:r1").assertTextContains("leads 2")
+        assertTrue(!exists("ended"))
+        rule.onNodeWithTag("fold:server:r1").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("session:server:r1", "session:server:l1", "session:server:old"), rows())
+    }
+
+    @Test
+    fun a_live_session_an_ended_launcher_launched_is_under_its_launcher_in_ended() {
+        val phone = FakePhone(
+            joinedTwo(
+                Project("atlas", listOf(session("r1", 100, machine = "laptop", state = "ended", last = 150))),
+                Project("docs", listOf(session("s1", 200, machine = "server", pilot = "r1", pilotMachine = "laptop"))),
+            ),
+        )
+        start(phone)
+        rule.waitForIdle()
+
+        // Hidden in the window, so no row of its own on the phone: its launcher's, in "Ended".
+        assertEquals(emptyList<String>(), rows())
         rule.onNodeWithTag("ended").assertTextContains("1", substring = true)
         rule.onNodeWithTag("ended").performClick()
         rule.waitForIdle()
-        assertEquals(listOf("session:server:r1", "session:server:old"), rows())
+        assertEquals(listOf("session:laptop:r1"), rows())
+        rule.onNodeWithTag("session:laptop:r1").assertTextContains("leads 1")
     }
 
     @Test
