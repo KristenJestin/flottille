@@ -192,17 +192,18 @@ impl Render for Modals {
         if changed {
             cx.emit(StackChanged);
         }
-        if closed
-            && let Some(focus) = self
+        // With none open below, the window's own focus takes it: never a field of a dialog
+        // that closed, which no key would reach through (#1145).
+        if closed {
+            let focus = self
                 .slots
                 .iter()
                 .rev()
                 .find(|slot| slot.was_open)
-                .map(|slot| slot.focus.clone())
-        {
+                .map(|slot| slot.focus.clone());
             let fallback = self.fallback.clone();
             window.defer(cx, move |window, cx| {
-                if let Some(handle) = focus(cx).or(fallback) {
+                if let Some(handle) = focus.and_then(|focus| focus(cx)).or(fallback) {
                     window.focus(&handle, cx);
                 }
             });
