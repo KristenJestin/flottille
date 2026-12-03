@@ -180,6 +180,10 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &crate::commands::Message::plain(&message),
     )?;
     crate::subscriptions::user_wrote(daemon, &agent.id);
+    // Its pilot was woken with the question and may answer it too: it is told at its next wake.
+    if to == "pilot" {
+        crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
+    }
     let env = std::env::vars_os().collect();
     let answers: Vec<_> = asked
         .answers

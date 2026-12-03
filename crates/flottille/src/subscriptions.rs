@@ -792,18 +792,87 @@ pub fn request_answered(
         ),
         &env,
     );
+    tell_leads(daemon, &root, &followers, remote, kind, number, &body);
+}
+
+/// The user answered a question `asker` put to its launcher: `answered` quotes it and says the
+/// answer, as the asker reads it. Its pilot, which
+/// was woken with the question and may still answer it, is told at its next wake, once; its own
+/// late answer is refused until then (`pilot_answer_refusal`).
+pub fn question_answered(daemon: &Arc<Daemon>, asker: &str, seq: u64, answered: &str) {
+    let root = crate::tree::root_of(daemon, asker);
+    let Ok(Some(session)) = daemon.read(|store| store.agent(&root)) else {
+        return;
+    };
+    let followers = followers(daemon, &root);
+    let remote =
+        crate::across::remote_led(daemon, &session) && crate::across::followed(daemon, &session);
+    if followers.is_empty() && !remote {
+        return;
+    }
+    let env = std::env::vars_os().collect();
+    let body = secrets::mask(
+        &format!(
+            "The user answered {}'s question:\n\n{answered}",
+            crate::tree::named(&session)
+        ),
+        &env,
+    );
+    tell_leads(daemon, &root, &followers, remote, QUESTION, seq, &body);
+}
+
+/// The kind of what is answered, in the id of the notice of a question the user answered.
+const QUESTION: &str = "question";
+
+/// What refuses the pilot `caller` a `session_send` to `session` now: the user answered a question
+/// of that session and the notice of it was not read yet, so the message may be its own answer,
+/// which the session would get twice. It says what the user answered, and that notice is read from
+/// then: the pilot sends again at once if it still has something to say.
+pub fn pilot_answer_refusal(daemon: &Daemon, caller: &str, session: &str) -> Option<String> {
+    let prefix = format!("{REQUEST_ANSWERED}-");
+    let kept = following(daemon, caller, Some(session));
+    let queued = daemon
+        .read(|store| store.deliveries(caller, "queued"))
+        .ok()?;
+    let notice = queued
+        .into_iter()
+        .filter(|delivery| delivery.kind == REQUEST_ANSWERED)
+        .find(|delivery| {
+            kept.iter().any(|following| {
+                delivery
+                    .id
+                    .starts_with(&format!("{prefix}{}-{QUESTION}-", following.id))
+            })
+        })?;
+    // Read now: the wake that would carry it says nothing more.
+    let ids = [notice.id.clone()];
+    let _ = daemon.write(|store| store.move_deliveries(caller, &ids, "queued", "sent", "refusal"));
+    Some(notice.body)
+}
+
+/// Queues `body` for each lead of the session `root` that follows it, and tells its pilot of
+/// another machine.
+fn tell_leads(
+    daemon: &Arc<Daemon>,
+    root: &str,
+    followers: &[Subscription],
+    remote: bool,
+    kind: &str,
+    number: u64,
+    body: &str,
+) {
     for follower in followers {
         deliveries::queue(
             daemon,
             &follower.agent,
             REQUEST_ANSWERED,
             Some(answered_id(&follower.id, kind, number)),
-            &body,
+            body,
         );
     }
     if remote {
         // Its pilot there has no following here: one message per launch holds what waits for it.
-        crate::across::tell_answered(daemon, &root, REQUEST_ANSWERED, &body);
+        crate::across::tell_answered(daemon, root, REQUEST_ANSWERED, body);
     }
 }
 

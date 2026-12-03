@@ -340,7 +340,7 @@ fn a_pilot_is_told_the_user_answered_its_led_session_s_question() {
 
     let told = notices(&user, &lead);
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("the user answered"), "{told:?}");
+    assert!(told[0].contains("user answered"), "{told:?}");
     assert!(told[0].contains("Login"), "{told:?}");
     assert!(told[0].contains("The first"), "{told:?}");
 }
@@ -348,6 +348,11 @@ fn a_pilot_is_told_the_user_answered_its_led_session_s_question() {
 #[test]
 fn a_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
     let user = User::with_fake_agent();
+    // The session takes its time over the user's answer: its turn's end, which wakes the pilot
+    // and hands it the notice, comes after the pilot's own answer.
+    user.fake_script(json!({"turns": [
+        {"when": "The first", "do": [{"wait": 4000}, {"say": "Thanks."}]}
+    ]}));
     let (lead, mcp, led) = answered_by_the_user(&user);
     let told = notices(&user, &lead);
     assert_eq!(told.len(), 1, "{told:?}");
@@ -358,15 +363,14 @@ fn a_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
     );
 
     assert!(late.error, "{}", late.text);
-    assert!(late.text.contains("the user answered"), "{}", late.text);
+    assert!(late.text.contains("user answered"), "{}", late.text);
     assert!(late.text.contains("The first"), "{}", late.text);
     // Nothing was sent to the session: it got the user's answer alone.
-    let writes = flottille_core::store::Store::open_read_only(
-        &user.path("state/flottille/flottille.db"),
-    )
-    .unwrap()
-    .last_deliveries_of(&led, "session", 64)
-    .unwrap();
+    let writes =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries_of(&led, "session", 64)
+            .unwrap();
     assert!(writes.is_empty(), "{writes:?}");
 }
 
