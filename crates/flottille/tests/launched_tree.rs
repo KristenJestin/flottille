@@ -348,10 +348,10 @@ fn a_pilot_is_told_the_user_answered_its_led_session_s_question() {
 #[test]
 fn a_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
     let user = User::with_fake_agent();
-    // The session takes its time over the user's answer: its turn's end, which wakes the pilot
-    // and hands it the notice, comes after the pilot's own answer.
+    // The session's turn on the user's answer is held until the refusal is seen: its end, which
+    // wakes the pilot and hands it the notice, comes after the pilot's own answer.
     user.fake_script(json!({"turns": [
-        {"when": "The first", "do": [{"wait": 4000}, {"say": "Thanks."}]}
+        {"when": "The first", "do": [{"hold": "release"}, {"say": "Thanks."}]}
     ]}));
     let (lead, mcp, led) = answered_by_the_user(&user);
     let told = notices(&user, &lead);
@@ -372,6 +372,7 @@ fn a_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
             .last_deliveries_of(&led, "session", 64)
             .unwrap();
     assert!(writes.is_empty(), "{writes:?}");
+    std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
 #[test]
