@@ -173,6 +173,22 @@ fn a_value_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn install_when_idle_is_chosen_on_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    shell.update(cx, |s, _| s.sign_with(signing(&pc)));
+    all_machines(&shell, cx);
+
+    // Four choices: the kit's select.
+    click(&shell, "all-update-check-install", cx);
+    click(&shell, "all-updates-save", cx);
+
+    eventually("the server installs its updates when idle", || {
+        call(&server, "settings.shared")["all"]["update.check"] == "install"
+    });
+}
+
+#[gpui_kit::test]
 fn all_machines_shares_a_connection_with_every_machine(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     pc.user

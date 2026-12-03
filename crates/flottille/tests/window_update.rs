@@ -297,7 +297,7 @@ fn restart_to_update_with_agents_running_asks_first(cx: &mut TestAppContext) {
     click(cx, "version-restart-idle");
 
     until(&shell, cx, "the restart waits for no agent to run", |cx| {
-        label(cx, "version-state-text").is_some_and(|said| said.contains("once no agent runs"))
+        label(cx, "version-state-text").is_some_and(|said| said.contains("once Flottille is idle"))
     });
     assert_eq!(shown(&user)["restart"], "idle");
     assert_eq!(
@@ -963,7 +963,7 @@ fn the_top_bar_s_dot_says_each_state_of_the_update(cx: &mut TestAppContext) {
         build_says(json!({"staged": LATEST, "restart": "idle"})),
         cx,
     );
-    said(cx, Some("hollow"), "Updates once no agent runs");
+    said(cx, Some("hollow"), "Updates once Flottille is idle");
 
     say(&shell, build_says(json!({"failed": "offline"})), cx);
     said(cx, Some("needs"), "Could not check for an update");
@@ -1286,7 +1286,7 @@ fn restart_from_the_popover_asks_when_an_agent_runs(cx: &mut TestAppContext) {
 
     click(cx, "version-restart-idle");
     until(&shell, cx, "the restart waits for no agent to run", |cx| {
-        label(cx, "update").as_deref() == Some("Updates once no agent runs")
+        label(cx, "update").as_deref() == Some("Updates once Flottille is idle")
     });
     assert_eq!(shown(&user)["restart"], "idle");
     assert_eq!(
@@ -1453,7 +1453,7 @@ fn the_top_bar_says_what_will_be_installed_when_idle(cx: &mut TestAppContext) {
     advance(cx, PANEL * 2);
     assert_eq!(
         label(cx, "update-state-text").as_deref(),
-        Some("Restarts to update once no agent runs")
+        Some("Restarts to update once Flottille is idle")
     );
 }
 
