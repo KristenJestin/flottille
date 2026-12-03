@@ -4382,7 +4382,7 @@ fn a_bot_s_change_is_not_delivered_to_a_subscription_for_people_only() {
         assigned,
         json!([{"event": "assigned", "actor": {"login": "triage-bot[bot]", "type": "Bot"},
                 "assignee": {"login": "alice", "type": "User"},
-                "created_at": "2999-01-01T10:00:00Z"}]),
+                "created_at": at_time(0)}]),
     );
     a_round(&user);
 
@@ -4524,9 +4524,41 @@ fn bench_watching_the_issue(user: &User, events: &[&str]) -> Mcp {
     mcp
 }
 
+/// The time `seconds` from now as a forge says it: Flottille's own records are dated by the
+/// clock the daemon runs on, and a change an agent made is the tracker's within a minute of it.
+fn at_time(seconds: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + seconds;
+    let (days, rest) = (now.div_euclid(86_400), now.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
 fn closed_by(login: &str) -> Value {
-    json!([{"event": "closed", "actor": {"login": login, "type": "User"},
-        "created_at": "2999-01-01T10:00:00Z"}])
+    json!([closing(login, 0)])
+}
+
+/// The event of the closing by `login`, `seconds` from now.
+fn closing(login: &str, seconds: i64) -> Value {
+    json!({"event": "closed", "actor": {"login": login, "type": "User"},
+        "created_at": at_time(seconds)})
 }
 
 #[test]
@@ -4574,7 +4606,7 @@ fn an_assignment_an_agent_made_says_it_was_an_agent() {
         assigned,
         json!([{"event": "assigned", "actor": {"login": "maya", "type": "User"},
                 "assignee": {"login": "alice", "type": "User"},
-                "created_at": "2999-01-01T10:00:00Z"}]),
+                "created_at": at_time(0)}]),
     );
     a_round(&user);
 
@@ -4661,6 +4693,127 @@ fn a_closing_by_another_account_than_the_user_s_is_not_an_agent_s() {
 }
 
 #[test]
+fn a_user_s_change_rounds_after_an_agent_s_is_not_credited_to_the_agent() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#5"}),
+        "issue close",
+    );
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed.clone(), closed_by("maya"));
+    a_round(&user);
+    eventually("the agent's closing", || delivered(&user).len() == 1);
+
+    // The user reopens it, a round sees it open, the agent waits for it again; the user closes
+    // it by hand: the record of the agent's closing is of the round before, not of this one.
+    let reopened = json!({"event": "reopened", "actor": {"login": "maya", "type": "User"},
+        "created_at": at_time(0)});
+    script_issue_events_of(
+        &user,
+        "maya",
+        issue(json!([])),
+        json!([closing("maya", 0), reopened.clone()]),
+    );
+    a_round(&user);
+    subscribe_ticket(&mcp, json!({"ticket": "#5", "events": ["closed"]}));
+    script_issue_events_of(
+        &user,
+        "maya",
+        closed,
+        json!([closing("maya", 0), reopened, closing("maya", 1)]),
+    );
+    a_round(&user);
+
+    eventually("the user's closing", || delivered(&user).len() == 2);
+    let delivery = &delivered(&user)[1];
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by maya (your own account)"),
+        "{delivery}"
+    );
+    assert!(!delivery.contains("an agent"), "{delivery}");
+}
+
+#[test]
+fn a_bitbucket_pull_request_an_agent_merged_says_it_was_an_agent_s() {
+    let user = Bitbucket::Cloud.user();
+    Bitbucket::Cloud.script(&user, &[], "SUCCESSFUL");
+    let (id, mcp) = agent(&user);
+    named(&user, &id, "bench");
+    subscribe(&mcp, json!({"events": ["merged"]}));
+
+    allowed(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "merge", "repository": "api"}),
+    );
+    eventually("bkt pr merge", || {
+        asked_of(&user.bkt_received(), "pr merge")
+    });
+    // The page of the pull request says it merged, and who by: the account the agent works
+    // through.
+    let mut script: Value =
+        serde_json::from_str(&std::fs::read_to_string(user.path("bkt/script.json")).unwrap())
+            .unwrap();
+    let list = "/repositories/acme/api/pullrequests";
+    for pull in script["api"][list]["values"].as_array_mut().unwrap() {
+        pull["state"] = "MERGED".into();
+        pull["updated_on"] = at_time(0).replace('Z', "+00:00").into();
+    }
+    script["api"][format!("{list}/12")] = json!({
+        "participants": [], "state": "MERGED",
+        "closed_by": {"display_name": "Maya"},
+        "updated_on": at_time(0).replace('Z', "+00:00")});
+    for pull in script["pulls"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .flat_map(|pulls| pulls.as_array_mut().unwrap())
+    {
+        pull["state"] = "MERGED".into();
+    }
+    user.bkt_script(script);
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The pull request #12 of api was merged by an agent (bench)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_closing_the_tracker_dates_long_after_the_agent_s_write_is_not_the_agent_s() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#5"}),
+        "issue close",
+    );
+    // What the tracker names is a closing ten minutes after the agent's call: not that one.
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed, json!([closing("maya", 600)]));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by maya (your own account)"),
+        "{delivery}"
+    );
+}
+
+#[test]
 fn a_change_an_agent_made_is_not_delivered_to_a_subscription_for_people_only() {
     let user = user();
     fixture(&user);
@@ -4688,7 +4841,7 @@ fn a_change_an_agent_made_is_not_delivered_to_a_subscription_for_people_only() {
         assigned,
         json!([{"event": "assigned", "actor": {"login": "maya", "type": "User"},
                 "assignee": {"login": "alice", "type": "User"},
-                "created_at": "2999-01-01T10:00:00Z"}]),
+                "created_at": at_time(0)}]),
     );
     a_round(&user);
 
@@ -4721,7 +4874,7 @@ fn a_pull_request_an_agent_closed_says_it_was_an_agent_s() {
         "pulls": {"acme/api": {"app/login": changed(closed)}},
         "events": {"acme/api": {"12": [
             {"event": "closed", "actor": {"login": "maya", "type": "User"},
-             "created_at": "2999-01-01T10:00:00Z"}]}}
+             "created_at": at_time(0)}]}}
     }));
     a_round(&user);
 
@@ -4816,7 +4969,7 @@ fn a_pull_request_an_agent_merged_says_it_was_an_agent_s() {
         "pulls": {"acme/api": {"app/login": changed(green)}},
         "events": {"acme/api": {"12": [
             {"event": "merged", "actor": {"login": "maya", "type": "User"},
-             "created_at": "2999-01-01T10:00:01Z"}]}}
+             "created_at": at_time(0)}]}}
     }));
     a_round(&user);
 
