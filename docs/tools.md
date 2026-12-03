@@ -2168,7 +2168,8 @@ project `project` names), a session that ended and an empty text.
   changes. The leave is one
   way (A to X, not X to A) and lasts until either session ends (one
   resumed asks again) or the user withdraws it, in the window's Write access section of either
-  session or with `leave.withdraw` (`leave.withdrawn`). A message the judge allows after the
+  session (whose list stops at the rail's one height and scrolls inside, as Subscriptions does)
+  or with `leave.withdraw` (`leave.withdrawn`). A message the judge allows after the
   user withdrew the leave, or after X ended, is refused, saying which, and is not sent.
 - **It is to judge**, as a write is (a card in Ask, the judge in Auto, through in Full), as an
   `action` request whose words name the session and give the text whole (`Send to the session
