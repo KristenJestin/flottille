@@ -4,7 +4,7 @@
 //! them to a file for the lead agent.
 
 use gpui_design_system::{
-    Button, Field, Icon, ListRow, Menu, Modal, Toast, icon, palette, space, toast,
+    Button, Field, Icon, ListRow, Menu, Modal, Toast, icon, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -63,6 +63,42 @@ impl Finding {
     }
 }
 
+/// What the forge said of a filed finding's issue, as the row says it: `open`, `closed` or `fixed
+/// in 0.4.5`. Nothing when it could not say.
+pub fn state_said(said: &Value) -> Option<String> {
+    match (said["state"].as_str()?, said["fixed_in"].as_str()) {
+        (_, Some(version)) => Some(format!("fixed in {version}")),
+        (state, None) => Some(state.to_owned()),
+    }
+}
+
+/// An issue as its address names it: `#1540` for a GitHub issue, `ABC-12` for a Jira work item,
+/// the whole address for what is neither.
+pub fn issue_named(address: &str) -> String {
+    let last = address
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(address)
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let number = !last.is_empty() && last.chars().all(|c| c.is_ascii_digit());
+    let key = last.split_once('-').is_some_and(|(project, number)| {
+        project.starts_with(|c: char| c.is_ascii_uppercase())
+            && project.chars().all(|c| c.is_ascii_alphanumeric())
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+    });
+    if number {
+        format!("#{last}")
+    } else if key {
+        last.to_owned()
+    } else {
+        address.to_owned()
+    }
+}
+
 /// `1 occurrence`, `2 occurrences`.
 pub fn count_said(count: usize) -> String {
     match count {
@@ -72,7 +108,12 @@ pub fn count_said(count: usize) -> String {
 }
 
 /// One finding's row: its title, then each fact under a label, and its "⋯" while it is open.
-pub fn row(finding: &Finding, menu: Option<Entity<Menu>>, cx: &App) -> ListRow {
+pub fn row(
+    finding: &Finding,
+    state: Option<SharedString>,
+    menu: Option<Entity<Menu>>,
+    cx: &App,
+) -> ListRow {
     let p = palette(cx);
     let id = finding.id;
     let said = |suffix: &str, text: String| {
@@ -83,7 +124,7 @@ pub fn row(finding: &Finding, menu: Option<Entity<Menu>>, cx: &App) -> ListRow {
             .test_support()
     };
     let filed = match &finding.filed {
-        Some(issue) => format!("Filed: {issue}"),
+        Some(issue) => format!("Filed as {}", issue_named(issue)),
         None => "Not filed".to_owned(),
     };
     let facts = div()
@@ -98,7 +139,20 @@ pub fn row(finding: &Finding, menu: Option<Entity<Menu>>, cx: &App) -> ListRow {
             format!("First: {}", said_at(finding.first_at)),
         ))
         .child(said("last", format!("Last: {}", said_at(finding.last_at))))
-        .child(said("filed", filed));
+        .child(said("filed", filed))
+        // The forge's word on the issue comes once it is read: it unfolds and fades in.
+        .child(presence_of(
+            ElementId::Name(format!("finding-{id}-state-line").into()),
+            state,
+            move |state| {
+                div()
+                    .id(ElementId::Name(format!("finding-{id}-state").into()))
+                    .aria_label(state.clone())
+                    .child(SharedString::from(format!("· {state}")))
+                    .test_support()
+                    .into_any_element()
+            },
+        ));
     let row = ListRow::new(
         ElementId::Name(format!("finding-{id}").into()),
         SharedString::from(finding.title.clone()),

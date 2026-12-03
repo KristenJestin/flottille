@@ -19,6 +19,7 @@ use crate::forge::BY_AGENT;
 use crate::mcp::Outcome;
 use crate::place::Place;
 use crate::subscriptions::{self, By, Event, TICKETS};
+use crate::who;
 
 /// The events a ticket has, as a subscription names them.
 pub const EVENTS: [&str; 4] = ["commented", "status", "assigned", "closed"];
@@ -104,6 +105,7 @@ fn fetched_of(project: &Project, key: &Key, ticket: &Ticket) -> Option<crate::it
         reviews: Vec::new(),
         created_at: None,
         detailed: true,
+        merged_by: None,
     })
 }
 
@@ -126,6 +128,13 @@ fn names(value: &Value) -> String {
         true => "nobody".into(),
         false => names.join(", "),
     }
+}
+
+/// Who made a change, as the delivery says it after `before`; nothing when no one was asked.
+fn by_said(actor: &Value, before: &str) -> String {
+    who::said(actor, "tracker")
+        .map(|said| format!("{before}{said}"))
+        .unwrap_or_default()
 }
 
 /// What the events of one ticket say, as its subscriptions name them, and the one that ends it.
@@ -163,11 +172,12 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
                     if change.is_object() {
                         found.push(Event {
                             kind: "status",
-                            by: None,
+                            by: who::by(&change["actor"]),
                             text: format!(
-                                "Its {said} changed from {} to {}.",
+                                "Its {said} changed from {} to {}{}.",
                                 text(&change["from"]),
-                                text(&change["to"])
+                                text(&change["to"]),
+                                by_said(&change["actor"], ", ")
                             ),
                         });
                     }
@@ -176,11 +186,12 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
                 if assignees.is_object() {
                     found.push(Event {
                         kind: "assigned",
-                        by: None,
+                        by: who::by(&assignees["actor"]),
                         text: format!(
-                            "Its assignees changed from {} to {}.",
+                            "Its assignees changed from {} to {}{}.",
                             names(&assignees["from"]),
-                            names(&assignees["to"])
+                            names(&assignees["to"]),
+                            by_said(&assignees["actor"], ", ")
                         ),
                     });
                 }
@@ -188,8 +199,8 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
             "item.closed" => {
                 let end = Event {
                     kind: "closed",
-                    by: None,
-                    text: format!("The {named} was closed"),
+                    by: who::by(&data["actor"]),
+                    text: format!("The {named} was closed{}", by_said(&data["actor"], " ")),
                 };
                 found.push(end.clone());
                 ends = Some(end);
@@ -446,5 +457,61 @@ mod tests {
         let (found, ends) = events_of("ticket #5", &events);
         assert!(found.is_empty(), "{found:?}");
         assert!(ends.is_none());
+    }
+
+    fn said_of(changed: Value) -> Vec<String> {
+        let events = [("item.changed", changed)];
+        let events: Vec<&(&'static str, Value)> = events.iter().collect();
+        let (found, _) = events_of("ticket ABC-1", &events);
+        found.into_iter().map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn a_status_change_says_who_made_it() {
+        let said = said_of(
+            json!({"changes": {"status": {"from": "To Do", "to": "Blocked",
+            "actor": {"name": "Maya", "bot": false, "you": false}}}}),
+        );
+        assert_eq!(said, ["Its status changed from To Do to Blocked, by Maya."]);
+    }
+
+    #[test]
+    fn a_change_by_the_user_s_own_account_says_so() {
+        let said = said_of(
+            json!({"changes": {"assignees": {"from": [], "to": ["alice"],
+            "actor": {"name": "maya", "bot": false, "you": true}}}}),
+        );
+        assert_eq!(
+            said,
+            ["Its assignees changed from nobody to alice, by maya (your own account)."]
+        );
+    }
+
+    #[test]
+    fn an_author_the_tracker_does_not_give_is_said_unknown_never_guessed() {
+        let said = said_of(
+            json!({"changes": {"status": {"from": "To Do", "to": "Blocked",
+            "actor": {"unknown": true}}}}),
+        );
+        assert_eq!(
+            said,
+            ["Its status changed from To Do to Blocked, by someone the tracker does not name."]
+        );
+    }
+
+    #[test]
+    fn a_closing_by_a_bot_says_so_and_is_not_a_person_s() {
+        let events = [(
+            "item.closed",
+            json!({"actor": {"name": "stale[bot]", "bot": true, "you": false}}),
+        )];
+        let events: Vec<&(&'static str, Value)> = events.iter().collect();
+        let (found, ends) = events_of("ticket #5", &events);
+        assert_eq!(
+            found[0].text,
+            "The ticket #5 was closed by stale[bot] (a bot)"
+        );
+        assert!(found[0].by.as_ref().is_some_and(|by| by.bot));
+        assert_eq!(ends.map(|e| e.kind), Some("closed"));
     }
 }

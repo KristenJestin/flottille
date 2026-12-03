@@ -1575,6 +1575,51 @@ fn dc_closing(state: &str, activities: &[Value]) -> Option<Comment> {
         })
 }
 
+/// What the pull request `id` says of who closed, merged or reopened it, as the events of the
+/// history `who` reads (`event`, `at` in milliseconds, `actor.login`), oldest first. Cloud's page
+/// names who closed the pull request (`closed_by`, which `cloud_closing` reads too) and when it
+/// was last updated; Data Center's activities say `MERGED`, `DECLINED` and `REOPENED` with their
+/// user and time. What neither says is not here.
+pub(crate) async fn history(forge: &Forge, id: &str) -> Result<Vec<Value>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    let event = |event: &str, at: Option<u64>, login: String| json!({"event": event, "at": at, "actor": {"login": login, "type": "User"}});
+    if cloud(forge) {
+        let page = json(&["api", &cloud_page(forge, id), "--context", &context]).await?;
+        let closed = match page["state"].as_str() {
+            Some("MERGED") => "merged",
+            Some("DECLINED") => "closed",
+            _ => return Ok(Vec::new()),
+        };
+        if !page["closed_by"].is_object() {
+            return Ok(Vec::new());
+        }
+        let login = person(&page["closed_by"], &["display_name", "nickname"]);
+        let at = page["updated_on"]
+            .as_str()
+            .and_then(crate::session_read::form);
+        return Ok(vec![event(closed, at, login)]);
+    }
+    let path = format!("/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}/activities");
+    let activities = dc_values(&context, &path, COMMENTS, &[]).await?;
+    Ok(activities
+        .iter()
+        .rev()
+        .filter_map(|activity| {
+            let named = match activity["action"].as_str()? {
+                "MERGED" => "merged",
+                "DECLINED" => "closed",
+                "REOPENED" => "reopened",
+                _ => return None,
+            };
+            let login = person(&activity["user"], &["displayName", "name"]);
+            Some(event(named, activity["createdDate"].as_u64(), login))
+        })
+        .collect())
+}
+
 /// The comments among a Data Center pull request's activities, replies after what they answer.
 fn dc_comments(activities: &[Value]) -> Vec<Comment> {
     fn walk(comment: &Value, out: &mut Vec<Comment>) {
@@ -1943,12 +1988,19 @@ pub(super) async fn write(
                 flags.extend(["--message", message.as_str()]);
             }
             let args = command(forge, context, &["pr", "merge", &number], &flags);
+            let merged = |daemon: &Daemon| {
+                let on = (project, "bitbucket", path, number.as_str());
+                crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
+            };
             match merging(&args).await {
-                Merging::Merged => Outcome::Done(format!(
-                    "The pull request #{number} of {branch} was merged by {method} into {base} \
-                     in {slug}{}.",
-                    kept.said(branch)
-                )),
+                Merging::Merged => {
+                    merged(daemon);
+                    Outcome::Done(format!(
+                        "The pull request #{number} of {branch} was merged by {method} into \
+                         {base} in {slug}{}.",
+                        kept.said(branch)
+                    ))
+                }
                 Merging::Failed(why) => Outcome::Failed(why),
                 // It may have gone through: the page of the pull request tells before anything
                 // else is said.
@@ -1956,10 +2008,13 @@ pub(super) async fn write(
                     let slow = format!("the merge did not answer within {} s", gh_time().as_secs());
                     let check = "it may have happened; check the pull request";
                     match page_now(forge, pull.id).await {
-                        Ok(("merged", _)) => Outcome::Done(format!(
-                            "The pull request #{number} of {branch} was merged into {base} in \
-                             {slug}: {slow}, and its page, read back, says merged."
-                        )),
+                        Ok(("merged", _)) => {
+                            merged(daemon);
+                            Outcome::Done(format!(
+                                "The pull request #{number} of {branch} was merged into {base} \
+                                 in {slug}: {slow}, and its page, read back, says merged."
+                            ))
+                        }
                         Ok((state, _)) => Outcome::Failed(format!(
                             "{slow}: {check}; its page, read back, says the pull request \
                              #{number} is still {state}, so it was not merged (yet)"

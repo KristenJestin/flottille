@@ -169,6 +169,23 @@ pub fn all(daemon: &Daemon) -> Vec<Subscription> {
     daemon.read(Store::subscriptions).unwrap_or_default()
 }
 
+/// Whether one of `subscriptions` waits for events of `item`: the author of a change is read for
+/// those alone (`who`).
+pub fn watches(subscriptions: &[Subscription], item: &flottille_core::item::Item) -> bool {
+    subscriptions.iter().any(|s| {
+        let target = &s.target;
+        let of_item = target["project"] == item.project && target["repository"] == item.repository;
+        match (s.source.as_str(), item.kind.as_str()) {
+            ("forge", "pull") => {
+                of_item
+                    && target["number"].as_u64().map(|n| n.to_string()) == Some(item.key.clone())
+            }
+            (TICKETS, "ticket") => of_item && target["key"] == item.key.as_str(),
+            _ => false,
+        }
+    })
+}
+
 /// The agent leads the session it started: it is woken at each end of a turn of it, and when it
 /// ends, until it unsubscribes, the session or the agent ends, or the following pauses for the
 /// user's absence (`docs/tools.md`, "Following a session").

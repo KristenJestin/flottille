@@ -192,6 +192,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             Request(
                 it.machine, it.number.toLong(), it.agent, it.tool, it.kind, it.call, it.base, it.judgement, it.why, it.always, it.source, it.says,
                 at = it.at.toLong(), session = it.session, child = it.child,
+                sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

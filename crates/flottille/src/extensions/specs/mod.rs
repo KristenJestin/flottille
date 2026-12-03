@@ -2587,8 +2587,11 @@ fn changes_said(data: &Value) -> String {
     };
     let mut said = Vec::new();
     for (key, change) in data["changes"].as_object().into_iter().flatten() {
+        let by = crate::who::said(&change["actor"], "tracker")
+            .map(|said| format!(", {said}"))
+            .unwrap_or_default();
         said.push(format!(
-            "Its {key} changed from {} to {}.",
+            "Its {key} changed from {} to {}{by}.",
             text(&change["from"]),
             text(&change["to"])
         ));

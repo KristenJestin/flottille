@@ -1129,6 +1129,11 @@ const MIGRATIONS: &[&str] = &[
     -- sorted, joined by commas. A row recorded before reads as empty: none was on.
     ALTER TABLE turn_usage ADD COLUMN tuning TEXT NOT NULL DEFAULT '';
 ",
+    "
+    -- The agent that made a change recorded in `posts` (kind `change`: a transition, an
+    -- assignment, a closing or a merge its tools performed). NULL for every other post.
+    ALTER TABLE posts ADD COLUMN agent TEXT;
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4750,7 +4755,7 @@ impl Store {
         }
         self.connection.execute(
             "INSERT INTO posts (project, source, repository, key, kind, comment_id, \
-             fingerprint, posted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             fingerprint, posted_at, agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 post.project,
                 post.source,
@@ -4759,7 +4764,8 @@ impl Store {
                 post.kind,
                 post.comment_id,
                 post.fingerprint,
-                post.posted_at
+                post.posted_at,
+                post.agent
             ],
         )?;
         Ok(())
@@ -4830,7 +4836,7 @@ impl Store {
         key: &str,
     ) -> Result<Vec<Post>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT kind, comment_id, fingerprint, posted_at FROM posts WHERE project = ?1 \
+            "SELECT kind, comment_id, fingerprint, posted_at, agent FROM posts WHERE project = ?1 \
              AND source = ?2 AND repository = ?3 AND key = ?4 ORDER BY id",
         )?;
         let rows = statement.query_map(params![project, source, repository, key], |row| {
@@ -4843,6 +4849,7 @@ impl Store {
                 comment_id: row.get(1)?,
                 fingerprint: row.get(2)?,
                 posted_at: row.get(3)?,
+                agent: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6608,6 +6615,7 @@ mod tests {
             comment_id: comment_id.map(str::to_owned),
             fingerprint: fingerprint.map(str::to_owned),
             posted_at: 7,
+            agent: None,
         }
     }
 
@@ -6642,6 +6650,27 @@ mod tests {
                 .posts("other", "github", "acme/app", "12")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_change_an_agent_made_is_kept_with_the_agent() {
+        let store = Store::open_in_memory().unwrap();
+        let change = Post {
+            kind: "change".into(),
+            fingerprint: Some("state:closed".into()),
+            agent: Some("agent-1".into()),
+            ..a_post("change", None, None)
+        };
+        store.add_post(&change).unwrap();
+        store.add_post(&change).unwrap();
+
+        let posts = store.posts("app", "github", "acme/app", "12").unwrap();
+
+        assert_eq!(
+            posts,
+            [change.clone(), change],
+            "a change is one record each time"
         );
     }
 

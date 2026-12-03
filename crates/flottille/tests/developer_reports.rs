@@ -541,3 +541,274 @@ fn developer_reports_lists_bugs_first_then_frictions_then_ideas() {
         "{text}"
     );
 }
+
+/// A user with the fake `gh`, the developer mode on, and one finding per title, each filed under
+/// the address of the same position in `issues`.
+fn user_with_filed(issues: &[&str]) -> User {
+    let user = User::with_fake_agent().with_fake_gh();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    for (at, issue) in issues.iter().enumerate() {
+        report(&mcp, bug(&format!("A bug {}", at + 1)));
+        developer(&user, &["reports", "filed", &(at + 1).to_string(), issue]);
+    }
+    user
+}
+
+/// What the daemon says of the issues of the filed findings, by finding.
+fn issue_states(user: &User) -> Value {
+    let said = user.call("developer.report_issues", json!({})).unwrap();
+    let mut by_id = serde_json::Map::new();
+    for issue in said["issues"].as_array().expect("issues") {
+        by_id.insert(issue["id"].to_string(), issue.clone());
+    }
+    Value::Object(by_id)
+}
+
+const OPEN: &str = "https://github.com/acme/flottille/issues/1540";
+const CLOSED: &str = "https://github.com/acme/flottille/issues/1541";
+const SHIPPED: &str = "https://github.com/acme/flottille/issues/1542";
+const WAITING: &str = "https://github.com/acme/flottille/issues/1543";
+
+fn issue_view_calls(user: &User) -> usize {
+    user.gh_received()
+        .iter()
+        .filter(|call| call["args"][0] == "issue" && call["args"][1] == "view")
+        .count()
+}
+
+#[test]
+fn a_filed_finding_says_its_issue_s_state() {
+    let user = user_with_filed(&[OPEN, CLOSED]);
+    user.gh_script(json!({"signed_in": true, "issues": {"acme/flottille": {
+        "1540": {"state": "OPEN", "closedByPullRequestsReferences": []},
+        "1541": {"state": "CLOSED", "closedByPullRequestsReferences": []},
+    }}}));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["issue"], OPEN);
+    assert_eq!(states["1"]["state"], "open");
+    assert_eq!(states["2"]["state"], "closed");
+    // Closed by no pull request: Flottille cannot tell where it shipped, so it says closed only.
+    assert_eq!(states["2"]["fixed_in"], Value::Null);
+}
+
+#[test]
+fn fixed_in_is_said_only_when_the_closing_pull_request_s_merge_is_in_a_release() {
+    let user = user_with_filed(&[SHIPPED, WAITING]);
+    let closed_by = |number: u64| json!([{"number": number, "url": format!("https://github.com/acme/flottille/pull/{number}")}]);
+    user.gh_script(json!({"signed_in": true,
+        "issues": {"acme/flottille": {
+            "1542": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(77)},
+            "1543": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(78)},
+        }},
+        "pulls": {"acme/flottille": {
+            "fix/1542-a": {"number": 77, "state": "MERGED", "mergeCommit": {"oid": "aaa111"}},
+            "fix/1543-b": {"number": 78, "state": "MERGED", "mergeCommit": {"oid": "bbb222"}},
+        }},
+        // Newest first, as the forge lists them. 0.4.5 is the first that holds `aaa111`.
+        "releases": {"acme/flottille": ["v0.4.6", "v0.4.5", "v0.4.4"]},
+        "contains": {"acme/flottille": {"v0.4.6": ["aaa111"], "v0.4.5": ["aaa111"]}},
+    }));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["state"], "closed");
+    assert_eq!(states["1"]["fixed_in"], "0.4.5");
+    // Merged, but in no release yet: closed, never a guess.
+    assert_eq!(states["2"]["state"], "closed");
+    assert_eq!(states["2"]["fixed_in"], Value::Null);
+}
+
+/// The issue 1542 and 1543, closed by the merged pull requests 77 and 78 (commits `aaa111` and
+/// `bbb222`), as the forge says it, with the given releases (newest first) and what each holds.
+fn shipped_script(releases: Value, contains: Value) -> Value {
+    let closed_by = |number: u64| json!([{"number": number, "url": format!("https://github.com/acme/flottille/pull/{number}")}]);
+    json!({"signed_in": true,
+        "issues": {"acme/flottille": {
+            "1542": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(77)},
+            "1543": {"state": "CLOSED", "closedByPullRequestsReferences": closed_by(78)},
+        }},
+        "pulls": {"acme/flottille": {
+            "fix/1542-a": {"number": 77, "state": "MERGED", "mergeCommit": {"oid": "aaa111"}},
+            "fix/1543-b": {"number": 78, "state": "MERGED", "mergeCommit": {"oid": "aaa111"}},
+        }},
+        "releases": {"acme/flottille": releases},
+        "contains": {"acme/flottille": contains},
+    })
+}
+
+fn api_calls(user: &User, needle: &str) -> usize {
+    user.gh_received()
+        .iter()
+        .filter(|call| call["args"][0] == "api" && call["args"][1].to_string().contains(needle))
+        .count()
+}
+
+#[test]
+fn a_fix_older_than_the_newest_releases_names_the_release_that_first_held_it() {
+    let user = user_with_filed(&[SHIPPED]);
+    // The ten newest releases are pre-releases, a beta and a draft; the stable ones come after.
+    let mut releases: Vec<Value> = (1..=8)
+        .rev()
+        .map(|n| json!({"tag": format!("v0.4.6-{n}"), "prerelease": true}))
+        .collect();
+    releases.push(json!({"tag": "v0.5.0-beta.1", "prerelease": true}));
+    releases.push(json!({"tag": "v0.4.5-draft", "draft": true}));
+    releases.extend(["v0.4.5", "v0.4.4", "v0.4.3", "v0.4.2"].map(Value::from));
+    let held = json!(["aaa111"]);
+    let mut contains = serde_json::Map::new();
+    for tag in [
+        "v0.5.0-beta.1",
+        "v0.4.5-draft",
+        "v0.4.5",
+        "v0.4.4",
+        "v0.4.3",
+    ] {
+        contains.insert(tag.to_owned(), held.clone());
+    }
+    for n in 1..=8 {
+        contains.insert(format!("v0.4.6-{n}"), held.clone());
+    }
+    user.gh_script(shipped_script(json!(releases), Value::Object(contains)));
+
+    let states = issue_states(&user);
+
+    // 0.4.5 and 0.4.4 hold it too, and 0.4.2 does not: the first that did is 0.4.3.
+    assert_eq!(states["1"]["fixed_in"], "0.4.3");
+}
+
+#[test]
+fn a_fix_in_the_first_release_is_named_without_one_before_it() {
+    let user = user_with_filed(&[SHIPPED]);
+    user.gh_script(shipped_script(
+        json!(["v0.4.5", "v0.4.4"]),
+        json!({"v0.4.5": ["aaa111"], "v0.4.4": ["aaa111"]}),
+    ));
+
+    assert_eq!(issue_states(&user)["1"]["fixed_in"], "0.4.4");
+}
+
+#[test]
+fn releases_past_the_first_page_are_read() {
+    let user = user_with_filed(&[SHIPPED]);
+    // 105 stable releases, newest first: the fix is in the third oldest, on the second page.
+    let releases: Vec<String> = (0..105).rev().map(|n| format!("v1.0.{n}")).collect();
+    let contains: serde_json::Map<String, Value> = (2..105)
+        .map(|n| (format!("v1.0.{n}"), json!(["aaa111"])))
+        .collect();
+    user.gh_script(shipped_script(json!(releases), Value::Object(contains)));
+
+    assert_eq!(issue_states(&user)["1"]["fixed_in"], "1.0.2");
+}
+
+#[test]
+fn the_releases_of_a_repository_are_read_once_for_all_its_findings() {
+    let user = user_with_filed(&[SHIPPED, WAITING]);
+    user.gh_script(shipped_script(
+        json!(["v0.4.5", "v0.4.4", "v0.4.3"]),
+        json!({"v0.4.5": ["aaa111"], "v0.4.4": ["aaa111"]}),
+    ));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["fixed_in"], "0.4.4");
+    assert_eq!(states["2"]["fixed_in"], "0.4.4");
+    // Both pull requests merged as the same commit: one list of releases, each compare once.
+    assert_eq!(api_calls(&user, "/releases"), 1);
+    assert_eq!(api_calls(&user, "/compare/aaa111...v0.4.3"), 1);
+    assert_eq!(api_calls(&user, "/compare/aaa111...v0.4.4"), 1);
+}
+
+#[test]
+fn a_closing_pull_request_that_is_not_merged_says_closed_only() {
+    let user = user_with_filed(&[SHIPPED]);
+    user.gh_script(json!({"signed_in": true,
+        "issues": {"acme/flottille": {"1542": {"state": "CLOSED",
+            "closedByPullRequestsReferences": [{"number": 77,
+                "url": "https://github.com/acme/flottille/pull/77"}]}}},
+        "pulls": {"acme/flottille": {"fix/1542-a": {"number": 77, "state": "CLOSED",
+            "mergeCommit": null}}},
+        "releases": {"acme/flottille": ["v0.4.5"]},
+        "contains": {"acme/flottille": {"v0.4.5": ["aaa111"]}},
+    }));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["state"], "closed");
+    assert_eq!(states["1"]["fixed_in"], Value::Null);
+}
+
+#[test]
+fn a_forge_out_of_reach_says_no_state_and_no_error() {
+    let user = user_with_filed(&[OPEN, "https://tracker.example/browse/ABC-12"]);
+    user.gh_script(json!({"signed_in": true,
+        "fail": {"acme/flottille": "HTTP 502: Bad Gateway"}}));
+
+    let states = issue_states(&user);
+
+    assert_eq!(states["1"]["issue"], OPEN);
+    assert_eq!(states["1"]["state"], Value::Null);
+    assert_eq!(states["1"]["fixed_in"], Value::Null);
+    // An address that is not a GitHub issue is never asked of the forge.
+    assert_eq!(states["2"]["state"], Value::Null);
+    assert!(
+        user.gh_received()
+            .iter()
+            .all(|call| !call["args"].to_string().contains("ABC-12"))
+    );
+}
+
+#[test]
+fn an_address_on_another_host_is_shown_alone_and_never_asked_of_the_forge() {
+    let user = user_with_filed(&["https://git.example/acme/flottille/issues/7"]);
+    user.gh_script(json!({"signed_in": true, "issues": {"acme/flottille": {
+        "7": {"state": "OPEN", "closedByPullRequestsReferences": []}}}}));
+
+    let states = issue_states(&user);
+
+    assert_eq!(
+        states["1"]["issue"],
+        "https://git.example/acme/flottille/issues/7"
+    );
+    assert_eq!(states["1"]["state"], Value::Null);
+    assert_eq!(issue_view_calls(&user), 0);
+}
+
+#[test]
+fn the_state_of_an_issue_is_read_once_and_cached() {
+    let user = user_with_filed(&[OPEN]);
+    user.gh_script(json!({"signed_in": true, "issues": {"acme/flottille": {
+        "1540": {"state": "OPEN", "closedByPullRequestsReferences": []}}}}));
+
+    issue_states(&user);
+    issue_states(&user);
+
+    assert_eq!(issue_view_calls(&user), 1);
+}
+
+#[test]
+fn the_export_holds_the_open_findings_only() {
+    let user = User::with_fake_agent();
+    developer(&user, &["on"]);
+    let (_, mcp) = session(&user);
+    report(&mcp, bug("A bug the issue exists for"));
+    report(&mcp, bug("A bug nobody filed"));
+    developer(&user, &["reports", "filed", "1", OPEN]);
+
+    let said = developer(&user, &["reports", "--export"]);
+
+    assert!(said.starts_with("1 finding(s) written to"), "{said}");
+    let file = user.path("state/flottille/findings.json");
+    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let ids: Vec<&Value> = exported["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| &finding["id"])
+        .collect();
+    assert_eq!(ids, [&json!(2)]);
+    // The listing still has every finding, with its address.
+    assert_eq!(findings(&user).len(), 2);
+}

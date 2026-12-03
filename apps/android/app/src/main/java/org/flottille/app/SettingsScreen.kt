@@ -26,6 +26,8 @@ import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
+import org.flottille.app.ui.IconButton
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Space
@@ -47,7 +49,7 @@ fun SettingsScreen(view: PhoneView, onBack: () -> Unit, onRemove: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(Space.Lg),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                FButton("Back", onBack, kind = ButtonKind.Ghost)
+                IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("settings-back"))
                 Label("Settings", style = Type.Title, modifier = Modifier.padding(start = Space.Sm))
             }
             Entrance(0) {

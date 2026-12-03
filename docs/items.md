@@ -178,6 +178,65 @@ stores it (`docs/events.md`): `item.opened`, `item.changed` (with what changed: 
 `checks`), `item.commented`, `item.reviewed`, `item.approved`, `item.checks`, `item.merged`, `item.closed`. **A
 source's first round stores without emitting.** A source forgotten says `items.forgotten`, once.
 
+## Who did it
+
+A round finds a change by comparing two reads, which does not say who made it. For an event that
+someone made (`item.closed`, `item.merged`, and the `state`, `status` and `assignees` of
+`item.changed`), the round reads the source's history **once for that item, only when it found such
+a change and a subscription waits for that item** (never on a poll that found none, never once per
+event, never for an item no one is told of: its change needs no author), and keeps the author in
+the event's `actor` (`docs/events.md`): `{name, bot, you}` as the source shows the person (a GitHub
+login; `bot` for an app, `you` for the account the user is signed in as, through which the agents
+work too), or `{"unknown": true}`. The read keeps only the events that say who made a change
+(`--jq`), not the whole history.
+
+**An author the source does not give is `unknown`, never guessed**: the history cannot be read
+(the sign-in has no right to it, the call failed: the round goes on, the event is stored all the
+same, and the daemon's log says it once per repository and reason), it holds no event that says
+that change, or the only ones that do are older than the round before (the events lag the read of
+the item: last year's closing is not this round's), or two people made the one change (two
+assignees added by two people). A merge whose `gh pr view` names the merger is said from it, with
+no read of the history.
+
+The subscriptions say it (`by Maya`, `by stale[bot] (a bot)`, `by someone the tracker does not
+name`); a bot's change is not delivered to a subscription `from: people`.
+
+**A change an agent made says so** (`closed by an agent (bench)`, as a comment says it was posted
+by one). An agent works through the user's own sign-in, so no tracker can tell it from the user:
+Flottille records what its tools write, once the forge or the tracker took it, with the agent and
+the time (`posts`, kind `change`, [`forges.md`](forges.md), "What Flottille posts is recorded"): a
+`tickets` `close`, `reopen`, `status` and the assignees an `edit` puts on or takes off an issue,
+and a `forge` `merge`, `close`, `reopen` and the draft an `edit` makes ready or not. A change the
+round finds is an agent's when it matches such a record: **the same item, the same kind of change,
+the same new value** (a status or a login as the tracker spells it, in any case), written **after
+the start of the round before it** (Flottille's own clock dates the records: the overlap of the
+polls is for the forge's, so a record serves the round that follows the write and not the later
+ones: a change the user makes minutes after an agent's is not credited to the agent); else it is
+the tracker's actor, as above. Each thing a change did is matched (an `item.changed` that adds two
+assignees needs both, by one agent, or it is not the agent's). Three refusals keep it from being a guess: the tracker
+naming **a bot**, or **another account than the user's own**, for the change says it was not the
+agent, which works through the user's account and no other (a bot refutes whatever is known of the
+user's account; a named teammate refutes only when that account is known, so **without it**, on
+every Bitbucket Data Center pull request, a named teammate does not refute); the tracker dating the
+change it names **more than a minute after the write** says it is another's, made after; and an
+item with no round before it (nothing to date the write against) credits no one. An agent is named
+by its session's title, else its id; the event's `actor` is then `{"agent": "bench", ...}` with what the tracker said, and the
+change is not delivered to a subscription `from: people`. A Jira assignment is not recorded: the
+tool gives an account, and no event names it back; a Jira `close` records `state:closed` only, so
+the status change it makes (to Done, say) is said as the tracker's (`unknown` on Jira). A change
+made by hand, or by an agent in another way, stays the tracker's.
+
+| Source | Where the history is read | |
+|---|---|---|
+| GitHub issues and pull requests | `gh api repos/{owner}/{repo}/issues/{n}/events --hostname github.com --paginate --jq …` (the `closed`, `reopened`, `assigned`, `unassigned`, `merged` events and their `actor`; for a pull request the same endpoint), the events since the round before it | the newest event that says the change; an assignment is the one that names the assignee |
+| Jira | none, **from the documentation alone, not from a real `acli`** (not installed where this was written): its reference page lists `acli jira workitem view` with `--fields`, `--json` and `--web` only, with no changelog nor `expand`, and `acli` has no REST command (read 2026-12-02, and again 2026-12-03 for #1625: `workitem view` takes `--fields`, `--json` and `--web`; the changelog is REST's `expand=changelog`, which `acli` does not reach; Atlassian's newer Teamwork Graph CLI is said to have changelog commands, not checked) | `unknown` |
+| Bitbucket Cloud (`bkt`) | `bkt api /repositories/{owner}/{repo}/pullrequests/{id}` (`closed_by`, `state`, `updated_on`): who merged or declined it, when it is not open | the one `closed_by` names; a status or an assignment is not said there: `unknown` |
+| Bitbucket Data Center (`bkt`) | `bkt api /rest/api/1.0/projects/{p}/repos/{r}/pull-requests/{id}/activities` (`MERGED`, `DECLINED`, `REOPENED`, with their `user` and `createdDate`), already read for the comments | the newest of them that says the change, after the round before it; the sign-in's own account is not known there, so `you` is never said |
+| GitLab | no GitLab source of items | |
+
+A live read (`tickets show`, a subscription reading what is so now) stores what it read with no
+`actor`: it asks no history, and says nothing of who.
+
 ## What reads this stream
 
 What waits on a forge or a tracker filters these events and reads this store instead of reading

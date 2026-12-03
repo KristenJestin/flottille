@@ -459,8 +459,17 @@ impl Waiting {
             return;
         }
         self.errors.remove(&number);
+        let shares = self
+            .cards
+            .iter()
+            .find(|card| card.number == number)
+            .and_then(|card| card.shares_about.clone())
+            .filter(|_| answer == Answer::Once);
         self.page
-            .update(cx, |page, cx| page.answer(number, answer, cx))
+            .update(cx, |page, cx| match shares {
+                Some(fields) => page.allow_about(number, fields, cx),
+                None => page.answer(number, answer, cx),
+            })
             .ok();
         cx.notify();
     }

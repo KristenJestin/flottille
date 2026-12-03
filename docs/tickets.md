@@ -366,7 +366,10 @@ a comment is then an `item.commented` as on GitHub, and an agent's own, known by
 is said `posted by an agent` and left out of `from: people`. Subscribing again to the same
 ticket replaces the agent's subscription (its events, `from` and deadline); **`unsubscribe {ticket?}`** cancels those to the ticket
 named, every one when it names none. The events are the rounds' (`item.commented`,
-`item.changed`, `item.closed`): a subscription hears as often as the rounds come. It is listed,
+`item.changed`, `item.closed`): a subscription hears as often as the rounds come. A status,
+assignment or closing says who made it when the tracker's history gives it (`docs/items.md`, "Who
+did it": GitHub's issue events; none through `acli`, so a Jira change says `by someone the tracker
+does not name`). It is listed,
 cancelled and ends as a pull request's (`docs/protocol.md`, "The subscription methods"); the
 window's rail names it `Ticket #5 of api` or `Ticket ABC-1`.
 

@@ -790,6 +790,69 @@ fn another_machine_s_vault_and_connections_are_managed_from_here(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    // An agent of the server reports a finding there: this machine holds none.
+    assert!(server.user.run(&["developer", "on"]).status.success());
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(&server.user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    crate::window_developer_reports::report(&mcp, "Tickets list answers empty");
+
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    settings_of(&shell, "server", cx);
+    click(&shell, "settings-tabs-general", cx);
+    until(&shell, cx, "the server's finding is listed", |cx| {
+        present(cx, "finding-1")
+    });
+    click(&shell, "finding-1-more", cx);
+    click(&shell, "finding-1-mark-filed", cx);
+    until(&shell, cx, "the dialog opens", |cx| {
+        present(cx, "finding-filed-modal")
+    });
+    let address = shell
+        .read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).filing().read(cx).address().clone())
+        })
+        .unwrap();
+    cx.update(|window, cx| {
+        address.update(cx, |field, cx| {
+            field.set_value("https://github.com/acme/flottille/issues/1540", window, cx)
+        })
+    });
+    click(&shell, "finding-filed-save", cx);
+
+    // Marked there, through the same method, asked by this machine; nothing of it here.
+    let filed = |user: &User| -> Value {
+        user.call("developer.reports", json!({})).unwrap()["findings"]
+            .as_array()
+            .unwrap()
+            .first()
+            .map_or(Value::Null, |finding| finding["filed"].clone())
+    };
+    eventually("the server's finding is filed", || {
+        filed(&server.user) == "https://github.com/acme/flottille/issues/1540"
+    });
+    assert!(server.log().contains("developer.report_filed asked by pc"));
+    assert_eq!(
+        filed(&pc.user),
+        Value::Null,
+        "this machine holds no finding"
+    );
+    until(&shell, cx, "the row says where it went", |cx| {
+        label(cx, "finding-1-filed").as_deref() == Some("Filed as #1540")
+    });
+}
+
+#[gpui_kit::test]
 fn a_machine_that_is_off_shows_greyed_and_sends_nothing(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
@@ -1266,4 +1329,30 @@ fn content_top(cx: &mut VisualTestContext) -> gpui_kit::Pixels {
             .map(|element| element.bounds().origin.y)
             .fold(px(f32::MAX), |least, y| least.min(y))
     })
+}
+
+/// #1541: the folder is a path of this computer's file system: another machine's page has no
+/// button that would open nothing, or worse a folder of this one that is not its own.
+#[gpui_kit::test]
+fn another_machines_developer_mode_has_no_open_folder_button(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    assert!(server.user.run(&["developer", "on"]).status.success());
+    assert!(pc.user.run(&["developer", "on"]).status.success());
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    until(&shell, cx, "this machine's folder button shows", |cx| {
+        present(cx, "developer-open-folder")
+    });
+
+    settings_of(&shell, "server", cx);
+    until(&shell, cx, "the server's log path shows", |cx| {
+        present(cx, "developer-file")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "developer-open-folder"));
+
+    settings_of(&shell, "here", cx);
+    until(&shell, cx, "this machine's folder button is back", |cx| {
+        present(cx, "developer-open-folder")
+    });
 }
