@@ -294,14 +294,9 @@ fn a_field_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     });
     settle(&shell, cx);
     assert_eq!(label(cx, "about-name-mark-tag").as_deref(), Some(ALL));
-    // Where the next fields are drawn before the mark changes: it never moves them.
+    // Where the inputs are drawn before the mark changes: it never moves them.
     let tops = |cx: &mut VisualTestContext| {
-        [
-            "about-name-label",
-            "about-pronouns-label",
-            "about-notes-label",
-        ]
-        .map(|id| top(cx, id).expect(id))
+        ["about-name-box", "about-pronouns-box", "about-notes-box"].map(|id| top(cx, id).expect(id))
     };
     let at_rest = tops(cx);
 
