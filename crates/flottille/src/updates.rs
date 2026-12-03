@@ -1,9 +1,10 @@
 //! The daemon's side of an update (`docs/releases.md`, "Updating"): it checks the channel
 //! `flottille update` follows, at its start and every 6 hours unless `updates.toml` says never,
 //! downloads the latest build beside the binary when the user asks (`update.download`), and
-//! restarts itself to apply it when the user asks, now or once no agent runs. Nothing is
-//! downloaded or applied without the user's asking. The requests go through `crate::update`, the
-//! code of `flottille update`, with the user's `curl`.
+//! restarts itself to apply it when the user asks, now or once idle. With Install when idle
+//! (`check = "install"`) it downloads each new build as soon as it sees it and restarts once idle
+//! by itself; otherwise nothing is downloaded or applied without the user's asking. The requests
+//! go through `crate::update`, the code of `flottille update`, with the user's `curl`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ use flottille_core::store::Store;
 /// How often the daemon checks, after the check at its start.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// How often a restart asked for when idle looks whether an agent still runs.
+/// How often a restart asked for when idle looks whether something still runs.
 const IDLE_POLL: Duration = Duration::from_millis(500);
 
 /// How often the progress of a download is told, at most.
@@ -66,34 +67,67 @@ struct State {
     cancelling: bool,
     /// Why the last download failed.
     download_failed: Option<String>,
-    /// A restart asked for once no agent runs.
+    /// A restart asked for once idle.
     when_idle: bool,
 }
+
+/// What the daemon does of the updates on its own (`updates.toml`'s `check`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Checks, and leaves the download and the restart to the user: Check only.
+    Automatically,
+    /// Checks, downloads each new build as soon as it is seen and restarts once idle.
+    Install,
+    /// Makes no request at all.
+    Never,
+}
+
+impl Check {
+    fn of(value: &str) -> Option<Check> {
+        match value {
+            "automatically" => Some(Check::Automatically),
+            "install" => Some(Check::Install),
+            "never" => Some(Check::Never),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Check::Automatically => "automatically",
+            Check::Install => "install",
+            Check::Never => "never",
+        }
+    }
+}
+
+const CHECK_IS: &str = "check is \"automatically\", \"install\" or \"never\"";
 
 /// The name of the value of all machines that is the check for updates.
 pub const SHARED: &str = "update.check";
 
-/// Whether a value of the check for updates, `automatically` or `never`, checks.
-pub fn shared_check(value: &str) -> Result<bool, String> {
-    match value {
-        "automatically" => Ok(true),
-        "never" => Ok(false),
-        _ => Err("check is \"automatically\" or \"never\"".into()),
-    }
+/// A value of the check for updates: `automatically`, `install` or `never`.
+pub fn shared_check(value: &str) -> Result<Check, String> {
+    Check::of(value).ok_or_else(|| CHECK_IS.to_owned())
 }
 
 /// What applies here: `updates.toml`'s `check` (`own_check`), else all machines' value, else
 /// automatically.
-pub(crate) fn checks_automatically(paths: &Paths) -> Result<bool, String> {
+pub(crate) fn check_of(paths: &Paths) -> Result<Check, String> {
     Ok(own_check(paths)?.unwrap_or_else(|| {
         flottille_core::all_machines::value(paths, SHARED)
             .and_then(|value| shared_check(&value).ok())
-            .unwrap_or(true)
+            .unwrap_or(Check::Automatically)
     }))
 }
 
+/// Whether the daemon checks on its own.
+pub(crate) fn checks_automatically(paths: &Paths) -> Result<bool, String> {
+    check_of(paths).map(|check| check != Check::Never)
+}
+
 /// `updates.toml`'s `check`, none while the file says nothing of it.
-pub(crate) fn own_check(paths: &Paths) -> Result<Option<bool>, String> {
+pub(crate) fn own_check(paths: &Paths) -> Result<Option<Check>, String> {
     let file = paths.config.join("updates.toml");
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
@@ -103,11 +137,13 @@ pub(crate) fn own_check(paths: &Paths) -> Result<Option<bool>, String> {
     let document: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| format!("updates.toml: {}", e.message()))?;
-    match document.get("check").map(|check| check.as_str()) {
+    match document
+        .get("check")
+        .map(|check| check.as_str().and_then(Check::of))
+    {
         None => Ok(None),
-        Some(Some("automatically")) => Ok(Some(true)),
-        Some(Some("never")) => Ok(Some(false)),
-        Some(_) => Err("updates.toml: check: it is \"automatically\" or \"never\"".into()),
+        Some(Some(check)) => Ok(Some(check)),
+        Some(None) => Err(format!("updates.toml: {CHECK_IS}")),
     }
 }
 
@@ -129,7 +165,7 @@ fn shown(daemon: &Daemon) -> Value {
     let state = daemon.updates.state.lock().unwrap();
     let staged = binary().and_then(|binary| update::staged(&binary));
     let (channel, branch) = update::followed_now(paths);
-    let automatically = checks_automatically(paths);
+    let check = check_of(paths);
     json!({
         "version": update::VERSION,
         "full": crate::VERSION,
@@ -138,13 +174,10 @@ fn shown(daemon: &Daemon) -> Value {
         "channel": channel,
         "branch": branch,
         // A file that cannot be read means never: what the user wrote there is not overridden.
-        "check": match automatically {
-            Ok(true) => "automatically",
-            _ => "never",
-        },
+        "check": check.as_ref().map_or("never", |check| check.name()),
         "latest": state.latest,
         "ahead_of": state.ahead_of,
-        "failed": automatically.err().or_else(|| state.failed.clone()),
+        "failed": check.err().or_else(|| state.failed.clone()),
         "checking": state.checking,
         "staged": staged,
         "downloading": state.downloading.map(|(done, total)| json!({"done": done, "total": total})),
@@ -271,6 +304,49 @@ async fn check(daemon: &Arc<Daemon>) {
         break;
     }
     changed(daemon);
+    install_if_asked(daemon);
+}
+
+/// With Install when idle, what was seen is downloaded, and a build staged is applied once idle.
+fn install_if_asked(daemon: &Arc<Daemon>) {
+    if check_of(&daemon.paths) != Ok(Check::Install) {
+        return;
+    }
+    let staged = binary().and_then(|binary| update::staged(&binary));
+    let latest = daemon.updates.state.lock().unwrap().latest.clone();
+    match (staged, latest) {
+        (Some(staged), latest) if latest.as_ref().is_none_or(|latest| *latest == staged) => {
+            restart_when_idle(daemon);
+        }
+        (_, Some(_)) => {
+            start_download(daemon);
+        }
+        _ => {}
+    }
+}
+
+/// Starts downloading the latest build, unless a download runs.
+fn start_download(daemon: &Arc<Daemon>) {
+    {
+        let mut state = daemon.updates.state.lock().unwrap();
+        if state.downloading.is_some() {
+            return;
+        }
+        state.downloading = Some((0, None));
+        state.cancelling = false;
+        state.download_failed = None;
+    }
+    changed(daemon);
+    tokio::spawn(download(daemon.clone()));
+}
+
+/// Asks the restart once idle, once.
+fn restart_when_idle(daemon: &Arc<Daemon>) {
+    let already = std::mem::replace(&mut daemon.updates.state.lock().unwrap().when_idle, true);
+    if !already {
+        tokio::spawn(when_idle(daemon.clone(), daemon.stopping()));
+    }
+    changed(daemon);
 }
 
 /// Downloads and stages the latest build, off the daemon's workers, its progress told.
@@ -295,6 +371,7 @@ async fn download(daemon: Arc<Daemon>) {
     })
     .await
     .unwrap_or_else(|error| Err(error.to_string()));
+    let done = staged.is_ok();
     {
         let mut state = daemon.updates.state.lock().unwrap();
         state.downloading = None;
@@ -303,16 +380,26 @@ async fn download(daemon: Arc<Daemon>) {
         state.cancelling = false;
     }
     changed(&daemon);
+    // A download that failed waits for the next check, not tried again at once.
+    if done {
+        install_if_asked(&daemon);
+    }
 }
 
-fn running(daemon: &Daemon) -> Result<usize, Failure> {
+/// Whether a restart would cut something: an agent's turn, a run an agent started, a setup step
+/// or a workspace being made, a download. A session that only waits for its user, its process
+/// kept, does not count: it is resumed after the restart as after any.
+fn busy(daemon: &Daemon) -> Result<bool, Failure> {
     let agents = daemon
         .read(Store::agents)
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     Ok(agents
         .iter()
-        .filter(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working))
-        .count())
+        .any(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working))
+        || crate::runs::an_agent_s_run_goes_on(daemon)
+        || !daemon.step_outputs.lock().unwrap().is_empty()
+        || !daemon.preparing.lock().unwrap().is_empty()
+        || daemon.updates.state.lock().unwrap().downloading.is_some())
 }
 
 /// Stops the daemon to start it again from its binary, which applies what is staged.
@@ -322,10 +409,10 @@ fn restart(daemon: &Daemon) {
     daemon.stop();
 }
 
-/// Restarts once no agent runs, unless the daemon stops first.
+/// Restarts once idle (`busy`), unless the daemon stops first.
 async fn when_idle(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     loop {
-        if running(&daemon).is_ok_and(|running| running == 0) {
+        if busy(&daemon).is_ok_and(|busy| !busy) {
             restart(&daemon);
             return;
         }
@@ -339,7 +426,7 @@ async fn when_idle(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Set {
-    /// `automatically` or `never`.
+    /// `automatically`, `install` or `never`.
     check: Option<String>,
     /// `stable` or `beta`: the others are `flottille update --channel`'s, alpha with its branch.
     channel: Option<String>,
@@ -366,12 +453,9 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             }
             if check
                 .as_deref()
-                .is_some_and(|check| !matches!(check, "automatically" | "never"))
+                .is_some_and(|check| Check::of(check).is_none())
             {
-                return Err(Failure::new(
-                    "invalid-params",
-                    "check is \"automatically\" or \"never\"",
-                ));
+                return Err(Failure::new("invalid-params", CHECK_IS));
             }
             if channel
                 .as_deref()
@@ -404,7 +488,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 state.failed = None;
             }
             // A channel chosen is checked at once, the check's setting aside.
-            if channel.is_some() || check.as_deref() == Some("automatically") {
+            if channel.is_some() || matches!(check.as_deref(), Some("automatically" | "install")) {
                 let checking = daemon.clone();
                 tokio::spawn(async move { self::check(&checking).await });
             }
@@ -414,19 +498,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             let checking = daemon.clone();
             tokio::spawn(async move { self::check(&checking).await });
         }
-        "update.download" => {
-            {
-                let mut state = daemon.updates.state.lock().unwrap();
-                if state.downloading.is_some() {
-                    return Ok(shown_unlocked(state, daemon));
-                }
-                state.downloading = Some((0, None));
-                state.cancelling = false;
-                state.download_failed = None;
-            }
-            changed(daemon);
-            tokio::spawn(download(daemon.clone()));
-        }
+        "update.download" => start_download(daemon),
         "update.cancel" => {
             {
                 let mut state = daemon.updates.state.lock().unwrap();
@@ -448,16 +520,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             }
             match when.as_str() {
                 "now" => restart(daemon),
-                "idle" => {
-                    let already = std::mem::replace(
-                        &mut daemon.updates.state.lock().unwrap().when_idle,
-                        true,
-                    );
-                    if !already {
-                        tokio::spawn(when_idle(daemon.clone(), daemon.stopping()));
-                    }
-                    changed(daemon);
-                }
+                "idle" => restart_when_idle(daemon),
                 _ => {
                     return Err(Failure::new(
                         "invalid-params",
@@ -474,10 +537,4 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
         }
     }
     Ok(shown(daemon))
-}
-
-/// `shown`, the state's lock let go first.
-fn shown_unlocked(state: std::sync::MutexGuard<'_, State>, daemon: &Daemon) -> Value {
-    drop(state);
-    shown(daemon)
 }

@@ -104,7 +104,10 @@ pub fn run(
     version: Option<String>,
     force: bool,
     stage: bool,
+    when_idle: bool,
 ) -> Result<ExitCode> {
+    // Restarting once idle applies a build staged.
+    let stage = stage || when_idle;
     if branch.is_some() && channel.as_deref() != Some("alpha") {
         return Err("--branch names an alpha: give it with --channel alpha".into());
     }
@@ -186,6 +189,10 @@ pub fn run(
         if chosen {
             remember_choice(paths, &channel, branch.as_deref());
         }
+        if when_idle && let Some(mut client) = Client::connect(paths)? {
+            client.request("update.restart", serde_json::json!({"when": "idle"}))?;
+            println!("Flottille restarts to apply it once no agent works.");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let archive = fetch(&url)?;
@@ -218,6 +225,25 @@ pub fn run(
     if chosen {
         remember_choice(paths, &channel, branch.as_deref());
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `flottille update --auto install|check|never`: the setting of Settings, General, Version,
+/// written by the daemon, which acts on it at once.
+pub fn set_auto(paths: &Paths, auto: &str) -> Result<ExitCode> {
+    let check = match auto {
+        "check" => "automatically",
+        other => other,
+    };
+    Client::connect_or_start(paths)?.request("update.set", serde_json::json!({"check": check}))?;
+    println!(
+        "{}",
+        match check {
+            "install" => "Flottille installs its updates by itself once no agent works.",
+            "automatically" => "Flottille checks for updates; you download and apply them.",
+            _ => "Flottille never checks for updates by itself.",
+        }
+    );
     Ok(ExitCode::SUCCESS)
 }
 

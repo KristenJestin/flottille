@@ -10,8 +10,9 @@
 //! then folds away (`presence`; the amount moves in place, at most once a second, and does not
 //! fade), the message of a failure or a refusal unfolds and folds away (`presence_of`), the
 //! What's new link's ink fades over `HOVER` (`hoverable`), the buttons are the kit's (their
-//! hover and press fade), the check's choice and the channel's (Stable or Beta, acting at once)
-//! are the kit's `Segmented`, which slides its highlight; a channel the command line chose (an
+//! hover and press fade), the update's choice (Check only, Install when idle, Never) and the
+//! channel's (Stable or Beta, acting at once) are the kit's `Segmented`, which slides its
+//! highlight; a channel the command line chose (an
 //! alpha) is a line with two buttons that fades into the choice when one is taken (`changing`),
 //! the sentence of a build newer than its channel fades in the state line like any state, and
 //! the restart is asked in the one confirmation dialog (`Confirm`), which the shell draws (the
@@ -55,6 +56,8 @@ pub struct Shown {
     pub branch: Option<String>,
     /// Whether the daemon checks on its own (`updates.toml`'s `check`).
     pub automatically: bool,
+    /// Whether it installs each new build by itself once idle (`check = "install"`).
+    pub install: bool,
     /// The channel's latest build, when it is newer than this one.
     pub latest: Option<String>,
     /// The channel's latest build, when this build is newer than it (a beta kept above the
@@ -68,7 +71,7 @@ pub struct Shown {
     /// The bytes downloaded, and of how many when known.
     pub downloading: Option<(u64, Option<u64>)>,
     pub download_failed: Option<String>,
-    /// A restart is asked for once no agent runs.
+    /// A restart is asked for once idle.
     pub when_idle: bool,
     /// What the daemon's start refused of a staged build.
     pub refused: Option<String>,
@@ -87,6 +90,7 @@ impl Shown {
             channel: text("channel").unwrap_or_default(),
             branch: text("branch"),
             automatically: value["check"] != "never",
+            install: value["check"] == "install",
             latest: text("latest"),
             ahead_of: text("ahead_of"),
             failed: text("failed"),
@@ -121,6 +125,9 @@ impl Shown {
     /// The line of the update's state: a download is said once here, its amount and its bar
     /// are beside it.
     pub fn state_line(&self) -> String {
+        if let Some(waiting) = self.installed_when_idle() {
+            return waiting;
+        }
         if self.when_idle {
             return "Restarts to update once no agent runs".to_owned();
         }
@@ -146,6 +153,16 @@ impl Shown {
             );
         }
         "Up to date".to_owned()
+    }
+
+    /// What Install when idle says while its restart waits: `0.4.5-beta.7 will be installed when
+    /// idle`.
+    fn installed_when_idle(&self) -> Option<String> {
+        let staged = self
+            .staged
+            .as_ref()
+            .filter(|_| self.install && self.when_idle)?;
+        Some(format!("{staged} will be installed when idle"))
     }
 
     /// The channel as the window says it: an alpha with its branch.
@@ -217,6 +234,9 @@ impl Shown {
                 tooltip,
             })
         };
+        if let Some(waiting) = self.installed_when_idle() {
+            return said(DotKind::Hollow, waiting);
+        }
         if self.when_idle {
             return said(DotKind::Hollow, "Updates once no agent runs".to_owned());
         }
@@ -271,6 +291,9 @@ pub struct VersionSection {
     downloads: u32,
     /// A download is done: its bar is full and about to fold away.
     finishing: bool,
+    /// The window started again from the build that replaced its own: the update is said once the
+    /// daemon says its version.
+    announce: bool,
 }
 
 /// What a download's bar says.
@@ -293,7 +316,13 @@ impl VersionSection {
             download: None,
             downloads: 0,
             finishing: false,
+            announce: false,
         }
+    }
+
+    /// The window started again from the build that replaced its own: the update is said.
+    pub fn after_update(&mut self) {
+        self.announce = true;
     }
 
     pub fn shown(&self) -> Option<&Shown> {
@@ -350,6 +379,13 @@ impl VersionSection {
                 }
             }
             None => {}
+        }
+        // The daemon came back on the build it staged, or this window on its new build.
+        let updated = self.shown.as_ref().is_some_and(|was| {
+            was.staged.as_ref() == Some(&shown.version) && was.version != shown.version
+        });
+        if !shown.version.is_empty() && (updated || std::mem::take(&mut self.announce)) {
+            toast(Toast::success(format!("Updated to {}", shown.version)), cx);
         }
         self.shown = Some(shown);
         cx.notify();
@@ -441,12 +477,9 @@ impl VersionSection {
         self.ask("update.set", json!({"channel": channel}), cx);
     }
 
-    pub fn set_automatically(&mut self, automatically: bool, cx: &mut Context<Self>) {
-        let check = if automatically {
-            "automatically"
-        } else {
-            "never"
-        };
+    /// What the daemon does of updates by itself: `automatically` (Check only), `install` or
+    /// `never`.
+    pub fn set_check(&mut self, check: &'static str, cx: &mut Context<Self>) {
         self.ask("update.set", json!({"check": check}), cx);
         // Chosen here, it is this machine's own, which its Settings mark.
         self.shell
@@ -593,7 +626,7 @@ impl VersionSection {
 
 impl VersionSection {
     /// The value of the Channel row: Stable or Beta as a choice that acts at once, as Appearance
-    /// and Check for updates do; a channel the command line chose (an alpha with its branch)
+    /// and the update's choice do; a channel the command line chose (an alpha with its branch)
     /// is said, with a way back to either. The swap between the two fades.
     fn channel_choice(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
@@ -761,20 +794,25 @@ impl Render for VersionSection {
                 .on_click(cx.listener(|this, _, _, cx| this.check_now(cx))),
         );
         let channel = self.channel_choice(&shown, cx);
-        let check = Segmented::new(
-            "version-check",
-            "Check for updates",
-            [("automatically", "Automatically"), ("never", "Never")],
-            if shown.automatically { 0 } else { 1 },
-        )
-        .disabled(self.asking)
-        .on_choose({
-            let this = cx.entity().downgrade();
-            move |index, _, cx| {
-                this.update(cx, |this, cx| this.set_automatically(index == 0, cx))
-                    .ok();
-            }
-        });
+        const CHECKS: [(&str, &str); 3] = [
+            ("automatically", "Check only"),
+            ("install", "Install when idle"),
+            ("never", "Never"),
+        ];
+        let chosen = match (shown.install, shown.automatically) {
+            (true, _) => 1,
+            (false, true) => 0,
+            (false, false) => 2,
+        };
+        let check = Segmented::new("version-check", "Updates", CHECKS, chosen)
+            .disabled(self.asking)
+            .on_choose({
+                let this = cx.entity().downgrade();
+                move |index, _, cx| {
+                    this.update(cx, |this, cx| this.set_check(CHECKS[index].0, cx))
+                        .ok();
+                }
+            });
         let card = div()
             .id("version-card")
             .p(space::LG)

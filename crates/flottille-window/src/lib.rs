@@ -144,6 +144,8 @@ pub struct Build {
     pub reexec: shell::Reexec,
     pub program: Program,
     pub open: Option<String>,
+    /// The window started again from the build that replaced its own: it says the update.
+    pub updated: bool,
 }
 
 /// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
@@ -182,6 +184,9 @@ pub fn run(
                     shell.set_program(build.program);
                     if let Some(page) = &build.open {
                         shell.reopen(page);
+                    }
+                    if build.updated {
+                        shell.after_update(cx);
                     }
                     shell
                 });

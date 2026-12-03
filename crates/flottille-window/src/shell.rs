@@ -5835,6 +5835,12 @@ impl Shell {
         })
     }
 
+    /// This window started again from the build that replaced its own: it says the update once
+    /// the daemon says its version.
+    pub fn after_update(&mut self, cx: &mut Context<Self>) {
+        self.version.update(cx, |section, _| section.after_update());
+    }
+
     pub fn version(&self) -> &Entity<crate::version::VersionSection> {
         &self.version
     }

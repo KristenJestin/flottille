@@ -331,6 +331,9 @@ enum Command {
         /// The page to open, as a window that started again from a new build names it
         #[arg(long, hide = true)]
         open: Option<String>,
+        /// Started again from a new build: the window says the update once it is in
+        #[arg(long, hide = true)]
+        updated: bool,
     },
     /// Replace Flottille with the latest build of a channel, its sum checked first
     Update {
@@ -352,6 +355,18 @@ enum Command {
         /// what runs
         #[arg(long)]
         stage: bool,
+        /// Stage it, and have the daemon restart to apply it once no agent works, this once
+        #[arg(long, conflicts_with = "force")]
+        when_idle: bool,
+        /// What the daemon does of updates by itself: install them once idle, check only, or
+        /// never check
+        #[arg(
+            long,
+            value_name = "WHAT",
+            value_parser = ["install", "check", "never"],
+            conflicts_with_all = ["channel", "branch", "version", "force", "stage", "when_idle"]
+        )]
+        auto: Option<String>,
     },
     /// What changed since the version you last ran, or since one you name
     Changes {
@@ -740,7 +755,14 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             version,
             force,
             stage,
-        } => return update::run(&paths, channel, branch, version, force, stage),
+            when_idle,
+            auto,
+        } => {
+            return match auto {
+                Some(auto) => update::set_auto(&paths, &auto),
+                None => update::run(&paths, channel, branch, version, force, stage, when_idle),
+            };
+        }
         Command::Bridge {
             agent: BridgeAgent::Claude,
         } => return bridge::run(&paths),
@@ -749,7 +771,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => return codex_bridge::run(&paths),
         Command::ReadPage { .. } => unreachable!("the page's reader returns before the paths"),
         Command::BrowserNetwork => unreachable!("the namespace's holder never returns"),
-        Command::Window { open } => {
+        Command::Window { open, updated } => {
             // One window: a second command brings the open one to the front and leaves. When
             // that cannot be told (no runtime folder to hold the place), another window is
             // better than none.
@@ -796,6 +818,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     reexec: std::sync::Arc::new(window_again),
                     program: std::sync::Arc::new(|| program::own(program::Started::Here)),
                     open,
+                    updated,
                 },
             );
         }
@@ -842,7 +865,7 @@ fn window_again(page: Option<String>) -> bool {
         return false;
     }
     let mut command = std::process::Command::new(&new);
-    command.arg("window");
+    command.args(["window", "--updated"]);
     if let Some(page) = page {
         command.args(["--open", &page]);
     }

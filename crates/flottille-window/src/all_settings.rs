@@ -514,7 +514,7 @@ fn listed(value: &str) -> Vec<String> {
 
 /// The two ends of a choice between nothing shared and two values.
 const RESUME: [&str; 3] = ["", "true", "false"];
-const UPDATES: [&str; 3] = ["", "automatically", "never"];
+const UPDATES: [&str; 4] = ["", "automatically", "install", "never"];
 
 pub struct AllSettings {
     shell: crate::commands::ShellOf,
@@ -1179,10 +1179,11 @@ impl AllSettings {
                 let this = cx.entity().downgrade();
                 let check = Segmented::new(
                     "all-update-check",
-                    "Check for updates",
+                    "Updates",
                     [
                         ("own", "Each machine's own"),
-                        ("automatically", "Automatically"),
+                        ("automatically", "Check only"),
+                        ("install", "Install when idle"),
                         ("never", "Never"),
                     ],
                     chosen,
