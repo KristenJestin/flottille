@@ -1436,12 +1436,14 @@ impl AllSettings {
 
 /// `section`, the block `part` of a machine's page, with what all machines have to do with it
 /// while the machine has a hub: what stays the machine's, why a value of all machines is ignored
-/// there, and, above it, the mark of where its values come from with the way back. Each unfolds
-/// and folds away.
+/// there, and, above it, the mark of where its values come from with the way back, which names
+/// `of` (the other machine whose page this is) where the machine changed them. Each unfolds and
+/// folds away.
 pub fn around(
     shared: &Entity<AllSettings>,
     part: &'static str,
     hub: bool,
+    of: Option<&str>,
     section: AnyElement,
     cx: &gpui_kit::App,
 ) -> AnyElement {
@@ -1483,6 +1485,7 @@ pub fn around(
         div().pb(space::SM).child(
             SharedMark::new(format!("shared-{part}"))
                 .own(mine)
+                .machine(of.map(str::to_owned))
                 .on_reset(move |_, cx| {
                     let own = own.clone();
                     to.update(cx, |shared, cx| shared.use_all(own, cx)).ok();

@@ -2801,7 +2801,14 @@ impl SettingsPage {
             _ => return drawn,
         };
         let hub = self.has_hub(cx);
-        crate::all_settings::around(&self.all_settings, marked, hub, drawn, cx)
+        crate::all_settings::around(
+            &self.all_settings,
+            marked,
+            hub,
+            self.of.as_deref(),
+            drawn,
+            cx,
+        )
     }
 
     fn drawn_part(
@@ -2866,8 +2873,9 @@ impl Render for SettingsPage {
             self.usage.update(cx, |usage, cx| usage.ensure(cx));
         }
         let hub = self.has_hub(cx);
-        self.about
-            .update(cx, |about, cx| about.place(all, hub, window, cx));
+        self.about.update(cx, |about, cx| {
+            about.place(all, hub, self.of.clone(), window, cx)
+        });
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
             // Only what every machine may share.
             _ if all => {
@@ -3023,6 +3031,7 @@ impl Render for SettingsPage {
                         &self.all_settings,
                         part_of(part),
                         hub,
+                        self.of.as_deref(),
                         section,
                         cx,
                     ),

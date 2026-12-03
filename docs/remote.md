@@ -2303,21 +2303,23 @@ shared yet.`, a line that folds away once a value is shared. A change there is s
 all machines, each section by its own Save, drawn once something differs; a model is chosen from
 this machine's providers, or `Each machine's own`. On a machine that has a hub, each setting says
 where its value comes from, with the kit's tag: `All machines` while it shows the value all machines
-use, `This machine` once this machine changed it, with **Use all machines' value** beside it (on a machine's page: New sessions, Sessions,
+use, `This machine` once this machine changed it (the machine's name on another machine's page, where
+`This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
 guidance, Long tool results, Appearance, Specs, Automatic subscriptions, and on this machine's
 Version), a value it ignores is said above it, and Appearance and Version say what stays the
 machine's. A block of several settings has one mark, on its own line above it, and says `This
 machine` while any of its settings is the machine's own. With this machine alone (no other runner)
 there is no mark.
-On a machine, each field of About you carries its mark on its label line, over the field's width, so
-that it pushes nothing; a field changed there is that machine's own: its edge takes the colour of
-what waits (`wait`), its mark says `This machine` and **Use all machines' value** beside it drops
-it. The section does not say it again in a sentence. A section that
+On a machine, each field of About you carries its mark at the right end of its label line (the
+kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never drawn under it, and
+the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
+own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
+machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
 belongs to the machine alone (Providers, Forges, Vault, the folder of travelled projects, Developer
 mode, Check) says `This machine only.` above it. Each of these moves: a block's line unfolds and
-folds with its gap, a mark fades in and out and fades to its other word (`changing`), the way back
-fades in and out and on hover, the edge fades over `PANEL`, and All
+folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back
+unfolds sideways and fades in and out, so that the tag slides, and fades on hover, the edge fades over `PANEL`, and All
 machines' page enters staggered as another machine's does.
 
 ## The repository

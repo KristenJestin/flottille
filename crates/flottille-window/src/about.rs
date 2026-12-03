@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::actions::Command;
 use crate::commands::{boxed_edged, line_field, perform_later, spaced, stack};
-use crate::shared_mark::{SharedMark, on_label_line};
+use crate::shared_mark::SharedMark;
 
 /// The way back of a field changed on a machine.
 pub const USE_ALL: &str = "Use all machines' value";
@@ -115,6 +115,9 @@ pub struct AboutEditor {
     on_all: bool,
     /// The machine has a hub and another machine to share with: Settings offers All machines.
     hub: bool,
+    /// The other machine whose page this is, by name: its mark names it, since "This machine"
+    /// would read as the window's own.
+    of: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,6 +141,7 @@ impl AboutEditor {
             resetting: false,
             on_all: false,
             hub: false,
+            of: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -145,8 +149,16 @@ impl AboutEditor {
     /// Where the section is drawn: on All machines, or on a machine, which has a hub and another
     /// machine to share with or not. Coming to All machines or leaving it puts in the fields what
     /// that place holds.
-    pub fn place(&mut self, on_all: bool, hub: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn place(
+        &mut self,
+        on_all: bool,
+        hub: bool,
+        of: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.hub = hub;
+        self.of = of;
         if self.on_all == on_all {
             return;
         }
@@ -415,23 +427,17 @@ impl AboutEditor {
         cx.notify();
     }
 
-    /// `field` with the mark of where its value comes from on its label line, while the machine
-    /// has a hub: All machines, or This machine with the way back.
-    fn marked_field(
-        &self,
-        key: &'static str,
-        field: impl IntoElement,
-        shown: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    /// The mark of where the value of `key` comes from, for its field's label line while the
+    /// machine has a hub: All machines, or the machine with the way back.
+    fn mark_of(&self, key: &'static str, shown: bool, cx: &mut Context<Self>) -> SharedMark {
         let editor = cx.entity().downgrade();
-        let mark = SharedMark::new(format!("about-{key}"))
+        SharedMark::new(format!("about-{key}"))
             .shown(shown)
             .own(self.is_own(key))
+            .machine(self.of.clone())
             .on_reset(move |_, cx| {
                 editor.update(cx, |editor, cx| editor.use_all(key, cx)).ok();
-            });
-        on_label_line(field, mark)
+            })
     }
 
     /// The edge of the field `key`'s box: the colour of what is set apart while the machine holds
@@ -458,12 +464,18 @@ impl Render for AboutEditor {
         };
         let limit = self.shown.as_ref().map_or(8_000, |shown| shown.limit);
         let edges = KEYS.map(|key| self.edge(key, window, cx));
+        // On a machine that has a hub, each field says where its value comes from.
+        let follows = !self.on_all
+            && self.hub
+            && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
+        let [name_mark, pronouns_mark, notes_mark] = KEYS.map(|key| self.mark_of(key, follows, cx));
         let name = Field::new(
             "about-name",
             "Name",
             boxed_edged("about-name-box", Input::new(&fields.name), edges[0], cx),
         )
         .optional()
+        .trailing(name_mark)
         .hint("What agents call you.");
         let pronouns = Field::new(
             "about-pronouns",
@@ -476,6 +488,7 @@ impl Render for AboutEditor {
             ),
         )
         .optional()
+        .trailing(pronouns_mark)
         .hint("One line: he/him, she/her, they.");
         let notes = Field::new(
             "about-notes",
@@ -495,6 +508,7 @@ impl Render for AboutEditor {
                 .test_support(),
         )
         .optional()
+        .trailing(notes_mark)
         .hint(format!("At most {limit} characters."));
         let footer = div()
             .flex()
@@ -517,13 +531,6 @@ impl Render for AboutEditor {
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )),
             );
-        // On a machine that has a hub, each field says where its value comes from.
-        let follows = !self.on_all
-            && self.hub
-            && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
-        let name = self.marked_field("name", name, follows, cx);
-        let pronouns = self.marked_field("pronouns", pronouns, follows, cx);
-        let notes = self.marked_field("notes", notes, follows, cx);
         Section::new("about", "About you")
             .sentence(SENTENCE)
             .child(
