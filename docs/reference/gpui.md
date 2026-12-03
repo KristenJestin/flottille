@@ -272,9 +272,11 @@ the wrong code first).
     it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
     whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
     for what is on or off, a segmented choice for two to four values that exclude each other (a
-    mode, a level), a select beyond four: never a switch for a choice that is not yes or no.
-    Every edit is a dialog, never a form typed on the page: a section says the state and holds
-    the buttons. A project's settings have six tabs (Repositories,
+    mode, a level), a select beyond four: never a switch for a choice that is not yes or no
+    (the compaction's selects of four values wait for the kit's `Segmented` to take four, a
+    follow-up of #1145). Every edit is a dialog, never a form typed on the page: a section says
+    the state and holds the buttons (a project's own workspaces folder, still typed in place,
+    waits for the same follow-up). A project's settings have six tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault); the project page four at most and room for
     a fifth (Progress, for a project with a tracker). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
