@@ -13,7 +13,7 @@ use gpui_design_system::follow_theme;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, Chosen, EmptyLine, Field, Icon, Item, Listing, ModelChoice, ModelEntry, Section,
-    Segmented, SetHere, Switch, Toast, fade, palette, presence, presence_of, space, toast,
+    Segmented, Switch, Toast, fade, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -23,9 +23,9 @@ use gpui_kit::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::about::USE_ALL;
 use crate::actions::Command;
 use crate::commands::{boxed, line_field, perform_later};
+use crate::shared_mark::SharedMark;
 
 /// The sections of All machines, top to bottom, after About you.
 pub const SECTIONS: [&str; 13] = [
@@ -1436,13 +1436,14 @@ impl AllSettings {
 
 /// `section`, the block `part` of a machine's page, with what all machines have to do with it
 /// while the machine has a hub: what stays the machine's, why a value of all machines is ignored
-/// there, and, under it, the mark of what the machine holds itself with the way back. Each unfolds
-/// and folds away.
+/// there, and, above it, the mark of where its values come from with the way back, which names
+/// `of` (the other machine whose page this is) where the machine changed them. Each unfolds and
+/// folds away.
 pub fn around(
     shared: &Entity<AllSettings>,
     part: &'static str,
     hub: bool,
-    machine: &str,
+    of: Option<&str>,
     section: AnyElement,
     cx: &gpui_kit::App,
 ) -> AnyElement {
@@ -1476,21 +1477,26 @@ pub fn around(
     });
     let mine = !own.is_empty();
     let to = shared.downgrade();
-    let marked = SetHere::new(
-        ElementId::Name(format!("shared-{part}").into()),
-        section,
-        format!("Changed on {machine}"),
-        USE_ALL,
-    )
-    .set(mine)
-    .on_reset(move |_, cx| {
-        let own = own.clone();
-        to.update(cx, |shared, cx| shared.use_all(own, cx)).ok();
-    });
+    // The block's own line above it, which unfolds with the hub: where its values come from. A
+    // block holds several settings, so it says This machine while any one is the machine's own.
+    let mark = presence(
+        ElementId::Name(format!("shared-{part}-block").into()),
+        hub,
+        div().pb(space::SM).child(
+            SharedMark::new(format!("shared-{part}"))
+                .own(mine)
+                .machine(of.map(str::to_owned))
+                .on_reset(move |_, cx| {
+                    let own = own.clone();
+                    to.update(cx, |shared, cx| shared.use_all(own, cx)).ok();
+                }),
+        ),
+    );
     let muted = p.mute;
     div()
         .flex()
         .flex_col()
+        .child(mark)
         .children(stays)
         .child(presence_of(
             ElementId::Name(format!("shared-{part}-ignored-block").into()),
@@ -1510,7 +1516,7 @@ pub fn around(
                     .into_any_element()
             },
         ))
-        .child(marked)
+        .child(section)
         .into_any_element()
 }
 

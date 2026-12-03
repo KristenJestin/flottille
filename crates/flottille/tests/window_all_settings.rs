@@ -17,6 +17,7 @@ use flottille_link::{DeviceKey, Request};
 use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::link::Sign;
+use flottille_window::shared_mark::{ALL, THIS};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -78,15 +79,6 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
         window
             .try_find(id)
             .and_then(|found| found.label().map(str::to_owned))
-    })
-}
-
-fn top(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
-    let id = id.to_owned();
-    cx.update(|window, _| {
-        window
-            .try_find(id)
-            .map(|found| f32::from(found.bounds().origin.y))
     })
 }
 
@@ -225,32 +217,46 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     click(&shell, "settings-tabs-agents", cx);
 
     until(&shell, cx, "the section is the server's own", |cx| {
-        present(cx, "shared-sessions-set")
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some("server")
     });
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, "shared-sessions-set").as_deref(),
-        Some("Changed on server")
-    );
     assert_eq!(label(cx, "shared-sessions-reset").as_deref(), Some(USE_ALL));
-    // Another section follows all machines: it says nothing.
-    assert!(!present(cx, "shared-new-sessions-set"));
-    let marked = top(cx, "shared-sessions-set").expect("the mark");
+    // Another section follows all machines: it says so.
+    assert_eq!(
+        label(cx, "shared-new-sessions-mark-tag").as_deref(),
+        Some(ALL)
+    );
+    assert!(!present(cx, "shared-new-sessions-reset"));
 
     cx.update(|window, cx| window.click("shared-sessions-reset".to_owned(), cx));
-    // The mark folds away over several frames.
-    let mut tops = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while present(cx, "shared-sessions-set") {
-        assert!(Instant::now() < deadline, "the mark never went");
-        step(&shell, cx);
-        tops.extend(top(cx, "shared-sessions-set"));
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(!tops.is_empty(), "the mark went at once: {marked}");
+    until(&shell, cx, "the section follows all machines", |cx| {
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some(ALL)
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "shared-sessions-reset"), "the way back went");
     eventually("the server follows all machines again", || {
         call(&server, "sessions.show")["days"] == 30
     });
+}
+
+/// From pc's window, pc's own page says "This machine"; another machine's names it.
+#[gpui_kit::test]
+fn on_the_windows_own_page_a_changed_section_says_this_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    share(&pc, json!({"sessions.end_inactive_days": "30"}));
+    eventually("pc follows", || call(&pc, "sessions.show")["days"] == 30);
+    pc.user.call("sessions.set", json!({"days": 3})).unwrap();
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    click(&shell, "settings-tabs-agents", cx);
+
+    until(&shell, cx, "the section is pc's own", |cx| {
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some(THIS)
+    });
+    assert_eq!(
+        label(cx, "shared-new-sessions-mark-tag").as_deref(),
+        Some(ALL)
+    );
 }
 
 #[gpui_kit::test]
@@ -309,6 +315,9 @@ fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualT
     until(shell, cx, "the feature is a row", |cx| {
         present(cx, &format!("features-{feature}"))
     });
+    // The list replaces its skeleton over a motion that clips the rows below the skeleton's height
+    // until it ends: a row is there before it can be clicked, whenever the answer came late.
+    settle(shell, cx);
     click(shell, &format!("features-{feature}"), cx);
     until(shell, cx, "its page is in", |cx| present(cx, id));
     settle(shell, cx);
