@@ -199,15 +199,33 @@ assignees added by two people). A merge whose `gh pr view` names the merger is s
 no read of the history.
 
 The subscriptions say it (`by Maya`, `by stale[bot] (a bot)`, `by someone the tracker does not
-name`); a bot's change is not delivered to a subscription `from: people`. A change by an agent of
-Flottille is not marked as one yet: Flottille records no status change, assignment or closing it
-made (#1625).
+name`); a bot's change is not delivered to a subscription `from: people`.
+
+**A change an agent made says so** (`closed by an agent (bench)`, as a comment says it was posted
+by one). An agent works through the user's own sign-in, so no tracker can tell it from the user:
+Flottille records what its tools write, once the forge or the tracker took it, with the agent and
+the time (`posts`, kind `change`, [`forges.md`](forges.md), "What Flottille posts is recorded"): a
+`tickets` `close`, `reopen`, `status` and the assignees an `edit` puts on or takes off an issue,
+and a `forge` `merge`, `close`, `reopen` and the draft an `edit` makes ready or not. A change the
+round finds is an agent's when it matches such a record: **the same item, the same kind of change,
+the same new value** (a status or a login as the tracker spells it, in any case), written **after
+the round before it read the item** (less the overlap of the polls); else it is the tracker's actor,
+as above. Each thing a change did is matched (an `item.changed` that adds two assignees needs both,
+by one agent, or it is not the agent's). Two refusals keep it from being a guess: the tracker
+naming **another account than the user's own** (or a bot) for the change says it was not the agent,
+which works through the user's account and no other; and an item with no round before it
+(nothing to date the write against) credits no one. An agent is named by its session's title, else
+its id; the event's `actor` is then `{"agent": "bench", ...}` with what the tracker said, and the
+change is not delivered to a subscription `from: people`. A Jira assignment is not recorded: the
+tool gives an account, and no event names it back. A change made by hand, or by an agent in
+another way, stays the tracker's.
 
 | Source | Where the history is read | |
 |---|---|---|
 | GitHub issues and pull requests | `gh api repos/{owner}/{repo}/issues/{n}/events --hostname github.com --paginate --jq …` (the `closed`, `reopened`, `assigned`, `unassigned`, `merged` events and their `actor`; for a pull request the same endpoint), the events since the round before it | the newest event that says the change; an assignment is the one that names the assignee |
-| Jira | none, **from the documentation alone, not from a real `acli`** (not installed where this was written): its reference page lists `acli jira workitem view` with `--fields`, `--json` and `--web` only, with no changelog nor `expand`, and `acli` has no REST command (read 2026-12-02, the command reference of Atlassian) | `unknown` |
-| Bitbucket (`bkt`) | none yet: `bkt api` would reach the pull request's activity, which no code reads | `unknown` |
+| Jira | none, **from the documentation alone, not from a real `acli`** (not installed where this was written): its reference page lists `acli jira workitem view` with `--fields`, `--json` and `--web` only, with no changelog nor `expand`, and `acli` has no REST command (read 2026-12-02, and again 2026-12-03 for #1625: `workitem view` takes `--fields`, `--json` and `--web`; the changelog is REST's `expand=changelog`, which `acli` does not reach; Atlassian's newer Teamwork Graph CLI is said to have changelog commands, not checked) | `unknown` |
+| Bitbucket Cloud (`bkt`) | `bkt api /repositories/{owner}/{repo}/pullrequests/{id}` (`closed_by`, `state`, `updated_on`): who merged or declined it, when it is not open | the one `closed_by` names; a status or an assignment is not said there: `unknown` |
+| Bitbucket Data Center (`bkt`) | `bkt api /rest/api/1.0/projects/{p}/repos/{r}/pull-requests/{id}/activities` (`MERGED`, `DECLINED`, `REOPENED`, with their `user` and `createdDate`), already read for the comments | the newest of them that says the change, after the round before it; the sign-in's own account is not known there, so `you` is never said |
 | GitLab | no GitLab source of items | |
 
 A live read (`tickets show`, a subscription reading what is so now) stores what it read with no

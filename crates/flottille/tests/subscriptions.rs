@@ -4469,6 +4469,27 @@ fn named(user: &User, id: &str, title: &str) {
 /// The call of `tool` the agent makes, held for the user, then allowed: returns once the fake
 /// `gh` was asked `verb` (`issue close`).
 fn done_by_the_agent(user: &User, mcp: &Mcp, tool: &str, args: Value, verb: &str) {
+    allowed(user, mcp, tool, args);
+    eventually(&format!("gh {verb}"), || {
+        asked_of(&user.gh_received(), verb)
+    });
+}
+
+/// Whether the calls `received` hold one that starts with `verb`.
+fn asked_of(received: &[Value], verb: &str) -> bool {
+    received.iter().any(|call| {
+        let words: Vec<&str> = call["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        words.join(" ").starts_with(verb)
+    })
+}
+
+/// The call of `tool` the agent makes, held for the user, then allowed.
+fn allowed(user: &User, mcp: &Mcp, tool: &str, args: Value) {
     let answer = mcp.call(tool, args);
     assert!(!answer.error, "{}", answer.text);
     let number: u64 = answer
@@ -4479,17 +4500,6 @@ fn done_by_the_agent(user: &User, mcp: &Mcp, tool: &str, args: Value, verb: &str
         .unwrap_or_else(|| panic!("not held: {}", answer.text));
     user.call("approval.approve", json!({"number": number}))
         .unwrap();
-    eventually(&format!("gh {verb}"), || {
-        user.gh_received().iter().any(|call| {
-            let words: Vec<&str> = call["args"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str)
-                .collect();
-            words.join(" ").starts_with(verb)
-        })
-    });
 }
 
 /// The fake `gh` signed in as `login`, answering the issue #5 as `issue` and its events as
@@ -4660,19 +4670,26 @@ fn a_change_an_agent_made_is_not_delivered_to_a_subscription_for_people_only() {
     named(&user, &id, "bench");
     subscribe_ticket(
         &mcp,
-        json!({"ticket": "#5", "events": ["closed"], "from": "people"}),
+        json!({"ticket": "#5", "events": ["assigned"], "from": "people"}),
     );
 
     done_by_the_agent(
         &user,
         &mcp,
         "tickets",
-        json!({"action": "close", "ticket": "#5"}),
-        "issue close",
+        json!({"action": "edit", "ticket": "#5", "assignees": ["alice"]}),
+        "issue edit",
     );
-    let mut closed = issue(json!([]));
-    closed["state"] = "CLOSED".into();
-    script_issue_events_of(&user, "maya", closed, closed_by("maya"));
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    script_issue_events_of(
+        &user,
+        "maya",
+        assigned,
+        json!([{"event": "assigned", "actor": {"login": "maya", "type": "User"},
+                "assignee": {"login": "alice", "type": "User"},
+                "created_at": "2999-01-01T10:00:00Z"}]),
+    );
     a_round(&user);
 
     assert!(delivered(&user).is_empty(), "{:?}", delivered(&user));
@@ -4682,7 +4699,10 @@ fn a_change_an_agent_made_is_not_delivered_to_a_subscription_for_people_only() {
 fn a_pull_request_an_agent_closed_says_it_was_an_agent_s() {
     let user = user();
     fixture(&user);
-    script(&user, pull());
+    user.gh_script(json!({
+        "user": {"login": "maya"},
+        "pulls": {"acme/api": {"app/login": changed(pull())}}
+    }));
     let (id, mcp) = agent(&user);
     named(&user, &id, "bench");
     subscribe(&mcp, json!({"events": ["closed"]}));
@@ -4725,6 +4745,30 @@ fn a_bitbucket_pull_request_change_says_who_made_it() {
         let mut script: Value =
             serde_json::from_str(&std::fs::read_to_string(user.path("bkt/script.json")).unwrap())
                 .unwrap();
+        let base = "/rest/api/1.0/projects/APP/repos/api/pull-requests";
+        match shape {
+            Bitbucket::Cloud => {
+                let list = "/repositories/acme/api/pullrequests";
+                for pull in script["api"][list]["values"].as_array_mut().unwrap() {
+                    pull["state"] = "MERGED".into();
+                    pull["updated_on"] = "2999-06-01T10:00:00+00:00".into();
+                }
+                script["api"][format!("{list}/12")] = json!({
+                    "participants": [], "state": "MERGED",
+                    "closed_by": {"display_name": "Maya"},
+                    "updated_on": "2999-06-01T10:00:00+00:00"});
+            }
+            Bitbucket::DataCenter => {
+                // Merged, it is no longer among the open ones: it is read by itself.
+                let mut pull = script["api"][base]["values"][0].clone();
+                pull["state"] = "MERGED".into();
+                pull["updatedDate"] = 32_500_000_000_000u64.into();
+                script["api"][base] = json!({"values": []});
+                script["api"][format!("{base}/12")] = pull;
+                script["api"][format!("{base}/12/activities")] = json!({"values": [{"action": "MERGED", "createdDate": 32_500_000_000_000u64,
+                        "user": {"name": "maya", "displayName": "Maya"}}]});
+            }
+        }
         for pull in script["pulls"]
             .as_object_mut()
             .unwrap()
@@ -4732,23 +4776,6 @@ fn a_bitbucket_pull_request_change_says_who_made_it() {
             .flat_map(|pulls| pulls.as_array_mut().unwrap())
         {
             pull["state"] = "MERGED".into();
-            match shape {
-                Bitbucket::Cloud => pull["updated_on"] = "2999-06-01T10:00:00+00:00".into(),
-                Bitbucket::DataCenter => pull["updatedDate"] = 32_500_000_000_000u64.into(),
-            }
-        }
-        match shape {
-            Bitbucket::Cloud => {
-                script["api"]["/repositories/acme/api/pullrequests/12"] = json!({
-                    "participants": [], "state": "MERGED",
-                    "closed_by": {"display_name": "Maya"},
-                    "updated_on": "2999-06-01T10:00:00+00:00"});
-            }
-            Bitbucket::DataCenter => {
-                script["api"]["/rest/api/1.0/projects/APP/repos/api/pull-requests/12/activities"] =
-                    json!({"values": [{"action": "MERGED", "createdDate": 32_500_000_000_000u64,
-                        "user": {"name": "maya", "displayName": "Maya"}}]});
-            }
         }
         user.bkt_script(script);
         a_round(&user);
@@ -4759,4 +4786,80 @@ fn a_bitbucket_pull_request_change_says_who_made_it() {
             "{shape:?}: {delivery}"
         );
     }
+}
+
+#[test]
+fn a_pull_request_an_agent_merged_says_it_was_an_agent_s() {
+    let user = user();
+    fixture(&user);
+    let mut green = pull();
+    green["statusCheckRollup"] = json!([check("build", "COMPLETED", "SUCCESS", 1)]);
+    green["isCrossRepository"] = false.into();
+    user.gh_script(json!({
+        "user": {"login": "maya"},
+        "pulls": {"acme/api": {"app/login": changed(green.clone())}}
+    }));
+    let (id, mcp) = agent(&user);
+    named(&user, &id, "bench");
+    subscribe(&mcp, json!({"events": ["merged"]}));
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "merge", "repository": "api"}),
+        "pr merge",
+    );
+    green["state"] = "MERGED".into();
+    user.gh_script(json!({
+        "user": {"login": "maya"},
+        "pulls": {"acme/api": {"app/login": changed(green)}},
+        "events": {"acme/api": {"12": [
+            {"event": "merged", "actor": {"login": "maya", "type": "User"},
+             "created_at": "2999-01-01T10:00:01Z"}]}}
+    }));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The pull request #12 of api was merged by an agent (bench)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_jira_status_change_an_agent_made_says_it_was_an_agent_s() {
+    // Jira gives no author through `acli`; Flottille's own record of the transition does.
+    let user = user().with_fake_acli();
+    fixture(&user);
+    track(
+        &user,
+        json!({"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"]}),
+    );
+    script(&user, pull());
+    user.acli_script(json!({"items": {"ABC-1": work_item("To Do")},
+        "transitions": {"ABC-1": ["Blocked"]}}));
+    let (id, mcp) = agent(&user);
+    named(&user, &id, "bench");
+    subscribe_ticket(&mcp, json!({"ticket": "ABC-1", "events": ["status"]}));
+
+    allowed(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "status", "ticket": "ABC-1", "status": "blocked"}),
+    );
+    eventually("acli transition", || {
+        asked_of(&user.acli_received(), "jira workitem transition")
+    });
+    // The tracker now says what the transition made of it.
+    user.acli_script(json!({"items": {"ABC-1": work_item("Blocked")},
+        "transitions": {"ABC-1": ["Blocked"]}}));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("Its status changed from To Do to Blocked, by an agent (bench)."),
+        "{delivery}"
+    );
 }

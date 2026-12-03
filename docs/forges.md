@@ -1247,7 +1247,12 @@ store keeps, for each post that succeeded: the project, the forge or tracker (`g
 `bitbucket`, `jira`), the repository (the repository's path in the project for a pull request, the
 tracker's repository for a GitHub issue, none for Jira), the pull request's number or the ticket's
 key, whether it is a `comment` or the item's own `body` (its description), the comment's id when
-the forge answered one, a hash of the text and the time. A post that failed is not recorded. The
+the forge answered one, a hash of the text and the time. A post that failed is not recorded. A
+change an agent's tool made (a closing, a reopening, a status, the assignees put on or taken off,
+a merge, a draft made ready) is recorded the same way, once the forge or the tracker took it, as a
+post of kind `change`: its text is what changed (`state:closed`, `merged`, `assignees:+maya`), with
+the agent and the time, so that a round says the change was an agent's (`docs/items.md`, "Who did
+it"). The
 record survives a restart of the daemon, and reading a comment back asks the forge nothing more
 than it did.
 
