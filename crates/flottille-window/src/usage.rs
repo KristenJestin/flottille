@@ -1,16 +1,17 @@
 //! Settings, Usage (#547, `docs/usage.md`): what the agents of this machine used over a period,
-//! in weighted tokens, and the cost per merged task. The period (7, 30 or 90 days) and the
-//! project (all or one) are chosen at the top; the cost per merged task with its counts, then the
-//! weighted tokens by day, by model and by tuning, each a row with a meter and the share that
-//! was cache reads. The window computes nothing: each number is the daemon's (`usage.stats`),
-//! read, in one call, when the tab is first shown, when the period or the project changes, and
-//! on Check again.
+//! in weighted tokens, the cost per merged task and the cost of a review (#1643). The period (7,
+//! 30 or 90 days) and the project (all or one) are chosen at the top; the cost per merged task
+//! with its counts and the cost of a review, then the weighted tokens by day, by model, by tuning
+//! and by purpose, each a row with a meter, and the costliest sessions, each opening its session.
+//! The window computes nothing: each number is the daemon's (`usage.stats`), read, in one call,
+//! when the tab is first shown, when the period or the project changes, and on Check again.
 //!
 //! What moves: the sections enter staggered; each part waits for its read behind its skeleton
-//! (`awaiting`); the period's highlight slides (`Segmented`); the rows of a split unfold, fold
-//! away and slide as the period changes (`Listing`); a number or a meter whose reading changed
-//! fades back in (`changing`); the line about projects with no forge unfolds and folds away
-//! (`presence_of`); the buttons and the select are the kit's (their hover and press fade).
+//! (`awaiting`); the period's highlight slides (`Segmented`); the rows of a split unfold
+//! staggered, fold away and slide as the period changes (`Listing`); a number or a meter whose
+//! reading changed fades back in (`changing`), the meters growing in as they are drawn; the line
+//! about projects with no forge unfolds and folds away (`presence_of`); the buttons, the select
+//! and a session's row are the kit's (their hover and press fade).
 
 use gpui_design_system::{
     Button, Field, ListCard, ListRow, Listing, Progress, Section, Segmented, Select, SelectOption,
@@ -29,10 +30,12 @@ use crate::commands::ShellOf;
 pub const PERIODS: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
 
 /// The splits the tab shows, in order; the first is the call's own, the others come `also`.
-pub const SPLITS: [(&str, &str); 3] = [
+pub const SPLITS: [(&str, &str); 5] = [
     ("day", "By day"),
     ("model", "By model"),
     ("tuning", "By tuning"),
+    ("purpose", "By purpose"),
+    ("session", "By session"),
 ];
 
 /// Said once under the cost per merged task: a task is counted by its turns in the period.
@@ -62,6 +65,10 @@ pub enum Then {
 struct Part {
     weighted: f64,
     cache_read_share: Option<f64>,
+    /// A session's title.
+    title: Option<String>,
+    /// The part that sums the sessions past the costliest: how many.
+    others: Option<u64>,
 }
 
 pub struct UsageSection {
@@ -75,7 +82,7 @@ pub struct UsageSection {
     reading: u64,
     /// The last answer.
     read: Option<Result<Value, String>>,
-    rows: [Listing<Part>; 3],
+    rows: [Listing<Part>; 5],
 }
 
 impl UsageSection {
@@ -232,6 +239,17 @@ impl UsageSection {
                 )),
             )
             .row(
+                ListRow::new("usage-summary-review", "Cost per review")
+                    .line(review_line(&stats["reviews"]))
+                    .trailing(value(
+                        "usage-summary-review-value",
+                        match stats["reviews"]["per_review"].as_f64() {
+                            Some(cost) => tokens(cost),
+                            None => "No review".to_owned(),
+                        },
+                    )),
+            )
+            .row(
                 ListRow::new("usage-summary-weighted", "Weighted tokens")
                     .line(share_line(total["cache_read_share"].as_f64()))
                     .trailing(value(
@@ -295,24 +313,39 @@ impl UsageSection {
             .into_iter()
             .flatten()
             .map(|group| {
+                let others = group["others"].as_u64();
                 (
-                    group["key"].as_str().unwrap_or_default().to_owned(),
+                    match others {
+                        Some(_) => "others".to_owned(),
+                        None => group["key"].as_str().unwrap_or_default().to_owned(),
+                    },
                     Part {
                         weighted: group["weighted"].as_f64().unwrap_or_default(),
                         cache_read_share: group["cache_read_share"].as_f64(),
+                        title: group["title"].as_str().map(str::to_owned),
+                        others,
                     },
                 )
             })
             .collect();
-        // The newest day first; a model or a tuning by what it used.
+        // The newest day first; the sessions as the daemon ordered them, the costliest first and
+        // the rest last; a model, a tuning or a purpose by what it used.
         match by {
             "day" => groups.reverse(),
+            "session" => {}
             _ => groups.sort_by(|a, b| b.1.weighted.total_cmp(&a.1.weighted)),
         }
-        let most = groups
-            .iter()
-            .map(|(_, part)| part.weighted)
-            .fold(0.0, f64::max);
+        // A purpose's bar is its share of the whole; any other part's, of the largest part.
+        let most = match by {
+            "purpose" => self
+                .stats()
+                .and_then(|stats| stats["total"]["weighted"].as_f64())
+                .unwrap_or_default(),
+            _ => groups
+                .iter()
+                .map(|(_, part)| part.weighted)
+                .fold(0.0, f64::max),
+        };
         self.rows[at].sync(groups.clone(), now, reduce);
         let drawn: Vec<_> = self.rows[at]
             .rows()
@@ -360,15 +393,40 @@ impl UsageSection {
                     },
                 )
             };
-            let name = match (by, key.as_str()) {
-                ("tuning", "") => "None on".to_owned(),
-                (_, "") => "Not said".to_owned(),
+            let name = match (by, key.as_str(), &part.title, part.others) {
+                ("session", _, _, Some(1)) => "1 other session".to_owned(),
+                ("session", _, _, Some(others)) => format!("{others} other sessions"),
+                ("session", _, Some(title), None) => title.clone(),
+                ("purpose", key, _, _) => purpose_name(key),
+                ("tuning", "", _, _) => "None on".to_owned(),
+                (_, "", _, _) => "Not said".to_owned(),
                 _ => key.clone(),
             };
-            let row = ListRow::new(ElementId::Name(id.clone().into()), name)
-                .line(share_line(part.cache_read_share))
+            let line = match by {
+                "purpose" => format!("{:.0}% of the total", share * 100.0),
+                _ => share_line(part.cache_read_share),
+            };
+            let mut row = ListRow::new(ElementId::Name(id.clone().into()), name)
+                .line(line)
                 .trailing(amount)
                 .below(div().pt(space::SM).child(meter));
+            // A session's row opens it, on the machine whose usage this is.
+            if by == "session" && part.others.is_none() && !key.is_empty() {
+                let (shell, machine, session) = (
+                    (*self.shell).clone(),
+                    self.shell.machine().map(str::to_owned),
+                    key.clone(),
+                );
+                row = row.on_click(move |_, window, cx| {
+                    let (machine, session) = (machine.clone(), session.clone());
+                    shell
+                        .update(cx, |shell, cx| match machine {
+                            Some(machine) => shell.open_elsewhere(machine, session, window, cx),
+                            None => shell.open_here(session, window, cx),
+                        })
+                        .ok();
+                });
+            }
             list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
         }
         let parts = groups.len();
@@ -377,6 +435,11 @@ impl UsageSection {
         let sentence = match by {
             "day" => "Weighted tokens each day that agents worked, the newest first.",
             "model" => "Weighted tokens of each model, the most used first.",
+            "purpose" => {
+                "Weighted tokens of each kind of work, from what launched the agent: a session, \
+                 a review, the Auto judge, a compaction, a routine or a spec."
+            }
+            "session" => "The sessions that cost the most, with all they launched.",
             _ => {
                 "Weighted tokens with each set of optimisations on, to compare a period with \
                   and without one."
@@ -458,6 +521,47 @@ impl UsageSection {
             )
             .into_any_element()
     }
+}
+
+/// A purpose as the tab names it: the daemon's word (`docs/usage.md`), capitalised.
+fn purpose_name(key: &str) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Not said".to_owned(),
+    }
+}
+
+/// What the tab says under the cost of a review: how many, their agents and efforts, and the
+/// share of a merged task one costs.
+fn review_line(reviews: &Value) -> String {
+    let count = reviews["count"].as_u64().unwrap_or_default();
+    if count == 0 {
+        return "No review in this period.".to_owned();
+    }
+    let agents = reviews["agents_per_review"].as_f64().unwrap_or_default();
+    let agents = match agents.fract() == 0.0 {
+        true => format!("{agents:.0}"),
+        false => format!("{agents:.1}"),
+    };
+    let efforts: Vec<&str> = reviews["efforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut line = format!(
+        "{count} review{}, {agents} agent{} each",
+        if count == 1 { "" } else { "s" },
+        if agents == "1" { "" } else { "s" },
+    );
+    if !efforts.is_empty() {
+        line.push_str(&format!(", at {}", efforts.join(", ")));
+    }
+    if let Some(share) = reviews["share_of_task"].as_f64() {
+        line.push_str(&format!(": {:.0}% of a merged task", share * 100.0));
+    }
+    line
 }
 
 /// A count of weighted tokens, rounded, its thousands apart.

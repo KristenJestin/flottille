@@ -21,6 +21,7 @@ use flottille_core::approval;
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
 use flottille_core::store::Store;
+use flottille_core::usage::Purpose;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -975,6 +976,28 @@ fn gets(to: To, extension: &str, root: bool, launched: Option<(&str, &str)>) -> 
 pub fn launched(daemon: &Daemon, agent: &str) -> Option<(&'static Extension, &'static str)> {
     ALL.iter()
         .find_map(|extension| Some((*extension, (extension.launched)(daemon, agent)?)))
+}
+
+/// What an extension launched the agent, or one of its parents, for, as the usage counts it
+/// (`docs/usage.md`, "What a turn was for"): a review, with its pilot, which one review's agents
+/// share; a spec, for a session Specs started and its agents. `None` for any other agent.
+pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String>)> {
+    let mut id = agent.id.clone();
+    let mut parent = agent.parent_here().map(str::to_owned);
+    loop {
+        if review::kind_of(daemon, &id) == Some("pilot") {
+            return Some((Purpose::Review, Some(id)));
+        }
+        if specs::its_session(daemon, &id) {
+            return Some((Purpose::Spec, None));
+        }
+        id = parent?;
+        parent = daemon
+            .read(|store| store.agent(&id))
+            .ok()
+            .flatten()
+            .and_then(|agent| agent.parent_here().map(str::to_owned));
+    }
 }
 
 /// Whether `child` is an agent an extension launched under `parent`, which no extension launched:

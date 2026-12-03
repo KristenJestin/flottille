@@ -243,7 +243,7 @@ fn session_of(daemon: &Daemon, agent: &str) -> Option<(u64, Work)> {
 
 /// Whether the agent is a session Specs started: not a root that started a spec itself, whose
 /// first message was the user's.
-fn its_session(daemon: &Daemon, agent: &str) -> bool {
+pub(super) fn its_session(daemon: &Daemon, agent: &str) -> bool {
     daemon
         .write(|store| {
             let space = store.space(EXTENSION.name)?;
