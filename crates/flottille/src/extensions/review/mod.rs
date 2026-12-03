@@ -514,7 +514,7 @@ fn review_of_agent(daemon: &Daemon, agent: &str) -> Option<(Review, String, Opti
 }
 
 /// Which of Review's agents the agent is: `pilot` or `pass`.
-fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
+pub(super) fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
     let kind: Option<String> = read(daemon, |tables| {
         Ok(tables
             .query_row(

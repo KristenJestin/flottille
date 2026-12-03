@@ -1117,3 +1117,46 @@ fn ready_stays_the_user_s_gesture() {
     user.call("spec.ready", json!({"spec": spec})).unwrap();
     assert_eq!(show(&user, spec)["status"], "ready");
 }
+
+/// The usage rows of `agent`'s turns.
+fn turns_of(user: &User, agent: &str) -> Vec<flottille_core::agent::TurnUsage> {
+    flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .turn_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.agent == agent)
+        .collect()
+}
+
+#[test]
+fn a_turn_of_the_session_writing_a_spec_and_of_its_child_is_counted_as_spec() {
+    let user = with_specs(User::with_fake_agent());
+    let (answer, mcp) = new_spec(&user);
+    let writer = answer["agent"].as_str().unwrap().to_owned();
+    eventually("the writer's first turn", || {
+        !turns_of(&user, &writer).is_empty()
+    });
+
+    done(mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Read the code", "brief": "Read the login code."}),
+    ));
+    let child = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Read the code")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the child's turn", || !turns_of(&user, &child).is_empty());
+
+    for agent in [&writer, &child] {
+        for row in turns_of(&user, agent) {
+            assert_eq!(row.purpose.as_deref(), Some("spec"), "{row:?}");
+            assert_eq!(row.session, writer, "{row:?}");
+        }
+    }
+}

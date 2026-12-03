@@ -1,12 +1,13 @@
 //! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
-//! machine used over a period, split by day, model, provider, role or tuning, and the tasks they
-//! went to, with the cost per merged task.
+//! machine used over a period, split by day, model, provider, role, tuning, effort, purpose or
+//! session, or by two of them, and the tasks they went to, with the cost per merged task and the
+//! cost of a review.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flottille_core::agent::TurnUsage;
 use flottille_core::store::now_ms;
-use flottille_core::usage::{self, CACHE_READ, CACHE_WRITE, INPUT, OUTPUT};
+use flottille_core::usage::{self, CACHE_READ, CACHE_WRITE, INPUT, OUTPUT, UNKNOWN};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
@@ -18,8 +19,10 @@ use crate::projects::Failure;
 /// The period read when none is asked: the last 30 days.
 const DEFAULT_SPAN: u64 = 30 * 24 * 3_600_000;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
+/// The costliest sessions a split by session names; the rest is summed in one part.
+const SESSIONS: usize = 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum By {
     #[default]
     Day,
@@ -27,6 +30,61 @@ pub enum By {
     Provider,
     Role,
     Tuning,
+    Effort,
+    Purpose,
+    Session,
+}
+
+const BYS: [By; 8] = [
+    By::Day,
+    By::Model,
+    By::Provider,
+    By::Role,
+    By::Tuning,
+    By::Effort,
+    By::Purpose,
+    By::Session,
+];
+
+/// A split: by one key, or each part of the first split again by a second (`purpose,effort`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+struct Split(By, Option<By>);
+
+impl TryFrom<String> for Split {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Split, String> {
+        let one = |name: &str| {
+            BYS.into_iter()
+                .find(|by| by_name(*by) == name)
+                .ok_or_else(|| {
+                    format!(
+                        "no split `{name}`: day, model, provider, role, tuning, effort, purpose \
+                         or session"
+                    )
+                })
+        };
+        match text.split_once(',') {
+            None => Ok(Split(one(&text)?, None)),
+            Some((first, second)) => {
+                let (first, second) = (one(first.trim())?, one(second.trim())?);
+                if first == second {
+                    return Err(format!("`{text}` splits twice by the same"));
+                }
+                Ok(Split(first, Some(second)))
+            }
+        }
+    }
+}
+
+impl Split {
+    fn name(self) -> String {
+        match self.1 {
+            None => by_name(self.0).to_owned(),
+            Some(second) => format!("{},{}", by_name(self.0), by_name(second)),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -36,10 +94,10 @@ struct Asked {
     since: Option<u64>,
     until: Option<u64>,
     #[serde(default)]
-    by: By,
+    by: Split,
     /// Other splits of the same rows, answered beside `groups` (`also` in the answer).
     #[serde(default)]
-    also: Vec<By>,
+    also: Vec<Split>,
 }
 
 /// How a task ended, as far as its project's forge says (`docs/usage.md`, "One task").
@@ -116,42 +174,147 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         outcomes.insert(task, outcome);
     }
     let all: Vec<&TurnUsage> = rows.iter().collect();
-    let zone = TimeZone::system();
+    let tasks = tasks(&all, &outcomes);
+    // A session is named by its root's title now, or the title its turns were recorded under.
+    let titles: HashMap<String, Option<String>> = {
+        // One pass: each session's last title recorded on its root's own turns.
+        let mut then: HashMap<&str, Option<&str>> = HashMap::new();
+        for row in &rows {
+            let title = then.entry(row.session.as_str()).or_default();
+            if row.agent == row.session && row.title.is_some() {
+                *title = row.title.as_deref();
+            }
+        }
+        then.into_iter()
+            .map(|(session, then)| {
+                let now = daemon
+                    .read(|store| store.agent(session))
+                    .ok()
+                    .flatten()
+                    .and_then(|agent| agent.title);
+                (session.to_owned(), now.or(then.map(str::to_owned)))
+            })
+            .collect()
+    };
+    let read = Read {
+        zone: TimeZone::system(),
+        outcomes,
+        titles,
+    };
     Ok(json!({
         "project": asked.project,
         "since": since,
         "until": until,
-        "by": by_name(asked.by),
+        "by": asked.by.name(),
         "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
             "output": OUTPUT},
         "total": sum(&all),
-        "tasks": tasks(&all, &outcomes),
-        "groups": groups(&rows, asked.by, &zone, &outcomes),
-        "also": asked.also.iter().map(|by| (by_name(*by).to_owned(), json!(groups(&rows, *by, &zone, &outcomes))))
+        "reviews": reviews(&all, tasks["cost_per_merged_task"].as_f64()),
+        "tasks": tasks,
+        "groups": groups(&all, asked.by, &read),
+        "also": asked.also.iter().map(|by| (by.name(), json!(groups(&all, *by, &read))))
             .collect::<serde_json::Map<_, _>>(),
     }))
 }
 
-/// `rows` split `by`: each part with its sums and its tasks, in the order of its key.
-fn groups(
-    rows: &[TurnUsage],
-    by: By,
-    zone: &TimeZone,
-    outcomes: &HashMap<(String, String), Outcome>,
-) -> Vec<Value> {
+/// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the
+/// sessions' titles.
+struct Read {
+    zone: TimeZone,
+    outcomes: HashMap<(String, String), Outcome>,
+    titles: HashMap<String, Option<String>>,
+}
+
+/// `rows` split `by`: each part with its sums and its tasks, in the order of its key, and, split
+/// by two, its own parts by the second. Sessions come the costliest first, the first
+/// [`SESSIONS`] named and the rest summed in one part, its key empty, which says how many it holds.
+fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
     let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
     for row in rows {
-        parts.entry(key(row, by, zone)).or_default().push(row);
+        parts
+            .entry(key(row, by.0, &read.zone))
+            .or_default()
+            .push(row);
+    }
+    let mut parts: Vec<(String, Vec<&TurnUsage>, Option<usize>)> = parts
+        .into_iter()
+        .map(|(key, rows)| (key, rows, None))
+        .collect();
+    if by.0 == By::Session {
+        let cost = |rows: &[&TurnUsage]| -> f64 {
+            rows.iter().map(|row| usage::weighted(&row.used)).sum()
+        };
+        parts.sort_by(|a, b| cost(&b.1).total_cmp(&cost(&a.1)).then(a.0.cmp(&b.0)));
+        if parts.len() > SESSIONS {
+            let rest = parts.split_off(SESSIONS);
+            let others = rest.len();
+            let rows = rest.into_iter().flat_map(|(_, rows, _)| rows).collect();
+            parts.push((String::new(), rows, Some(others)));
+        }
     }
     parts
         .iter()
-        .map(|(key, rows)| {
+        .map(|(key, rows, others)| {
             let mut group = sum(rows);
             group["key"] = json!(key);
-            group["tasks"] = tasks(rows, outcomes);
+            group["tasks"] = tasks(rows, &read.outcomes);
+            match others {
+                Some(others) => group["others"] = json!(others),
+                None if by.0 == By::Session => {
+                    group["title"] = json!(read.titles.get(key).cloned().flatten())
+                }
+                None => {}
+            }
+            if let Some(second) = by.1 {
+                group["split"] = json!(groups(rows, Split(second, None), read));
+            }
             group
         })
         .collect()
+}
+
+/// The cost of a review (`docs/usage.md`, "The cost of a review"): the turns of a review, its
+/// agents' and the judgements and compactions done for them, how many reviews they were (a review
+/// is its pilot), their agents and their efforts, the cost of one on average and its share of the
+/// cost per merged task.
+fn reviews(rows: &[&TurnUsage], per_task: Option<f64>) -> Value {
+    let rows: Vec<&TurnUsage> = rows
+        .iter()
+        .copied()
+        .filter(|row| row.review.is_some())
+        .collect();
+    let own: Vec<&TurnUsage> = rows
+        .iter()
+        .copied()
+        .filter(|row| row.purpose.as_deref() == Some(usage::Purpose::Review.as_str()))
+        .collect();
+    let count = rows
+        .iter()
+        .filter_map(|row| row.review.as_deref())
+        .collect::<HashSet<_>>()
+        .len();
+    let agents = own
+        .iter()
+        .map(|row| row.agent.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let efforts: BTreeSet<&str> = own
+        .iter()
+        .filter_map(|row| row.effort.as_deref())
+        .filter(|effort| !effort.is_empty())
+        .collect();
+    let weighted: f64 = rows.iter().map(|row| usage::weighted(&row.used)).sum();
+    let per_review = (count > 0).then(|| weighted / count as f64);
+    json!({
+        "count": count,
+        "weighted": weighted,
+        "per_review": per_review,
+        "agents": agents,
+        "agents_per_review": (count > 0).then(|| agents as f64 / count as f64),
+        "efforts": efforts,
+        "share_of_task": per_review.zip(per_task.filter(|cost| *cost > 0.0))
+            .map(|(review, task)| review / task),
+    })
 }
 
 fn by_name(by: By) -> &'static str {
@@ -161,6 +324,9 @@ fn by_name(by: By) -> &'static str {
         By::Provider => "provider",
         By::Role => "role",
         By::Tuning => "tuning",
+        By::Effort => "effort",
+        By::Purpose => "purpose",
+        By::Session => "session",
     }
 }
 
@@ -174,6 +340,9 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
         By::Provider => row.provider.clone(),
         By::Role => row.role.clone(),
         By::Tuning => row.tuning.clone(),
+        By::Effort => row.effort.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Purpose => row.purpose.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Session => row.session.clone(),
     }
 }
 

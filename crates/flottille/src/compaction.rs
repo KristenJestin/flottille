@@ -1639,7 +1639,24 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         model: compactor.model.as_deref(),
         effort: compactor.effort.as_deref(),
     };
-    let turned = judge::one_turn(daemon, &model, "compactor", &instructions, &prompt).await?;
+    let session = crate::tree::root_of(daemon, &found.id);
+    let review = judge::review_of(daemon, &found.id);
+    let counted = judge::Counted {
+        purpose: flottille_core::usage::Purpose::Compaction,
+        session: &session,
+        project: &found.project,
+        workspace: found.workspace.as_deref(),
+        review: review.as_deref(),
+    };
+    let turned = judge::one_turn(
+        daemon,
+        &model,
+        "compactor",
+        &instructions,
+        &prompt,
+        &counted,
+    )
+    .await?;
     let summary = turned.said.trim().to_owned();
     check(
         &summary,

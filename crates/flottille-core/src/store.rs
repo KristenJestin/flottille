@@ -1134,6 +1134,14 @@ const MIGRATIONS: &[&str] = &[
     -- assignment, a closing or a merge its tools performed). NULL for every other post.
     ALTER TABLE posts ADD COLUMN agent TEXT;
 ",
+    "
+    -- What each turn was for and the effort it ran with (`docs/usage.md`, \"What a turn was
+    -- for\"): its purpose, from what launched its agent; the effort, empty when it had none; the
+    -- pilot of the review a turn of a review is of. NULL in a row recorded before: unknown.
+    ALTER TABLE turn_usage ADD COLUMN effort TEXT;
+    ALTER TABLE turn_usage ADD COLUMN purpose TEXT;
+    ALTER TABLE turn_usage ADD COLUMN review TEXT;
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4889,9 +4897,9 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd, tuning) \
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18)",
+                 ?18, ?19, ?20, ?21)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -4913,7 +4921,10 @@ impl Store {
                     used.cache_write,
                     used.reasoning,
                     used.cost_usd,
-                    row.tuning
+                    row.tuning,
+                    row.effort,
+                    row.purpose,
+                    row.review
                 ])?;
             }
         }
@@ -4948,7 +4959,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
-             tuning FROM turn_usage WHERE {filter} ORDER BY id"
+             tuning, effort, purpose, review FROM turn_usage WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
@@ -4972,6 +4983,9 @@ impl Store {
                     cost_usd: row.get(16)?,
                 },
                 tuning: row.get(17)?,
+                effort: row.get(18)?,
+                purpose: row.get(19)?,
+                review: row.get(20)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5039,10 +5053,12 @@ impl Store {
     }
 
     /// The turns of a session, each once whatever the models it used: its agent and its start and
-    /// end, in milliseconds.
+    /// end, in milliseconds. A judgement of its calls or a compaction of its agents is counted in
+    /// it but is none of its agents' turns.
     pub fn turns_of_session(&self, session: &str) -> Result<Vec<(String, u64, u64)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT agent, started_at, ended_at FROM turn_usage WHERE session = ?1 \
+             AND coalesce(purpose, '') NOT IN ('judge', 'compaction') \
              GROUP BY agent, started_at, ended_at ORDER BY started_at",
         )?;
         let rows = statement.query_map(params![session], |row| {
@@ -10239,6 +10255,9 @@ mod tests {
                 cost_usd: Some(0.0125),
             },
             tuning: "filtered,outline".into(),
+            effort: Some("xhigh".into()),
+            purpose: Some("review".into()),
+            review: Some("p1".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -10268,6 +10287,11 @@ mod tests {
         let rows = store.turn_usage_between(Some("app"), 0, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tuning, "");
+        // Nor its effort nor its purpose: unknown, never none.
+        assert_eq!(
+            (rows[0].effort.as_deref(), rows[0].purpose.as_deref()),
+            (None, None)
+        );
         assert!(
             store
                 .turn_usage_between(Some("app"), 6, 10)
@@ -10279,6 +10303,40 @@ mod tests {
                 .turn_usage_between(Some("other"), 0, 10)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_turns_of_a_session_leave_out_its_judgements_and_compactions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let row = |agent: &str, purpose: &str, at: u64| TurnUsage {
+            agent: agent.into(),
+            title: None,
+            session: "s1".into(),
+            project: "app".into(),
+            workspace: None,
+            provider: "claude".into(),
+            role: agent.into(),
+            started_at: at,
+            ended_at: at + 1,
+            stop_reason: "end_turn".into(),
+            used: Used::default(),
+            tuning: String::new(),
+            effort: Some(String::new()),
+            purpose: Some(purpose.into()),
+            review: None,
+        };
+        store
+            .record_turn_usage(&[
+                row("s1", "session", 10),
+                row("judge", "judge", 11),
+                row("compactor", "compaction", 20),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            store.turns_of_session("s1").unwrap(),
+            [("s1".to_owned(), 10, 11)]
         );
     }
 
