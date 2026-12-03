@@ -4099,6 +4099,59 @@ fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
 }
 
 #[gpui_kit::test]
+fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let (about, travelled, workspaces) = page.read_with(cx, |p, _| {
+        (
+            p.about().clone(),
+            p.travelled_folder().clone(),
+            p.workspaces_folder().clone(),
+        )
+    });
+    until(&shell, cx, "General is read", |cx| {
+        about.read_with(cx, |e, _| e.shown().is_some())
+            && travelled.read_with(cx, |s, _| s.shown().is_some())
+            && workspaces.read_with(cx, |s, _| s.shown().is_some())
+    });
+    settle(cx);
+    let focused = |field: gpui_kit::FocusHandle, cx: &mut VisualTestContext| {
+        cx.update(|window, _| field.is_focused(window))
+    };
+
+    // About you: its name.
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let name = about.read_with(cx, |e, cx| {
+        e.name_field().unwrap().read(cx).focus_handle(cx)
+    });
+    assert!(focused(name, cx), "About you's name has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // Projects from other machines: its folder.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    let folder = travelled.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(folder, cx), "the folder has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // A workspaces folder of one's own: its folder.
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+    settle(cx);
+    let own = workspaces.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(own, cx), "the workspaces folder has the focus");
+    // Escape closes the dialog, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
 fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
     use flottille_window::settings::Reveal as At;
     let user = providers_user();

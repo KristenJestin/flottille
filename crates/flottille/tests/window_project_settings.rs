@@ -283,6 +283,54 @@ fn a_project_s_settings_open_as_a_modal(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_modal_replacing_another_lets_it_leave_with_its_motion(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        project_page_id(&shell, cx).is_some()
+    });
+    settle(cx);
+    let page = project_page_id(&shell, cx);
+    click(cx, "project-settings");
+    settle(cx);
+    assert!(project_modal_open(cx));
+
+    // A link of the project's settings opens Settings (a feature off there): the project's modal
+    // folds out with the kit's motion while Settings comes in, never gone in one frame.
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_at(
+            flottille_window::settings::Reveal::Feature("review".into()),
+            window,
+            cx,
+        )
+    });
+    run_for(Duration::from_millis(48), cx);
+    assert!(
+        present(cx, "project-settings-dialog"),
+        "the project's modal is still leaving"
+    );
+    assert!(present(cx, "settings-dialog"), "Settings is coming");
+    settle(cx);
+    assert!(!present(cx, "project-settings-dialog"), "it left");
+    assert!(visible(cx, "settings-dialog-title"));
+
+    // Escape closes Settings, back to the page under both: the project's page, as it was.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "settings-dialog-title"));
+    assert!(!project_modal_open(cx));
+    assert_eq!(project_page_id(&shell, cx), page);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Project("app".into()))
+    );
+}
+
+#[gpui_kit::test]
 fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");

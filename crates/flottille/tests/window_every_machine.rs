@@ -1044,6 +1044,43 @@ fn closing_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn back_from_a_session_of_this_pc_returns_to_the_server_s_page_of_app(cx: &mut TestAppContext) {
+    let (_hub, pc, _server, here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
+    });
+    until(&shell, cx, "the server's page of app is shown", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machine_shown().as_deref() == Some("server")
+                && s.main().read(cx).project_page().is_some()
+        })
+    });
+    settle(&shell, cx);
+    click(cx, session_id(&here));
+    until(&shell, cx, "this machine's session is drawn", |cx| {
+        shows_reply(&shell, cx, &here)
+    });
+
+    back(&shell, cx);
+    // The server's page comes from a copy of it read again over a socket: wall time, not the
+    // window's clock alone.
+    until(&shell, cx, "the server's page of app again", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machine_shown().as_deref() == Some("server")
+                && s.main().read(cx).project_page().is_some()
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
+        Some("server"),
+        "the server stays shown"
+    );
+}
+
+#[gpui_kit::test]
 fn a_session_started_from_another_machine_s_project_page_opens_that_session(
     cx: &mut TestAppContext,
 ) {
