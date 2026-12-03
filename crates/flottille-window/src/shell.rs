@@ -1237,6 +1237,9 @@ impl Shell {
                     settings.vault().entity_id(),
                     settings.sign_in().entity_id(),
                     settings.connections().entity_id(),
+                    settings.about().entity_id(),
+                    settings.travelled_folder().entity_id(),
+                    settings.workspaces_folder().entity_id(),
                 ];
                 self.shared
                     .modals
