@@ -1840,49 +1840,164 @@ mod tests {
         assert_eq!(s1.state, "idle");
     }
 
-    /// The sessions the window's sidebar lists of these runners are the user's own and those
-    /// handed to them (`Snapshot::launched`): a session an agent launched is under its launcher.
-    /// The phone has no Agents panel, so it lists a launched one under that launcher's row, in
-    /// the same list: what stands alone is exactly what the window lists.
+    /// The sessions of the phone that stand alone in its list (no pilot), as `machine:agent`,
+    /// whatever their project and their group.
+    fn top_level(view: &View) -> Vec<String> {
+        let mut rows: Vec<String> = view
+            .state()
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|s| s.pilot.is_empty())
+            .map(|s| format!("{}:{}", s.machine, s.agent))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// A root session of `project`, as the daemon lists it.
+    fn agent(id: &str, project: &str, state: &str, created: u64) -> serde_json::Value {
+        serde_json::json!({"id": id, "parent": null, "depth": 0, "title": id,
+            "project": project, "created_at": created, "state": state})
+    }
+
+    /// A session led by the stand-in of a session of the laptop (`aa11` is the laptop's key).
+    fn led_from_laptop(
+        id: &str,
+        project: &str,
+        state: &str,
+        by: &str,
+        session: &str,
+    ) -> serde_json::Value {
+        let mut led = agent(id, project, state, 20);
+        led["led_by"] = serde_json::json!(format!("{by}@aa11"));
+        led["launched_from"] = serde_json::json!({"machine": "laptop", "agent": by,
+            "kind": "led", "session": session});
+        led
+    }
+
+    /// The sessions the window's sidebar lists (`Snapshot::launched`, whose cases these are) are
+    /// the user's own and those handed to them; a session an agent launched is under its
+    /// launcher whenever the launcher's row is known, in any project and any group. The phone
+    /// has no Agents panel, so it puts a launched one under that launcher's row in the same
+    /// list: what stands alone, the sessions with no pilot, is exactly what the window lists.
     #[test]
     fn the_phone_lists_the_sessions_the_window_lists() {
-        let mut view = two_runners();
-        // An ended led session, as the daemon lists it after its lead went on: `led_by` stays.
+        let none = serde_json::json!({"requests": []});
+        let load = |laptop: Vec<serde_json::Value>, server: Vec<serde_json::Value>| {
+            let mut view = View::default();
+            view.load("laptop", &serde_json::json!({ "agents": laptop }), &none);
+            view.load("server", &serde_json::json!({ "agents": server }), &none);
+            view
+        };
+        let led = |id: &str, project: &str, state: &str, by: &str| {
+            let mut led = agent(id, project, state, 20);
+            led["led_by"] = serde_json::json!(by);
+            led
+        };
+
+        // The window's own case (`a_session_an_agent_launched_is_not_in_the_sidebar`): a live and
+        // an ended led session, a session handed to the user; the lead and the handed one stay.
+        let mut handed = agent("r3", "atlas", "idle", 21);
+        handed["launched_from"] =
+            serde_json::json!({"machine": "laptop", "agent": "r1", "kind": "handed"});
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("r2", "atlas", "idle", "r1"),
+                led("r4", "atlas", "ended", "r1"),
+                handed,
+            ],
+            vec![],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1", "laptop:r3"]);
+
+        // (a) A pilot of one project launches in another, on its machine and on another: the
+        // window shows it under its launcher only, so the phone has no row of its own for it.
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("l1", "docs", "idle", "r1"),
+            ],
+            vec![led_from_laptop("s1", "docs", "working", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // (b) A live lead with an ended launch: nothing of it in the window's "Ended".
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("old", "atlas", "ended", "r1"),
+            ],
+            vec![led_from_laptop("gone", "docs", "ended", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // (c) A live launch of an ended launcher: hidden in the window, so no top-level row.
+        let view = load(
+            vec![
+                agent("r1", "atlas", "ended", 10),
+                led("l1", "atlas", "idle", "r1"),
+            ],
+            vec![led_from_laptop("s1", "docs", "idle", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // A session whose launcher is no row (its machine is not read yet) keeps its own, until
+        // it is: on its machine, and across machines.
+        let view = load(
+            vec![agent("u1", "atlas", "idle", 10)],
+            vec![
+                led("s1", "atlas", "idle", "ghost"),
+                led_from_laptop("s2", "atlas", "idle", "r9", "r9"),
+            ],
+        );
+        assert_eq!(top_level(&view), ["laptop:u1", "server:s1", "server:s2"]);
+    }
+
+    /// The window finds the launcher of a session across machines from its `launched_from`
+    /// (`led_across`), never by climbing a tree it may not list: the launcher is the session the
+    /// launch names, when it is a row.
+    #[test]
+    fn a_session_names_its_launcher_by_its_launch() {
+        let none = serde_json::json!({"requests": []});
+        let mut view = View::default();
         view.load(
             "laptop",
-            &serde_json::json!({"agents": [
-                {"id": "r1", "parent": null, "depth": 0, "title": "Lead", "project": "atlas",
-                    "created_at": 10, "state": "idle"},
-                {"id": "old", "parent": null, "depth": 0, "title": "Old", "project": "atlas",
-                    "created_at": 1, "state": "ended", "led_by": "r1"},
-                {"id": "own", "parent": null, "depth": 0, "title": "Mine", "project": "atlas",
-                    "created_at": 11, "state": "idle"},
-            ]}),
-            &serde_json::json!({"requests": []}),
+            &serde_json::json!({"agents": [agent("r1", "atlas", "idle", 10)]}),
+            &none,
         );
-        view.apply(
-            "laptop",
-            &serde_json::json!({"name": "agent.released", "at": 50,
-                "data": {"agent": "old", "reason": "stopped"}}),
+        // Led by `c9`, a child of `r1` the phone does not list: its launch says `r1`.
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [led_from_laptop("s1", "docs", "idle", "c9", "r1")]}),
+            &none,
         );
 
-        let state = view.state();
-        let listed = |ended: bool| -> Vec<String> {
-            state
-                .projects
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .filter(|s| s.pilot.is_empty() && (s.state == "ended") == ended)
-                .map(|s| format!("{}:{}", s.machine, s.agent))
-                .collect()
-        };
-        let mut alone = listed(false);
-        alone.sort();
-        // The user's own and the handed one, on any machine; no session an agent launched.
-        assert_eq!(alone, ["laptop:own", "laptop:r1", "server:h1", "server:u2"]);
-        // Nothing of the lead's ended session stands alone: it is under its lead.
-        assert_eq!(listed(true), Vec::<String>::new());
-        assert!(placed(&view).contains(&row("laptop", "old", "laptop", "r1")));
+        assert_eq!(
+            placed(&view),
+            [row("laptop", "r1", "", ""), row("server", "s1", "laptop", "r1")]
+        );
+    }
+
+    /// The window drops the edge that closes a loop of launchers, never both: one of the two
+    /// keeps its row, as the window's `a_pilot_loop_across_machines_hides_no_row`.
+    #[test]
+    fn a_loop_of_launchers_hides_no_row() {
+        let none = serde_json::json!({"requests": []});
+        let mut view = View::default();
+        let mut r1 = agent("r1", "atlas", "idle", 10);
+        r1["led_by"] = serde_json::json!("s1@bb22");
+        r1["launched_from"] = serde_json::json!({"machine": "server", "agent": "s1",
+            "kind": "led", "session": "s1"});
+        view.load("laptop", &serde_json::json!({"agents": [r1]}), &none);
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [led_from_laptop("s1", "atlas", "idle", "r1", "r1")]}),
+            &none,
+        );
+
+        assert_eq!(top_level(&view).len(), 1, "{:?}", placed(&view));
     }
 
     #[test]
