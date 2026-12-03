@@ -559,10 +559,6 @@ pub struct Sidebar {
     /// Whether the daemon has not told yet what the tree shows: a skeleton stands in until then,
     /// but only while there is no row to show.
     loading: bool,
-    /// What the foot says of an update of Flottille, when there is one to act on.
-    version_line: Option<SharedString>,
-    /// The quiet mark of what is new since the version last run, until its page is opened.
-    whats_new: Option<SharedString>,
 }
 
 impl Sidebar {
@@ -587,8 +583,6 @@ impl Sidebar {
             asked: HashSet::new(),
             refused: None,
             loading: true,
-            version_line: None,
-            whats_new: None,
         }
     }
 
@@ -849,31 +843,6 @@ fn framed<V: Render>(
         .collect()
 }
 
-impl Sidebar {
-    /// What the foot says of an update: it unfolds when there is one, fades when it changes.
-    pub fn set_version_line(&mut self, line: Option<String>, cx: &mut Context<Self>) {
-        let line = line.map(SharedString::from);
-        if self.version_line != line {
-            self.version_line = line;
-            cx.notify();
-        }
-    }
-
-    pub fn version_line(&self) -> Option<&SharedString> {
-        self.version_line.as_ref()
-    }
-
-    /// The mark of what is new: it unfolds and fades in once there is something new that was not
-    /// opened, and folds away and fades out once it was.
-    pub fn set_whats_new(&mut self, mark: Option<String>, cx: &mut Context<Self>) {
-        let mark = mark.map(SharedString::from);
-        if self.whats_new != mark {
-            self.whats_new = mark;
-            cx.notify();
-        }
-    }
-}
-
 /// A group of the user's as the list draws it: its projects' rows, in order.
 #[derive(Clone, PartialEq)]
 pub struct ArrangedGroup {
@@ -1072,8 +1041,6 @@ impl Render for Sidebar {
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();
-        let version = self.shell.clone();
-        let whats_new = self.shell.clone();
         let ended = self.ended.clone().map(|(group, present)| {
             // At the panel's bottom, under a line; its rows scroll inside their own block, and it
             // folds away when its last session leaves.
@@ -1193,78 +1160,6 @@ impl Render for Sidebar {
                         .text_color(p.fail)
                         .child(line)
                         .test_support()
-                        .into_any_element()
-                },
-            ))
-            .child(presence_of(
-                "sidebar-whats-new-line",
-                self.whats_new.clone(),
-                move |mark| {
-                    let opens = whats_new.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Button::quiet("sidebar-whats-new", mark)
-                                    .full_width()
-                                    .on_click(move |_, window, cx| {
-                                        opens
-                                            .update(cx, |shell, cx| {
-                                                shell.open(Selection::WhatsNew, window, cx)
-                                            })
-                                            .ok();
-                                    }),
-                            ),
-                        )
-                        // The dot says it was not opened yet; it goes with the mark.
-                        .child(
-                            div()
-                                .id("sidebar-whats-new-dot")
-                                .flex_none()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(p.acc)
-                                .test_support(),
-                        )
-                        .into_any_element()
-                },
-            ))
-            .child(presence_of(
-                "sidebar-version-line",
-                self.version_line.clone(),
-                move |line| {
-                    let opens = version.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        // Its one change (downloading, then ready) fades.
-                        .child(changing("sidebar-version-label", line, move |line| {
-                            Button::quiet("sidebar-version", line)
-                                .full_width()
-                                .on_click(move |_, window, cx| {
-                                    opens
-                                        .update(cx, |shell, cx| {
-                                            shell.open_settings_at(
-                                                crate::settings::Reveal::Version,
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                })
-                                .into_any_element()
-                        }))
                         .into_any_element()
                 },
             ))
