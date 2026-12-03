@@ -21,7 +21,9 @@ use gpui_kit::{
 };
 
 use crate::model::Session;
-use crate::session::{Launch, Lines, RAIL_ROW, SessionPage, tied};
+use crate::session::{
+    FIRST_LINE, Launch, Lines, RAIL_ROW, SessionPage, mark_column, second_line_column, tied,
+};
 use crate::shell::{Selection, Shell};
 use crate::state::{AgentState, StateIcon, Status};
 
@@ -372,6 +374,7 @@ impl LedRows {
                     .text_size(px(13.))
                     .text_ellipsis()
                     .overflow_hidden()
+                    .whitespace_nowrap()
                     .opacity(renamed)
                     .child(title.clone()),
                 title.clone(),
@@ -418,26 +421,20 @@ impl LedRows {
                 .cursor_pointer()
                 .child(
                     div()
-                        .w(px(16.))
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .children(self.marks.get(key).cloned()),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        // Its icon on the first line, where its turn meets it (#1641); each line
+                        // clips its own words, and the icon's pulse is not clipped.
                         .child(
                             div()
+                                .h(px(FIRST_LINE))
                                 .flex()
                                 .items_center()
+                                .child(mark_column(div().children(self.marks.get(key).cloned())))
                                 .child(heading)
                                 .children(facts.pull),
                         )
-                        .child(below),
+                        .child(second_line_column(below)),
                 )
                 // It opens in its pilot's page, as an agent of its tree does, read on its own
                 // machine (#1537).
@@ -470,7 +467,24 @@ impl LedRows {
                 .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
                 .test_support();
             let tie = lines.get(key).cloned().unwrap_or_default();
-            let named = tied(key, 1, true, &tie, p, named);
+            // Its icon moves up with its first line as what it waits for unfolds under it. The
+            // line under the title is drawn whenever `waits` is set: `set` keeps what it says
+            // (`asked`) for every line whose `waits` is set, before any frame draws it.
+            let second = fade(
+                format!("rail-led-lines-{key}"),
+                facts.waits.is_some(),
+                PANEL,
+                window,
+                cx,
+            );
+            // Its icon as drawn in this frame, swaps included; a row has its icon from its first
+            // line on.
+            let glyph = self
+                .marks
+                .get(key)
+                .map_or(0., |mark| mark.read(cx).drawn(cx));
+            let turn = crate::session::Turn { second, glyph };
+            let named = tied(key, 1, Some(turn), &tie, p, named, cx);
             drawn.push(Item::new(led_item_id(key), slot.placement, named).into_any_element());
         }
         drawn
