@@ -177,21 +177,22 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
     let tasks = tasks(&all, &outcomes);
     // A session is named by its root's title now, or the title its turns were recorded under.
     let titles: HashMap<String, Option<String>> = {
-        let sessions: HashSet<&str> = rows.iter().map(|row| row.session.as_str()).collect();
-        sessions
-            .into_iter()
-            .map(|session| {
+        // One pass: each session's last title recorded on its root's own turns.
+        let mut then: HashMap<&str, Option<&str>> = HashMap::new();
+        for row in &rows {
+            let title = then.entry(row.session.as_str()).or_default();
+            if row.agent == row.session && row.title.is_some() {
+                *title = row.title.as_deref();
+            }
+        }
+        then.into_iter()
+            .map(|(session, then)| {
                 let now = daemon
                     .read(|store| store.agent(session))
                     .ok()
                     .flatten()
                     .and_then(|agent| agent.title);
-                let then = rows
-                    .iter()
-                    .rev()
-                    .find(|row| row.agent == session && row.title.is_some())
-                    .and_then(|row| row.title.clone());
-                (session.to_owned(), now.or(then))
+                (session.to_owned(), now.or(then.map(str::to_owned)))
             })
             .collect()
     };
@@ -272,11 +273,17 @@ fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
         .collect()
 }
 
-/// The cost of a review (`docs/usage.md`, "The cost of a review"): the turns for reviews, how
-/// many reviews they were (a review is its pilot), their agents and their efforts, the cost of
-/// one on average and its share of the cost per merged task.
+/// The cost of a review (`docs/usage.md`, "The cost of a review"): the turns of a review, its
+/// agents' and the judgements and compactions done for them, how many reviews they were (a review
+/// is its pilot), their agents and their efforts, the cost of one on average and its share of the
+/// cost per merged task.
 fn reviews(rows: &[&TurnUsage], per_task: Option<f64>) -> Value {
     let rows: Vec<&TurnUsage> = rows
+        .iter()
+        .copied()
+        .filter(|row| row.review.is_some())
+        .collect();
+    let own: Vec<&TurnUsage> = rows
         .iter()
         .copied()
         .filter(|row| row.purpose.as_deref() == Some(usage::Purpose::Review.as_str()))
@@ -286,12 +293,12 @@ fn reviews(rows: &[&TurnUsage], per_task: Option<f64>) -> Value {
         .filter_map(|row| row.review.as_deref())
         .collect::<HashSet<_>>()
         .len();
-    let agents = rows
+    let agents = own
         .iter()
         .map(|row| row.agent.as_str())
         .collect::<HashSet<_>>()
         .len();
-    let efforts: BTreeSet<&str> = rows
+    let efforts: BTreeSet<&str> = own
         .iter()
         .filter_map(|row| row.effort.as_deref())
         .filter(|effort| !effort.is_empty())

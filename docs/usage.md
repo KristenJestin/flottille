@@ -54,8 +54,8 @@ the store, `usage.stats`, `flottille usage` and the window:
 - `judge`: the Auto judge's turn, judging a call of a session's agent (`design.md` §7);
 - `compaction`: Flottille's compactor summarising an agent (`design.md` §5.8);
 - `routine`: a routine's run; nothing launches one yet, the word is kept for it;
-- `spec`: a session Specs started, writing or developing a spec, and its agents
-  (`extensions.md`, "Specs").
+- `spec`: a session Specs started to write a spec, and its agents (`extensions.md`, "Specs").
+  The session Specs launches to develop a spec does a task's work: it is a `session`.
 
 **`role` is not `purpose`.** The role is the kind of agent (`lead`, `worker`, the role a launch
 named), what it is told to be; the purpose is the work it was launched for. A review's passes and
@@ -64,8 +64,9 @@ a session's child are both `worker`s; only the purpose tells the review apart.
 The judge and the compactor are a model asked one question, not an agent of the tree: their turn
 is counted in the session of the agent they judged or summarised, in its place, under their own
 name (`judge`, `compactor`), and is none of the session's agents' turns (a ticket's time spent
-leaves it out). A launch another machine asked for is judged here with no session of this machine:
-its turn has an empty session.
+leaves it out). When the agent is one of a review's, the turn also keeps the review's pilot: it is
+part of that review's cost. A launch another machine asked for is judged here with no session of
+this machine: its turn has an empty session.
 
 ## The effort
 
@@ -79,10 +80,14 @@ none, nor as a session.
 ## The cost of a review
 
 Beside the cost of a task, the statistics give the cost of one review on average: the weighted
-tokens of the turns of `review` over the number of reviews they were (a review is its pilot), how
-many agents a review ran on average, the efforts they ran at, and its share of the cost per merged
-task, so that "a review costs X % of a task" is read directly. A review's turns are in its task's
-cost already: the share says how much of it.
+tokens of a review's turns, its agents' and the judgements and compactions done for them, over the
+number of reviews they were (a review is its pilot), how many agents a review ran on average (its
+own, the judge and the compactor not counted), the efforts they ran at, and its share of the cost
+per merged task, so that "a review costs X % of a task" is read directly. A review's turns are in
+its task's cost already: the share says how much of it. The share is a ratio of two averages, the
+cost of a review over the cost per merged task, not the part of one task's cost its reviews took;
+and a review run outside a workspace (of the project folder, or of a pull request) is in no task,
+while its cost is in the review's.
 
 ## What was on: `tuning`
 
@@ -115,9 +120,16 @@ opening its session.
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
 - **A purpose is read from the launch records** when the turn ends: Review's record of its pilot
-  and passes, Specs' record of the sessions it started, walking up from the agent to its root.
-  Nothing launches a routine yet, so no turn is `routine` today.
-- **The effort is the one chosen, or the one the agent said it took** at its start: an effort the
-  user changes is counted from the turn after the agent took it.
+  and passes, Specs' record of the sessions it started to write a spec, walking up from the agent
+  to its root. Nothing launches a routine yet, so no turn is `routine` today.
+- **Developing a spec is a `session`**: the work of its development session is a task's; only
+  writing the spec is `spec`.
+- **The walk stops at a parent on another machine**: an agent launched here by an agent of another
+  machine is counted where it ran, as a `session`, whatever its parent there was for.
+- **A judgement or a compaction whose turn did not end is not counted**: one that timed out or
+  failed gave no answer, and no usage is known of it.
+- **The effort is the one the agent said it took, or the one chosen**, as what an agent runs on is
+  said (`tools.md`, "What an agent runs on"): an effort the user changes is counted from the turn
+  after the agent took it.
 - **Any two splits combine**, not only `purpose,effort` and `purpose,model`; the same one twice is
   refused.

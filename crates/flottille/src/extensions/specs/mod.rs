@@ -243,7 +243,7 @@ fn session_of(daemon: &Daemon, agent: &str) -> Option<(u64, Work)> {
 
 /// Whether the agent is a session Specs started: not a root that started a spec itself, whose
 /// first message was the user's.
-pub(super) fn its_session(daemon: &Daemon, agent: &str) -> bool {
+fn its_session(daemon: &Daemon, agent: &str) -> bool {
     daemon
         .write(|store| {
             let space = store.space(EXTENSION.name)?;
@@ -255,6 +255,23 @@ pub(super) fn its_session(daemon: &Daemon, agent: &str) -> bool {
                 |row| row.get::<_, bool>(0),
             )?;
             Ok((started, None::<Event>))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether the agent is a session Specs started to write a spec (`its_session`, a development
+/// left out), read without a write lock: what the usage counts as `spec`.
+pub(super) fn writes_a_spec(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| {
+            store.read_space(EXTENSION.name, |tables| {
+                Ok(tables.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM ext_specs_specs WHERE writer = ?1 AND \
+                     writer_called = 0)",
+                    params![agent],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
         })
         .unwrap_or(false)
 }

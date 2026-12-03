@@ -353,7 +353,16 @@ pub async fn judge(
     }
     let prompt = prompt(daemon, grant, tool, args, reasons, card);
     let session = tree::root_of(daemon, &grant.agent);
-    answered(daemon, judge, prompt, &grant.place, &session, started).await
+    let review = review_of(daemon, &grant.agent);
+    answered(
+        daemon,
+        judge,
+        prompt,
+        &grant.place,
+        (&session, review.as_deref()),
+        started,
+    )
+    .await
 }
 
 /// The judgement of a launch another machine asked for (`docs/remote.md`, "Starting a session on
@@ -380,7 +389,7 @@ pub async fn judge_launch(
         &[],
     );
     // The launch's caller is on the other machine: no session here.
-    answered(daemon, judge, prompt, place, "", started)
+    answered(daemon, judge, prompt, place, ("", None), started)
         .await
         .judgement
 }
@@ -391,7 +400,7 @@ async fn answered(
     judge: &Judge,
     prompt: String,
     place: &Place,
-    session: &str,
+    (session, review): (&str, Option<&str>),
     started: std::time::Instant,
 ) -> Judged {
     let failed = |why: String| Judgement {
@@ -405,18 +414,22 @@ async fn answered(
         answer,
         duration: started.elapsed(),
     };
-    let answer =
-        match tokio::time::timeout(timeout(), ask(daemon, judge, &prompt, place, session)).await {
-            Err(_) => {
-                let judgement = failed(format!(
-                    "it gave no answer within {} seconds",
-                    timeout().as_secs_f32()
-                ));
-                return judged(judgement, Some(prompt), None);
-            }
-            Ok(Err(why)) => return judged(failed(why), Some(prompt), None),
-            Ok(Ok(answer)) => answer,
-        };
+    let answer = match tokio::time::timeout(
+        timeout(),
+        ask(daemon, judge, &prompt, place, (session, review)),
+    )
+    .await
+    {
+        Err(_) => {
+            let judgement = failed(format!(
+                "it gave no answer within {} seconds",
+                timeout().as_secs_f32()
+            ));
+            return judged(judgement, Some(prompt), None);
+        }
+        Ok(Err(why)) => return judged(failed(why), Some(prompt), None),
+        Ok(Ok(answer)) => answer,
+    };
     let judgement = match verdict(&answer) {
         Some((verdict, reason)) => Judgement {
             by: judge.who(),
@@ -862,7 +875,7 @@ async fn ask(
     judge: &Judge,
     prompt: &str,
     place: &Place,
-    session: &str,
+    (session, review): (&str, Option<&str>),
 ) -> Result<String, String> {
     let instructions = instructions(&daemon.paths)?;
     let model = Model {
@@ -875,6 +888,7 @@ async fn ask(
         session,
         project: &place.project,
         workspace: place.workspace.as_deref(),
+        review,
     };
     Ok(
         one_turn(daemon, &model, "judge", &instructions, prompt, &counted)
@@ -884,12 +898,20 @@ async fn ask(
 }
 
 /// Where the turn of a model asked one question is counted (`docs/usage.md`, "What a turn was
-/// for"): what it was for, and the session and the place it worked for.
+/// for"): what it was for, and the session and the place it worked for; the pilot of the review
+/// whose agent it worked for, whose cost it is part of.
 pub struct Counted<'a> {
     pub purpose: Purpose,
     pub session: &'a str,
     pub project: &'a str,
     pub workspace: Option<&'a str>,
+    pub review: Option<&'a str>,
+}
+
+/// The pilot of the review the agent `id` is an agent of, if it is one of a review's.
+pub fn review_of(daemon: &Daemon, id: &str) -> Option<String> {
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    crate::extensions::purpose(daemon, &agent)?.1
 }
 
 /// A model of a provider, with its effort, that Flottille asks one question with no tool: the
@@ -1077,7 +1099,7 @@ fn record(
             tuning: flottille_core::usage::tuning([]),
             effort: Some(model.effort.unwrap_or_default().to_owned()),
             purpose: Some(counted.purpose.as_str().to_owned()),
-            review: None,
+            review: counted.review.map(str::to_owned),
         })
         .collect();
     if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {

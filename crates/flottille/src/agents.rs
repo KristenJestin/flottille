@@ -2500,11 +2500,12 @@ impl Recorder {
         // What the agent's turns are for comes from what launched it (`docs/usage.md`).
         let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
             .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        // What it took, else what was chosen, as `providers::runs_on` says it.
         let effort = agent
-            .chosen
+            .taken
             .effort
             .clone()
-            .or_else(|| agent.taken.effort.clone())
+            .or_else(|| agent.chosen.effort.clone())
             .unwrap_or_default();
         let rows: Vec<TurnUsage> = used
             .into_iter()

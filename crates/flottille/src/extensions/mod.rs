@@ -980,15 +980,17 @@ pub fn launched(daemon: &Daemon, agent: &str) -> Option<(&'static Extension, &'s
 
 /// What an extension launched the agent, or one of its parents, for, as the usage counts it
 /// (`docs/usage.md`, "What a turn was for"): a review, with its pilot, which one review's agents
-/// share; a spec, for a session Specs started and its agents. `None` for any other agent.
+/// share; a spec, for a session Specs started to write a spec and its agents (developing one is
+/// the task's work: `None`). `None` for any other agent. The walk stops at a parent on another
+/// machine.
 pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String>)> {
     let mut id = agent.id.clone();
     let mut parent = agent.parent_here().map(str::to_owned);
-    loop {
+    for _ in 0..=crate::agents::DEPTH_LIMIT + 8 {
         if review::kind_of(daemon, &id) == Some("pilot") {
             return Some((Purpose::Review, Some(id)));
         }
-        if specs::its_session(daemon, &id) {
+        if specs::writes_a_spec(daemon, &id) {
             return Some((Purpose::Spec, None));
         }
         id = parent?;
@@ -998,6 +1000,7 @@ pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String
             .flatten()
             .and_then(|agent| agent.parent_here().map(str::to_owned));
     }
+    None
 }
 
 /// Whether `child` is an agent an extension launched under `parent`, which no extension launched:
