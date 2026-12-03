@@ -14,12 +14,14 @@ use flottille_core::store::Store;
 use flottille_window::Shell;
 use flottille_window::leaves::{LeaveList, LeaveRow};
 use flottille_window::session::SessionPage;
-use flottille_window::subscriptions::LIST_MAX;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
+
+/// The most a list of the rail is tall.
+const LIST_MAX: gpui_kit::Pixels = px(flottille_window::session::RAIL_LIST_MAX);
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
