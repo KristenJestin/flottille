@@ -331,6 +331,14 @@ fn open_session(
     until(shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(id)).is_some())
     });
+    // Settings is a modal over the sidebar: closed first, as the user would.
+    if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some()) {
+        cx.simulate_keystrokes("escape");
+        for _ in 0..30 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page shows", |cx| {
         session_page(shell, cx).read_with(cx, |page, cx| {

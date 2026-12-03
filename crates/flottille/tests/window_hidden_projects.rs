@@ -826,7 +826,8 @@ fn a_project_hidden_while_settings_is_open_unfolds_in_the_list_and_the_empty_lin
     let full = height(cx, empty.clone());
     assert!(present(cx, "hidden-projects-empty"));
 
-    hide_from_its_row("bravo", &shell, cx);
+    // Settings is a modal over the sidebar: the row is hidden as its menu would.
+    shell.update_in(cx, |s, window, cx| s.hide_project("bravo", window, cx));
     let (mut going, mut coming) = (Vec::new(), Vec::new());
     for _ in 0..40 {
         step(&shell, FRAME, cx);

@@ -4439,14 +4439,16 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
         page.read_with(cx, |p, _| p.providers().known)
     });
     choose_settings_tab("general", cx);
-    // The page read again (the daemon's events, the settings button again): the tab stays.
-    cx.update(|window, cx| window.click("settings", cx));
+    // Asked again while open (the daemon's events, a link, the switcher): the tab stays.
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     assert_eq!(
         settings_shown(cx),
         ["appearance", "workspaces", "developer"]
     );
-    // Gone elsewhere and back, it opens afresh.
+    // Closed and opened again, it opens afresh.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_project(&shell, "atlas", cx);
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
@@ -7359,19 +7361,25 @@ fn going_back_to_a_session_shows_the_agent_that_was_shown_there(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn back_from_the_settings_returns_to_where_the_user_was(cx: &mut TestAppContext) {
+fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx, ids) = atlas_with_sessions(&user, &["Tidy the aliases"], cx);
     open_row(&shell, &ids[0], cx);
     open_settings(&shell, cx);
 
+    // Settings is a modal over the session, no place of the history: Back closes it.
     back(cx);
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
     forward(cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Session(ids[0].clone())),
+        "nothing ahead"
+    );
 }
 
 #[gpui_kit::test]

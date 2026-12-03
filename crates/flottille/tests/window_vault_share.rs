@@ -88,7 +88,11 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn open_vault(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<VaultSection> {
-    click("settings", cx);
+    // Settings is a modal: the top bar's button is behind it once it is open (a machine chosen
+    // with no page shown opens its Settings).
+    if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()) {
+        click("settings", cx);
+    }
     until(shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });

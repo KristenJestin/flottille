@@ -995,6 +995,8 @@ fn the_window_draws_no_frame_at_rest_on_a_sign_in_dialog(cx: &mut TestAppContext
     let user = User::new().with_sign_in_programs(&["gh"]);
     user.sign_in_script("gh", json!({"signed_in": false}));
     let (shell, cx) = window(&user, cx);
+    // Tall enough for the forges' section in Settings' modal.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "gh's row offers to sign in", |cx| {
         cx.update(|window, _| window.try_find("sign-in-gh").is_some_and(|f| f.visible()))

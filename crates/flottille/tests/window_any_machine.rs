@@ -512,7 +512,11 @@ fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestApp
     settle(&shell, cx);
     assert!(!present(cx, "settings-machine"));
     assert!(!present(cx, "settings-machine-field"));
-    assert_eq!(bounds_of(cx, "settings-dialog-title"), Some(title));
+    // The title stays where it starts; it widens into the picker's place.
+    assert_eq!(
+        bounds_of(cx, "settings-dialog-title").map(|bounds| bounds.origin),
+        Some(title.origin)
+    );
 }
 
 #[gpui_kit::test]
@@ -799,6 +803,8 @@ fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
     crate::window_developer_reports::report(&mcp, "Tickets list answers empty");
 
     let (shell, cx) = window(&pc, cx);
+    // Tall enough for the end of General (Developer mode, its findings) in Settings' modal.
+    cx.simulate_resize(size(px(1280.), px(3200.)));
     settings(&shell, "general", cx);
     settings_of(&shell, "server", cx);
     click(&shell, "settings-tabs-general", cx);

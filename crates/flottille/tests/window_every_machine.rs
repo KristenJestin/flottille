@@ -1014,12 +1014,17 @@ fn back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings(cx: &mut TestAppContext) {
+fn closing_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppContext) {
     let (_hub, pc, server, here, _there) = two_machines();
     set_settings(&pc.user, "Pc person", true);
     set_settings(&server.user, "Server person", false);
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
+    click(cx, session_id(&here));
+    until(&shell, cx, "this machine's session is drawn", |cx| {
+        shows_reply(&shell, cx, &here)
+    });
+    // Settings is a modal over the session: the server's chosen in it, then closed.
     click(cx, "settings");
     step(&shell, cx);
     click(cx, "settings-tabs-general");
@@ -1027,27 +1032,19 @@ fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings(cx: &mut Test
     until(&shell, cx, "the server's settings are shown", |cx| {
         settings_shown(&shell, cx).0.as_deref() == Some("Server person")
     });
-    click(cx, session_id(&here));
-    until(&shell, cx, "this machine's session is drawn", |cx| {
-        shows_reply(&shell, cx, &here)
-    });
+    assert!(shows_reply(&shell, cx, &here), "the session stays behind");
 
-    back(&shell, cx);
-    for _ in 0..40 {
-        step(&shell, cx);
-        assert_eq!(
-            shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
-            Some("server"),
-            "back went to this machine's settings"
-        );
-    }
-    until(&shell, cx, "the server's settings are shown again", |cx| {
-        settings_shown(&shell, cx).0.as_deref() == Some("Server person")
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.machine_shown(), None, "this machine's pages again");
+        assert!(s.main().read(cx).settings_page().is_none());
     });
+    assert!(shows_reply(&shell, cx, &here), "the session where it was");
 }
 
 #[gpui_kit::test]
-fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings_of_app(cx: &mut TestAppContext) {
+fn back_from_a_session_of_this_pc_returns_to_the_server_s_page_of_app(cx: &mut TestAppContext) {
     let (_hub, pc, _server, here, _there) = two_machines();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
@@ -1061,12 +1058,6 @@ fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings_of_app(cx: &m
         })
     });
     settle(&shell, cx);
-    click(cx, "project-settings");
-    until(&shell, cx, "the server's settings of app", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().is_some()
-        })
-    });
     click(cx, session_id(&here));
     until(&shell, cx, "this machine's session is drawn", |cx| {
         shows_reply(&shell, cx, &here)
@@ -1078,9 +1069,9 @@ fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings_of_app(cx: &m
         assert_eq!(
             s.machine_shown().as_deref(),
             Some("server"),
-            "back went to this machine's settings of app"
+            "back went to the server's page of app"
         );
-        assert!(s.main().read(cx).project_settings_page().is_some());
+        assert!(s.main().read(cx).project_page().is_some());
     });
 }
 
@@ -1353,9 +1344,9 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
         );
     }
     assert!(
-        rise(2) > 1.0,
+        rise(1) > 1.0,
         "the server's sections did not enter: {}",
-        rise(2)
+        rise(1)
     );
 }
 

@@ -288,7 +288,7 @@ fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
     project(&user, "app");
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the project's row is listed", |cx| {
-        present(cx, "project-options-app")
+        present(cx, "project-app")
     });
     settle(cx);
     cx.update(|window, cx| window.hover("project-app", cx));

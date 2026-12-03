@@ -264,12 +264,14 @@ const LEFT: [&str; 16] = [
 /// Elements that are not navigation, by the start of their id.
 // A program's sign-in row (#1185) is clicked by its buttons alone, as a provider's row is.
 // The place a project's row has in the user's list wraps the row: its click is the row's.
-const LEFT_PREFIXES: [&str; 5] = [
+// The tracker's row of a project's settings opens its dialog.
+const LEFT_PREFIXES: [&str; 6] = [
     "tree-row-",
     "projects-list-row-",
     "project-items-state-",
     "provider-",
     "sign-in-row-",
+    "tracker-row",
 ];
 
 fn is_hex12(id: &str) -> bool {
