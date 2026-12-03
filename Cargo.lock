@@ -3099,7 +3099,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-alpha.feat-92-scroll-area.24#5ccd22ad137300f3c249c215daa8272863592a10"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-alpha.feat-92-scroll-area.29#1e33d607ae69a8d336ce3a19805be759584810d3"
 dependencies = [
  "gpui-kit",
  "qrcodegen",
