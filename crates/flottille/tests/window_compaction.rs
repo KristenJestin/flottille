@@ -333,7 +333,7 @@ fn open_session(
     });
     // Settings is a modal over the sidebar: closed first, as the user would.
     if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some()) {
-        cx.simulate_keystrokes("escape");
+        shell.update_in(cx, |s, window, cx| s.close_modal(window, cx));
         for _ in 0..30 {
             cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
