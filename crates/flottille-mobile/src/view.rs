@@ -96,8 +96,11 @@ pub struct SessionView {
     pub last: u64,
     /// When it was made, in milliseconds since the Unix epoch: what orders the list.
     pub created: u64,
-    /// The session of the agent that leads it (the root of that agent's tree); empty for a
-    /// session no agent leads: the user's own, or one handed to the user.
+    /// The session of the agent that leads it (the root of that agent's tree), on `pilot_machine`;
+    /// empty for a session that stands alone in the list: the user's own, one handed to the user,
+    /// and one whose launcher is no session the phone lists (yet). A session with a pilot is
+    /// never a row of its own, in any project or group: it shows under that pilot's row, which
+    /// is what the window's `Snapshot::launched` decides, and the only place that is decided.
     pub pilot: String,
     /// The machine `pilot` is listed on: this session's own, or another when an agent of another
     /// machine launched it; empty with no pilot.
@@ -329,6 +332,13 @@ struct Held {
     forwards: Vec<(String, String)>,
 }
 
+/// What a session says of the launch it came from.
+struct Launch {
+    machine: String,
+    agent: String,
+    session: Option<String>,
+}
+
 struct Session {
     project: String,
     title: String,
@@ -338,11 +348,21 @@ struct Session {
     /// The agent that leads it (`led_by`): of the same machine, or the stand-in of one of
     /// another (`<agent>@<machine's key>`).
     led_by: Option<String>,
-    /// The machine whose agent launched it (`launched_from`), for a session launched across.
-    launched_from: Option<String>,
+    /// The launch of a session launched from another machine (`launched_from`): the machine, the
+    /// agent that launched it and that agent's session there.
+    launched_from: Option<Launch>,
     subject: Option<SubjectView>,
     /// The user named it (`titled_by`).
     renamed: bool,
+}
+
+/// A session's `launched_from`: none for a session no agent of another machine launched.
+fn launch_of(from: &Value) -> Option<Launch> {
+    Some(Launch {
+        machine: from["machine"].as_str()?.to_owned(),
+        agent: text(&from["agent"]),
+        session: from["session"].as_str().map(str::to_owned),
+    })
 }
 
 /// A line's `subject` as the daemon gives it; none while it is `null`.
@@ -539,9 +559,7 @@ impl View {
                     last,
                     created: agent["created_at"].as_u64().unwrap_or(last),
                     led_by: agent["led_by"].as_str().map(str::to_owned),
-                    launched_from: agent["launched_from"]["machine"]
-                        .as_str()
-                        .map(str::to_owned),
+                    launched_from: launch_of(&agent["launched_from"]),
                     subject: subject_view(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                 },
@@ -996,30 +1014,73 @@ impl View {
     }
 
     /// The session that leads `session` of `machine`, and the machine it is listed on: the root
-    /// of its leader's tree. A leader of another machine is stood in for there by
-    /// `<agent>@<its machine's key>`; it is found on the machine the session says it was launched
-    /// from (`launched_from`), else by the agent's id alone, as a request's caller is. None for a
-    /// session no agent leads (the user's own, one handed to the user), and for one whose leader
-    /// the phone does not list.
+    /// of its leader's tree, when that is a session the phone lists, in any project and in any
+    /// state (a launched session is under its launcher's row wherever that is, as the window's
+    /// `Snapshot::launched` has it). A leader of another machine is stood in for there by
+    /// `<agent>@<its machine's key>`: the session the launch names (`launched_from`) leads it,
+    /// else the root of the agent's tree, found by the agent's id alone, as a request's caller
+    /// is. None for a session no agent leads (the user's own, one handed to the user), and for
+    /// one whose leader the phone does not list: it keeps its own row until it does.
     fn pilot_of(&self, machine: &str, session: &Session) -> Option<(String, String)> {
         let lead = session.led_by.as_deref()?;
-        let Some((caller, _)) = lead.split_once('@') else {
-            return Some((machine.to_owned(), self.root_of(machine, lead)));
+        let key = match lead.split_once('@') {
+            None => (machine.to_owned(), self.root_of(machine, lead)),
+            Some((caller, _)) => match &session.launched_from {
+                Some(Launch {
+                    machine: from,
+                    agent,
+                    session: Some(root),
+                }) if agent == caller => (from.clone(), root.clone()),
+                from => {
+                    let named = from
+                        .as_ref()
+                        .map(|from| (from.machine.clone(), caller.to_owned()))
+                        .filter(|key| {
+                            self.sessions.contains_key(key) || self.children.contains_key(key)
+                        });
+                    let (of, caller) = named.or_else(|| self.lives(caller))?;
+                    (of.clone(), self.root_of(&of, &caller))
+                }
+            },
         };
-        let named = session
-            .launched_from
-            .as_deref()
-            .map(|from| (from.to_owned(), caller.to_owned()))
-            .filter(|key| self.sessions.contains_key(key) || self.children.contains_key(key));
-        let (of, caller) = named.or_else(|| self.lives(caller))?;
-        Some((of.clone(), self.root_of(&of, &caller)))
+        self.sessions.contains_key(&key).then_some(key)
+    }
+
+    /// The pilot of each session that has one: a launcher's row is wherever it is, and a loop of
+    /// launchers (bad data) drops the edge that closes it, so one of them keeps its row, as the
+    /// window does (`drop_pilot_loops`).
+    fn pilots(&self) -> BTreeMap<(String, String), (String, String)> {
+        let mut kept: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
+        for (key, session) in &self.sessions {
+            let Some(pilot) = self.pilot_of(&key.0, session) else {
+                continue;
+            };
+            // `kept` has no loop, so the walk ends.
+            let mut at = &pilot;
+            let closes = loop {
+                if at == key {
+                    break true;
+                }
+                match kept.get(at) {
+                    Some(next) => at = next,
+                    None => break false,
+                }
+            };
+            if !closes {
+                kept.insert(key.clone(), pilot);
+            }
+        }
+        kept
     }
 
     /// The state the app draws.
     pub(crate) fn state(&self) -> ViewState {
         let mut projects: BTreeMap<&str, Vec<SessionView>> = BTreeMap::new();
+        let mut pilots = self.pilots();
         for ((machine, agent), session) in &self.sessions {
-            let (pilot_machine, pilot) = self.pilot_of(machine, session).unwrap_or_default();
+            let (pilot_machine, pilot) = pilots
+                .remove(&(machine.clone(), agent.clone()))
+                .unwrap_or_default();
             projects
                 .entry(&session.project)
                 .or_default()
@@ -1976,7 +2037,10 @@ mod tests {
 
         assert_eq!(
             placed(&view),
-            [row("laptop", "r1", "", ""), row("server", "s1", "laptop", "r1")]
+            [
+                row("laptop", "r1", "", ""),
+                row("server", "s1", "laptop", "r1")
+            ]
         );
     }
 
