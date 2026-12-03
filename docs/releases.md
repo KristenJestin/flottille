@@ -645,12 +645,25 @@ is the old one or the new one, never half of one.
   server, `FLOTTILLE_RELEASES`). A failure (offline,
   GitHub) is said once in the update's place, never a toast each time. **The check can be turned
   off**: `check = "never"` in `updates.toml` of Flottille's configuration folder
-  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Check for updates: Never** in Settings,
-  General, Version; `check = "automatically"`, or no file, is the default. With never, the daemon
-  makes no request at all, at its start or later; **Check now** checks once. A file that cannot
-  be read (not TOML, or another value) means never too, and the section says why. **Nothing is ever
-  downloaded or applied without the user's click** (Download, Restart to update), whatever the
-  setting.
+  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Updates: Never** in Settings, General,
+  Version; `check = "automatically"` (**Check only**), or no file, is the default. With never, the
+  daemon makes no request at all, at its start or later; **Check now** checks once. A file that
+  cannot be read (not TOML, or another value) means never too, and the section says why. With
+  Check only, **nothing is downloaded or applied without the user's click** (Download, Restart to
+  update).
+- **Install when idle** (`check = "install"`, the third choice of the Updates row, or
+  `flottille update --auto install`): the daemon downloads each new build of the channel as soon
+  as it sees it (the same download and sum check as Download, every rule of the check kept: the
+  channel, never a downgrade, a link at the staging name refused), then restarts to apply it once
+  Flottille is **idle**: no agent's turn running, no run an agent started still going (a run is
+  never cut by an update; a task that keeps running, `serve`, starts again with the daemon as
+  after any restart), no setup step or workspace being made, no download. A session waiting for
+  its user with its process kept does not hold it back: it is resumed after the restart as after
+  any restart. While it waits, the top bar's button has the hollow dot and says
+  `0.4.5-beta.7 will be installed when idle`, as its popover's state line and the Update row do;
+  after the restart the window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where
+  it always is. A download that fails waits for the next check. The window being in the middle of
+  a dialog does not hold the restart back yet (the daemon does not see the window's dialogs).
 - **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for no agent to run, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
@@ -689,8 +702,8 @@ is the old one or the new one, never half of one.
   (which applies the build) and the window comes back on its page. When a session's agent has a
   process (working, or waiting with its process kept), the one confirmation dialog says which
   sessions stop, as the daemon lists them (`update.show`'s `stops`) (they are resumed as after any daemon restart) and
-  offers **Restart now** and **Restart when idle**: the daemon then restarts itself once no agent
-  runs.
+  offers **Restart now** and **Restart when idle**: the daemon then restarts itself once idle (as
+  Install when idle reads it), this once; `flottille update --when-idle` stages and asks the same.
 - `install.sh` and `flottille update` stay as they are; `flottille update` while a build is
   staged installs the channel's latest and removes the staged one.
 

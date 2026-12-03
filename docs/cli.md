@@ -288,6 +288,12 @@ launcher entry and the icon again when they changed, and points the entry at the
 runs: nothing that runs is touched, and the daemon's next start applies it (`docs/releases.md`,
 "Updating"); it stages only a build newer than this one. A plain `flottille update` while a build
 is staged installs the channel's latest and removes the staged one.
+`--when-idle` stages it as `--stage` does and asks the daemon, when it runs, to restart and apply it
+once idle (no agent's turn, no run an agent started, no setup step, no download), this once, as
+the window's **Restart when idle**. `--auto install|check|never` writes what the daemon does of
+updates by itself, the choice of Settings, General, Version: `install` downloads each new build as
+soon as it is seen and installs it once idle, `check` (the default) checks and leaves the rest to
+you, `never` makes no request (`updates.toml`'s `check`: `install`, `automatically`, `never`).
 
 ```
 $ flottille update --channel beta
@@ -300,6 +306,11 @@ $ flottille update --channel alpha --branch feat/specs
 ~/.local/bin/flottille is now 0.3.1-alpha.feat-specs.4.
 $ flottille update --stage
 0.3.1-alpha.feat-specs.5 is staged beside ~/.local/bin/flottille: applied at the next start of the daemon.
+$ flottille update --when-idle
+0.3.1-alpha.feat-specs.6 is staged beside ~/.local/bin/flottille: applied at the next start of the daemon.
+Flottille restarts to apply it once no agent works.
+$ flottille update --auto install
+Flottille installs its updates by itself once no agent works.
 ```
 
 ### `flottille changes [--since <version>] [--json]`

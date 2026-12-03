@@ -931,23 +931,24 @@ An agent's report, and the marking, emit `developer.reported`.
 
 The update of Flottille from the window (`docs/releases.md`, "Updating"): the daemon checks the
 channel `flottille update` follows, at its start and every 6 hours while `check` of `updates.toml`
-in Flottille's configuration folder is `"automatically"` (the default; `"never"` makes no request
-at all), and downloads or applies nothing unless asked.
+in Flottille's configuration folder is `"automatically"` (the default, Check only) or `"install"`
+(`"never"` makes no request at all). With `"automatically"` it downloads or applies nothing unless
+asked; with `"install"` it downloads each new build as soon as it sees it and restarts once idle.
 
 - `update.show` answers `{"version", "full", "build_channel", "commit", "channel", "branch",
   "check", "latest", "failed", "checking", "staged", "downloading", "download_failed", "restart",
   "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
-  its commit; the channel checked (and an alpha's branch); `"automatically"` or `"never"` (an
-  `updates.toml` that cannot be read is `"never"`, and `failed` says why); the
+  its commit; the channel checked (and an alpha's branch); `"automatically"`, `"install"` or
+  `"never"` (an `updates.toml` that cannot be read is `"never"`, and `failed` says why); the
   channel's latest build when it is newer than this one; why the last check failed; whether a
   check runs; the version staged beside the binary; the download's `{"done", "total"}` in bytes
   (`total` null when the server does not say it); why the last download failed; `"idle"` while a
-  restart waits for no agent to run; what this daemon's start refused of a staged build; and the
+  restart waits for Flottille to be idle (asked once, or by `"install"`); what this daemon's start refused of a staged build; and the
   sessions a restart stops, `[{"id", "title", "project"}]` (each root whose agent or one of its
   sub-agents has a process, whatever its state), oldest first. The download's progress is told at
   most once a second.
 - `update.set {check?, channel?}` (at least one) writes `updates.toml` (`check: "automatically"`
-  checks at once) and/or remembers the channel, `"stable"` or `"beta"` (what `--channel` keeps, an
+  or `"install"` checks at once, and `"install"` downloads what it finds) and/or remembers the channel, `"stable"` or `"beta"` (what `--channel` keeps, an
   alpha's branch forgotten; checked at once, whatever `check` says), and answers as `update.show`.
   An alpha, an rc or a next is refused: `flottille update --channel alpha --branch <name>` chooses
   an alpha. `update.show` says `channel` and `branch`, and `ahead_of`, the channel's latest build
@@ -960,7 +961,9 @@ at all), and downloads or applies nothing unless asked.
   download running it changes nothing.
 - `update.restart {when}`: `"now"` stops the daemon (its agents stop, and are resumed as after
   any restart) and starts it again from its binary, which applies the build staged; `"idle"` does
-  it once no agent runs. `nothing-staged` when no build is staged.
+  it once idle: no agent's turn, no run an agent started (a task that keeps running starts again
+  with the daemon), no setup step or workspace being made, no download; a session that only waits
+  for its user does not hold it back. `nothing-staged` when no build is staged.
 
 Each change emits `update.changed` with what `update.show` answers. `update.download`,
 `update.cancel` and `update.restart` are `local`: they replace this machine's binary. The user's door alone reaches
