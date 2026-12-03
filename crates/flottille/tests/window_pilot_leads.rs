@@ -284,10 +284,15 @@ fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext
         present(cx, session_id(&lead))
     });
     let highlighted = |cx: &mut VisualTestContext| {
-        cx.update(|window, _| {
-            window
-                .try_find(session_id(&lead))
-                .and_then(|row| row.selected())
+        shell.read_with(cx, |s, cx| {
+            s.project("atlas")
+                .and_then(|node| {
+                    node.read(cx)
+                        .sessions(cx)
+                        .into_iter()
+                        .find(|row| row.read(cx).id() == lead)
+                })
+                .map(|row| row.read(cx).is_selected())
         })
     };
     assert_eq!(highlighted(cx), Some(false), "nothing is open yet");
