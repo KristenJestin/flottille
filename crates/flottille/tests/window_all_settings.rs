@@ -315,6 +315,9 @@ fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualT
     until(shell, cx, "the feature is a row", |cx| {
         present(cx, &format!("features-{feature}"))
     });
+    // The list replaces its skeleton over a motion that clips the rows below the skeleton's height
+    // until it ends: a row is there before it can be clicked, whenever the answer came late.
+    settle(shell, cx);
     click(shell, &format!("features-{feature}"), cx);
     until(shell, cx, "its page is in", |cx| present(cx, id));
     settle(shell, cx);
