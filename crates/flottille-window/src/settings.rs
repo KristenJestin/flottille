@@ -2800,18 +2800,15 @@ impl SettingsPage {
             Part::Feature(key) if key == "autosubscriptions" => "autosubscriptions",
             _ => return drawn,
         };
-        let machine = self
-            .of
-            .clone()
-            .or_else(|| {
-                self.machines
-                    .read(cx)
-                    .machines()
-                    .and_then(|read| read.this.clone())
-            })
-            .unwrap_or_else(|| "this machine".to_owned());
         let hub = self.has_hub(cx);
-        crate::all_settings::around(&self.all_settings, marked, hub, &machine, drawn, cx)
+        crate::all_settings::around(
+            &self.all_settings,
+            marked,
+            hub,
+            self.of.as_deref(),
+            drawn,
+            cx,
+        )
     }
 
     fn drawn_part(
@@ -2875,19 +2872,9 @@ impl Render for SettingsPage {
         if SECTIONS[tab].0 == "usage" {
             self.usage.update(cx, |usage, cx| usage.ensure(cx));
         }
-        let this_machine = self
-            .of
-            .clone()
-            .or_else(|| {
-                self.machines
-                    .read(cx)
-                    .machines()
-                    .and_then(|read| read.this.clone())
-            })
-            .unwrap_or_else(|| "this machine".to_owned());
         let hub = self.has_hub(cx);
         self.about.update(cx, |about, cx| {
-            about.place(all, this_machine, hub, window, cx)
+            about.place(all, hub, self.of.clone(), window, cx)
         });
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
             // Only what every machine may share.
@@ -2997,16 +2984,6 @@ impl Render for SettingsPage {
             Some(machine) => ElementId::Name(format!("enter-settings-{machine}-{part}").into()),
         };
         let hub = !all && self.has_hub(cx);
-        let machine = self
-            .of
-            .clone()
-            .or_else(|| {
-                self.machines
-                    .read(cx)
-                    .machines()
-                    .and_then(|read| read.this.clone())
-            })
-            .unwrap_or_else(|| "this machine".to_owned());
         // The version section is this window's machine's, whichever machine's page this is.
         let own_page = self.of.is_none();
         let column = |element: AnyElement| {
@@ -3054,7 +3031,7 @@ impl Render for SettingsPage {
                         &self.all_settings,
                         part_of(part),
                         hub,
-                        &machine,
+                        self.of.as_deref(),
                         section,
                         cx,
                     ),

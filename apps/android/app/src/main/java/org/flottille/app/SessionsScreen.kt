@@ -101,31 +101,28 @@ private fun strongest(marks: List<Mark>): Mark = marks.minByOrNull { it.ordinal 
 private sealed interface Line {
     val key: String
 
-    data class MachineHeader(val machine: String, val known: Machine?, val member: Member?, val open: Boolean) : Line {
-        override val key get() = "machine:$machine"
+    data class ProjectHeader(val project: String, val count: Int, val open: Boolean, val hidden: Mark) : Line {
+        override val key get() = "project:$project"
     }
 
-    data class ProjectHeader(
-        val machine: String,
-        val project: String,
-        val count: Int,
-        val open: Boolean,
-        val hidden: Mark,
-        val offline: Boolean,
-    ) : Line {
-        override val key get() = "project:$machine/$project"
+    /** A project's name over its ended sessions, in the folded "Ended" group. */
+    data class EndedProject(val project: String) : Line {
+        override val key get() = "ended-project:$project"
     }
 
-    /** A session's row; [leads] the sessions it leads, [led] whether it sits under its pilot. */
+    /**
+     * A session's row, its machine a mark on it; [leads] the sessions an agent of this one launched,
+     * [led] whether it sits under its launcher.
+     */
     data class Session(
         val session: SessionRow,
         val offline: Boolean,
+        val known: Machine?,
+        val member: Member?,
         val leads: List<SessionRow> = emptyList(),
         val open: Boolean = false,
         val led: Boolean = false,
         val lastLed: Boolean = false,
-        val project: String = "",
-        val member: Member? = null,
     ) : Line {
         override val key get() = "session:${session.machine}:${session.agent}"
     }
@@ -137,9 +134,9 @@ private sealed interface Line {
 }
 
 /**
- * What the tab has folded, kept on the phone as the window keeps its sidebar's: each machine, each
- * project of a machine, each pilot, the "Ended" group. A node that was never folded or unfolded
- * keeps its default: a machine open when it is online, a project open, a pilot and "Ended" folded.
+ * What the tab has folded, kept on the phone as the window keeps its sidebar's: each project, each
+ * launcher, the "Ended" group. A node that was never folded or unfolded keeps its default: a project
+ * open, a launcher and "Ended" folded.
  */
 private class Folds(context: Context) {
     private val prefs = context.getSharedPreferences("sessions-folds", Context.MODE_PRIVATE)
@@ -156,9 +153,7 @@ private class Folds(context: Context) {
     }
 
     companion object {
-        fun machine(machine: String) = "machine:$machine"
-
-        fun project(machine: String, project: String) = "project:$machine\u001f$project"
+        fun project(project: String) = "project:$project"
 
         fun lead(session: SessionRow) = "lead:${session.machine}:${session.agent}"
 
@@ -169,61 +164,109 @@ private class Folds(context: Context) {
 /** The tree of the live sessions, and the rows of "Ended" with what it says of the machines it cannot list. */
 private class Tree(val lines: List<Line>, val ended: List<Line>, val endedCount: Int)
 
-private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
-    val online = view.machines.filter { it.state == MachineState.Online }.map { it.name }.toSet()
+/** The sessions' rows by project, each carrying its machine's mark. */
+private class Places(view: PhoneView) {
+    val machines = view.machines.associateBy { it.name }
     val members = view.members.associateBy { it.name }
-    val all = view.projects.flatMap { project -> project.sessions.map { project.name to it } }
-    // Newest first, as the window's sidebar: what a session reports never moves its row.
-    val live = all.filterNot { it.second.ended() }.sortedByDescending { it.second.created }
-    val ended = all.filter { it.second.ended() }.sortedByDescending { it.second.last }
-    val machines = (view.machines.map { it.name } + all.map { it.second.machine }).distinct()
-    val out = mutableListOf<Line>()
-    for (machine in machines) {
-        val known = view.machines.firstOrNull { it.name == machine }
-        val mine = live.filter { it.second.machine == machine }
-        if (mine.isEmpty()) continue
-        val offline = machine !in online
-        // An offline machine keeps its projects as last read, folded and greyed.
-        val machineOpen = folds.isOpen(Folds.machine(machine), default = !offline)
-        out += Line.MachineHeader(machine, known, members[machine], machineOpen)
-        if (!machineOpen) continue
-        for (project in mine.map { it.first }.distinct().sorted()) {
-            val sessions = mine.filter { it.first == project }.map { it.second }
-            val ids = sessions.map { it.agent }.toSet()
-            // A session sits under its pilot when the pilot is a live row of the same list; else it
-            // is a row of its own, as the window shows a session whose pilot works elsewhere.
-            fun pilotOf(session: SessionRow) = session.pilot.takeIf { it.isNotEmpty() && it != session.agent && it in ids }
-            val open = folds.isOpen(Folds.project(machine, project), default = true)
-            out += Line.ProjectHeader(machine, project, sessions.size, open, strongest(sessions.map { it.mark() }), offline)
-            if (!open) continue
-            for (root in sessions.filter { pilotOf(it) == null }) {
-                val leads = sessions.filter { pilotOf(it) == root.agent }
-                val leadOpen = leads.isNotEmpty() && folds.isOpen(Folds.lead(root), default = false)
-                out += Line.Session(root, offline, leads, leadOpen)
-                if (leadOpen) {
-                    leads.forEachIndexed { i, led ->
-                        out += Line.Session(led, offline, led = true, lastLed = i == leads.lastIndex)
-                    }
-                }
-            }
-        }
-    }
-    // Ended, a row has left its place: it says its project and its machine's icon.
-    val endedLines = ended.map { (project, s) -> Line.Session(s, s.machine !in online, project = project, member = members[s.machine]) } +
-        view.machines.filter { it.state != MachineState.Online }.map {
-            val why = if (it.state == MachineState.Offline) "is ${stateLine(it, zone).lowercase()}" else "needs an update"
-            Line.Unlisted(it.name, members[it.name], "${it.name} $why: its ended sessions are not listed")
-        }
-    return Tree(out, endedLines, ended.size)
+
+    fun row(session: SessionRow, leads: List<SessionRow> = emptyList(), open: Boolean = false, led: Boolean = false, lastLed: Boolean = false) =
+        Line.Session(
+            session,
+            offline = machines[session.machine]?.state != MachineState.Online,
+            known = machines[session.machine],
+            member = members[session.machine],
+            leads = leads,
+            open = open,
+            led = led,
+            lastLed = lastLed,
+        )
 }
 
 /**
- * The Sessions tab (`docs/remote.md`, "The Android app"; design B, #1441): the window's sidebar.
- * Each machine, said once with its mark and its state, folded or not; its projects, folded or not;
- * their sessions in compact rows newest first, a session led by another under its pilot (folded by
- * default); the state is the row's mark, so a row never moves when its session reports. The ended
- * sessions leave their places for one folded group pinned at the bottom. A session of a machine
- * that is offline is greyed and is not opened.
+ * Who launched whom, across every project and both groups: the core gives a session a pilot only
+ * when its launcher is a row the phone lists (the window's `Snapshot::launched`, #1522, "Machines
+ * are one"), so a session with a pilot is never a row of its own. It sits under the row at the top
+ * of its chain, wherever that row is: another project, or the other group.
+ */
+private class Launches(sessions: List<SessionRow>) {
+    private fun id(session: SessionRow) = session.machine to session.agent
+    private val byId = sessions.associateBy(::id)
+    private fun launcher(session: SessionRow): SessionRow? =
+        byId[session.pilotMachine to session.pilot]?.takeIf { session.pilot.isNotEmpty() && id(it) != id(session) }
+
+    // The launcher at the top of its chain; a chain that loops ends at the row it started from.
+    private fun top(session: SessionRow): SessionRow {
+        val seen = mutableSetOf(id(session))
+        var at = session
+        while (true) {
+            val next = launcher(at) ?: return at
+            if (!seen.add(id(next))) return session
+            at = next
+        }
+    }
+
+    private val tops = sessions.associateWith(::top)
+
+    /** Whether [session] stands alone in the list: the user's own, or handed to them. */
+    fun isRow(session: SessionRow) = tops.getValue(session) == session
+
+    /** What [root] launched, at any depth, newest first, in any project and either group. */
+    fun leads(root: SessionRow) = tops.filter { (session, top) -> session != root && top == root }.keys.sortedByDescending { it.created }
+}
+
+/**
+ * One group's rows (live, or ended), in order: each with what its row launched under it, folded by
+ * default; the list holds the user's own sessions and the ones handed to them, as the window's
+ * sidebar does.
+ */
+private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, folds: Folds): List<Line.Session> {
+    val out = mutableListOf<Line.Session>()
+    for (root in roots) {
+        val leads = launches.leads(root)
+        val open = leads.isNotEmpty() && folds.isOpen(Folds.lead(root), default = false)
+        out += places.row(root, leads, open)
+        if (open) leads.forEachIndexed { i, led -> out += places.row(led, led = true, lastLed = i == leads.lastIndex) }
+    }
+    return out
+}
+
+private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
+    val places = Places(view)
+    val launches = Launches(view.projects.flatMap { it.sessions })
+    val out = mutableListOf<Line>()
+    val endedLines = mutableListOf<Line>()
+    var endedCount = 0
+    for (project in view.projects.sortedBy { it.name }) {
+        // Newest first, as the window's sidebar: what a session reports never moves its row.
+        val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedByDescending { it.created }
+        val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedByDescending { it.last }
+        if (live.isNotEmpty()) {
+            val open = folds.isOpen(Folds.project(project.name), default = true)
+            out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))
+            if (open) out += lay(live, launches, places, folds)
+        }
+        if (ended.isNotEmpty()) {
+            endedLines += Line.EndedProject(project.name)
+            endedLines += lay(ended, launches, places, folds)
+            endedCount += ended.size
+        }
+    }
+    // A machine that is not online cannot list its ended sessions: said once.
+    endedLines += view.machines.filter { it.state != MachineState.Online }.map {
+        val why = if (it.state == MachineState.Offline) "is ${stateLine(it, zone).lowercase()}" else "needs an update"
+        Line.Unlisted(it.name, places.members[it.name], "${it.name} $why: its ended sessions are not listed")
+    }
+    return Tree(out, endedLines, endedCount)
+}
+
+/**
+ * The Sessions tab (`docs/remote.md`, "The Android app"; #1441, #1522): the window's sidebar.
+ * Sessions by project, folded or not, in compact rows newest first, each with its machine as a
+ * mark (#1249), never as a group. A session an agent launched is under its launcher, on any
+ * machine, folded by default (`leads 3 · 1 waiting`); the state is the row's mark, so a row never
+ * moves when its session reports. The ended sessions leave their places for one folded group
+ * pinned at the bottom, by project. A session of a machine that is offline is greyed and is not
+ * opened.
  */
 @Composable
 fun SessionsScreen(
@@ -254,58 +297,29 @@ fun SessionsScreen(
                             fadeOutSpec = Motion.spec(Motion.HOVER),
                         )
                         when (line) {
-                            is Line.MachineHeader -> MachineHeader(line, zone, move) {
-                                folds.toggle(Folds.machine(line.machine), default = line.known?.state == MachineState.Online)
-                            }
                             is Line.ProjectHeader -> ProjectHeader(line, move) {
-                                folds.toggle(Folds.project(line.machine, line.project), default = true)
+                                folds.toggle(Folds.project(line.project), default = true)
                             }
                             is Line.Session -> SessionLine(
                                 line,
                                 view,
+                                zone,
                                 at,
                                 onOpen,
                                 onFold = { folds.toggle(Folds.lead(line.session), default = false) },
                                 modifier = move,
                             )
-                            is Line.Unlisted -> {}
+                            is Line.EndedProject, is Line.Unlisted -> {}
                         }
                     }
                 }
                 if (tree.endedCount > 0) {
-                    EndedGroup(tree, folds.isOpen(Folds.ENDED, default = false), view, at, onOpen) {
+                    EndedGroup(tree, folds, folds.isOpen(Folds.ENDED, default = false), view, zone, at, onOpen) {
                         folds.toggle(Folds.ENDED, default = false)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MachineHeader(line: Line.MachineHeader, zone: ZoneId, modifier: Modifier, onToggle: () -> Unit) {
-    val palette = LocalPalette.current
-    val source = remember { MutableInteractionSource() }
-    val offline = line.known?.state != MachineState.Online
-    val name by animateColorAsState(if (offline) palette.mute else palette.text, Motion.spec(Motion.PANEL), label = "machine name")
-    val state = line.known?.let { stateLine(it, zone).lowercase() } ?: "not known"
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(pressFill(source))
-            .testTag(line.key)
-            .semantics { stateDescription = if (line.open) "Unfolded" else "Folded" }
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-            .padding(start = Space.Lg, end = Space.Lg, top = Space.Md, bottom = Space.Xs),
-        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MachineMark(line.member, badgeOf(line.known?.state), said = "${line.machine}, $state")
-        Label(line.machine, style = Type.Body.copy(fontWeight = FontWeight.SemiBold), color = name)
-        Crossfade(state, Modifier.weight(1f), animationSpec = Motion.spec(Motion.PANEL), label = "machine state") {
-            Label(it, style = Type.Label, color = palette.faint)
-        }
-        Chevron(line.open)
     }
 }
 
@@ -358,7 +372,7 @@ private fun ProjectHeader(line: Line.ProjectHeader, modifier: Modifier, onToggle
  * that its ended sessions are not listed.
  */
 @Composable
-private fun EndedGroup(tree: Tree, open: Boolean, view: PhoneView, now: Long, onOpen: (String, String) -> Unit, onToggle: () -> Unit) {
+private fun EndedGroup(tree: Tree, folds: Folds, open: Boolean, view: PhoneView, zone: ZoneId, now: Long, onOpen: (String, String) -> Unit, onToggle: () -> Unit) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val turn by animateFloatAsState(if (open) 90f else -90f, Motion.spec(Motion.PANEL), label = "ended chevron")
@@ -396,7 +410,24 @@ private fun EndedGroup(tree: Tree, open: Boolean, view: PhoneView, now: Long, on
                         fadeOutSpec = Motion.spec(Motion.HOVER),
                     )
                     when (line) {
-                        is Line.Session -> SessionLine(line, view, now, onOpen, onFold = {}, modifier = move)
+                        is Line.EndedProject -> Row(
+                            move.fillMaxWidth().testTag(line.key).semantics(mergeDescendants = true) {}
+                                .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Folder()
+                            Label(line.project, style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+                        }
+                        is Line.Session -> SessionLine(
+                            line,
+                            view,
+                            zone,
+                            now,
+                            onOpen,
+                            onFold = { folds.toggle(Folds.lead(line.session), default = false) },
+                            modifier = move,
+                        )
                         is Line.Unlisted -> Row(
                             move.fillMaxWidth().testTag(line.key).padding(horizontal = Space.Lg, vertical = Space.Sm),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -417,6 +448,7 @@ private fun EndedGroup(tree: Tree, open: Boolean, view: PhoneView, now: Long, on
 private fun SessionLine(
     line: Line.Session,
     view: PhoneView,
+    zone: ZoneId,
     now: Long,
     onOpen: (String, String) -> Unit,
     onFold: () -> Unit,
@@ -469,6 +501,15 @@ private fun SessionLine(
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                // The machine is a mark on the row, not a group of the list (#1249, #1522).
+                val on = line.known?.let { stateLine(it, zone).lowercase() } ?: "not known"
+                MachineMark(
+                    line.member,
+                    badgeOf(line.known?.state),
+                    Modifier.testTag("on:$id"),
+                    size = 22.dp,
+                    said = "${session.machine}, $on",
+                )
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     KeyOnFirstLine(if (session.renamed) "" else key, tag = "key:$id")
                     // The line that changes fades to the new one, its ink with it.
@@ -491,23 +532,17 @@ private fun SessionLine(
                 }
                 if (pilot) FoldButton(session, line.open, onFold)
             }
-            // The second line: a renamed session's key, then the pilot's count or the ended row's
-            // place. It unfolds when a first of them comes.
+            // The second line: a renamed session's key, then the launcher's count. It unfolds when
+            // a first of them comes.
             val beside = if (session.renamed) key else ""
             AnimatedVisibility(
-                beside.isNotEmpty() || pilot || line.project.isNotEmpty(),
+                beside.isNotEmpty() || pilot,
                 enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     KeyOnSecondLine(beside, tag = "key:$id")
-                    when {
-                        pilot -> BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        line.project.isNotEmpty() -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            MachineIcon(line.member, line.offline)
-                            Label(line.project, style = Type.Small, color = palette.faint)
-                        }
-                    }
+                    if (pilot) BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

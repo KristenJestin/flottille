@@ -11,7 +11,8 @@ data class Machine(val name: String, val state: MachineState, val since: Long, v
 /**
  * A session of a machine, tagged with it; [waiting] when it needs the user (a request or a question
  * is open). [created] orders the list, never [last]; [pilot] is the session of the agent that leads
- * it on the same machine, empty when no agent does.
+ * it (an agent that launched it), on [pilotMachine], which is another machine when that agent runs
+ * elsewhere; both are empty when no agent leads it: it is the user's own or was handed to them.
  */
 data class SessionRow(
     val machine: String,
@@ -22,6 +23,7 @@ data class SessionRow(
     val waiting: Boolean = false,
     val created: Long = 0,
     val pilot: String = "",
+    val pilotMachine: String = "",
     /** What it is about, as its machine derives it; none while it never held anything. */
     val subject: Subject? = null,
     /** The user named it: their title keeps the first line, the key goes to the second. */

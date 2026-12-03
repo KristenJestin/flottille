@@ -2912,7 +2912,7 @@ fn the_window_draws_no_frame_at_rest_on_settings_of_all_machines(cx: &mut TestAp
     });
     cx.update(|window, cx| window.click("settings-tabs-general", cx));
     until(&shell, cx, "the name is this machine's own", |cx| {
-        cx.update(|window, _| window.try_find("about-name-own-set").is_some())
+        cx.update(|window, _| window.try_find("about-name-reset").is_some())
     });
     settle(&shell, cx);
     assert_eq!(
@@ -2972,7 +2972,7 @@ fn the_window_draws_no_frame_at_rest_on_a_section_a_machine_changed(cx: &mut Tes
     });
     cx.update(|window, cx| window.click("settings-tabs-agents", cx));
     until(&shell, cx, "the section is this machine's own", |cx| {
-        cx.update(|window, _| window.try_find("shared-sessions-set").is_some())
+        cx.update(|window, _| window.try_find("shared-sessions-reset").is_some())
     });
     settle(&shell, cx);
     assert_eq!(
@@ -3024,7 +3024,7 @@ fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut Te
     });
     cx.update(|window, cx| window.click("settings-tabs-agents", cx));
     until(&shell, cx, "the rules are this machine's own", |cx| {
-        cx.update(|window, _| window.try_find("shared-rules-set").is_some())
+        cx.update(|window, _| window.try_find("shared-rules-reset").is_some())
     });
     settle(&shell, cx);
     assert_eq!(

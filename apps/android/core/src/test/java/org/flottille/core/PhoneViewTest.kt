@@ -26,8 +26,11 @@ class PhoneViewTest {
             name = name, role = "runner", online = state == "online", throughHub = false, state = state, since = 5uL, why = "",
         )
 
-    private fun session(machine: String, agent: String) =
-        SessionView(machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL, pilot = "", subject = null, renamed = false)
+    private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
+        SessionView(
+            machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false,
+        )
 
     private fun state(
         machines: List<MachineView> = emptyList(),
@@ -103,6 +106,16 @@ class PhoneViewTest {
                 null to false,
             ),
             view.projects[0].sessions.map { it.subject to it.renamed },
+        )
+    }
+
+    @Test
+    fun a_session_s_pilot_and_its_machine_reach_the_screens() {
+        val led = session("server", "s1", pilotMachine = "laptop", pilot = "r1")
+        val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1"))))).toPhoneView()
+        assertEquals(
+            listOf(("laptop" to "r1"), ("" to "")),
+            view.projects[0].sessions.map { it.pilotMachine to it.pilot },
         )
     }
 

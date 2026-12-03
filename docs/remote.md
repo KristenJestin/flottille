@@ -1615,15 +1615,12 @@ As built (#818):
   pictures, the ask card, the requests with Allow and Deny, the mode, Stop, the tree read only. A
   phone is a `controller` by default; as a `viewer`, the composer, the answers and the controls are
   not drawn. A project's settings come later.
-- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): led sessions are not
-  indented under their pilot in **Sessions**; a session an agent launched is its launcher's. Kept
-  until the code follows.
-
   **The navigation, decided**: a bottom bar with three destinations. **Needs you**: each request
   and question as a card answered in place (Allow and Deny on the card, the whole call in sight).
-  **Sessions**: the window's sidebar, each machine, its projects folded or not, their sessions in one
-  list newest first (#1441: a session that reports never moves), led sessions indented under their
-  pilot; the state is the row's mark, so rows never jump between groups. A row says what its session
+  **Sessions**: the window's sidebar, by project (never by machine: each row carries its machine as a
+  mark, #1249), their sessions in one list newest first (#1441: a session that reports never moves);
+  a session an agent launched is under its launcher, on any machine, folded by default (#1522,
+  "Machines are one"); the state is the row's mark, so rows never jump between groups. A row says what its session
   is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
   faint, and a title the user gave first with the key under it (#1488). **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
@@ -1699,33 +1696,34 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   and its key's fingerprint, read from the code, no network); the user confirms this phone's name
   (the model's) and its role (**Control** or **View only**); the result says the role the hub gave.
   A refused code or a refused join stays on its screen, said.
-- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): the Sessions list, as
-  the window's sidebar, holds the user's sessions only; a session an agent launched is its
-  launcher's, never a row under its pilot there. Kept until the code follows.
-
-  **The screens**: a bottom bar, **Sessions** (the window's sidebar, design B, #1441: each machine
-  in the list's order, said once, its header carrying its **mark** (#1249: its icon in its colour
-  from the member list, a badge of one shape per state: a filled dot online, a hollow ring offline
-  with the icon greyed, an amber dot with an arrow for an update, a dashed ring unknown) and its
-  state, folded or not, an offline one folded by default; its projects by name with their count,
-  each folded or not, a folded one showing the most urgent mark of what it hides; their sessions in
-  compact two-line rows newest first, the state the row's mark (a spinner, a pulsing dot for what
-  needs the user, the time of the last exchange at rest), so that a row never moves when its
-  session reports; a session an agent launched is no row of the list (#1537): its launcher's row
-  says `leads 3 · 1 waiting` and carries the most urgent mark of its own and theirs; the ended sessions out of the list, in one **Ended**
-  group pinned at the bottom, folded by default, each row saying its project and its machine's
-  icon, and the group saying once of a machine that is not online that its ended sessions are not
+  **The screens**: a bottom bar, **Sessions** (the window's sidebar, design B, #1441, by project
+  since #1522: the projects by name with their count, each folded or not, a folded one showing the
+  most urgent mark of what it hides; their sessions, of every machine, in compact two-line rows
+  newest first, each row carrying its machine's **mark** (#1249: its icon in its colour from the
+  member list, a badge of one shape per state: a filled dot online, a hollow ring offline with the
+  icon greyed, an amber dot with an arrow for an update, a dashed ring unknown), the state the
+  row's mark (a spinner, a pulsing dot for what needs the user, the time of the last exchange at
+  rest), so that a row never moves when its session reports; a session an agent launched under its
+  launcher, on any machine, indented with the window's connector, **folded by default**, the
+  launcher's row saying `leads 3 · 1 waiting` of the sessions it launched and, folded,
+  carrying the most urgent mark of its own and theirs; the ended sessions out of the list, in one
+  **Ended** group pinned at the bottom, folded by default, by project, each row with its machine's
+  mark, and the group saying once of a machine that is not online that its ended sessions are not
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
   machine that is offline is greyed and not opened) and **Machines**
   (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
   update`); **Settings**, from the top bar's gear icon: this device's name and role, the
   members, **Remove this device** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
-- **The core's view state** gives each session its `created` (what orders the list) and its `pilot`
-  (#1441: the root of the tree of the agent that leads it, `led_by`, on the same machine; a pilot on
-  another machine is not drawn yet: its session is a row of its own, without design B's `led from
-  <machine> <title>` line, which the view cannot say), read from `agent.list` and
-  `agent.created`, which says `led_by` since; `agent.detached` takes it away.
+- **The core's view state** gives each session its `created` (what orders the list), its `pilot`
+  and the `pilot_machine` that lists it (#1441, #1522: the root of the tree of the agent that leads
+  it, `led_by`; an agent of another machine leads it through its stand-in `<agent>@<machine's
+  key>`, found on the machine its `launched_from` names, else by the agent's id, so a session of
+  another machine's agent is placed from its `agent.created` before any list says more), read from
+  `agent.list` and `agent.created`, which says `led_by`; `agent.detached` takes it away. Its
+  `state` is the list's, then the events': `agent.released` of reason `stopped` (the process of a
+  session that ended is gone) leaves it `ended`, `agent.resumed` makes it `idle` (before #1522 the
+  phone said an ended session at rest, and listed it as a live row at its project's top).
 - **The core's view state** gained what the screens say: a machine's `state` (`online`, `offline`,
   `needs an update`) and `since`, the `members` (this device marked, who added each), `hub_card`
   and `leave` (the phone's own removal, signed with its device key and sent to the hub, which ends
@@ -2302,18 +2300,25 @@ Specs and Automatic subscriptions. Where no machine shared a value, All machines
 Flottille's default, never this machine's own, and says under it `Flottille's default: nothing is
 shared yet.`, a line that folds away once a value is shared. A change there is signed with the device key and saved for
 all machines, each section by its own Save, drawn once something differs; a model is chosen from
-this machine's providers, or `Each machine's own`. A section a machine changed is marked under it,
-`Changed on server` with **Use all machines' value** (on a machine's page: New sessions, Sessions,
+this machine's providers, or `Each machine's own`. On a machine that has a hub, each setting says
+where its value comes from, with the kit's tag: `All machines` while it shows the value all machines
+use, `This machine` once this machine changed it (the machine's name on another machine's page, where
+`This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
 guidance, Long tool results, Appearance, Specs, Automatic subscriptions, and on this machine's
 Version), a value it ignores is said above it, and Appearance and Version say what stays the
-machine's.
-On a machine, About you says once `The values of all machines, unless changed here.`; a field
-changed there is that machine's own: its edge takes the colour of what waits (`wait`), and one line
-under it says `Changed on server` with **Use all machines' value**, which drops it. A section that
+machine's. A block of several settings has one mark, on its own line above it, and says `This
+machine` while any of its settings is the machine's own. With this machine alone (no other runner)
+there is no mark.
+On a machine, each field of About you carries its mark at the right end of its label line (the
+kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never drawn under it, and
+the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
+own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
+machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
 belongs to the machine alone (Providers, Forges, Vault, the folder of travelled projects, Developer
-mode, Check) says `This machine only.` above it. Each of these moves: the line and the mark unfold
-and fold with their gaps, the edge fades over `PANEL`, the way back fades on hover, and All
+mode, Check) says `This machine only.` above it. Each of these moves: a block's line unfolds and
+folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back
+unfolds sideways and fades in and out, so that the tag slides, and fades on hover, the edge fades over `PANEL`, and All
 machines' page enters staggered as another machine's does.
 
 ## The repository
@@ -2380,8 +2385,7 @@ the stand-in keeps of its own (#1250's leave that the writer's end does not take
 `<caller>@<key>`, a stand-in's folder that does not exist; #1263's reach to one machine only and
 stand-ins kept by an unread member list; #1361's cap of a pilot); #1272's led session whose
 pilot is a stand-in and a row under its pilot; the rows of another machine's launches (a reported
-child that stays under its pilot, rows of the tree that nothing offers to end, #1280); and #1441's phone
-row of a session led from another machine.
+child that stays under its pilot, rows of the tree that nothing offers to end, #1280).
 
 - **Settings for all machines are sealed to the machines' own keys** (#1330): each machine's
   Ed25519 key is turned into its X25519 form to open what is sealed for it (as libsodium and age
@@ -3352,9 +3356,10 @@ row of a session led from another machine.
 
 - The Android app (#825, #1443): the bottom bar has **Needs you**, **Sessions** and **Machines**,
   and Settings is reached from the top bar; the app opens on Needs you. Since #1441 the Sessions tab
-  is design B's: by machine, then project, newest first, the state the row's mark; an ended session
-  leaves its project for the folded **Ended** group pinned at the bottom (it said **Ended** in its
-  project before). Tapping a session of an online machine opens its page (#826). The app connects
+  is design B's: newest first, the state the row's mark; since #1522 by project, never by machine:
+  each row carries its machine's mark, and a session an agent launched is under its launcher, on
+  any machine. An ended session leaves its project for the folded **Ended** group pinned at the
+  bottom, grouped by project there. Tapping a session of an online machine opens its page (#826). The app connects
   to the hub only while it is on screen (the foreground service comes later) and dials it again
   after a wait that grows (1 s, up to 30 s) when it cannot be reached. A phone proposes its model's
   name, as a computer proposes its host's. The QR reader is
@@ -3462,12 +3467,22 @@ row of a session led from another machine.
   `Message`). A delivery the core does not know by name is one line of its kind and its first
   words, as the window's notice. The machine's mark of #1249 is not drawn yet: the phone has no
   machine colour to draw it with; the subtitle names the machine.
-- **The phone's Sessions tab keeps its own folds** (#1441): what a project, a pilot or "Ended" was
-  left as is kept in the app's storage, not in the window's state on a machine (`window.get`), so
-  the phone and the window fold apart. A session whose pilot runs on another machine, or works in
-  another project, is a row of its own in its project rather than under that pilot. "Ended" is one
-  group pinned below every machine, its rows newest ended first by their last exchange (the view
-  has no `ended_at`).
+- **The phone's Sessions tab keeps its own folds** (#1441): what a project, a launcher or "Ended"
+  was left as is kept in the app's storage, not in the window's state on a machine (`window.get`),
+  so the phone and the window fold apart. "Ended" is one group pinned below every project, its
+  rows newest ended first by their last exchange (the view has no `ended_at`).
+- **What the phone lists of the sessions an agent launched** (#1522): exactly what the window
+  lists. The window moves a session to its launcher's Agents panel when its launcher is a known
+  row, in any project and in any group (`Snapshot::launched`); the phone has no panel, so the
+  session is under that launcher's row, folded, wherever the row is: a session launched in
+  another project is under its launcher's project, a live session of an ended launcher is under
+  it in "Ended", an ended session of a live launcher is under it in the list and in "Ended" is
+  nothing of it. The decision lives in the core (`flottille-mobile`: a session has a `pilot` only
+  when its launcher is a session it lists, found by the launch's own `launched_from` when it has
+  one, a loop of launchers dropping the edge that closes it), tested on the window's cases; the
+  Kotlin only draws it. A session whose launcher is no row the phone lists yet keeps a row of its
+  own until it is, as in the window. "Leads N" counts every launched session of the row, ended
+  included. A session handed to the user (`led_by` none) is the user's own, whatever launched it.
 - **A renamed session's row on the phone gains a line for its key** (#1488): the phone's row has a
   second line only for a pilot or an ended session, not the window's two, so a renamed session that
   has a key is one line higher than the others, and that line unfolds.
