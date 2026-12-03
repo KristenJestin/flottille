@@ -3295,7 +3295,9 @@ weighted tokens, and the tasks they went to (`docs/usage.md`). `since` and `unti
 milliseconds: the turns that started in `[since, until)` count; `until` is now and `since` 30 days
 before it when left out (`invalid-params` when `since` is after `until`). `project` keeps one
 project's turns, every project's without. `by` splits them: `day` (the default, a day of the
-machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`; `also` lists other splits of the same turns, answered in one call. It answers:
+machine's time zone, `2026-11-30`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` or
+`session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
+second (`invalid-params` for another word, or the same twice); `also` lists other splits of the same turns, answered in one call. It answers:
 
 ```json
 {
@@ -3305,6 +3307,8 @@ machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`; `al
             "cache_write": 40, "missing": 0, "cache_read_share": 0.074},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
+  "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
+              "agents_per_review": 2.0, "efforts": ["xhigh"], "share_of_task": 0.24},
   "groups": [{"key": "outline", "weighted": 1350.0, "input": 300, "...": "...",
               "tasks": {"merged": 1, "...": "..."}}]
 }
@@ -3314,10 +3318,20 @@ machine's time zone, `2026-11-30`), `model`, `provider`, `role` or `tuning`; `al
 (the rows that lacked one of them, counted 0) and `cache_read_share`, the part of `weighted` that
 was cache reads (`null` with nothing used). `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
-cost of the finished ones and the cost per merged task (`null` when none was merged). Each of
-`groups`, in the order of its `key` (an empty key is a model not said, or no tuning on), has the
-same parts as `total` and its own `tasks`. `also`, `{}` when none was asked, holds the `groups` of each
-split asked, by its name (`{"model": [...]}`). The cost in US dollars is never in it.
+cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
+is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their
+`weighted` tokens, the reviews they were (`count`), their distinct `agents`, and, `null` with no
+review, the cost of one (`per_review`), the agents of one (`agents_per_review`) and its share of
+the cost per merged task (`share_of_task`, `null` with none merged too); `efforts`, the efforts
+its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
+not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
+does not say), has the same parts as `total` and its own `tasks`. Split by `purpose`, a key is one
+of `session`, `review`, `judge`, `compaction`, `routine` and `spec`. Split by `session`, the key is
+the session's id, with its `title` (`null` when it has none); the groups come the costliest first,
+the first 20, and one last group with an empty key and `others`, how many sessions it sums, when
+there are more. Split by two, each group has `split`, its own groups by the second. `also`, `{}`
+when none was asked, holds the `groups` of each split asked, by its name (`{"model": [...]}`,
+`{"purpose,effort": [...]}`). The cost in US dollars is never in it.
 
 ### `test.advance`
 

@@ -316,3 +316,36 @@ fn a_turn_records_the_tuning_that_was_on() {
         .unwrap();
     assert_eq!(tuning, [""]);
 }
+
+#[test]
+fn a_turn_keeps_the_effort_its_agent_ran_with() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"models": ["fake-small"], "efforts": ["low", "high"]}));
+    project(&user);
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "hello", "effort": "high"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    turn_ended(&user, &id, answer["after"].as_u64().unwrap());
+
+    let rows = rows(&user);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].effort.as_deref(), Some("high"), "{rows:?}");
+    // The user's own session: its purpose.
+    assert_eq!(rows[0].purpose.as_deref(), Some("session"), "{rows:?}");
+    assert_eq!(rows[0].review, None, "{rows:?}");
+}
+
+#[test]
+fn a_turn_of_an_agent_with_no_effort_keeps_none() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    let rows = rows(&user);
+    assert_eq!(rows[0].effort.as_deref(), Some(""), "{rows:?}");
+}

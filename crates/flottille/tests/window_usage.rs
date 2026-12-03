@@ -1,5 +1,6 @@
 //! The Usage tab of Settings (#547, `docs/usage.md`): the cost per merged task with its counts,
-//! and the weighted tokens by day, model and tuning, as `usage.stats` says them. On GPUI's test
+//! the cost of a review, and the weighted tokens by day, model, tuning, purpose and session, as
+//! `usage.stats` says them. On GPUI's test
 //! platform in front of a real daemon in temporary folders, its forge the fake `gh`, its turns rows
 //! written in its store. No window opens on a screen, and no agent runs.
 
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::shell::Selection;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -169,6 +172,25 @@ fn turn(user: &User, workspace: Option<&str>, model: &str, input: u64, cache_rea
         .unwrap();
 }
 
+/// A turn of the session `session` titled `title`, for `purpose` at `effort`, in `login`, an hour
+/// ago: `review` names the pilot of the review a turn of a review is of.
+fn work(user: &User, session: &str, title: &str, purpose: &str, review: Option<&str>, input: u64) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let at = now() - 3_600_000;
+    let agent = review.map_or(session.to_owned(), |pilot| format!("{pilot}-{input}"));
+    store
+        .execute(
+            "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, role, \
+             model, started_at, ended_at, stop_reason, input, output, cache_read, cache_write, \
+             effort, purpose, review) \
+             VALUES (?1, ?2, ?3, 'app', 'login', 'claude', 'lead', 'fable', ?4, ?5, 'end_turn', \
+             ?6, 0, 0, 0, 'xhigh', ?7, ?8)",
+            rusqlite::params![agent, title, session, at, at + 1000, input, purpose, review],
+        )
+        .unwrap();
+}
+
 /// What the daemon answers for the tab's first read: the window shows it, not its own sums.
 fn stats(user: &User) -> Value {
     user.call("usage.stats", json!({"by": "model"})).unwrap()
@@ -284,4 +306,99 @@ fn the_usage_tab_says_the_period_once(cx: &mut TestAppContext) {
         Some("Period")
     );
     assert!(present(cx, "usage-period-section-title"));
+}
+
+#[gpui_kit::test]
+fn the_usage_tab_shows_each_purpose_with_its_share_of_the_total(cx: &mut TestAppContext) {
+    let user = user();
+    work(&user, "s1", "Login page", "session", None, 600);
+    work(&user, "s1", "Review: bugs", "review", Some("p1"), 300);
+    work(&user, "s1", "Login page", "judge", None, 100);
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-purpose-title").as_deref(),
+        Some("By purpose")
+    );
+    // A bar per purpose, its share of the whole.
+    assert_eq!(
+        label(cx, "usage-purpose-review-value").as_deref(),
+        Some("300")
+    );
+    assert!(present(cx, "usage-purpose-session-meter-0.6000"));
+    assert!(present(cx, "usage-purpose-review-meter-0.3000"));
+    assert!(present(cx, "usage-purpose-judge-meter-0.1000"));
+    assert_eq!(
+        label(cx, "usage-purpose-review-line").as_deref(),
+        Some("30% of the total")
+    );
+    // The cost of a review, beside the cost of a task: the task cost 1,000.
+    assert_eq!(
+        label(cx, "usage-summary-review-value").as_deref(),
+        Some("300")
+    );
+    assert_eq!(
+        label(cx, "usage-summary-review-line").as_deref(),
+        Some("1 review, 1 agent each, at xhigh: 30% of a merged task")
+    );
+}
+
+#[gpui_kit::test]
+fn the_usage_tab_lists_the_costliest_sessions_and_opens_one(cx: &mut TestAppContext) {
+    let user = user();
+    work(&user, "s1", "Login page", "session", None, 600);
+    work(&user, "s2", "Search", "session", None, 900);
+    let (shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-session-title").as_deref(),
+        Some("By session")
+    );
+    assert_eq!(label(cx, "usage-session-s2").as_deref(), Some("Search"));
+    assert_eq!(label(cx, "usage-session-s2-value").as_deref(), Some("900"));
+    // The costliest first.
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, "usage-session-s2") < top(cx, "usage-session-s1"),
+        "the costliest is not first"
+    );
+
+    cx.update(|window, cx| window.click("usage-session-s1", cx));
+    settle(cx);
+
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Session("s1".to_owned()))
+    );
+}
+
+#[gpui_kit::test]
+fn a_session_that_comes_into_the_usage_tab_unfolds(cx: &mut TestAppContext) {
+    let user = user();
+    work(&user, "s1", "Login page", "session", None, 600);
+    let (shell, cx) = on_usage(&user, cx);
+    assert!(!present(cx, "usage-session-s2"));
+
+    work(&user, "s2", "Search", "session", None, 900);
+    cx.update(|window, cx| window.click("usage-again", cx));
+    until(&shell, cx, "the new session is listed", |cx| {
+        present(cx, "usage-session-s2-item")
+    });
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("usage-session-s2-item").bounds().size.height)
+    };
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let start = height(cx);
+    cx.executor().advance_clock(PANEL / 3);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let part = height(cx);
+    settle(cx);
+    let whole = height(cx);
+
+    assert!(start < whole, "it is there at once: {start:?} of {whole:?}");
+    assert!(part > start && part < whole, "unfolding: {part:?}");
 }

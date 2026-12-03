@@ -2497,6 +2497,16 @@ impl Recorder {
             return;
         };
         let session = tree::root_of(&self.daemon, &agent.id);
+        // What the agent's turns are for comes from what launched it (`docs/usage.md`).
+        let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
+            .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        // What it took, else what was chosen, as `providers::runs_on` says it.
+        let effort = agent
+            .taken
+            .effort
+            .clone()
+            .or_else(|| agent.chosen.effort.clone())
+            .unwrap_or_default();
         let rows: Vec<TurnUsage> = used
             .into_iter()
             .map(|used| TurnUsage {
@@ -2516,6 +2526,9 @@ impl Recorder {
                 },
                 // No optimisation exists yet to be on (`docs/usage.md`, "What was on").
                 tuning: flottille_core::usage::tuning([]),
+                effort: Some(effort.clone()),
+                purpose: Some(purpose.as_str().to_owned()),
+                review: review.clone(),
             })
             .collect();
         if let Err(error) = self

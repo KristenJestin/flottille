@@ -1584,21 +1584,30 @@ The window's bell follows (`notifications.changed`). Reading a request does not 
 
 ### `flottille usage [--project <P>] [--since <D>] [--by <B>] [--json]`
 
-What the agents of this machine used, in weighted tokens (`docs/usage.md`), and what a merged
-task cost: the tasks merged, failed and in progress, and the cost of the finished ones over the
-number merged. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
+What the agents of this machine used, in weighted tokens (`docs/usage.md`), what a merged task
+cost: the tasks merged, failed and in progress, and the cost of the finished ones over the number
+merged, and what a review cost: how many, one on average, its agents and efforts, and its share of
+a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
 last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
-default), `model`, `provider`, `role` or `tuning`. `--json` prints `usage.stats`
-(`docs/protocol.md`). The window's **Usage** tab of Settings shows the same.
+default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
+`session`, `review`, `judge`, `compaction`, `routine`, `spec`) or `session` (the 20 costliest,
+the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
+by the second. `--json` prints `usage.stats` (`docs/protocol.md`). The window's **Usage** tab of
+Settings shows the same.
 
 ```
-$ flottille usage --since 7d --by model
+$ flottille usage --since 7d --by purpose,effort
 Usage of every project, 2026-11-25 to 2026-12-02
 Weighted tokens: 1,204,310 (cache reads 41%)
 Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
-By model:
-  claude-fable-5  1,104,310 (cache reads 43%)
-  gpt-5  100,000 (cache reads 18%)
+Reviews: 6, 98,120 each (4 agents each, at xhigh) · 39% of a merged task
+By purpose, effort:
+  judge  12,400
+    (none)  12,400
+  review  588,720 (cache reads 44%)
+    xhigh  588,720 (cache reads 44%)
+  session  603,190 (cache reads 40%)
+    high  603,190 (cache reads 40%)
 ```
 
 ### `flottille runs list [project]`

@@ -27,6 +27,50 @@ pub fn missing(used: &Used) -> bool {
         .any(Option::is_none)
 }
 
+/// What a turn was for (`docs/usage.md`, "What a turn was for"), from what launched its agent:
+/// one closed list, its words the same in the store, the protocol, the command line and the
+/// window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The user's session and the agents it launched.
+    Session,
+    /// An agent of a review: its pilot and its passes.
+    Review,
+    /// The Auto judge.
+    Judge,
+    /// Flottille's compactor.
+    Compaction,
+    /// A routine's run.
+    Routine,
+    /// A session Specs started, writing or developing a spec, and its agents.
+    Spec,
+}
+
+impl Purpose {
+    pub const ALL: [Purpose; 6] = [
+        Purpose::Session,
+        Purpose::Review,
+        Purpose::Judge,
+        Purpose::Compaction,
+        Purpose::Routine,
+        Purpose::Spec,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Session => "session",
+            Purpose::Review => "review",
+            Purpose::Judge => "judge",
+            Purpose::Compaction => "compaction",
+            Purpose::Routine => "routine",
+            Purpose::Spec => "spec",
+        }
+    }
+}
+
+/// The part of a split by effort or by purpose that a row recorded before they were is in.
+pub const UNKNOWN: &str = "unknown";
+
 /// The optimisations on during a turn, as `turn_usage.tuning` keeps them: their names sorted,
 /// each once, joined by commas; empty when none was.
 pub fn tuning<'a>(names: impl IntoIterator<Item = &'a str>) -> String {

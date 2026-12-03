@@ -1665,13 +1665,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
   **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
   select of every project or one, with Check again; then **Cost per merged task**, a list of
-  labelled values (the cost, the tasks merged, failed and in progress, the weighted tokens with
-  the share of cache reads), and one line, only when there are some, saying that the tasks of
-  projects with no forge have no known outcome and are left out; then the weighted tokens **By
-  day** (the newest first), **By model** and **By tuning** (the most used first), each part a row
-  with its amount, the share of it that was cache reads and a meter against the largest. Each part
-  waits behind its skeleton; a new period or project reads them again, the rows unfolding, folding
-  away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
+  labelled values (the cost, the tasks merged, failed and in progress, the cost per review with
+  how many, their agents, efforts and share of a merged task, the weighted tokens with the share
+  of cache reads), and one line, only when there are some, saying that the tasks of projects with
+  no forge have no known outcome and are left out; then the weighted tokens **By day** (the newest
+  first), **By model** and **By tuning** (the most used first), each part a row with its amount,
+  the share of it that was cache reads and a meter against the largest; **By purpose** (the most
+  used first), each purpose a row with its amount, its share of the total said and drawn as its
+  meter; **By session**, the costliest sessions by title, the rest in one row, a row opening its
+  session. Each part waits behind its skeleton; a new period or project reads them again, the
+  rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
   the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with

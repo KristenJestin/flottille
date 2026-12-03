@@ -169,6 +169,13 @@ pub struct TurnUsage {
     /// The optimisations on during the turn, sorted and joined by commas
     /// (`crate::usage::tuning`); empty when none was.
     pub tuning: String,
+    /// The effort its agent ran with (`low` … `max`), empty when it had none; `None` for a row
+    /// recorded before the effort was.
+    pub effort: Option<String>,
+    /// What it was for (`crate::usage::Purpose`); `None` for a row recorded before.
+    pub purpose: Option<String>,
+    /// The pilot of the review a turn of `review` is of: one review's agents share it.
+    pub review: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
