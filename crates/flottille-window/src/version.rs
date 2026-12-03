@@ -14,13 +14,14 @@
 //! are the kit's `Segmented`, which slides its highlight; a channel the command line chose (an
 //! alpha) is a line with two buttons that fades into the choice when one is taken (`changing`),
 //! the sentence of a build newer than its channel fades in the state line like any state, and
-//! the restart is asked in the one confirmation dialog (`Confirm`).
+//! the restart is asked in the one confirmation dialog (`Confirm`), which the shell draws (the
+//! top bar's panel asks it too).
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Confirm, Progress, Section, Segmented, Skeleton, Toast, awaiting, changing, hoverable,
-    palette, presence, presence_of, space, toast,
+    Badge, Button, Confirm, DotKind, Progress, Section, Segmented, Skeleton, Toast, Type as _,
+    awaiting, changing, hoverable, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
@@ -31,6 +32,7 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::shell::Shell;
+use crate::update_bar::Close;
 
 /// What the section says once a build is staged.
 pub const READY: &str = "Ready: applied at the next start";
@@ -180,19 +182,73 @@ impl Shown {
         let total = total.filter(|total| *total > 0)?;
         Some((done as f64 / total as f64).min(1.0) as f32)
     }
-
-    /// What the sidebar's foot says: only something to act on, and never the amount, which
-    /// would change its line every second.
-    pub fn foot_line(&self) -> Option<String> {
-        if self.staged.is_some() && !self.when_idle {
-            return Some("Ready to restart".to_owned());
-        }
-        (self.latest.is_some() || self.staged.is_some()).then(|| self.state_line())
-    }
 }
 
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
+/// What the top bar's button says of an update, or of what is new: a dot of a kind on its corner
+/// (a ring around the icon instead while a build downloads and the server says its size) and its
+/// tooltip, the state in words. `Shown::mark` has none when nothing is there to say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub dot: Option<DotKind>,
+    /// The share of a download received, 0 to 1: the ring that fills around the icon.
+    pub share: Option<f32>,
+    pub tooltip: String,
+}
+
+/// The What's new row of the panel: its words, and whether it was not opened yet (its dot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct News {
+    pub line: SharedString,
+    pub unread: bool,
+}
+
+impl Shown {
+    /// What the top bar's button says: the state with the most to act on first, then what is new
+    /// (`unread`, its tooltip). None when there is nothing to say: no button.
+    pub fn mark(&self, unread: Option<&str>) -> Option<Mark> {
+        let said = |dot, tooltip: String| {
+            Some(Mark {
+                dot: Some(dot),
+                share: None,
+                tooltip,
+            })
+        };
+        if self.when_idle {
+            return said(DotKind::Hollow, "Updates once no agent runs".to_owned());
+        }
+        if self.staged.is_some() {
+            return said(DotKind::Ok, "Ready: restart to update".to_owned());
+        }
+        if self.downloading.is_some() {
+            let share = self.share();
+            let percent = share.map(|share| (share * 100.0).round() as u32);
+            let tooltip = match (&self.latest, percent) {
+                (Some(latest), Some(percent)) => format!("Downloading {latest} · {percent} %"),
+                (Some(latest), None) => format!("Downloading {latest}"),
+                (None, Some(percent)) => format!("Downloading · {percent} %"),
+                (None, None) => "Downloading…".to_owned(),
+            };
+            // A ring says how far it is; with no size to say it, the dot of a build to download.
+            return Some(Mark {
+                dot: share.is_none().then_some(DotKind::Run),
+                share,
+                tooltip,
+            });
+        }
+        if let Some(latest) = &self.latest {
+            return said(DotKind::Run, format!("{latest} is available"));
+        }
+        // The daemon keeps the failure while it checks again: the button stays, and the panel's
+        // line says "Checking…".
+        if self.failed.is_some() {
+            return said(DotKind::Needs, "Could not check for an update".to_owned());
+        }
+        unread.and_then(|tooltip| said(DotKind::Ink, tooltip.to_owned()))
+    }
 }
 
 pub struct VersionSection {
@@ -457,7 +513,7 @@ impl VersionSection {
         cx.notify();
     }
 
-    fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
+    pub(crate) fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let p = palette(cx);
         let (now, idle, cancel) = (
             cx.entity().downgrade(),
@@ -798,7 +854,282 @@ impl Render for VersionSection {
             .test_support();
         Section::new("version", "Version")
             .child(awaiting("version-awaiting", false, skeleton, card))
-            .child(self.confirm(cx))
             .into_any_element()
+    }
+}
+
+impl VersionSection {
+    /// How many downloads the section has seen: a download's ring and bar are its own.
+    pub fn downloads(&self) -> u32 {
+        self.downloads
+    }
+
+    /// A download is done: its bar is full and about to fold away.
+    pub fn finishing(&self) -> bool {
+        self.finishing
+    }
+
+    /// The top bar's panel (#1574): the build, the state's line, the action the state offers, and
+    /// the ways on (What's new, Version settings). Each action unfolds and folds away with its
+    /// state, the state's line cross-fades, the download's bar fills; a button's hover and press
+    /// are the kit's. `close` shuts the popover as the user goes somewhere from it.
+    pub(crate) fn panel(
+        &self,
+        news: Option<News>,
+        close: Close,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let Some(shown) = self.shown.clone() else {
+            return div().into_any_element();
+        };
+        let busy = self.asking || shown.downloading.is_some();
+        let build = SharedString::from(match &shown.commit {
+            Some(commit) => format!("{} · {commit}", shown.build_channel),
+            None => shown.build_channel.clone(),
+        });
+        let title = SharedString::from(format!("Flottille {}", shown.version));
+        let state = changing("update-state", shown.state_line(), |line| {
+            div()
+                .id("update-state-text")
+                .aria_label(line.clone())
+                .child(line)
+                .test_support()
+                .into_any_element()
+        });
+        let message = shown
+            .refused
+            .clone()
+            .or(shown.download_failed.clone())
+            .or(shown.failed.clone())
+            .map(SharedString::from);
+        let downloadable = shown.staged.is_none()
+            && shown.latest.is_some()
+            && shown.downloading.is_none()
+            && !self.finishing;
+        let nothing_waits =
+            shown.staged.is_none() && shown.latest.is_none() && shown.downloading.is_none();
+        let unread = news.as_ref().is_some_and(|news| news.unread);
+        let (to_news, to_settings) = (cx.entity().downgrade(), cx.entity().downgrade());
+        // The restart's confirmation is a dialog, which the panel's backdrop would be over.
+        let restart = |close: &Close, this: &WeakEntity<Self>| {
+            let (close, this) = (close.clone(), this.clone());
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+                close(window, cx);
+                this.update(cx, |this, cx| this.restart(cx)).ok();
+            }
+        };
+        let (restart_to, restart_now) = (restart(&close, &to_news), restart(&close, &to_settings));
+        let (close_news, close_settings) = (close.clone(), close);
+        div()
+            .id("update-panel")
+            .w(px(288.))
+            .p(space::MD)
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("update-title")
+                            .aria_label(title.clone())
+                            .ui_text()
+                            .medium()
+                            .text_color(p.text)
+                            .child(title)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .id("update-build")
+                            .aria_label(build.clone())
+                            .mono(11.)
+                            .text_color(p.mute)
+                            .child(build)
+                            .test_support(),
+                    ),
+            )
+            .child(div().ui_text().text_color(p.text).child(state))
+            .child(
+                presence(
+                    "update-download-line",
+                    downloadable,
+                    Button::primary("update-download", "Download")
+                        .full_width()
+                        .disabled(self.asking)
+                        .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
+                )
+                .gap(space::SM),
+            )
+            .child(
+                presence(
+                    "update-progress-line",
+                    shown.downloading.is_some() || self.finishing,
+                    self.panel_progress(p, cx),
+                )
+                .gap(space::SM),
+            )
+            .child(
+                presence(
+                    "update-restart-line",
+                    shown.staged.is_some() && !shown.when_idle,
+                    Button::primary("update-restart", "Restart to update")
+                        .full_width()
+                        .disabled(busy)
+                        .on_click(restart_to),
+                )
+                .gap(space::SM),
+            )
+            .child(
+                presence(
+                    "update-restart-now-line",
+                    shown.when_idle,
+                    Button::secondary("update-restart-now", "Restart now")
+                        .full_width()
+                        .disabled(self.asking)
+                        .on_click(restart_now),
+                )
+                .gap(space::SM),
+            )
+            .child(
+                presence(
+                    "update-check-line",
+                    nothing_waits,
+                    Button::secondary("update-check", "Check again")
+                        .full_width()
+                        .disabled(busy || shown.checking)
+                        .on_click(cx.listener(|this, _, _, cx| this.check_now(cx))),
+                )
+                .gap(space::SM),
+            )
+            .child(
+                presence_of("update-message-line", message, move |why| {
+                    div()
+                        .id("update-message")
+                        .aria_label(why.clone())
+                        .text_size(px(12.5))
+                        .text_color(p.fail)
+                        .child(why)
+                        .test_support()
+                        .into_any_element()
+                })
+                .gap(space::SM),
+            )
+            // The ways on, under a line.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .pt(space::SM)
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(
+                        presence_of(
+                            "update-whats-new-line",
+                            news.map(|news| news.line),
+                            move |line| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Button::quiet("update-whats-new", line)
+                                                .full_width()
+                                                .on_click(move |_, window, cx| {
+                                                    close_news(window, cx);
+                                                    to_news
+                                                        .update(cx, |this, cx| {
+                                                            this.open_whats_new(window, cx)
+                                                        })
+                                                        .ok();
+                                                }),
+                                        ),
+                                    )
+                                    // The dot says it was not opened yet.
+                                    .children(unread.then(|| {
+                                        div()
+                                            .id("update-whats-new-dot")
+                                            .flex_none()
+                                            .child(Badge::dot(DotKind::Ink))
+                                            .test_support()
+                                    }))
+                                    .into_any_element()
+                            },
+                        )
+                        .gap(space::SM),
+                    )
+                    .child(
+                        Button::quiet("update-settings", "Version settings")
+                            .full_width()
+                            .on_click(move |_, window, cx| {
+                                close_settings(window, cx);
+                                to_settings
+                                    .update(cx, |this, cx| this.open_settings(window, cx))
+                                    .ok();
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The panel's download: its bar, the amount received and Cancel. Drawn from the download
+    /// last shown, so that it keeps its content while it folds away.
+    fn panel_progress(&self, p: gpui_design_system::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Download { n, done, total }) = &self.download else {
+            return div().into_any_element();
+        };
+        let id = ElementId::Name(format!("update-bar-{n}").into());
+        let bar = match total.filter(|total| *total > 0) {
+            Some(total) => Progress::new(id, (*done as f64 / total as f64) as f32),
+            None => Progress::indeterminate(id),
+        };
+        let amount = SharedString::from(match total {
+            Some(total) if *total > 0 => format!("{} of {}", megabytes(*done), megabytes(*total)),
+            _ => megabytes(*done),
+        });
+        div()
+            .id("update-progress")
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id("update-amount")
+                            .aria_label(amount.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(amount)
+                            .test_support(),
+                    )
+                    .child(
+                        Button::quiet("update-cancel", "Cancel")
+                            .disabled(self.asking || self.finishing)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_download(cx))),
+                    ),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Settings, General, Version.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell
+            .update(cx, |shell, cx| {
+                shell.open_settings_at(crate::settings::Reveal::Version, window, cx)
+            })
+            .ok();
     }
 }

@@ -1,5 +1,5 @@
 //! The scenarios of #1120: after an update the window says, quietly, that there is something new
-//! (a mark with a dot at the foot of the sidebar, never a page that opens by itself), the page
+//! (a dot on the top bar's update button, #1574, never a page that opens by itself), the page
 //! lists every change since the version last run, and it is found again in Settings, General,
 //! Version. On GPUI's test platform in front of a real daemon in temporary folders: no window
 //! opens on a screen and nothing reaches the network. The daemon's memory of the version last
@@ -141,6 +141,10 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
+fn width_of(cx: &mut VisualTestContext, id: &str) -> f32 {
+    cx.update(|window, _| f32::from(window.find(id.to_owned()).bounds().size.width))
+}
+
 fn visible(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.update(|window, _| window.try_find(id.to_owned()).is_some_and(|f| f.visible()))
 }
@@ -186,21 +190,17 @@ fn a_newer_version_marks_what_is_new_without_opening_it(cx: &mut TestAppContext)
     kept(&user, Some(SINCE), false, betas());
     let (shell, cx) = window(&user, cx);
 
-    until(&shell, cx, "the mark appears", |cx| {
-        visible(cx, "sidebar-whats-new")
-    });
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
     settle(cx);
 
     assert_eq!(
-        label(cx, "sidebar-whats-new").as_deref(),
-        Some("What's new")
+        label(cx, "update").as_deref(),
+        Some(format!("{}: since {SINCE}", title()).as_str())
     );
-    assert!(
-        visible(cx, "sidebar-whats-new-dot"),
-        "a dot until it is opened"
-    );
+    assert!(visible(cx, "update-dot"), "a dot until it is opened");
     // Nothing opened by itself: no page, and the daemon still says it was not seen.
     assert!(!visible(cx, "whats-new-page"));
+    assert!(!visible(cx, "update-popover-menu"));
     assert_eq!(
         user.call("whatsnew.show", json!({})).unwrap()["seen"],
         false
@@ -209,23 +209,30 @@ fn a_newer_version_marks_what_is_new_without_opening_it(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn clicking_the_mark_opens_what_is_new_and_clears_its_dot(cx: &mut TestAppContext) {
+fn what_is_new_from_the_popover_opens_it_and_clears_its_dot(cx: &mut TestAppContext) {
     let user = User::new();
     kept(&user, Some(SINCE), false, betas());
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the mark appears", |cx| {
-        visible(cx, "sidebar-whats-new")
-    });
-    // Unfolded: a click on a mark still folding in lands on nothing.
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    // Unfolded: a click on a button still folding in lands on nothing.
     settle(cx);
+    click(cx, "update");
+    assert_eq!(
+        label(cx, "update-whats-new").as_deref(),
+        Some(format!("{} · since {SINCE}", title()).as_str())
+    );
+    assert!(
+        visible(cx, "update-whats-new-dot"),
+        "a dot in the panel while it is unread"
+    );
 
-    click(cx, "sidebar-whats-new");
+    click(cx, "update-whats-new");
 
     until(&shell, cx, "the page opens", |cx| {
         visible(cx, "whats-new-page")
     });
     until(&shell, cx, "the dot clears", |cx| {
-        !visible(cx, "sidebar-whats-new-dot")
+        !visible(cx, "update-dot")
     });
     settle(cx);
     assert_eq!(
@@ -236,9 +243,31 @@ fn clicking_the_mark_opens_what_is_new_and_clears_its_dot(cx: &mut TestAppContex
         label(cx, "whats-new-range").as_deref(),
         Some(format!("since {SINCE}").as_str())
     );
-    assert!(!visible(cx, "sidebar-whats-new-dot"));
+    assert!(!visible(cx, "update-popover-menu"), "the panel closed");
     // Opened once, for good: the daemon keeps it.
     assert_eq!(user.call("whatsnew.show", json!({})).unwrap()["seen"], true);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn the_button_folds_away_once_what_is_new_is_read_and_nothing_waits(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    settle(cx);
+    click(cx, "update");
+    click(cx, "update-whats-new");
+    until(&shell, cx, "the page opens", |cx| {
+        visible(cx, "whats-new-page")
+    });
+
+    until(&shell, cx, "the button folds away", |cx| {
+        !visible(cx, "update")
+    });
+    settle(cx);
+
+    assert!(!visible(cx, "update-slot") || width_of(cx, "update-slot") == 0.0);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
@@ -247,13 +276,12 @@ fn what_is_new_spans_every_beta_since_the_version_last_run(cx: &mut TestAppConte
     let user = User::new();
     kept(&user, Some(SINCE), false, betas());
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the mark appears", |cx| {
-        visible(cx, "sidebar-whats-new")
-    });
-    // Unfolded: a click on a mark still folding in lands on nothing.
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    // Unfolded: a click on a button still folding in lands on nothing.
     settle(cx);
     let opened = opened_links(&shell, cx);
-    click(cx, "sidebar-whats-new");
+    click(cx, "update");
+    click(cx, "update-whats-new");
     until(&shell, cx, "the changes are listed", |cx| {
         visible(cx, "whats-new-change-0")
     });
@@ -306,10 +334,7 @@ fn what_is_new_is_found_again_in_settings(cx: &mut TestAppContext) {
     until(&shell, cx, "Settings says what is new", |cx| {
         visible(cx, "version-whats-new-open")
     });
-    assert!(
-        !visible(cx, "sidebar-whats-new"),
-        "no mark once it was opened"
-    );
+    assert!(!visible(cx, "update"), "no button once it was opened");
     assert!(
         label(cx, "version-whats-new-open").is_some_and(|said| said.contains(SINCE)),
         "{:?}",
@@ -347,7 +372,7 @@ fn the_same_version_shows_nothing_new(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    assert!(!visible(cx, "sidebar-whats-new"));
+    assert!(!visible(cx, "update"), "nothing new, no button");
     assert!(!visible(cx, "version-whats-new-open"));
     let shown = user.call("whatsnew.show", json!({})).unwrap();
     assert_eq!(shown["since"], Value::Null);
@@ -361,13 +386,12 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     let user = User::new().with_update_check();
     kept(&user, Some(SINCE), false, Value::Null);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the mark appears", |cx| {
-        visible(cx, "sidebar-whats-new")
-    });
-    // Unfolded: a click on a mark still folding in lands on nothing.
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    // Unfolded: a click on a button still folding in lands on nothing.
     settle(cx);
 
-    click(cx, "sidebar-whats-new");
+    click(cx, "update");
+    click(cx, "update-whats-new");
 
     // The line and its button are one block that unfolds: the line is seen a frame or two before
     // the button, so the test waits for both.
@@ -394,11 +418,10 @@ fn opened_on<'a>(
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     kept(user, Some(SINCE), false, notes);
     let (shell, cx) = window(user, cx);
-    until(&shell, cx, "the mark appears", |cx| {
-        visible(cx, "sidebar-whats-new")
-    });
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
     settle(cx);
-    click(cx, "sidebar-whats-new");
+    click(cx, "update");
+    click(cx, "update-whats-new");
     until(&shell, cx, "the page opens", |cx| {
         visible(cx, "whats-new-page")
     });

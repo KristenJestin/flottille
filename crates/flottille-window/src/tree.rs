@@ -9,11 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
-use gpui_design_system::rows::TWO_LINES;
 use gpui_design_system::{
     Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Modal, ReorderGroup,
-    Reorderable, Tie, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette,
-    presence, presence_of, section_label, space, tipped, tipped_when_cut, tree_children, tree_tie,
+    Reorderable, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence,
+    presence_of, section_label, space, tipped, tipped_when_cut, tree_children,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -552,10 +551,6 @@ pub struct Sidebar {
     /// Whether the daemon has not told yet what the tree shows: a skeleton stands in until then,
     /// but only while there is no row to show.
     loading: bool,
-    /// What the foot says of an update of Flottille, when there is one to act on.
-    version_line: Option<SharedString>,
-    /// The quiet mark of what is new since the version last run, until its page is opened.
-    whats_new: Option<SharedString>,
 }
 
 impl Sidebar {
@@ -580,8 +575,6 @@ impl Sidebar {
             asked: HashSet::new(),
             refused: None,
             loading: true,
-            version_line: None,
-            whats_new: None,
         }
     }
 
@@ -813,15 +806,13 @@ impl Sidebar {
     }
 }
 
-/// The rows of a level inside their frames: one that comes unfolds, one that goes folds away.
+/// The rows of a level inside their frames: one that comes rises, one that goes folds away.
 ///
-/// A row rises into place as it comes, at its full size, unless `unfolds` says it unfolds from
-/// nothing, as a fold opens (the sessions under a session's row): it is then shown as it folds.
+/// A row rises into place as it comes, at its full size.
 fn framed<V: Render>(
     list: &mut Listing<Entity<V>>,
     rows: &[Entity<V>],
     scope: &str,
-    unfolds: impl Fn(&Entity<V>, &App) -> bool,
     cx: &mut App,
 ) -> Vec<gpui_kit::AnyElement> {
     let now = cx.background_executor().now();
@@ -839,38 +830,9 @@ fn framed<V: Render>(
                 row.placement,
                 row.value.clone(),
             );
-            match unfolds(row.value, cx) {
-                true => item,
-                false => item.rising(),
-            }
-            .into_any_element()
+            item.rising().into_any_element()
         })
         .collect()
-}
-
-impl Sidebar {
-    /// What the foot says of an update: it unfolds when there is one, fades when it changes.
-    pub fn set_version_line(&mut self, line: Option<String>, cx: &mut Context<Self>) {
-        let line = line.map(SharedString::from);
-        if self.version_line != line {
-            self.version_line = line;
-            cx.notify();
-        }
-    }
-
-    pub fn version_line(&self) -> Option<&SharedString> {
-        self.version_line.as_ref()
-    }
-
-    /// The mark of what is new: it unfolds and fades in once there is something new that was not
-    /// opened, and folds away and fades out once it was.
-    pub fn set_whats_new(&mut self, mark: Option<String>, cx: &mut Context<Self>) {
-        let mark = mark.map(SharedString::from);
-        if self.whats_new != mark {
-            self.whats_new = mark;
-            cx.notify();
-        }
-    }
 }
 
 /// A group of the user's as the list draws it: its projects' rows, in order.
@@ -1067,18 +1029,10 @@ impl Render for Sidebar {
             true => &self.sections,
             false => &[],
         };
-        let sections = framed(
-            &mut self.section_list,
-            sectioned,
-            "tree-machine",
-            |_, _| false,
-            cx,
-        );
+        let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();
-        let version = self.shell.clone();
-        let whats_new = self.shell.clone();
         let ended = self.ended.clone().map(|(group, present)| {
             // At the panel's bottom, under a line; its rows scroll inside their own block, and it
             // folds away when its last session leaves.
@@ -1198,78 +1152,6 @@ impl Render for Sidebar {
                         .text_color(p.fail)
                         .child(line)
                         .test_support()
-                        .into_any_element()
-                },
-            ))
-            .child(presence_of(
-                "sidebar-whats-new-line",
-                self.whats_new.clone(),
-                move |mark| {
-                    let opens = whats_new.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Button::quiet("sidebar-whats-new", mark)
-                                    .full_width()
-                                    .on_click(move |_, window, cx| {
-                                        opens
-                                            .update(cx, |shell, cx| {
-                                                shell.open(Selection::WhatsNew, window, cx)
-                                            })
-                                            .ok();
-                                    }),
-                            ),
-                        )
-                        // The dot says it was not opened yet; it goes with the mark.
-                        .child(
-                            div()
-                                .id("sidebar-whats-new-dot")
-                                .flex_none()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(p.acc)
-                                .test_support(),
-                        )
-                        .into_any_element()
-                },
-            ))
-            .child(presence_of(
-                "sidebar-version-line",
-                self.version_line.clone(),
-                move |line| {
-                    let opens = version.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        // Its one change (downloading, then ready) fades.
-                        .child(changing("sidebar-version-label", line, move |line| {
-                            Button::quiet("sidebar-version", line)
-                                .full_width()
-                                .on_click(move |_, window, cx| {
-                                    opens
-                                        .update(cx, |shell, cx| {
-                                            shell.open_settings_at(
-                                                crate::settings::Reveal::Version,
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                })
-                                .into_any_element()
-                        }))
                         .into_any_element()
                 },
             ))
@@ -1786,13 +1668,7 @@ impl Projects {
 
 impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = framed(
-            &mut self.list,
-            &self.rows,
-            "tree-on-machine",
-            |_, _| false,
-            cx,
-        );
+        let rows = framed(&mut self.list, &self.rows, "tree-on-machine", cx);
         match rows.is_empty() {
             true => div().into_any_element(),
             false => tree_children(rows, cx).into_any_element(),
@@ -1945,13 +1821,7 @@ impl Level {
 
 impl Render for Level {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = framed(
-            &mut self.list,
-            &self.rows,
-            "tree-row",
-            |row, cx| row.read(cx).led_by().is_some(),
-            cx,
-        );
+        let rows = framed(&mut self.list, &self.rows, "tree-row", cx);
         if rows.is_empty() {
             return div().into_any_element();
         }
@@ -2148,23 +2018,8 @@ pub struct SessionRow {
     /// The agent that started it, while it is not detached: its menu offers "Detach from …".
     detach: Option<SharedString>,
     menu: Option<(Entity<Menu>, Subscription)>,
-    /// The agent that leads it, while its row sits under its pilot's: the row is indented and tied
-    /// to it.
-    led_by: Option<SharedString>,
-    /// The state of the session itself, which the mark shows unless it hides a led session that
-    /// asks more of the user.
+    /// The state of the session itself, which the mark shows.
     own: Option<AgentState>,
-    /// The most urgent state of the led sessions its folded row hides.
-    hidden: Option<AgentState>,
-    /// How many led sessions sit under its row, and whether they are unfolded.
-    leads: usize,
-    open: bool,
-    /// The user chose its fold: unfolded or folded it, here or in a window before (kept).
-    chosen: bool,
-    /// Where its row sits among the sessions its pilot leads, which the connector to the row
-    /// above draws, and the last one it drew, which stays while it fades out.
-    tie: Option<Tie>,
-    tie_shown: Tie,
     /// It runs on another machine: its second line says which and its state as last known, and
     /// opening it shows that machine.
     elsewhere: Option<crate::model::Elsewhere>,
@@ -2224,16 +2079,7 @@ impl SessionRow {
             actions: Actions::None,
             detach: None,
             menu: None,
-            led_by: None,
             own: None,
-            hidden: None,
-            leads: 0,
-            // A pilot's led rows are folded until the user unfolds them: its summary speaks for
-            // them.
-            open: false,
-            chosen: false,
-            tie: None,
-            tie_shown: Tie::default(),
             elsewhere: None,
             home: None,
             tag: None,
@@ -2400,101 +2246,6 @@ impl SessionRow {
             self.home = home.cloned();
             cx.notify();
         }
-    }
-
-    /// Where its row sits among the sessions its pilot leads, `None` for a row that no session
-    /// leads.
-    pub fn tie(&self) -> Option<&Tie> {
-        self.tie.as_ref()
-    }
-
-    pub fn set_tie(&mut self, tie: Option<Tie>, cx: &mut Context<Self>) {
-        if self.tie != tie {
-            if let Some(tie) = &tie {
-                self.tie_shown = tie.clone();
-            }
-            self.tie = tie;
-            cx.notify();
-        }
-    }
-
-    /// The agent that leads it, while its row sits under its pilot's.
-    pub fn led_by(&self) -> Option<&str> {
-        self.led_by.as_deref()
-    }
-
-    pub fn set_led_by(&mut self, led_by: Option<&str>, cx: &mut Context<Self>) {
-        if self.led_by() != led_by {
-            self.led_by = led_by.map(|by| SharedString::from(by.to_owned()));
-            cx.notify();
-        }
-    }
-
-    /// How many led sessions sit under its row.
-    pub fn leads(&self) -> usize {
-        self.leads
-    }
-
-    pub fn set_leads(&mut self, leads: usize, cx: &mut Context<Self>) {
-        if self.leads != leads {
-            self.leads = leads;
-            cx.notify();
-        }
-    }
-
-    /// What its folded row hides.
-    pub fn hidden(&self) -> Option<AgentState> {
-        self.hidden
-    }
-
-    /// The most urgent state among the led sessions its folded row hides: the mark shows it when
-    /// it asks more than the session's own. `None` while the row is unfolded.
-    pub fn set_hidden(&mut self, hidden: Option<AgentState>, cx: &mut Context<Self>) {
-        if self.hidden != hidden {
-            self.hidden = hidden;
-            if self.mark.set(self.shown_mark(), cx) {
-                cx.notify();
-            }
-        }
-    }
-
-    /// What the mark shows: waiting for the user beats running, which beats the session's own.
-    fn shown_mark(&self) -> Option<AgentState> {
-        AgentState::strongest(self.own.into_iter().chain(self.hidden)).or(self.own)
-    }
-
-    /// Whether the led sessions under its row are unfolded.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Its led rows are folded as they are by default, the user having chosen nothing.
-    pub fn folded_by_default(&self) -> bool {
-        self.leads > 0 && !self.open && !self.chosen
-    }
-
-    /// Makes its led rows folded or unfolded as the user left them, before it is first listed:
-    /// nothing animates.
-    pub fn restore_open(&mut self, open: bool) {
-        self.open = open;
-        self.chosen = true;
-    }
-
-    /// Folds or unfolds the led sessions under its row: the tree draws its level again.
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        self.chosen = true;
-        cx.notify();
-        // The level reads this row: it is drawn again once this update is over.
-        let (shell, id) = (self.shell.clone(), self.id.clone());
-        cx.defer(move |cx| {
-            shell
-                .update(cx, |shell, cx| {
-                    shell.relist(&id, cx);
-                    shell.sidebar_changed(cx);
-                })
-                .ok();
-        });
     }
 
     /// What its meta says of its project (the "Ended" group).
@@ -2758,7 +2509,7 @@ impl SessionRow {
         cx: &mut Context<Self>,
     ) {
         self.own = mark;
-        let mut changed = self.mark.set(self.shown_mark(), cx);
+        let mut changed = self.mark.set(self.own, cx);
         if self.title.as_ref() != title {
             self.title = SharedString::from(title.to_owned());
             changed = true;
@@ -2793,6 +2544,10 @@ impl SessionRow {
             self.ago = ago.into();
         }
         changed && self.mark.shown.is_none()
+    }
+
+    pub fn is_selected(&self) -> bool {
+        self.selected
     }
 
     pub fn set_selected(&mut self, selected: bool, cx: &mut Context<Self>) {
@@ -2830,10 +2585,6 @@ impl Render for SessionRow {
             })
             .when_some(self.menu.as_ref(), |row, (menu, _)| {
                 row.actions(menu.clone(), menu.read(cx).is_open())
-            })
-            .when(self.leads > 0, |row| {
-                row.expanded(self.open)
-                    .on_toggle(cx.listener(|this, _, _, cx| this.toggle(cx)))
             });
         let when = match &self.scope {
             Some(scope) => SharedString::from(format!("{scope} · {}", self.ago)),
@@ -2899,19 +2650,6 @@ impl Render for SessionRow {
         if self.scope.is_none() || self.blocked_line() {
             row = row.second(self.second_line(window, cx));
         }
-        // The connector to the row above, and the indent it runs into, fade with the row.
-        let tied = fade(
-            ElementId::Name(format!("session-tie-fade-{}", self.id).into()),
-            self.tie.is_some(),
-            PANEL,
-            window,
-            cx,
-        );
-        let first_line = match self.scope {
-            None => (TWO_LINES - (FIRST + LINE)) / 2. + FIRST / 2.,
-            Some(_) if self.blocked_line() => (TWO_LINES - (FIRST + LINE)) / 2. + FIRST / 2.,
-            Some(_) => 14.,
-        };
         // A session whose machine is off fades its ink, and takes it back when the machine is.
         let greyed = fade(
             ElementId::Name(format!("session-greyed-fade-{}", self.id).into()),
@@ -2923,16 +2661,6 @@ impl Render for SessionRow {
         div()
             .relative()
             .opacity(1.0 - GREYED * greyed)
-            .pl(space::XL * (self.tie_shown.depth() as f32 * tied))
-            .when(tied > 0.0, |d| {
-                d.child(tree_tie(
-                    session_id(&self.id),
-                    &self.tie_shown,
-                    first_line,
-                    tied,
-                    cx,
-                ))
-            })
             .child(row.trailing(trailing(id, self.commands, last, cx)))
     }
 }
@@ -2982,8 +2710,6 @@ const WAITS_WIDTH: f32 = 400.;
 const KEY_WIDTH: f32 = 160.;
 /// The height of a session's second line.
 const LINE: f32 = 16.;
-/// The height of a row's first line, above its second.
-const FIRST: f32 = 18.;
 
 /// The element id of what a pilot says of the sessions it leads, on its second line after the
 /// place: labelled `leads 4 · 1 needs you · 1 red check`.

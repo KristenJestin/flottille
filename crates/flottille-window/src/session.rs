@@ -9257,8 +9257,7 @@ impl Render for SessionRail {
         // The live sessions and children this tree started on other machines: a row each, with
         // its machine's icon. One that is gone, or ended among its parent's, folds away with its
         // words, and is forgotten, with the lines it was in, once it has.
-        let live: Vec<&crate::model::RemoteAgent> =
-            remote.iter().filter(|found| !found.ended).collect();
+        let live: Vec<&crate::model::RemoteAgent> = remote.iter().collect();
         // One that comes unfolds its row into the panel (#1537); the first frame of the rail
         // draws what it holds as it is.
         for found in &live {

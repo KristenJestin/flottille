@@ -979,7 +979,12 @@ An agent launches children with `agent_launch` (`docs/tools.md`): each is an age
 with a parent, a depth (a root is at 0), a title and a brief, which is all it knows of its task.
 The user writes to roots only: `agent.send` on a child is refused, naming its root; a question
 it asks its parent the user may answer too (`agent.answer`), as one a led session asks its pilot,
-on any machine. The user stops any agent of a tree,
+on any machine. The pilot was woken with that question and may still answer it: it is told at its
+next wake what the user answered ("the user answered <session>'s question", with the answers), and a
+`session_send` it makes before it has read that is refused at once, saying it, so the session
+gets one answer (#1635). The refusal is once, and says why: it counts as the reading, so the same
+message sent again goes through (the pilot knows now), and nothing is ever held for a wake. A pilot
+on another machine is refused the same way, by its own machine, from the notice it was sent. The user stops any agent of a tree,
 a child with what it launched (#1537): its launcher hears of its end. The tree is one project's: a child works in its parent's place, always. Work that
 belongs in another workspace is a session (`agent_launch` with `kind` `led` or `handed`,
 `docs/tools.md` "Sessions an agent starts"), in an existing workspace or a new one, made and

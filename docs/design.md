@@ -1145,7 +1145,27 @@ becomes the child's record, the report is a tool, waiting is deliveries, closing
 
 GPUI Fast with gpui-kit, English only (no translation layer). Screens of the milestone "The window":
 
-- a top bar with a search field and a bell, which opens the **notification centre**: one list of
+- a top bar with the **update's button**, a search field and a bell. The button (an arrow up in a
+  circle, an icon button of the kit) is left of Search and **there only while there is something to
+  say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
+  that failed, or what is new and unread. Up to date with nothing unread there is no button at all
+  (the version stays in Settings, General, Version). A dot of 8 px on its corner says the state:
+  the run colour for a build available, ink for What's new unread, green when ready to restart,
+  hollow when the restart waits for no agent to run, amber when the check failed; while a build
+  downloads, a ring around the icon fills with the share received. Its tooltip says it in words
+  (`0.4.5-beta.6 is available`, `Downloading 0.4.5-beta.6 · 41 %`, `Ready: restart to update`,
+  `Updates once no agent runs`, `Could not check for an update`, `What's new in 0.4: since
+  0.4.5-beta.3`, and `Flottille 0.4.5-beta.5 · up to date` for a button its open panel keeps). A
+  click opens a **popover** under it (the kit's `Popover`; Escape, a click outside or the button
+  again close it): `Flottille <version>` and `beta · <commit>`, the state's line, the action of
+  the state (Download; the download's bar with the amount and Cancel; Restart to update, which asks
+  first when an agent runs, in the one confirmation; Restart now while the restart waits; Check
+  again), then `What's new in 0.4 · since <version>` (a dot while unread; it opens the page and
+  records it read) and `Version settings`. A failed check is said by the button and the panel,
+  never by a toast. The button unfolds and fades in when something comes and folds away when
+  nothing is left, the bar's other controls sliding over it; the dot scales and fades in and out
+  and cross-fades between kinds; the popover rises and fades in, its state line cross-fades. The
+  top bar also holds a search field and a bell, which opens the **notification centre**: one list of
   what the user is told, **kept by the daemon** (`docs/protocol.md`, `notifications.list`), so that
   a notification seen on one client is seen on every client and closing the window forgets nothing.
   A notification is a request that waits (`Request #3 waits for you`), a question (`Asks you a

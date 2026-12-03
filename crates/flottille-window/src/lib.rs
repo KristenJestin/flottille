@@ -77,6 +77,7 @@ pub mod tokens;
 pub mod travelled_folder;
 pub mod tree;
 pub mod tunnels;
+pub mod update_bar;
 pub mod usage;
 pub mod vault;
 pub mod vault_ask;
