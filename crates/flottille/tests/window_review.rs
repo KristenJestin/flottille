@@ -347,11 +347,6 @@ fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
     f32::from(a - b).abs() <= 1.
 }
 
-/// The bounds of the element `id` of the open window.
-fn bounds(cx: &mut VisualTestContext, id: String) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    cx.update(|window, _| window.find(id).bounds())
-}
-
 #[gpui_kit::test]
 fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
@@ -359,9 +354,9 @@ fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
     let (_shell, cx, session, pilot, check, _) = review_rail(&user, cx);
 
     for (parent, row) in [(&session, &pilot), (&pilot, &check)] {
-        let icon = bounds(cx, format!("rail-mark-{parent}"));
-        let turn = bounds(cx, format!("elbow-turn-{row}"));
-        let own = bounds(cx, format!("rail-mark-{row}"));
+        let icon = bounds(cx, &format!("rail-mark-{parent}"));
+        let turn = bounds(cx, &format!("elbow-turn-{row}"));
+        let own = bounds(cx, &format!("rail-mark-{row}"));
         // The line of a turn is its left border; it meets the row at its bottom border.
         let (x, y) = (turn.left() + px(0.5), turn.bottom() - px(0.5));
         assert!(
@@ -373,8 +368,8 @@ fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
             "into its own icon: {turn:?} {own:?}"
         );
     }
-    let upper = bounds(cx, format!("elbow-turn-{pilot}"));
-    let lower = bounds(cx, format!("elbow-turn-{check}"));
+    let upper = bounds(cx, &format!("elbow-turn-{pilot}"));
+    let lower = bounds(cx, &format!("elbow-turn-{check}"));
     assert!(
         near(lower.left() - upper.left(), space::LG),
         "one indent further right: {upper:?} {lower:?}"
