@@ -20,9 +20,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use flottille_link::{DeviceKey, Request};
 use flottille_window::Shell;
-use flottille_window::about::{AboutEditor, SHARED_LINE, USE_ALL};
+use flottille_window::about::{AboutEditor, USE_ALL};
 use flottille_window::link::Sign;
 use flottille_window::settings::MACHINE_ONLY_LINE;
+use flottille_window::shared_mark::{ALL, THIS};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -252,15 +253,25 @@ fn all_machines_is_left_by_any_way_of_choosing_a_machine(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn a_machine_says_once_it_follows_all_machines_and_what_is_its_own(cx: &mut TestAppContext) {
+fn each_field_of_a_machine_says_it_shows_all_machines_value(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     general(&shell, cx);
     until(&shell, cx, "About you is read", |cx| {
-        present(cx, "about-shared")
+        present(cx, "about-name-mark-tag")
     });
+    settle(&shell, cx);
 
-    assert_eq!(label(cx, "about-shared").as_deref(), Some(SHARED_LINE));
+    for key in ["name", "pronouns", "notes"] {
+        assert_eq!(
+            label(cx, &format!("about-{key}-mark-tag")).as_deref(),
+            Some(ALL),
+            "{key}"
+        );
+        assert!(!present(cx, &format!("about-{key}-reset")), "{key}");
+    }
+    // The mark says it, so the section does not say it again.
+    assert!(!present(cx, "about-shared"));
     assert_eq!(
         label(cx, "settings-only-developer").as_deref(),
         Some(MACHINE_ONLY_LINE)
@@ -281,43 +292,54 @@ fn a_field_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     until(&shell, cx, "the server's About you is read", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some_and(|s| s.all.is_some()))
     });
-    assert!(!present(cx, "about-name-own-set"), "nothing of its own yet");
+    settle(&shell, cx);
+    assert_eq!(label(cx, "about-name-mark-tag").as_deref(), Some(ALL));
+    // Where the next fields are drawn before the mark changes: it never moves them.
+    let tops = |cx: &mut VisualTestContext| {
+        [
+            "about-name-label",
+            "about-pronouns-label",
+            "about-notes-label",
+        ]
+        .map(|id| top(cx, id).expect(id))
+    };
+    let at_rest = tops(cx);
 
     type_name(&editor, "Samuel", cx);
     settle(&shell, cx);
     click(&shell, "about-save", cx);
-    until(&shell, cx, "the name is the server's own", |cx| {
-        present(cx, "about-name-own-set")
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        label(cx, "about-name-own-set").as_deref(),
-        Some("Changed on server")
-    );
-    assert_eq!(label(cx, "about-name-own-reset").as_deref(), Some(USE_ALL));
-    assert_eq!(about(&server)["own"], json!(["name"]));
-    // Only the field changed is the server's own.
-    assert!(!present(cx, "about-pronouns-own-set"));
-    let marked = top(cx, "about-pronouns-label").expect("the next field");
-
-    cx.update(|window, cx| window.click("about-name-own-reset".to_owned(), cx));
-    // The line folds away with its gap: the next field comes up over several frames, not at once.
-    let mut tops = Vec::new();
+    // The mark fades to its new word: some frame draws it between the two.
+    let mut between = false;
     let deadline = Instant::now() + Duration::from_secs(60);
-    while present(cx, "about-name-own-set") {
-        assert!(Instant::now() < deadline, "the mark never went");
+    while label(cx, "about-name-mark-tag").as_deref() != Some(THIS) {
+        assert!(Instant::now() < deadline, "the mark never changed");
         step(&shell, cx);
-        tops.extend(top(cx, "about-pronouns-label"));
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for _ in 0..40 {
+        step(&shell, cx);
+        between |=
+            gpui_design_system::seen::seen(gpui_kit::ElementId::Name("about-name-mark".into()))
+                .is_some_and(|opacity| 0.0 < opacity && opacity < 1.0);
         std::thread::sleep(Duration::from_millis(25));
     }
     settle(&shell, cx);
-    let folded = top(cx, "about-pronouns-label").expect("the next field");
-    assert!(folded < marked, "{folded} < {marked}");
-    assert!(
-        tops.iter().any(|at| *at < marked && *at > folded),
-        "no frame between {marked} and {folded}: {tops:?}"
-    );
+
+    assert!(between, "the mark jumped to its new word");
+    assert_eq!(label(cx, "about-name-reset").as_deref(), Some(USE_ALL));
+    assert_eq!(about(&server)["own"], json!(["name"]));
+    // Only the field changed is the server's own.
+    assert_eq!(label(cx, "about-pronouns-mark-tag").as_deref(), Some(ALL));
+    assert!(!present(cx, "about-pronouns-reset"));
+    assert_eq!(tops(cx), at_rest, "the mark pushed a field");
+
+    cx.update(|window, cx| window.click("about-name-reset".to_owned(), cx));
+    until(&shell, cx, "the name follows all machines again", |cx| {
+        label(cx, "about-name-mark-tag").as_deref() == Some(ALL)
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "about-name-reset"), "the way back went");
+    assert_eq!(tops(cx), at_rest, "the way back pushed a field");
     assert_eq!(about(&server)["own"], json!([]));
     assert_eq!(about(&server)["name"], about(&server)["all"]["name"]);
 }
@@ -344,6 +366,8 @@ fn without_a_hub_settings_is_as_it_was(cx: &mut TestAppContext) {
     });
     settle(&shell, cx);
 
+    assert!(!present(cx, "about-name-mark"), "no mark without a hub");
+    assert!(!present(cx, "about-name-mark-tag"));
     assert!(!present(cx, "about-shared"));
     assert!(!present(cx, "settings-only-developer"));
     assert!(!present(cx, "settings-machine"), "no picker");

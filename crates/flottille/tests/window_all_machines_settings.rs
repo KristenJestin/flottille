@@ -20,6 +20,7 @@ use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::all_settings::{AllSettings, DEFAULT_SAID};
 use flottille_window::link::Sign;
+use flottille_window::shared_mark::{ALL, THIS};
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -464,30 +465,21 @@ fn rules_changed_on_a_machine_are_its_own_until_it_uses_all_machines(cx: &mut Te
     click(&shell, "settings-tabs-agents", cx);
 
     until(&shell, cx, "the rules are the server's own", |cx| {
-        present(cx, "shared-rules-set")
+        label(cx, "shared-rules-mark-tag").as_deref() == Some(THIS)
     });
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, "shared-rules-set").as_deref(),
-        Some("Changed on server")
-    );
     assert_eq!(label(cx, "shared-rules-reset").as_deref(), Some(USE_ALL));
-    assert!(!present(cx, "shared-tool-results-set"));
-
-    let tall = height(cx, "shared-rules-block").expect("the mark's block");
-    cx.update(|window, cx| window.click("shared-rules-reset".to_owned(), cx));
-    let mut heights = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while present(cx, "shared-rules-set") {
-        assert!(Instant::now() < deadline, "the mark never went");
-        step(&shell, cx);
-        heights.extend(height(cx, "shared-rules-block"));
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0.5 && *h < tall - 0.5),
-        "the mark went at once: {tall} then {heights:?}"
+    assert_eq!(
+        label(cx, "shared-tool-results-mark-tag").as_deref(),
+        Some(ALL)
     );
+
+    cx.update(|window, cx| window.click("shared-rules-reset".to_owned(), cx));
+    until(&shell, cx, "the rules follow all machines", |cx| {
+        label(cx, "shared-rules-mark-tag").as_deref() == Some(ALL)
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "shared-rules-reset"), "the way back went");
     eventually("the server follows all machines again", || {
         call(&server, "rules.show", json!({}))["text"] == RULES
     });
@@ -515,7 +507,10 @@ fn a_shade_written_before_is_not_marked_as_the_machine_s(cx: &mut TestAppContext
     });
     settle(&shell, cx);
 
-    assert!(!present(cx, "shared-appearance-set"));
+    assert_eq!(
+        label(cx, "shared-appearance-mark-tag").as_deref(),
+        Some(ALL)
+    );
 }
 
 /// Point 5 of #1525's review: a section whose second value would be refused shares none of its
@@ -704,7 +699,7 @@ fn a_shade_chosen_on_a_machine_stays_marked_when_all_machines_change(cx: &mut Te
     choose(&shell, "server", cx);
 
     until(&shell, cx, "the server's shade is marked", |cx| {
-        present(cx, "shared-appearance-set")
+        label(cx, "shared-appearance-mark-tag").as_deref() == Some(THIS)
     });
     assert_eq!(
         call(&server, "appearance.show", json!({}))["shade"],

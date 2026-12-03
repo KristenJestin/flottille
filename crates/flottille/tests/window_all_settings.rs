@@ -17,6 +17,7 @@ use flottille_link::{DeviceKey, Request};
 use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::link::Sign;
+use flottille_window::shared_mark::{ALL, THIS};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -78,15 +79,6 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
         window
             .try_find(id)
             .and_then(|found| found.label().map(str::to_owned))
-    })
-}
-
-fn top(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
-    let id = id.to_owned();
-    cx.update(|window, _| {
-        window
-            .try_find(id)
-            .map(|found| f32::from(found.bounds().origin.y))
     })
 }
 
@@ -225,29 +217,23 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     click(&shell, "settings-tabs-agents", cx);
 
     until(&shell, cx, "the section is the server's own", |cx| {
-        present(cx, "shared-sessions-set")
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some(THIS)
     });
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, "shared-sessions-set").as_deref(),
-        Some("Changed on server")
-    );
     assert_eq!(label(cx, "shared-sessions-reset").as_deref(), Some(USE_ALL));
-    // Another section follows all machines: it says nothing.
-    assert!(!present(cx, "shared-new-sessions-set"));
-    let marked = top(cx, "shared-sessions-set").expect("the mark");
+    // Another section follows all machines: it says so.
+    assert_eq!(
+        label(cx, "shared-new-sessions-mark-tag").as_deref(),
+        Some(ALL)
+    );
+    assert!(!present(cx, "shared-new-sessions-reset"));
 
     cx.update(|window, cx| window.click("shared-sessions-reset".to_owned(), cx));
-    // The mark folds away over several frames.
-    let mut tops = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while present(cx, "shared-sessions-set") {
-        assert!(Instant::now() < deadline, "the mark never went");
-        step(&shell, cx);
-        tops.extend(top(cx, "shared-sessions-set"));
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(!tops.is_empty(), "the mark went at once: {marked}");
+    until(&shell, cx, "the section follows all machines", |cx| {
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some(ALL)
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "shared-sessions-reset"), "the way back went");
     eventually("the server follows all machines again", || {
         call(&server, "sessions.show")["days"] == 30
     });
