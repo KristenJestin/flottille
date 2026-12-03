@@ -193,37 +193,54 @@ pub struct Made {
     pub at: u64,
 }
 
-/// The agent that made all of `wanted`, among the writes `made` after `since`: each thing done is
-/// one of them, by one agent. None when any is not, or when two agents made them: the tracker's
-/// own actor then stands, never a guess.
-fn agent_of<'a>(wanted: &Wanted, made: &'a [Made], since: Option<u64>) -> Option<&'a str> {
-    let since = since?;
-    let mut author: Option<&str> = None;
+/// How far after the agent's call the tracker may date the change it made: the forge's clock and
+/// Flottille's are two, and the call returns after the forge acted. A change dated later than
+/// this is another's, made after the agent's.
+const SKEW_MS: u64 = 60_000;
+
+/// The agent that made all of `wanted`, among the writes `made` since `round`, the start of the
+/// round before this one (Flottille's own clock, which dates the writes: not the polls' overlap,
+/// which is for the forge's): each thing done is one of them, by one agent. None when any is not,
+/// or when two agents made them: the tracker's own actor then stands, never a guess. With it, the
+/// time of the newest write.
+fn agent_of<'a>(wanted: &Wanted, made: &'a [Made], round: Option<u64>) -> Option<(&'a str, u64)> {
+    let round = round?;
+    let mut author: Option<(&str, u64)> = None;
     if wanted.whats.is_empty() {
         return None;
     }
     for what in &wanted.whats {
         let found = made
             .iter()
-            .filter(|made| made.at >= since && made.what.eq_ignore_ascii_case(what))
+            .filter(|made| made.at >= round && made.what.eq_ignore_ascii_case(what))
             .max_by_key(|made| made.at)?;
-        if author.is_some_and(|agent| agent != found.agent) {
+        if author.is_some_and(|(agent, _)| agent != found.agent) {
             return None;
         }
-        author = Some(&found.agent);
+        let at = author.map_or(found.at, |(_, at)| at.max(found.at));
+        author = Some((&found.agent, at));
     }
     author
 }
 
-/// `actor`, the tracker's answer, with the agent that made the change when one did. The tracker
-/// naming someone else than the user's own account refutes it: the agent works through that
-/// account, and no other.
-fn credited(actor: Value, agent: Option<&str>, me: Option<&str>) -> Value {
-    let Some(agent) = agent else {
+/// `actor`, the tracker's answer, with the agent that made the change when one did (`agent`, and
+/// the time of its write). The tracker refutes it, the agent working through the user's account
+/// and no other, when it names a bot, or another account than the user's own (when that is known:
+/// without it a named teammate cannot be told from the user), or dates the change it names
+/// (`seen`) clearly later than the write: another's, made after.
+fn credited(
+    actor: Value,
+    agent: Option<(&str, u64)>,
+    seen: Option<u64>,
+    me: Option<&str>,
+) -> Value {
+    let Some((agent, wrote)) = agent else {
         return actor;
     };
-    let someone_else = actor["name"].as_str().is_some() && actor["you"] != true && me.is_some();
-    if someone_else {
+    let named = actor["name"].as_str().is_some();
+    let teammate = named && actor["you"] != true && me.is_some();
+    let later = seen.is_some_and(|seen| seen > wrote + SKEW_MS);
+    if actor["bot"] == true || teammate || later {
         return actor;
     }
     let mut credited = actor;
@@ -280,24 +297,25 @@ fn login_of(event: &Value) -> Option<&str> {
     event["actor"]["login"].as_str()
 }
 
-/// Whether `event` is of the change found now: at or after `since`. One with no time cannot be
-/// told from last year's, so it is not.
-fn recent(event: &Value, since: Option<u64>) -> bool {
-    since.is_none_or(|since| {
-        // A GitHub event has its time as text, a Bitbucket one in milliseconds.
-        let at = event["at"].as_u64().or_else(|| {
-            event["created_at"]
-                .as_str()
-                .and_then(crate::session_read::form)
-        });
-        at.is_some_and(|at| at >= since)
+/// The time of an event of the history: a GitHub event has it as text, a Bitbucket one in
+/// milliseconds. None for one with no time.
+fn time_of(event: &Value) -> Option<u64> {
+    event["at"].as_u64().or_else(|| {
+        event["created_at"]
+            .as_str()
+            .and_then(crate::session_read::form)
     })
 }
 
-/// The actor of the newest event of `history` that says what `wanted` is and is of the change
-/// found now (`since`), `me` being the account the user is signed in as. A change of several
-/// assignees is one person's or no one's: when two made it, no author is named.
-fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, since: Option<u64>) -> Value {
+/// Whether `event` is of the change found now: at or after `since`. One with no time cannot be
+/// told from last year's, so it is not.
+fn recent(event: &Value, since: Option<u64>) -> bool {
+    since.is_none_or(|since| time_of(event).is_some_and(|at| at >= since))
+}
+
+/// The newest event of `history` for each thing `wanted` says (one for the change, or one a
+/// login assigned or unassigned) that is of the change found now (`since`).
+fn found<'a>(history: &'a [Value], wanted: &Wanted, since: Option<u64>) -> Vec<Option<&'a Value>> {
     let saying = |event: &&Value| {
         let name = event["event"].as_str().unwrap_or_default();
         wanted.names.contains(&name) && recent(event, since)
@@ -314,14 +332,21 @@ fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, since: Option<
                 None => true,
             })
     };
-    let found: Vec<Option<&Value>> = match wanted.assignees.is_empty() {
+    match wanted.assignees.is_empty() {
         true => vec![newest(None)],
         false => wanted
             .assignees
             .iter()
             .map(|login| newest(Some(login)))
             .collect(),
-    };
+    }
+}
+
+/// The actor of the newest event of `history` that says what `wanted` is and is of the change
+/// found now (`since`), `me` being the account the user is signed in as. A change of several
+/// assignees is one person's or no one's: when two made it, no author is named.
+fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, since: Option<u64>) -> Value {
+    let found = found(history, wanted, since);
     let mut logins = found.iter().map(|event| event.and_then(|e| login_of(e)));
     let Some(Some(login)) = logins.next() else {
         return unknown();
@@ -334,6 +359,15 @@ fn actor_of(history: &[Value], wanted: &Wanted, me: Option<&str>, since: Option<
     named(login, bot, me)
 }
 
+/// When the tracker dates the change `wanted` says: its newest event's time.
+fn seen_at(history: &[Value], wanted: &Wanted, since: Option<u64>) -> Option<u64> {
+    found(history, wanted, since)
+        .into_iter()
+        .flatten()
+        .filter_map(time_of)
+        .max()
+}
+
 /// The item a round found changes of, and what the round knows of who made them.
 pub struct Read<'a> {
     /// The forge whose history says it; none when its source has none to read.
@@ -341,9 +375,13 @@ pub struct Read<'a> {
     pub number: &'a str,
     /// The account the user is signed in as.
     pub me: Option<&'a str>,
-    /// The time the round before read the item, less the overlap of the polls: an event of the
-    /// history before it is not of the change found now. None when the item is new to Flottille.
+    /// The time the round before read the item, less the overlap of the polls (the forge's clock
+    /// may be late): an event of the history before it is not of the change found now. None when
+    /// the item is new to Flottille.
     pub since: Option<u64>,
+    /// The start of the round before, with no overlap: Flottille's records are dated by its own
+    /// clock, and a write before it was found by that round, not by this one.
+    pub round: Option<u64>,
     /// Who merged it, when the forge's own read of it says so: its history is not read for that.
     pub merged_by: Option<&'a str>,
     /// What Flottille's agents wrote to the item through its tools (`posts::changes_of`).
@@ -367,6 +405,7 @@ pub async fn attribute(read: Read<'_>, events: &mut [(&'static str, Value)]) {
         number,
         me,
         since,
+        round,
         merged_by,
         made,
     } = read;
@@ -382,8 +421,13 @@ pub async fn attribute(read: Read<'_>, events: &mut [(&'static str, Value)]) {
     } else if let Some(forge) = forge {
         match history(forge, number).await {
             Ok(history) => {
-                let actor = |wanted: &Wanted| actor_of(&history, wanted, me, since);
-                return write(wanted, events, actor, merger, (made, me, since));
+                let actor = |wanted: &Wanted| {
+                    (
+                        actor_of(&history, wanted, me, since),
+                        seen_at(&history, wanted, since),
+                    )
+                };
+                return write(wanted, events, actor, merger, (made, me, round));
             }
             Err(why) => {
                 if first_time(&forge.slug(), &why) {
@@ -393,24 +437,30 @@ pub async fn attribute(read: Read<'_>, events: &mut [(&'static str, Value)]) {
         }
     }
     // Jira through `acli` gives no history: no read, said so.
-    write(wanted, events, |_| unknown(), merger, (made, me, since));
+    write(
+        wanted,
+        events,
+        |_| (unknown(), None),
+        merger,
+        (made, me, round),
+    );
 }
 
 /// Puts the actor of each wanted change in its event: the merger the forge named for a merge,
-/// else what `actor` says, and the agent when one of Flottille's made the change.
+/// else what `actor` says (with the time the tracker dates it), and the agent when one of Flottille's made the change.
 fn write(
     wanted: Vec<(usize, Wanted)>,
     events: &mut [(&'static str, Value)],
-    actor: impl Fn(&Wanted) -> Value,
+    actor: impl Fn(&Wanted) -> (Value, Option<u64>),
     merger: Option<Value>,
-    (made, me, since): (&[Made], Option<&str>, Option<u64>),
+    (made, me, round): (&[Made], Option<&str>, Option<u64>),
 ) {
     for (at, wanted) in wanted {
-        let actor = match &merger {
-            Some(merger) if wanted.names == ["merged"] => merger.clone(),
+        let (actor, seen) = match &merger {
+            Some(merger) if wanted.names == ["merged"] => (merger.clone(), None),
             _ => actor(&wanted),
         };
-        let actor = credited(actor, agent_of(&wanted, made, since), me);
+        let actor = credited(actor, agent_of(&wanted, made, round), seen, me);
         let data = &mut events[at].1;
         match wanted.place {
             Place::Whole => data["actor"] = actor,
@@ -588,7 +638,10 @@ mod tests {
     fn a_write_before_the_round_before_is_not_this_change_s() {
         let closing = wanted(&[("item.closed", json!({}))]);
         let writes = [made(CLOSED, "bench", 1_000)];
-        assert_eq!(agent_of(&closing[0].1, &writes, Some(1_000)), Some("bench"));
+        assert_eq!(
+            agent_of(&closing[0].1, &writes, Some(1_000)),
+            Some(("bench", 1_000))
+        );
         assert_eq!(agent_of(&closing[0].1, &writes, Some(1_001)), None);
         assert_eq!(
             agent_of(&closing[0].1, &writes, None),
@@ -608,11 +661,14 @@ mod tests {
         let writes = [made(CLOSED, "bench", 5), made("status:blocked", "bench", 5)];
         assert_eq!(agent_of(&merge[0].1, &writes, Some(1)), None);
         assert_eq!(agent_of(&status[0].1, &writes, Some(1)), None);
-        assert_eq!(agent_of(&closing[0].1, &writes, Some(1)), Some("bench"));
+        assert_eq!(
+            agent_of(&closing[0].1, &writes, Some(1)),
+            Some(("bench", 5))
+        );
         let writes = [made("status:DONE", "bench", 5)];
         assert_eq!(
             agent_of(&status[0].1, &writes, Some(1)),
-            Some("bench"),
+            Some(("bench", 5)),
             "a status is compared as it is said, in any case"
         );
     }
@@ -628,7 +684,7 @@ mod tests {
             made("assignees:+bob", "bench", 6),
             made("assignees:-carol", "bench", 7),
         ];
-        assert_eq!(agent_of(&change[0].1, &all, Some(1)), Some("bench"));
+        assert_eq!(agent_of(&change[0].1, &all, Some(1)), Some(("bench", 7)));
         let missing = &all[..2];
         assert_eq!(agent_of(&change[0].1, missing, Some(1)), None);
         let two = [
@@ -642,30 +698,58 @@ mod tests {
     #[test]
     fn the_agent_is_credited_through_the_user_s_account_and_no_other() {
         let you = named("maya", false, Some("maya"));
-        let credited_you = credited(you, Some("bench"), Some("maya"));
+        let credited_you = credited(you, Some(("bench", 5)), None, Some("maya"));
         assert_eq!(said(&credited_you, "forge").unwrap(), "by an agent (bench)");
         assert_eq!(credited_you["name"], "maya");
 
         let other = named("zed", false, Some("maya"));
         assert_eq!(
-            credited(other.clone(), Some("bench"), Some("maya")),
+            credited(other.clone(), Some(("bench", 5)), None, Some("maya")),
             other,
             "another account made it"
         );
         let bot = named("stale[bot]", true, Some("maya"));
-        assert_eq!(credited(bot.clone(), Some("bench"), Some("maya")), bot);
+        assert_eq!(
+            credited(bot.clone(), Some(("bench", 5)), None, Some("maya")),
+            bot
+        );
 
         // Where the tracker names no one, or the user's account is not known, the record stands.
-        let unnamed = credited(unknown(), Some("bench"), Some("maya"));
+        let unnamed = credited(unknown(), Some(("bench", 5)), None, Some("maya"));
         assert_eq!(said(&unnamed, "tracker").unwrap(), "by an agent (bench)");
-        let unsure = credited(named("zed", false, None), Some("bench"), None);
+        let unsure = credited(named("zed", false, None), Some(("bench", 5)), None, None);
         assert_eq!(unsure["agent"], "bench");
-        assert_eq!(credited(unknown(), None, None), unknown());
+        assert_eq!(credited(unknown(), None, None, None), unknown());
+    }
+
+    #[test]
+    fn a_bot_refutes_an_agent_s_change_whether_or_not_the_user_is_known() {
+        // Bitbucket Data Center gives no account of the user's: a bot is still not the agent's
+        // account, though a named teammate cannot be told from it there.
+        let bot = named("stale[bot]", true, None);
+        assert_eq!(credited(bot.clone(), Some(("bench", 5)), None, None), bot);
+        let teammate = named("zed", false, None);
+        assert_eq!(
+            credited(teammate, Some(("bench", 5)), None, None)["agent"],
+            "bench",
+            "without the user's account a named teammate does not refute"
+        );
+    }
+
+    #[test]
+    fn a_change_the_tracker_dates_clearly_after_the_write_is_not_the_agent_s() {
+        let you = named("maya", false, Some("maya"));
+        let wrote = 1_000_000;
+        let credit = |seen| credited(you.clone(), Some(("bench", wrote)), seen, Some("maya"));
+        assert_eq!(credit(Some(wrote - 5_000))["agent"], "bench");
+        assert_eq!(credit(Some(wrote + SKEW_MS))["agent"], "bench");
+        assert_eq!(credit(Some(wrote + SKEW_MS + 1)), you);
+        assert_eq!(credit(None)["agent"], "bench", "no time, no refutation");
     }
 
     #[test]
     fn an_agent_s_change_is_marked_for_a_subscription_for_people_only() {
-        let actor = credited(unknown(), Some("bench"), None);
+        let actor = credited(unknown(), Some(("bench", 5)), None, None);
         let by = by(&actor).unwrap();
         assert!(by.marked && !by.bot);
         assert_eq!(by.name, "bench");

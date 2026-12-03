@@ -209,16 +209,22 @@ the time (`posts`, kind `change`, [`forges.md`](forges.md), "What Flottille post
 and a `forge` `merge`, `close`, `reopen` and the draft an `edit` makes ready or not. A change the
 round finds is an agent's when it matches such a record: **the same item, the same kind of change,
 the same new value** (a status or a login as the tracker spells it, in any case), written **after
-the round before it read the item** (less the overlap of the polls); else it is the tracker's actor,
-as above. Each thing a change did is matched (an `item.changed` that adds two assignees needs both,
-by one agent, or it is not the agent's). Two refusals keep it from being a guess: the tracker
-naming **another account than the user's own** (or a bot) for the change says it was not the agent,
-which works through the user's account and no other; and an item with no round before it
-(nothing to date the write against) credits no one. An agent is named by its session's title, else
-its id; the event's `actor` is then `{"agent": "bench", ...}` with what the tracker said, and the
+the start of the round before it** (Flottille's own clock dates the records: the overlap of the
+polls is for the forge's, so a record serves the round that follows the write and not the later
+ones: a change the user makes minutes after an agent's is not credited to the agent); else it is
+the tracker's actor, as above. Each thing a change did is matched (an `item.changed` that adds two
+assignees needs both, by one agent, or it is not the agent's). Three refusals keep it from being a guess: the tracker
+naming **a bot**, or **another account than the user's own**, for the change says it was not the
+agent, which works through the user's account and no other (a bot refutes whatever is known of the
+user's account; a named teammate refutes only when that account is known, so **without it**, on
+every Bitbucket Data Center pull request, a named teammate does not refute); the tracker dating the
+change it names **more than a minute after the write** says it is another's, made after; and an
+item with no round before it (nothing to date the write against) credits no one. An agent is named
+by its session's title, else its id; the event's `actor` is then `{"agent": "bench", ...}` with what the tracker said, and the
 change is not delivered to a subscription `from: people`. A Jira assignment is not recorded: the
-tool gives an account, and no event names it back. A change made by hand, or by an agent in
-another way, stays the tracker's.
+tool gives an account, and no event names it back; a Jira `close` records `state:closed` only, so
+the status change it makes (to Done, say) is said as the tracker's (`unknown` on Jira). A change
+made by hand, or by an agent in another way, stays the tracker's.
 
 | Source | Where the history is read | |
 |---|---|---|

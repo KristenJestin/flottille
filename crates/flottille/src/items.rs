@@ -1043,6 +1043,7 @@ async fn read_round(
                         number: &fetched.item.key,
                         me: me.as_deref(),
                         since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        round: old.map(|old| old.seen_at),
                         merged_by: fetched.merged_by.as_deref(),
                         made: &made,
                     },
