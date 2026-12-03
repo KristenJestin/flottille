@@ -6071,7 +6071,7 @@ impl Shell {
                 let this = this.clone();
                 let id = session.id.clone();
                 // A session opened before the tree showed it (one just started).
-                let selected = self.selected == Some(Selection::Session(session.id.clone()));
+                let selected = self.highlighted().as_deref() == Some(session.id.as_str());
                 let open = self.kept.leads.get(&session.id).copied();
                 cx.new(|cx| {
                     let mut row = SessionRow::new(id, this, cx);
@@ -6541,6 +6541,7 @@ impl Shell {
         self.kept_pages.retain(|id, _| listed(id));
         let edited = snapshot.project_changes != self.snapshot.project_changes;
         self.snapshot = snapshot;
+        self.highlight(cx);
         // A session detached from its pilot: its open page stops saying who led it.
         if let Some(page) = self.session_page.clone()
             && let Some(found) = self.snapshot.session(page.read(cx).id())
@@ -7417,22 +7418,38 @@ impl Shell {
         window.focus(&self.focus, cx);
     }
 
+    /// The row of the sidebar that shows the page open: the session's own, or the launcher's of a
+    /// launch, which has no row of its own (#1635).
+    fn highlighted(&self) -> Option<String> {
+        let Some(Selection::Session(id)) = &self.selected else {
+            return None;
+        };
+        let launcher = self
+            .snapshot
+            .session(id)
+            .or_else(|| self.snapshot.elsewhere(id))
+            .filter(|session| self.snapshot.launched(session))
+            .and_then(|session| self.snapshot.launcher_row(session));
+        Some(launcher.unwrap_or_else(|| id.clone()))
+    }
+
+    /// Gives the selected state to the row that shows the page open, and takes it from the others.
+    fn highlight(&mut self, cx: &mut Context<Self>) {
+        let on = self.highlighted();
+        for (id, row) in &self.sessions {
+            let selected = on.as_deref() == Some(id.as_str());
+            if row.read(cx).is_selected() != selected {
+                row.update(cx, |row, cx| row.set_selected(selected, cx));
+            }
+        }
+    }
+
     fn show_selection(
         &mut self,
         selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Selection::Session(old)) = &self.selected
-            && let Some(row) = self.sessions.get(old)
-        {
-            row.update(cx, |row, cx| row.set_selected(false, cx));
-        }
-        if let Selection::Session(id) = &selection
-            && let Some(row) = self.sessions.get(id)
-        {
-            row.update(cx, |row, cx| row.set_selected(true, cx));
-        }
         // Opened, the session's changes are seen: its mark goes, and its notifications are read.
         if let Selection::Session(id) = &selection {
             self.read_session(id);
@@ -7496,6 +7513,7 @@ impl Shell {
         }
         let page = self.page_of(&selection, cx);
         self.selected = Some(selection);
+        self.highlight(cx);
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
         let forms = self.forms_for(&page, window, cx);

@@ -1169,7 +1169,7 @@ fn only_a_child_turns() -> Value {
 
 /// What the window knows of a launch of `lead` on the machine `server`: its key is its row's id
 /// among the Agents.
-fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
+fn launched(lead: &str, agent: &str, kind: &str) -> RemoteAgent {
     RemoteAgent {
         key: format!("server:{agent}"),
         machine: "server".into(),
@@ -1177,16 +1177,11 @@ fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
         caller: lead.into(),
         kind: kind.into(),
         title: format!("Work of {agent}"),
-        state: if ended { "reported" } else { "running" }.into(),
-        mark: if ended {
-            AgentState::Completed
-        } else {
-            AgentState::Running
-        },
+        state: "running".into(),
+        mark: AgentState::Running,
         icon: "desktop".into(),
         colour: "grey".into(),
         offline: false,
-        ended,
         from: None,
         here: false,
     }
@@ -1227,7 +1222,7 @@ fn a_led_launch_that_ends_leaves_no_line_under_the_last_child(cx: &mut TestAppCo
 
     // A session the pilot leads on another machine comes under its child: the child's line goes
     // on to it.
-    know(vec![launched(&lead, "s1", "led", false)], cx);
+    know(vec![launched(&lead, "s1", "led")], cx);
     settle(cx);
     assert!(present(cx, row.clone()), "the launch's row");
     assert!(
@@ -1254,10 +1249,10 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
     let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
     let (row, key) = (
         ElementId::Name("rail-remote-c1-row".into()),
-        launched(&lead, "c1", "child", false).key,
+        launched(&lead, "c1", "child").key,
     );
 
-    know(vec![launched(&lead, "c1", "child", false)], cx);
+    know(vec![launched(&lead, "c1", "child")], cx);
     settle(cx);
     assert!(present(cx, row.clone()), "the child's row");
     let (pilot, kid, remote) = cx.update(|window, _| {
@@ -1284,24 +1279,12 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
 }
 
 #[gpui_kit::test]
-fn a_child_of_another_machine_that_ended_leaves_the_panel(cx: &mut TestAppContext) {
-    let user = user(only_a_child_turns());
-    let (lead, child) = pilot_with_child(&user);
-    let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
-
-    know(vec![launched(&lead, "c1", "child", true)], cx);
-    settle(cx);
-    assert!(!present(cx, ElementId::Name("rail-remote-c1-row".into())));
-    assert!(!present(cx, format!("rail-ended-{lead}")), "no `N ended`");
-}
-
-#[gpui_kit::test]
 fn a_launched_session_of_another_machine_is_in_its_launcher_s_panel(cx: &mut TestAppContext) {
     let user = user(only_a_child_turns());
     let (lead, child) = pilot_with_child(&user);
     let (shell, cx) = on_the_pilot(&user, &lead, &child, cx);
 
-    know(vec![launched(&lead, "s1", "led", false)], cx);
+    know(vec![launched(&lead, "s1", "led")], cx);
     settle(cx);
     let row = ElementId::Name("rail-remote-s1-row".into());
     assert!(

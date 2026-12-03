@@ -2795,6 +2795,10 @@ impl SessionRow {
         changed && self.mark.shown.is_none()
     }
 
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
     pub fn set_selected(&mut self, selected: bool, cx: &mut Context<Self>) {
         if self.selected != selected {
             self.selected = selected;

@@ -686,7 +686,7 @@ fn under_its_pilot(launched: &crate::machines::Launched) -> bool {
 }
 
 /// Whether a child started on another machine ended with its report: an ended child, as one of
-/// this machine, gathered in its parent's "N ended" of the rail and no live row (#1520).
+/// this machine, and no row of any panel (#1520, #1635).
 fn reported(launched: &crate::machines::Launched) -> bool {
     launched.state == "ended" && launched.heard.as_deref() == Some("child-report")
 }
@@ -713,8 +713,6 @@ pub struct RemoteAgent {
     pub icon: String,
     pub colour: String,
     pub offline: bool,
-    /// A child that ended with its report: the rail gathers it in its parent's "N ended".
-    pub ended: bool,
     /// The machine of the agent that launched it, `None` for this one: only a page of that
     /// machine lists it.
     pub from: Option<String>,
@@ -736,7 +734,9 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
     machines
         .launches
         .iter()
-        .filter(|launched| under_its_pilot(launched))
+        // An agent that ended is in no panel, on any machine: a child that reported has left it,
+        // as `launched_here` leaves one that ended.
+        .filter(|launched| under_its_pilot(launched) && !reported(launched))
         .map(|launched| {
             let machine = machines.machine(&launched.machine);
             let (state, mark) = last_known(launched, machine, machines.listed(launched));
@@ -770,7 +770,6 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
                 icon,
                 colour,
                 offline,
-                ended: reported(launched),
                 from: None,
                 here: false,
             }
@@ -825,7 +824,6 @@ pub fn launched_here(
                 icon: icon.clone(),
                 colour: colour.clone(),
                 offline: false,
-                ended: false,
                 from: Some(launcher.machine.clone()),
                 here: true,
             })
@@ -1813,19 +1811,31 @@ impl Snapshot {
     /// handed to the user is theirs. One whose launcher is no row, its machine's list not read
     /// yet, keeps its own until it is.
     pub fn launched(&self, session: &Session) -> bool {
+        session.child || self.launcher_row(session).is_some()
+    }
+
+    /// The row of the sidebar of the session that launched `session`, once it is known: its pilot's,
+    /// or its launcher's on its machine. Open, the launch has the sidebar highlight it (#1635).
+    pub fn launcher_row(&self, session: &Session) -> Option<String> {
         let known = |id: &str| {
             self.sessions
                 .iter()
                 .chain(&self.elsewhere)
                 .any(|row| row.id == id)
         };
-        session.child
-            || session.pilot.as_deref().is_some_and(known)
-            || session.launcher.as_ref().is_some_and(|launcher| {
-                let (machine, root) = (&launcher.machine, &launcher.session);
-                known(&elsewhere_id(machine, root))
-                    || (self.this_machine.as_deref() == Some(machine.as_str()) && known(root))
-            })
+        if let Some(pilot) = session.pilot.as_deref().filter(|pilot| known(pilot)) {
+            return Some(pilot.to_owned());
+        }
+        let launcher = session.launcher.as_ref()?;
+        let (machine, root) = (&launcher.machine, &launcher.session);
+        let elsewhere = elsewhere_id(machine, root);
+        if known(&elsewhere) {
+            Some(elsewhere)
+        } else if self.this_machine.as_deref() == Some(machine.as_str()) && known(root) {
+            Some(root.clone())
+        } else {
+            None
+        }
     }
 
     pub fn session(&self, id: &str) -> Option<&Session> {
