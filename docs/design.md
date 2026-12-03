@@ -1496,7 +1496,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its tickets and its open questions, with "New spec"; a spec's page shows the spec, its
   questions each answered in one click, Ready and Back to draft, and the sessions that worked on
   it (`docs/extensions.md`, "Specs");
-  the project's Settings, in six tabs (`reference/gpui.md`, rule 13), opening on the first.
+  the project's Settings, a modal over the window as Settings is (#1145), titled with the
+  project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
+  the menu of the project's row in the sidebar (a project of this machine or another's, the same
+  entry and the same modal), or from a link to one of its tabs; in six tabs (`reference/gpui.md`,
+  rule 13), opening on the first.
   **Repositories** holds its **Repositories** (a count; "The git repositories of the project. Each
   workspace gets its own copy of each.", or for a project of one, "The project folder is the
   repository."): each a row with **Starts from** (`develop, then main`), **Remote** (`origin ·
@@ -1546,7 +1550,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   it); the tab is never left, so closing the dialog leaves the user on it. The list follows the vault's changes live, its rows
   unfolding and folding away, and an empty list says so. A field saved
   on its own shows its Save only once it changed (rule 4);
-- Settings, in tabs by subject across the top (`reference/gpui.md`, rule 13; layout A, #1145):
+- Settings, a modal over the window (#1145): the page under it stays drawn and is where it was
+  once it closes (Escape, its close button, a click outside), its title and the machine's picker
+  in its header, and an edit inside opens its own dialog above it, which Escape closes first. Its
+  tabs are by subject, across the top (`reference/gpui.md`, rule 13; layout A):
   **Agents**, **Approvals**, **Features**, **Notifications** (with 0.5), **Vault**, **Machines**,
   **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
   a link to a section opens its tab with the section in view (an old link to General's machines

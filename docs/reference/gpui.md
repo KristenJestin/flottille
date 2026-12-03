@@ -262,8 +262,11 @@ the wrong code first).
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
     their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
     px window), `window_rules.rs`.
-13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings' tabs are these
-    eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
+13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
+    the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
+    its close button and a click outside close it, and the window is where it was; an edit inside
+    opens its own dialog above it, which Escape closes first. A project's settings are the same
+    modal. Settings' tabs are these eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
     Machines, Usage, General (layout A, #1145; Notifications comes with 0.5, the seven others are
     there). **A new part is a section of one of them until it grows sections of its own**: then
     it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
