@@ -8116,6 +8116,16 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                // Settings, or a project's settings, open with nothing over them: Escape closes
+                // them, wherever the focus is.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && this.selected.as_ref().is_some_and(is_modal)
+                {
+                    cx.stop_propagation();
+                    this.close_modal(window, cx);
+                    return;
+                }
                 let way = match event.keystroke.key.as_str() {
                     "left" => Way::Back,
                     "right" => Way::Forward,
