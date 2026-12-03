@@ -96,9 +96,12 @@ pub struct SessionView {
     pub last: u64,
     /// When it was made, in milliseconds since the Unix epoch: what orders the list.
     pub created: u64,
-    /// The session of the agent that leads it, on the same machine (the root of that agent's
-    /// tree); empty for a session no agent leads.
+    /// The session of the agent that leads it (the root of that agent's tree); empty for a
+    /// session no agent leads: the user's own, or one handed to the user.
     pub pilot: String,
+    /// The machine `pilot` is listed on: this session's own, or another when an agent of another
+    /// machine launched it; empty with no pilot.
+    pub pilot_machine: String,
     /// What it is about, as its machine derives it (`docs/design.md` §10, "What a session is
     /// about"); none while it never held anything: its row then says its title.
     pub subject: Option<SubjectView>,
@@ -1001,6 +1004,7 @@ impl View {
                         .as_deref()
                         .map(|lead| self.root_of(machine, lead))
                         .unwrap_or_default(),
+                    pilot_machine: String::new(),
                     subject: session.subject.clone(),
                     renamed: session.renamed,
                 });
@@ -1639,6 +1643,219 @@ mod tests {
                 "data": {"agent": "l2", "from": "p1"}}),
         );
         assert_eq!(pilots(&view)[2], pair("l2", ""));
+    }
+
+    /// The sessions of the phone as `(machine, agent, pilot machine, pilot)`, every project.
+    fn placed(view: &View) -> Vec<(String, String, String, String)> {
+        let mut rows: Vec<_> = view
+            .state()
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .map(|s| {
+                (
+                    s.machine.clone(),
+                    s.agent.clone(),
+                    s.pilot_machine.clone(),
+                    s.pilot.clone(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn row(
+        machine: &str,
+        agent: &str,
+        pilot_machine: &str,
+        pilot: &str,
+    ) -> (String, String, String, String) {
+        (
+            machine.into(),
+            agent.into(),
+            pilot_machine.into(),
+            pilot.into(),
+        )
+    }
+
+    /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there
+    /// (the stand-in of `r1` is `r1@aa11`), with the user's own and a handed one.
+    fn two_runners() -> View {
+        let mut view = View::default();
+        let none = serde_json::json!({"requests": []});
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "r1", "parent": null, "depth": 0, "title": "Lead", "project": "atlas",
+                    "created_at": 10, "state": "idle"},
+                {"id": "c1", "parent": "r1", "depth": 1, "title": "Plan", "project": "atlas"},
+                {"id": "own", "parent": null, "depth": 0, "title": "Mine", "project": "atlas",
+                    "created_at": 11, "state": "idle"},
+            ]}),
+            &none,
+        );
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [
+                {"id": "s1", "parent": null, "depth": 0, "title": "Export", "project": "atlas",
+                    "created_at": 20, "state": "working", "led_by": "r1@aa11",
+                    "launched_from": {"machine": "laptop", "agent": "r1", "kind": "led",
+                        "session": "r1"}},
+                // Led by the lead's child: its row sits under that tree's root.
+                {"id": "s2", "parent": null, "depth": 0, "title": "Invoice", "project": "atlas",
+                    "created_at": 21, "state": "idle", "led_by": "c1@aa11",
+                    "launched_from": {"machine": "laptop", "agent": "c1", "kind": "led",
+                        "session": "r1"}},
+                // Handed to the user: theirs, whatever launched it.
+                {"id": "h1", "parent": null, "depth": 0, "title": "Handed", "project": "atlas",
+                    "created_at": 22, "state": "idle", "led_by": null,
+                    "launched_from": {"machine": "laptop", "agent": "r1", "kind": "handed",
+                        "session": "r1"}},
+                // A child of an agent of the laptop is no session of the phone.
+                {"id": "k1", "parent": null, "depth": 1, "title": "Read", "project": "atlas",
+                    "launched_from": {"machine": "laptop", "agent": "c1", "kind": "child",
+                        "session": "r1"}},
+                {"id": "u2", "parent": null, "depth": 0, "title": "Server's own",
+                    "project": "atlas", "created_at": 23, "state": "idle"},
+            ]}),
+            &none,
+        );
+        view
+    }
+
+    #[test]
+    fn a_session_led_from_another_machine_sits_under_its_launcher() {
+        let view = two_runners();
+
+        assert_eq!(
+            placed(&view),
+            [
+                row("laptop", "own", "", ""),
+                row("laptop", "r1", "", ""),
+                row("server", "h1", "", ""),
+                row("server", "s1", "laptop", "r1"),
+                row("server", "s2", "laptop", "r1"),
+                row("server", "u2", "", ""),
+            ]
+        );
+        // One project group for both machines.
+        assert_eq!(view.state().projects.len(), 1);
+    }
+
+    #[test]
+    fn a_session_led_from_another_machine_is_placed_when_it_is_created() {
+        let mut view = two_runners();
+
+        // Its event names the stand-in of its pilot only: no `launched_from` yet.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.created", "at": 30, "data": {"agent": "s3",
+                "parent": null, "depth": 0, "title": "Refunds", "project": "atlas",
+                "led_by": "r1@aa11"}}),
+        );
+
+        assert!(placed(&view).contains(&row("server", "s3", "laptop", "r1")));
+    }
+
+    #[test]
+    fn a_session_detached_from_its_launcher_across_machines_is_the_user_s() {
+        let mut view = two_runners();
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.detached", "at": 31,
+                "data": {"agent": "s1", "from": "r1@aa11"}}),
+        );
+
+        assert!(placed(&view).contains(&row("server", "s1", "", "")));
+    }
+
+    #[test]
+    fn an_ended_session_stays_ended_when_its_machine_lets_go_of_its_process() {
+        let mut view = two_runners();
+
+        // Ended, then its process is gone: `released` says `stopped`, which is no rest.
+        for name in ["agent.ended", "agent.released"] {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 40,
+                    "data": {"agent": "s1", "reason": "stopped"}}),
+            );
+        }
+
+        let state = view.state();
+        let s1 = state.projects[0]
+            .sessions
+            .iter()
+            .find(|session| session.agent == "s1")
+            .unwrap();
+        assert_eq!(s1.state, "ended");
+    }
+
+    #[test]
+    fn a_resumed_session_is_idle_again() {
+        let mut view = two_runners();
+        for name in ["agent.ended", "agent.released", "agent.resumed"] {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 40,
+                    "data": {"agent": "s1", "reason": "stopped"}}),
+            );
+        }
+
+        let state = view.state();
+        let s1 = state.projects[0]
+            .sessions
+            .iter()
+            .find(|session| session.agent == "s1")
+            .unwrap();
+        assert_eq!(s1.state, "idle");
+    }
+
+    /// The sessions the window's sidebar lists of these runners are the user's own and those
+    /// handed to them (`Snapshot::launched`): a session an agent launched is under its launcher.
+    /// The phone has no Agents panel, so it lists a launched one under that launcher's row, in
+    /// the same list: what stands alone is exactly what the window lists.
+    #[test]
+    fn the_phone_lists_the_sessions_the_window_lists() {
+        let mut view = two_runners();
+        // An ended led session, as the daemon lists it after its lead went on: `led_by` stays.
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "r1", "parent": null, "depth": 0, "title": "Lead", "project": "atlas",
+                    "created_at": 10, "state": "idle"},
+                {"id": "old", "parent": null, "depth": 0, "title": "Old", "project": "atlas",
+                    "created_at": 1, "state": "ended", "led_by": "r1"},
+                {"id": "own", "parent": null, "depth": 0, "title": "Mine", "project": "atlas",
+                    "created_at": 11, "state": "idle"},
+            ]}),
+            &serde_json::json!({"requests": []}),
+        );
+        view.apply(
+            "laptop",
+            &serde_json::json!({"name": "agent.released", "at": 50,
+                "data": {"agent": "old", "reason": "stopped"}}),
+        );
+
+        let state = view.state();
+        let listed = |ended: bool| -> Vec<String> {
+            state
+                .projects
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .filter(|s| s.pilot.is_empty() && (s.state == "ended") == ended)
+                .map(|s| format!("{}:{}", s.machine, s.agent))
+                .collect()
+        };
+        let mut alone = listed(false);
+        alone.sort();
+        // The user's own and the handed one, on any machine; no session an agent launched.
+        assert_eq!(alone, ["laptop:own", "laptop:r1", "server:h1", "server:u2"]);
+        // Nothing of the lead's ended session stands alone: it is under its lead.
+        assert_eq!(listed(true), Vec::<String>::new());
+        assert!(placed(&view).contains(&row("laptop", "old", "laptop", "r1")));
     }
 
     #[test]
