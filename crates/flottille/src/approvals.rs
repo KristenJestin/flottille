@@ -100,7 +100,16 @@ pub fn ask(
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
         arguments: args.clone(),
-        shown: mcp::record_of(args, &grant.place),
+        shown: {
+            let mut shown = mcp::record_of(args, &grant.place);
+            // What the window signs on Allow is the card's, whole.
+            if actions::sets_about_for_all(tool, args) {
+                for (key, text) in actions::about_fields(args) {
+                    shown[key] = mcp::masked(&text, &grant.place).into();
+                }
+            }
+            shown
+        },
         reasons: ask
             .reasons
             .iter()
@@ -512,7 +521,14 @@ async fn performed(
     // A reply goes out with the quote its card showed, not with the comment as edited since.
     // A worklog is changed or deleted as its card showed it, not as it became since.
     let review = gate::decides_a_review(tool, &request.arguments);
-    if request.kind == Kind::Action
+    // A change of all machines' About you stands only once the values carry it: the daemon's
+    // approval alone shares nothing (the user's device signs it), and a change signed after it
+    // stands instead.
+    if actions::sets_about_for_all(tool, &request.arguments) {
+        if let Err(why) = actions::about_carried(daemon, &request.arguments) {
+            return not_executed(why);
+        }
+    } else if request.kind == Kind::Action
         || review
         || gate::creates_in_a_milestone(tool, &request.arguments)
         || gate::replies_to_a_comment(tool, &request.arguments)

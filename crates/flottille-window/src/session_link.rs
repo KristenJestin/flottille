@@ -216,6 +216,22 @@ pub struct Request {
     pub decision: Option<String>,
     /// A held launch's files to share before it is allowed (its `needs`).
     pub needs: Option<crate::waiting::Needs>,
+    /// The fields of About you an agent proposes for all machines (`project set_about {all}`),
+    /// which Allow signs as `about.share` before it allows the request.
+    pub shares_about: Option<Vec<(String, String)>>,
+}
+
+/// The fields of a `project {action: set_about, all: true}`, as the request carries them whole.
+fn shares_about(tool: &Value, call: &Value) -> Option<Vec<(String, String)>> {
+    if *tool != "project" || call["action"] != "set_about" || call["all"] != true {
+        return None;
+    }
+    Some(
+        ["name", "pronouns", "notes"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), call[key].as_str()?.to_owned())))
+            .collect(),
+    )
 }
 
 impl Request {
@@ -260,6 +276,7 @@ impl Request {
                 _ => request["decision"].as_str().map(str::to_owned),
             },
             needs: crate::waiting::Needs::of(&request["call"]["needs"]),
+            shares_about: shares_about(&request["tool"], &request["call"]),
         }
     }
 

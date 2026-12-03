@@ -2033,6 +2033,24 @@ impl SessionPage {
         self.perform(command, cx);
     }
 
+    /// Allow on an agent's change of About you for all machines: the device signs `about.share`
+    /// with the card's `fields`, then the request is allowed. The answer comes back to
+    /// [`SessionPage::answered`].
+    pub fn allow_about(
+        &mut self,
+        number: u64,
+        fields: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = Command::AllowAbout {
+            session: self.opened.id.clone(),
+            number,
+            fields,
+            aimed: false,
+        };
+        self.perform(command, cx);
+    }
+
     /// A step of an Allow that shares files, for its card.
     pub fn allowing(
         &mut self,
@@ -2694,6 +2712,7 @@ impl SessionPage {
             }),
             asker: request.map(|r| self.said_name(&r.agent)),
             needs: request.and_then(|r| r.needs.clone()),
+            shares_about: request.and_then(|r| r.shares_about.clone()),
             shared: self.shared.get(&number).copied(),
             decision,
         })
@@ -4898,6 +4917,8 @@ pub struct ApprovalCard {
     pub asker: Option<String>,
     /// What a held launch needs shared before it is allowed, when it needs anything.
     pub needs: Option<crate::waiting::Needs>,
+    /// The fields of About you an agent proposes for all machines: Allow signs them first.
+    pub shares_about: Option<Vec<(String, String)>>,
     /// How many files this window shared before it allowed it.
     pub shared: Option<usize>,
     /// `deny`, `once` or `cancelled`, once decided.
@@ -12664,6 +12685,7 @@ mod tests {
             source: None,
             asker: Some("lead".into()),
             needs: None,
+            shares_about: None,
             shared: None,
             decision: Some("once".into()),
         };

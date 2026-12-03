@@ -756,7 +756,11 @@ them, one line) and `notes` (anything every agent should know). Each is optional
 A change emits `about.changed {}`, and so does a value of all machines this machine takes from the
 hub. An agent reads About you with `project {action: about}` and proposes a change of this
 machine's with `set_about`, which goes through `about.set` once the user allows it, in every mode
-(`docs/tools.md`, "The project"); no tool of an agent calls `about.share` or `about.reset`.
+(`docs/tools.md`, "The project"). With `all: true` it proposes the values of all machines: the
+window's Allow signs `about.share` with the card's fields on the device, then approves the request,
+whose call is answered `not executed` unless the values of all machines then carry them; the share
+stands even when that approval fails. No tool
+of an agent calls `about.share` or `about.reset`.
 
 ### The settings of all machines
 
