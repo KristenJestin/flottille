@@ -13721,6 +13721,49 @@ fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds(
 }
 
 #[gpui_kit::test]
+fn a_child_s_turn_follows_its_icon_as_it_swaps(cx: &mut TestAppContext) {
+    let user = team_user();
+    // The child's turn lasts until the test releases it: running, then idle.
+    user.fake_script(json!({"turns": [
+        {"when": "HOLD", "do": [{"hold": "release"}]},
+    ]}));
+    let (lead, mcp, _) = lead_in_w(&user);
+    let child = worker_doing(&mcp, "HOLD", "build the form");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the child", |cx| {
+        rail_ids(&page, cx).len() == 2
+    });
+    settle(cx);
+    until(&shell, cx, "the child runs", |cx| {
+        glyph_of(cx, &child).0 == Mark::Spinner
+    });
+    settle(cx);
+
+    // Its turn ends: its spinner swaps to the idle ring, which grows in from smaller.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the child's icon swaps", |cx| {
+        glyph_of(cx, &child).0 == Mark::Hollow
+    });
+    let mut mid = 0;
+    for _ in 0..30 {
+        let (mark, icon) = glyph_of(cx, &child);
+        let turn = bounds_of(cx, turn_of(&child));
+        assert!(
+            near(turn.right(), icon.left()),
+            "against the left side of the icon as drawn now: {turn:?} {icon:?}"
+        );
+        if mark == Mark::Hollow && f32::from(icon.size.width) < 7.9 {
+            mid += 1;
+        }
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert!(mid > 0, "sampled while the icon swaps");
+}
+
+#[gpui_kit::test]
 fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, first, second, cx) = lead_and_two_workers(&user, cx);
