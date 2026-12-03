@@ -1314,6 +1314,10 @@ pub(crate) struct ForgeCall {
     /// of the agent's.
     #[serde(skip)]
     excepted: Excepted,
+    /// The agent that makes the call, so that what it changes is recorded as its own
+    /// (`posts::record_change`). Never an argument of the agent's.
+    #[serde(skip)]
+    pub(crate) agent: String,
     /// merge: `squash` (the default), `merge` or `rebase`; the gate refused any other.
     method: Option<String>,
     /// merge by squash: the squashed commit's message, its subject on the first line; the gate
@@ -1699,10 +1703,11 @@ fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String])
 /// and written through the user's own `gh` or `bkt`. Never a repository outside the agent's
 /// place.
 pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value) -> Outcome {
-    let asked: ForgeCall = match arguments("forge", args) {
+    let mut asked: ForgeCall = match arguments("forge", args) {
         Ok(asked) => asked,
         Err(refusal) => return refusal,
     };
+    asked.agent = agent.to_owned();
     if asked.follow.is_some() && asked.action != "run" {
         return Outcome::Refused(format!(
             "refused: forge {} takes no follow: follow is for run",
@@ -2996,6 +3001,10 @@ async fn forge_note(
             if let Some(body) = body {
                 crate::posts::record_body(daemon, on, body);
             }
+            if let Some(draft) = asked.draft {
+                let what = if draft { "state:draft" } else { "state:open" };
+                crate::posts::record_change(daemon, on, &asked.agent, what);
+            }
             let mut said = format!("Pull request #{number} of {slug} was changed.{reviewers_said}");
             if let (Some(head), Some(to)) = (retargeted, asked.base.as_deref()) {
                 let on = Retarget {
@@ -3326,15 +3335,20 @@ async fn forge_close(
     if let Err(why) = done {
         return Outcome::Failed(why);
     }
+    let on = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        numbered.as_str(),
+    );
+    let what = match action {
+        "close" => crate::who::CLOSED,
+        _ => "state:open",
+    };
+    crate::posts::record_change(daemon, on, agent, what);
     // Neither `gh pr close` nor `bkt pr decline` says the id of the comment it posted: the record
     // keeps its text.
     if let Some(comment) = comment {
-        let on = (
-            place.project.as_str(),
-            forge.kind(),
-            checkout.path.as_str(),
-            numbered.as_str(),
-        );
         crate::posts::record_comment(daemon, on, None, comment);
     }
     let verb = match (action, bitbucket) {
@@ -3947,6 +3961,7 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
             }
             match gh_text(&args).await {
                 Ok(_) => {
+                    crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
                     // `gh` was told to leave it, but the repository's own setting may not.
                     let said = match &kept {
                         Branch::Left(why) if own_deletion(&repo).await => format!(
@@ -4610,6 +4625,11 @@ pub(crate) async fn swept(
         found.push(alone.unwrap_or_else(|| crate::items::Fetched::removed(old.clone())));
     }
     Ok(found)
+}
+
+/// Who closed, merged or reopened the Bitbucket pull request `number` (`who`, "Who did it").
+pub(crate) async fn bitbucket_history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
+    bitbucket::history(forge, number).await
 }
 
 /// Whom the forge says the user is signed in as: GitHub's login, Bitbucket Cloud's display name
