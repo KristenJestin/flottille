@@ -34,6 +34,13 @@ struct Row<'a> {
     cache_read: Option<u64>,
     cache_write: Option<u64>,
     reasoning: Option<u64>,
+    /// The agent's title then; `None` for a root.
+    title: Option<&'a str>,
+    /// `None` for a row recorded before the effort and the purpose were.
+    effort: Option<&'a str>,
+    purpose: Option<&'a str>,
+    /// The pilot of the review a row of `review` is of.
+    review: Option<&'a str>,
 }
 
 impl Default for Row<'_> {
@@ -51,6 +58,10 @@ impl Default for Row<'_> {
             cache_read: Some(0),
             cache_write: Some(0),
             reasoning: None,
+            title: None,
+            effort: None,
+            purpose: None,
+            review: None,
         }
     }
 }
@@ -68,9 +79,9 @@ fn write(user: &User, rows: &[Row]) {
             .execute(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd, tuning) \
-                 VALUES (?1, NULL, ?2, ?3, ?4, 'claude', ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
-                 ?11, ?12, ?13, 0.5, ?14)",
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
+                 VALUES (?1, ?15, ?2, ?3, ?4, 'claude', ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
+                 ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18)",
                 rusqlite::params![
                     row.agent,
                     row.session,
@@ -85,7 +96,11 @@ fn write(user: &User, rows: &[Row]) {
                     row.cache_read,
                     row.cache_write,
                     row.reasoning,
-                    row.tuning
+                    row.tuning,
+                    row.title,
+                    row.effort,
+                    row.purpose,
+                    row.review
                 ],
             )
             .unwrap();
@@ -548,4 +563,223 @@ fn usage_stats_splits_by_tuning() {
         by("outline")["cache_read_share"].as_f64(),
         Some(100.0 / 300.0)
     );
+}
+
+/// The parts of a split, each key with its weighted tokens, in the order given.
+fn parts(groups: &Value) -> Vec<(String, f64)> {
+    groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| (group["key"].as_str().unwrap().to_owned(), weighted(group)))
+        .collect()
+}
+
+fn owned(parts: &[(&str, f64)]) -> Vec<(String, f64)> {
+    parts.iter().map(|(k, w)| ((*k).to_owned(), *w)).collect()
+}
+
+#[test]
+fn usage_by_purpose_and_effort_splits_the_total_exactly() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            Row {
+                effort: Some("high"),
+                purpose: Some("session"),
+                ..spent("app", None, "s1", "s1", 100)
+            },
+            Row {
+                effort: Some("xhigh"),
+                purpose: Some("review"),
+                review: Some("p1"),
+                model: "opus",
+                ..spent("app", None, "s1", "p1", 300)
+            },
+            Row {
+                effort: Some("xhigh"),
+                purpose: Some("review"),
+                review: Some("p1"),
+                model: "opus",
+                ..spent("app", None, "s1", "bugs", 200)
+            },
+            // The judge's model has no effort: none.
+            Row {
+                effort: Some(""),
+                purpose: Some("judge"),
+                model: "haiku",
+                ..spent("app", None, "s1", "judge", 50)
+            },
+            Row {
+                effort: Some("low"),
+                purpose: Some("compaction"),
+                ..spent("app", None, "s1", "compactor", 25)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "purpose,effort");
+    assert_eq!(stats["by"], "purpose,effort", "{stats}");
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[
+            ("compaction", 25.0),
+            ("judge", 50.0),
+            ("review", 500.0),
+            ("session", 100.0)
+        ]),
+        "{stats}"
+    );
+    let total: f64 = parts(&stats["groups"]).iter().map(|(_, w)| w).sum();
+    assert_eq!(total, weighted(&stats["total"]), "{stats}");
+    // Each purpose is split by effort, and its parts sum to it.
+    for group in stats["groups"].as_array().unwrap() {
+        let inner: f64 = parts(&group["split"]).iter().map(|(_, w)| w).sum();
+        assert_eq!(inner, weighted(group), "{group}");
+    }
+    let of = |key: &str| {
+        stats["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["key"] == key)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(parts(&of("review")["split"]), owned(&[("xhigh", 500.0)]));
+    assert_eq!(parts(&of("judge")["split"]), owned(&[("", 50.0)]));
+
+    // By purpose and model: a table of the first by the second.
+    let stats = self::stats(&user, None, "purpose,model");
+    let review = stats["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["key"] == "review")
+        .unwrap()
+        .clone();
+    assert_eq!(parts(&review["split"]), owned(&[("opus", 500.0)]));
+    // Purpose alone and effort alone.
+    assert_eq!(
+        parts(&self::stats(&user, None, "effort")["groups"]),
+        owned(&[("", 50.0), ("high", 100.0), ("low", 25.0), ("xhigh", 500.0)])
+    );
+}
+
+#[test]
+fn usage_by_session_lists_the_costliest_first_and_sums_the_rest() {
+    let user = User::new();
+    let names: Vec<(String, String)> = (0..23)
+        .map(|n| (format!("s{n:02}"), format!("Session {n}")))
+        .collect();
+    let rows: Vec<Row> = names
+        .iter()
+        .enumerate()
+        .flat_map(|(n, (id, title))| {
+            [
+                Row {
+                    title: Some(title),
+                    ..spent("app", None, id, id, 10 * (n as u64 + 1))
+                },
+                // A child's turn counts in its session, under the session's title.
+                Row {
+                    title: Some("Child"),
+                    ..spent("app", None, id, "child", 1)
+                },
+            ]
+        })
+        .collect();
+    write(&user, &rows);
+
+    let stats = stats(&user, None, "session");
+    let groups = stats["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 21, "{stats}");
+    assert_eq!(groups[0]["key"], "s22", "{stats}");
+    assert_eq!(groups[0]["title"], "Session 22", "{stats}");
+    assert_eq!(weighted(&groups[0]), 231.0, "{stats}");
+    assert_eq!(groups[19]["key"], "s03", "{stats}");
+    // The rest, in one line: three sessions of 11, 21 and 31.
+    assert_eq!(groups[20]["key"], "", "{stats}");
+    assert_eq!(groups[20]["others"], 3, "{stats}");
+    assert_eq!(weighted(&groups[20]), 63.0, "{stats}");
+    let total: f64 = groups.iter().map(weighted).sum();
+    assert_eq!(total, weighted(&stats["total"]), "{stats}");
+}
+
+#[test]
+fn the_cost_of_a_review_is_shown_beside_the_cost_of_a_task() {
+    let user = forge_user();
+    three_tasks(&user);
+    let review = |pilot: &'static str, agent: &'static str, effort, input| Row {
+        effort: Some(effort),
+        purpose: Some("review"),
+        review: Some(pilot),
+        ..spent("app", Some("login"), "s1", agent, input)
+    };
+    write(
+        &user,
+        &[
+            Row {
+                purpose: Some("session"),
+                effort: Some("high"),
+                ..spent("app", Some("login"), "s1", "s1", 600)
+            },
+            // Two reviews of the task: a pilot and two passes, then a pilot alone.
+            review("p1", "p1", "xhigh", 100),
+            review("p1", "bugs1", "xhigh", 150),
+            review("p1", "security1", "xhigh", 150),
+            review("p2", "p2", "high", 200),
+        ],
+    );
+
+    let stats = stats(&user, None, "purpose");
+    // The task: 1,200 for one merged.
+    assert_eq!(
+        stats["tasks"]["cost_per_merged_task"].as_f64(),
+        Some(1200.0),
+        "{stats}"
+    );
+    let reviews = &stats["reviews"];
+    assert_eq!(reviews["count"], 2, "{stats}");
+    assert_eq!(reviews["weighted"].as_f64(), Some(600.0), "{stats}");
+    assert_eq!(reviews["per_review"].as_f64(), Some(300.0), "{stats}");
+    assert_eq!(reviews["agents"], 4, "{stats}");
+    assert_eq!(reviews["agents_per_review"].as_f64(), Some(2.0), "{stats}");
+    assert_eq!(reviews["efforts"], json!(["high", "xhigh"]), "{stats}");
+    // A review costs a quarter of a merged task.
+    assert_eq!(reviews["share_of_task"].as_f64(), Some(0.25), "{stats}");
+}
+
+#[test]
+fn older_turns_count_as_unknown_effort_and_purpose() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            // Recorded before the effort and the purpose were.
+            spent("app", None, "s1", "s1", 100),
+            Row {
+                effort: Some(""),
+                purpose: Some("session"),
+                ..spent("app", None, "s1", "s1", 10)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "effort");
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[("", 10.0), ("unknown", 100.0)]),
+        "{stats}"
+    );
+    let stats = self::stats(&user, None, "purpose");
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[("session", 10.0), ("unknown", 100.0)]),
+        "{stats}"
+    );
+    // No review: no cost of one.
+    assert_eq!(stats["reviews"]["count"], 0, "{stats}");
+    assert!(stats["reviews"]["per_review"].is_null(), "{stats}");
 }

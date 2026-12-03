@@ -10239,6 +10239,9 @@ mod tests {
                 cost_usd: Some(0.0125),
             },
             tuning: "filtered,outline".into(),
+            effort: Some("xhigh".into()),
+            purpose: Some("review".into()),
+            review: Some("p1".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -10268,6 +10271,11 @@ mod tests {
         let rows = store.turn_usage_between(Some("app"), 0, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tuning, "");
+        // Nor its effort nor its purpose: unknown, never none.
+        assert_eq!(
+            (rows[0].effort.as_deref(), rows[0].purpose.as_deref()),
+            (None, None)
+        );
         assert!(
             store
                 .turn_usage_between(Some("app"), 6, 10)
@@ -10279,6 +10287,40 @@ mod tests {
                 .turn_usage_between(Some("other"), 0, 10)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_turns_of_a_session_leave_out_its_judgements_and_compactions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let row = |agent: &str, purpose: &str, at: u64| TurnUsage {
+            agent: agent.into(),
+            title: None,
+            session: "s1".into(),
+            project: "app".into(),
+            workspace: None,
+            provider: "claude".into(),
+            role: agent.into(),
+            started_at: at,
+            ended_at: at + 1,
+            stop_reason: "end_turn".into(),
+            used: Used::default(),
+            tuning: String::new(),
+            effort: Some(String::new()),
+            purpose: Some(purpose.into()),
+            review: None,
+        };
+        store
+            .record_turn_usage(&[
+                row("s1", "session", 10),
+                row("judge", "judge", 11),
+                row("compactor", "compaction", 20),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            store.turns_of_session("s1").unwrap(),
+            [("s1".to_owned(), 10, 11)]
         );
     }
 

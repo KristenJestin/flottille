@@ -161,6 +161,54 @@ mod tests {
     }
 
     #[test]
+    fn usage_by_purpose_and_effort_is_said_as_a_table_with_the_cost_of_a_review() {
+        let stats = json!({"project": null, "since": 0, "until": 0, "by": "purpose,effort",
+            "total": {"weighted": 1600.0, "cache_read_share": null},
+            "tasks": {"merged": 1, "failed": 0, "in_progress": 0, "unknown": 0,
+                "cost_per_merged_task": 1200.0},
+            "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
+                "agents_per_review": 2.0, "efforts": ["high", "xhigh"], "share_of_task": 0.25},
+            "groups": [
+                {"key": "review", "weighted": 600.0, "cache_read_share": null, "split": [
+                    {"key": "high", "weighted": 200.0, "cache_read_share": null},
+                    {"key": "xhigh", "weighted": 400.0, "cache_read_share": null}]},
+                {"key": "unknown", "weighted": 1000.0, "cache_read_share": null, "split": [
+                    {"key": "", "weighted": 1000.0, "cache_read_share": null}]}]});
+        let said = text(&stats);
+        assert!(
+            said.contains(
+                "Reviews: 2, 300 each (2 agents each, at high, xhigh) · 25% of a merged task\n"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "By purpose, effort:\n  review  600\n    high  200\n    xhigh  400\n  \
+                 unknown  1,000\n    (none)  1,000\n"
+            ),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn usage_by_session_is_said_by_title_and_the_rest_in_one_line() {
+        let stats = json!({"project": null, "since": 0, "until": 0, "by": "session",
+            "total": {"weighted": 1000.0, "cache_read_share": null},
+            "tasks": {"merged": 0, "failed": 0, "in_progress": 0, "unknown": 0,
+                "cost_per_merged_task": null},
+            "reviews": {"count": 0, "per_review": null},
+            "groups": [
+                {"key": "s2", "title": "Search", "weighted": 900.0, "cache_read_share": null},
+                {"key": "", "others": 3, "weighted": 100.0, "cache_read_share": null}]});
+        let said = text(&stats);
+        assert!(
+            said.contains("By session:\n  Search (s2)  900\n  3 other sessions  100\n"),
+            "{said}"
+        );
+        assert!(said.contains("Reviews: none\n"), "{said}");
+    }
+
+    #[test]
     fn since_takes_days_or_a_day() {
         let now = Timestamp::from_millisecond(10 * DAY as i64).unwrap();
         assert_eq!(start_of("7d", now).unwrap(), 3 * DAY);

@@ -2735,3 +2735,45 @@ fn a_run_in_the_place_of_a_pull_request_is_never_decided_by_the_judge_in_auto() 
         "auto",
     );
 }
+
+#[test]
+fn a_turn_of_a_review_agent_is_counted_as_review() {
+    // The pilot hangs, so that the test acts as it; its pass ends its turn.
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "of the change of workspace", "do": [{"hang": true}]},
+        {"when": "The change, in each repository", "do": [{"say": "Nothing found."}]}
+    ]}));
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot_id = reviews(&user, &session)[0]["pilot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pilot = pilot(&user);
+
+    let bugs = agent_id(&ok(
+        pilot.call("review", json!({"action": "run_pass", "pass": "bugs"}))
+    ))
+    .unwrap();
+
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+    };
+    eventually("the pass's turn", || {
+        store().iter().any(|row| row.agent == bugs)
+    });
+    let rows = store();
+    let pass = rows.iter().find(|row| row.agent == bugs).unwrap();
+    assert_eq!(pass.purpose.as_deref(), Some("review"), "{pass:?}");
+    // Which review: its pilot; which dimension: its title.
+    assert_eq!(pass.review.as_deref(), Some(pilot_id.as_str()), "{pass:?}");
+    assert_eq!(pass.title.as_deref(), Some("Review: bugs"), "{pass:?}");
+    assert_eq!(pass.session, session, "{pass:?}");
+    // The reviewed session's own turn stays the session's.
+    let own = rows.iter().find(|row| row.agent == session).unwrap();
+    assert_eq!(own.purpose.as_deref(), Some("session"), "{own:?}");
+}

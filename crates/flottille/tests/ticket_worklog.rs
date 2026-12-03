@@ -521,6 +521,9 @@ fn turn(session: &str, agent: &str, started: u64, lasted: u64, models: &[&str]) 
                 ..Used::default()
             },
             tuning: String::new(),
+            effort: Some(String::new()),
+            purpose: Some("session".into()),
+            review: None,
         })
         .collect()
 }

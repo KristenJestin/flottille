@@ -1402,3 +1402,37 @@ fn a_compaction_turned_on_again_picks_a_compactor_as_for_a_new_user() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_turn_of_the_compactor_is_counted_as_compaction() {
+    let user = user();
+    let agent = session(&user, "add the login page FULL");
+
+    eventually("the compaction", || !compacted(&user, &agent).is_empty());
+
+    let rows =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap();
+    let compactions: Vec<_> = rows
+        .iter()
+        .filter(|row| row.purpose.as_deref() == Some("compaction"))
+        .collect();
+    assert_eq!(compactions.len(), 1, "{rows:?}");
+    let row = compactions[0];
+    assert_eq!(
+        (
+            row.agent.as_str(),
+            row.session.as_str(),
+            row.workspace.as_deref()
+        ),
+        ("compactor", agent.as_str(), Some("w"))
+    );
+    // The agent's own turn stays the session's.
+    assert!(
+        rows.iter()
+            .any(|row| row.agent == agent && row.purpose.as_deref() == Some("session")),
+        "{rows:?}"
+    );
+}
