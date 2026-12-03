@@ -242,7 +242,9 @@ impl Shown {
         if let Some(latest) = &self.latest {
             return said(DotKind::Run, format!("{latest} is available"));
         }
-        if self.failed.is_some() && !self.checking {
+        // The daemon keeps the failure while it checks again: the button stays, and the panel's
+        // line says "Checking…".
+        if self.failed.is_some() {
             return said(DotKind::Needs, "Could not check for an update".to_owned());
         }
         unread.and_then(|tooltip| said(DotKind::Ink, tooltip.to_owned()))
