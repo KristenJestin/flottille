@@ -739,7 +739,8 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
         .filter(|launched| under_its_pilot(launched) && !reported(launched))
         .map(|launched| {
             let machine = machines.machine(&launched.machine);
-            let (state, mark) = last_known(launched, machine, machines.listed(launched));
+            let listed = machines.listed(launched);
+            let (state, mark) = last_known(launched, machine, listed, &carried(listed));
             let offline = machine.is_some_and(|machine| !machine.online());
             let mark = match (mark, state.as_str()) {
                 (Some(mark), _) => mark,
@@ -843,11 +844,12 @@ fn listed_mark(state: &str) -> Option<AgentState> {
 
 /// The state of a session started on another machine as last known here, in words, and its mark:
 /// the state its machine lists it in (`listed`), else what it last told here, unless that machine
-/// is off now.
+/// is off now. `there` is what its ghost says of it.
 fn last_known(
     launched: &crate::machines::Launched,
     machine: Option<&crate::machines::Machine>,
     listed: Option<&crate::machines::Listed>,
+    there: &Carried,
 ) -> (String, Option<AgentState>) {
     if let Some(machine) = machine.filter(|machine| !machine.online()) {
         return (machine.state_words(), None);
@@ -866,7 +868,7 @@ fn last_known(
     if let Some(listed) = listed.filter(|listed| !says_less(&listed.state)) {
         // Idle in its list, it may wait between turns for what happens outside: its ghost says
         // so, read as a session of this machine is.
-        if listed.state == "idle" && carried(Some(listed)).waiting.is_some() {
+        if listed.state == "idle" && there.waiting.is_some() {
             return ("waiting".to_owned(), Some(AgentState::Waiting));
         }
         return (listed.state.clone(), listed_mark(&listed.state));
@@ -1269,7 +1271,8 @@ impl Carried {
     /// The mark of a row of another machine whose machine is `online`, given its `mark` and its
     /// mark's words `said` as its list says them: blocked by someone else when its ghost says so
     /// and it neither runs nor needs the user, as `Snapshot::build` marks a row of this machine,
-    /// with its line (`waits`). An off machine's row says only that it is off.
+    /// with its line (`waits`); else waiting for what happens outside when its ghost says so, in
+    /// the words a row of this machine says it. An off machine's row says only that it is off.
     fn mark(
         &mut self,
         online: bool,
@@ -1283,7 +1286,7 @@ impl Carried {
                 (Some(AgentState::Blocked), said, waits, Some(blocked))
             }
             _ if online
-                && mark.is_none()
+                && matches!(mark, None | Some(AgentState::Waiting))
                 && let Some((said, waits)) = self.waiting.take() =>
             {
                 (Some(AgentState::Waiting), said, waits, None)
@@ -1874,12 +1877,14 @@ impl Snapshot {
             let Some(pilot) = self.session(&root).filter(|pilot| !pilot.ended) else {
                 continue;
             };
+            let listed = machines.listed(launched);
+            let mut there = carried(listed);
             let (state, mark) = last_known(
                 launched,
                 machines.machine(&launched.machine),
-                machines.listed(launched),
+                listed,
+                &there,
             );
-            let mut there = carried(machines.listed(launched));
             let said = |words: &str| {
                 format!(
                     "{}{} on {}",
@@ -4005,7 +4010,7 @@ mod tests {
             projects: None,
         };
         let online = machine("online");
-        let words = |l, m| last_known(&l, m, None).0;
+        let words = |l, m| last_known(&l, m, None, &Carried::default()).0;
         assert_eq!(words(launched("started", None), Some(&online)), "running");
         assert_eq!(words(launched("held", None), Some(&online)), "needs you");
         // Allowed there, it sends nothing back but what it does: what is heard wins over the hold.
@@ -4021,7 +4026,13 @@ mod tests {
         let off = machine("offline");
         assert!(words(launched("started", None), Some(&off)).starts_with("offline since "));
         assert_eq!(
-            last_known(&launched("started", None), Some(&off), None).1,
+            last_known(
+                &launched("started", None),
+                Some(&off),
+                None,
+                &Carried::default()
+            )
+            .1,
             None
         );
     }
