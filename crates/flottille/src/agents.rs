@@ -147,10 +147,18 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         refuse_child(daemon, &agent, "answers it")?;
     }
     refuse_final(&agent)?;
-    let open = match child_asks {
-        true => tree::unanswered_to(daemon, &agent.id, "parent")?,
-        false => tree::unanswered(daemon, &agent.id)?,
+    // Whom the question was asked of: the user, or its launcher (its parent, on any machine, or
+    // its pilot), whom the user may answer in place of (#1537).
+    let to = match child_asks {
+        true => "parent".to_owned(),
+        false => daemon
+            .read(|store| store.last_agent_events(&agent.id, "agent.asked", 50))?
+            .into_iter()
+            .find(|event| event.seq == asked.question)
+            .and_then(|event| event.data["to"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "user".to_owned()),
     };
+    let open = tree::unanswered_to(daemon, &agent.id, &to)?;
     let waits = Failure::new(
         "refused",
         format!("question {} does not wait for an answer", asked.question),

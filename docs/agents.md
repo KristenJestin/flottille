@@ -978,7 +978,8 @@ between reads as two lines.
 An agent launches children with `agent_launch` (`docs/tools.md`): each is an agent of its own,
 with a parent, a depth (a root is at 0), a title and a brief, which is all it knows of its task.
 The user writes to roots only: `agent.send` on a child is refused, naming its root; a question
-it asks its parent the user may answer too (`agent.answer`). The user stops any agent of a tree,
+it asks its parent the user may answer too (`agent.answer`), as one a led session asks its pilot,
+on any machine. The user stops any agent of a tree,
 a child with what it launched (#1537): its launcher hears of its end. The tree is one project's: a child works in its parent's place, always. Work that
 belongs in another workspace is a session (`agent_launch` with `kind` `led` or `handed`,
 `docs/tools.md` "Sessions an agent starts"), in an existing workspace or a new one, made and
