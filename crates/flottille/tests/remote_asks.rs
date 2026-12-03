@@ -584,8 +584,8 @@ fn answered_by_the_user(pc: &Machine, server: &Machine) -> (String, Mcp, String)
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&started));
+    // The turn is held: the pilot is woken at its end, after the user's answer.
     tool_answer(server, "Your question went to agent");
-    prompt_with(pc, QUESTION);
     let tree = || {
         server
             .user
