@@ -4456,3 +4456,307 @@ fn nothing_reads_the_events_of_an_issue_that_did_not_change() {
     the_delivery(&user);
     assert_eq!(event_reads(&user), 0);
 }
+
+// A change an agent made (#1625): what Flottille's tools write is recorded with the agent, and
+// the change a round finds that matches it is said to be an agent's.
+
+/// The agent `id` is named `title`, as its session is in the window.
+fn named(user: &User, id: &str, title: &str) {
+    user.call("agent.rename", json!({"agent": id, "title": title}))
+        .unwrap();
+}
+
+/// The call of `tool` the agent makes, held for the user, then allowed: returns once the fake
+/// `gh` was asked `verb` (`issue close`).
+fn done_by_the_agent(user: &User, mcp: &Mcp, tool: &str, args: Value, verb: &str) {
+    let answer = mcp.call(tool, args);
+    assert!(!answer.error, "{}", answer.text);
+    let number: u64 = answer
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap_or_else(|| panic!("not held: {}", answer.text));
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    eventually(&format!("gh {verb}"), || {
+        user.gh_received().iter().any(|call| {
+            let words: Vec<&str> = call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            words.join(" ").starts_with(verb)
+        })
+    });
+}
+
+/// The fake `gh` signed in as `login`, answering the issue #5 as `issue` and its events as
+/// `events`.
+fn script_issue_events_of(user: &User, login: &str, issue: Value, events: Value) {
+    user.gh_script(json!({
+        "user": {"login": login},
+        "pulls": {"acme/api": {"app/login": changed(pull())}},
+        "issues": {"acme/api": {"5": issue}},
+        "events": {"acme/api": {"5": events}}
+    }));
+}
+
+/// A subscribed agent named `bench` on the issue #5, signed in as `maya`.
+fn bench_watching_the_issue(user: &User, events: &[&str]) -> Mcp {
+    fixture(user);
+    track(user, json!({"kind": "github", "repository": "api"}));
+    script_issue_events_of(user, "maya", issue(json!([])), json!([]));
+    let (id, mcp) = agent(user);
+    named(user, &id, "bench");
+    subscribe_ticket(&mcp, json!({"ticket": "#5", "events": events}));
+    mcp
+}
+
+fn closed_by(login: &str) -> Value {
+    json!([{"event": "closed", "actor": {"login": login, "type": "User"},
+        "created_at": "2999-01-01T10:00:00Z"}])
+}
+
+#[test]
+fn a_change_an_agent_made_says_it_was_an_agent() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#5"}),
+        "issue close",
+    );
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    // GitHub says the user's own account closed it: the agent works through it.
+    script_issue_events_of(&user, "maya", closed, closed_by("maya"));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by an agent (bench)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn an_assignment_an_agent_made_says_it_was_an_agent() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["assigned"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "edit", "ticket": "#5", "assignees": ["alice"]}),
+        "issue edit",
+    );
+    let mut assigned = issue(json!([]));
+    assigned["assignees"] = json!([{"login": "alice"}]);
+    script_issue_events_of(
+        &user,
+        "maya",
+        assigned,
+        json!([{"event": "assigned", "actor": {"login": "maya", "type": "User"},
+                "assignee": {"login": "alice", "type": "User"},
+                "created_at": "2999-01-01T10:00:00Z"}]),
+    );
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("Its assignees changed from nobody to alice, by an agent (bench)."),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_closing_the_user_made_after_an_agent_wrote_another_change_is_not_an_agent_s() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    // The agent only assigned: it did not close.
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "edit", "ticket": "#5", "assignees": ["alice"]}),
+        "issue edit",
+    );
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed, closed_by("maya"));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by maya (your own account)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_change_an_agent_made_on_another_ticket_is_not_this_one_s() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#6"}),
+        "issue close",
+    );
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed, closed_by("maya"));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by maya (your own account)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_closing_by_another_account_than_the_user_s_is_not_an_agent_s() {
+    let user = user();
+    let mcp = bench_watching_the_issue(&user, &["closed"]);
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#5"}),
+        "issue close",
+    );
+    // The agent's own call did not close it (it was closed already): GitHub says zed did.
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed, closed_by("zed"));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The ticket #5 of api was closed by zed"),
+        "{delivery}"
+    );
+    assert!(!delivery.contains("an agent"), "{delivery}");
+}
+
+#[test]
+fn a_change_an_agent_made_is_not_delivered_to_a_subscription_for_people_only() {
+    let user = user();
+    fixture(&user);
+    track(&user, json!({"kind": "github", "repository": "api"}));
+    script_issue_events_of(&user, "maya", issue(json!([])), json!([]));
+    let (id, mcp) = agent(&user);
+    named(&user, &id, "bench");
+    subscribe_ticket(
+        &mcp,
+        json!({"ticket": "#5", "events": ["closed"], "from": "people"}),
+    );
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "tickets",
+        json!({"action": "close", "ticket": "#5"}),
+        "issue close",
+    );
+    let mut closed = issue(json!([]));
+    closed["state"] = "CLOSED".into();
+    script_issue_events_of(&user, "maya", closed, closed_by("maya"));
+    a_round(&user);
+
+    assert!(delivered(&user).is_empty(), "{:?}", delivered(&user));
+}
+
+#[test]
+fn a_pull_request_an_agent_closed_says_it_was_an_agent_s() {
+    let user = user();
+    fixture(&user);
+    script(&user, pull());
+    let (id, mcp) = agent(&user);
+    named(&user, &id, "bench");
+    subscribe(&mcp, json!({"events": ["closed"]}));
+
+    done_by_the_agent(
+        &user,
+        &mcp,
+        "forge",
+        json!({"action": "close", "number": 12}),
+        "pr close",
+    );
+    let mut closed = pull();
+    closed["state"] = "CLOSED".into();
+    user.gh_script(json!({
+        "user": {"login": "maya"},
+        "pulls": {"acme/api": {"app/login": changed(closed)}},
+        "events": {"acme/api": {"12": [
+            {"event": "closed", "actor": {"login": "maya", "type": "User"},
+             "created_at": "2999-01-01T10:00:00Z"}]}}
+    }));
+    a_round(&user);
+
+    let delivery = the_delivery(&user);
+    assert!(
+        delivery.contains("The pull request #12 of api was closed by an agent (bench)"),
+        "{delivery}"
+    );
+}
+
+#[test]
+fn a_bitbucket_pull_request_change_says_who_made_it() {
+    for shape in Bitbucket::ALL {
+        let user = shape.user();
+        shape.script(&user, &[], "SUCCESSFUL");
+        let (_, mcp) = agent(&user);
+        subscribe(&mcp, json!({"events": ["merged"]}));
+
+        // Cloud's page of the pull request names who closed it; Data Center's activities say
+        // who merged it.
+        let mut script: Value =
+            serde_json::from_str(&std::fs::read_to_string(user.path("bkt/script.json")).unwrap())
+                .unwrap();
+        for pull in script["pulls"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .flat_map(|pulls| pulls.as_array_mut().unwrap())
+        {
+            pull["state"] = "MERGED".into();
+            match shape {
+                Bitbucket::Cloud => pull["updated_on"] = "2999-06-01T10:00:00+00:00".into(),
+                Bitbucket::DataCenter => pull["updatedDate"] = 32_500_000_000_000u64.into(),
+            }
+        }
+        match shape {
+            Bitbucket::Cloud => {
+                script["api"]["/repositories/acme/api/pullrequests/12"] = json!({
+                    "participants": [], "state": "MERGED",
+                    "closed_by": {"display_name": "Maya"},
+                    "updated_on": "2999-06-01T10:00:00+00:00"});
+            }
+            Bitbucket::DataCenter => {
+                script["api"]["/rest/api/1.0/projects/APP/repos/api/pull-requests/12/activities"] =
+                    json!({"values": [{"action": "MERGED", "createdDate": 32_500_000_000_000u64,
+                        "user": {"name": "maya", "displayName": "Maya"}}]});
+            }
+        }
+        user.bkt_script(script);
+        a_round(&user);
+
+        let delivery = the_delivery(&user);
+        assert!(
+            delivery.contains("The pull request #12 of api was merged by Maya"),
+            "{shape:?}: {delivery}"
+        );
+    }
+}
