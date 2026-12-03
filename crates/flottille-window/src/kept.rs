@@ -252,14 +252,12 @@ impl Keeping {
     }
 }
 
-/// What the sidebar has folded: each project, each lead, the "Ended" group, by what it is now. A
+/// What the sidebar has folded: each project, the "Ended" group, by what it is now. A
 /// node that is not in it keeps its default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
     /// Each project, by name: whether its sessions are unfolded.
     pub projects: HashMap<String, bool>,
-    /// Each session that leads others, by id: whether its led rows are unfolded.
-    pub leads: HashMap<String, bool>,
     /// The "Ended" group: whether it is unfolded.
     pub ended: Option<bool>,
     /// The projects are shown by machine, one section each, instead of in one list.
@@ -292,7 +290,6 @@ impl Folds {
         };
         Folds {
             projects: flags("projects"),
-            leads: flags("leads"),
             ended: state["sidebar"]["ended"].as_bool(),
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
             machines: flags("machines"),
@@ -309,7 +306,7 @@ impl Folds {
     }
 
     pub fn to_json(&self) -> Value {
-        let mut json = json!({"projects": self.projects, "leads": self.leads});
+        let mut json = json!({"projects": self.projects});
         if let Some(ended) = self.ended {
             json["ended"] = json!(ended);
         }

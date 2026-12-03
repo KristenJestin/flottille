@@ -1205,6 +1205,15 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     {
         return Err(refused(crate::subscriptions::PAUSED));
     }
+    // The user answered the session's question while its pilot was still to read it: what this
+    // writes may be its own answer, which the session would get twice.
+    if let Some(told) = crate::subscriptions::pilot_answer_refusal(daemon, &caller.id, &session.id)
+    {
+        return Err(refused(format!(
+            "refused: {told}\n\nNothing was sent: if you still have something to say, send it \
+             again."
+        )));
+    }
     let id = flottille_core::agent::new_id().map_err(failed)?;
     deliveries::deliver(
         daemon,
