@@ -8402,6 +8402,7 @@ pub(crate) fn second_line_column(line: impl IntoElement) -> Div {
     div()
         .pl(space::LG + space::SM)
         .overflow_hidden()
+        .whitespace_nowrap()
         .child(line)
 }
 
@@ -9228,8 +9229,8 @@ fn remote_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .whitespace_nowrap()
-                // Its icon on the first line, where its turn meets it (#1641).
+                // Its icon on the first line, where its turn meets it (#1641); each line clips
+                // its own words, and the icon's pulse is not clipped.
                 .child(
                     div()
                         .h(px(FIRST_LINE))
@@ -9244,6 +9245,7 @@ fn remote_row(
                                 .text_size(px(13.))
                                 .text_ellipsis()
                                 .overflow_hidden()
+                                .whitespace_nowrap()
                                 .child(SharedString::from(remote.title.clone())),
                         )
                         .children(pull),
@@ -9714,10 +9716,10 @@ impl Render for SessionRail {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .whitespace_nowrap()
                         // The icon sits on the first line, where the turn of a child meets it
                         // (#1641), and the gauge at its right, so that the second line says its
-                        // words whole with all the row's width but the icon's column.
+                        // words whole with all the row's width but the icon's column. Each line
+                        // clips its own words, and the icon's pulse is not clipped.
                         .child(
                             div()
                                 .h(px(FIRST_LINE))
@@ -9745,6 +9747,7 @@ impl Render for SessionRail {
                                         .text_size(px(13.))
                                         .text_ellipsis()
                                         .overflow_hidden()
+                                        .whitespace_nowrap()
                                         .aria_label(SharedString::from(name.clone()))
                                         .flex_1()
                                         .min_w_0()
@@ -9755,7 +9758,13 @@ impl Render for SessionRail {
                                 ))
                                 .children(runs_chip)
                                 .child(
-                                    div().w(GAUGE).flex_none().flex().justify_end().child(gauge),
+                                    div()
+                                        .w(GAUGE)
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .flex()
+                                        .justify_end()
+                                        .child(gauge),
                                 ),
                         )
                         // The second line starts under the name, past the icon's column.
@@ -9763,6 +9772,7 @@ impl Render for SessionRail {
                             div()
                                 .pl(space::LG + space::SM)
                                 .overflow_hidden()
+                                .whitespace_nowrap()
                                 .children(said.map(|said| {
                                     let said = SharedString::from(said);
                                     let id = ElementId::Name(

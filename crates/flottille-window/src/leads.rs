@@ -374,6 +374,7 @@ impl LedRows {
                     .text_size(px(13.))
                     .text_ellipsis()
                     .overflow_hidden()
+                    .whitespace_nowrap()
                     .opacity(renamed)
                     .child(title.clone()),
                 title.clone(),
@@ -422,8 +423,8 @@ impl LedRows {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .whitespace_nowrap()
-                        // Its icon on the first line, where its turn meets it (#1641).
+                        // Its icon on the first line, where its turn meets it (#1641); each line
+                        // clips its own words, and the icon's pulse is not clipped.
                         .child(
                             div()
                                 .h(px(FIRST_LINE))
