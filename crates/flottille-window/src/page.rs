@@ -286,6 +286,12 @@ impl MainArea {
                 && std::mem::discriminant(open) != std::mem::discriminant(&page)
             {
                 self.leaving = Some((open.clone(), self.last_project_settings.clone()));
+            } else if self.leaving.as_ref().is_some_and(|(leaving, _)| {
+                std::mem::discriminant(leaving) == std::mem::discriminant(&page)
+            }) {
+                // The same modal again: never drawn twice, open and closing (one view, one
+                // motion of its id).
+                self.leaving = None;
             }
             if self.project_settings.is_some() {
                 self.last_project_settings = self.project_settings.clone();
@@ -451,9 +457,11 @@ impl MainArea {
     /// drawn after it: they stack over it, and Escape closes the top one first.
     fn modal_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Modal> {
         // A modal another one replaced folds out under it with the kit's motion (#1145).
+        let shown_kind = self.last_modal.as_ref().map(std::mem::discriminant);
         let leaving = self
             .leaving
             .clone()
+            .filter(|(page, _)| Some(std::mem::discriminant(page)) != shown_kind)
             .and_then(|(page, settings)| self.draw_modal(page, settings, false, window, cx));
         let open = self.modal.is_some();
         let shown = self.last_modal.clone().and_then(|page| {
