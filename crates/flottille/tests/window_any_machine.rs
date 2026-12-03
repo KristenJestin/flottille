@@ -471,17 +471,12 @@ fn two_machines_put_the_settings_picker_on_the_title_s_line(cx: &mut TestAppCont
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "agents", cx);
 
-    let row = bounds_of(cx, "settings-header-line").expect("the header's row");
-    let title = bounds_of(cx, "settings-header-title").expect("the title");
+    // Settings is a modal: its title and the picker are its header (#1145).
+    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
     let picker = bounds_of(cx, "settings-machine").expect("the picker");
-    // On the title's line: within the header's row, level with the title, after it.
+    // On the title's line: level with the title, after it.
     assert!(
-        picker.top() >= row.top() && picker.bottom() <= row.bottom(),
-        "{picker:?} in {row:?}"
-    );
-    assert!(
-        picker.top() >= title.top() - gpui_kit::px(1.)
-            && picker.bottom() <= title.bottom() + gpui_kit::px(1.),
+        picker.top() < title.bottom() && picker.bottom() > title.top(),
         "{picker:?} level with {title:?}"
     );
     assert!(picker.left() > title.right(), "{picker:?} after {title:?}");
@@ -495,7 +490,7 @@ fn two_machines_put_the_settings_picker_on_the_title_s_line(cx: &mut TestAppCont
         "no words \"Settings of\" drawn"
     );
     let tabs = bounds_of(cx, "settings-tabs").expect("the tabs");
-    assert!(tabs.top() >= row.bottom(), "the tabs under the header");
+    assert!(tabs.top() >= picker.bottom(), "the tabs under the header");
 }
 
 #[gpui_kit::test]
@@ -503,7 +498,7 @@ fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestApp
     let (hub, pc, _server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "agents", cx);
-    let title = bounds_of(cx, "settings-header-title").expect("the title");
+    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
     assert!(
         present(cx, "settings-machine-fold"),
         "the picker, in the header"
@@ -517,7 +512,7 @@ fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestApp
     settle(&shell, cx);
     assert!(!present(cx, "settings-machine"));
     assert!(!present(cx, "settings-machine-field"));
-    assert_eq!(bounds_of(cx, "settings-header-title"), Some(title));
+    assert_eq!(bounds_of(cx, "settings-dialog-title"), Some(title));
 }
 
 #[gpui_kit::test]

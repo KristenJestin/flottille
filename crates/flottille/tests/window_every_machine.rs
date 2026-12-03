@@ -1338,7 +1338,7 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
     click(cx, "settings-machine");
     step(&shell, cx);
     click(cx, "settings-machine-server");
-    let ids = ["header", "tabs", "about"].map(|part| format!("enter-settings-server-{part}"));
+    let ids = ["tabs", "about"].map(|part| format!("enter-settings-server-{part}"));
     run_for(Duration::from_millis(120), cx);
     let waiting: Vec<f32> = ids.iter().map(|id| y_of(cx, id)).collect();
     run_for(Duration::from_millis(1500), cx);

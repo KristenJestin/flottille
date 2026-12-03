@@ -301,7 +301,7 @@ fn choose_the_server(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 fn on_the_server_s_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
     shown(shell, cx).as_deref() == Some("server")
         && settings_loaded(shell, cx)
-        && present(cx, "project-settings-header")
+        && present(cx, "project-settings-dialog-title")
         && !present(cx, VEIL)
 }
 
