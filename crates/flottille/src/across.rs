@@ -625,14 +625,17 @@ pub(crate) fn tell(
 /// answer not sent yet (each once, the newest that fit), so that answers given meanwhile never fill
 /// what may wait there and push out a report. While it is linked, each answer is a message of its
 /// own: one waiting may be on its way already.
-pub(crate) fn tell_answered(daemon: &Arc<Daemon>, agent: &str, kind: &str, line: &str) {
+///
+/// `what` (`call`, `question`, …) is in the id: a pilot there refuses a late answer of its own to a
+/// question the user answered, never to a request.
+pub(crate) fn tell_answered(daemon: &Arc<Daemon>, agent: &str, kind: &str, what: &str, line: &str) {
     let Some(launch) = launch_here(daemon, agent) else {
         return;
     };
     if launch.kind != "led" {
         return;
     }
-    let prefix = format!("{kind}-{}-", launch.launch);
+    let prefix = format!("{kind}-{}-{what}-", launch.launch);
     let id = format!(
         "{prefix}{}",
         flottille_core::agent::new_id().unwrap_or_default()
@@ -2423,6 +2426,20 @@ pub(crate) async fn call(
             // Its following counts what it writes, as one of a session here does.
             if !child && crate::subscriptions::paused(daemon, &caller.id, &agent) {
                 return refused(crate::subscriptions::PAUSED.to_owned());
+            }
+            // As for a session here: the user answered its question, and what it writes may be
+            // its own answer, which the session would get twice.
+            if !child
+                && let Some(told) = crate::subscriptions::remote_pilot_answer_refusal(
+                    daemon,
+                    &caller.id,
+                    &launch.launch,
+                )
+            {
+                return refused(format!(
+                    "refused: {told}\n\nNothing was sent: if you still have something to say, \
+                     send it again."
+                ));
             }
             let id = flottille_core::agent::new_id().unwrap_or_default();
             let kept = keep(
