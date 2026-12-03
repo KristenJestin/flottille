@@ -992,7 +992,7 @@ fn type_area(
 }
 
 #[gpui_kit::test]
-fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
+fn about_you_is_edited_in_a_dialog(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
@@ -1003,7 +1003,7 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    // Three labelled fields, nothing saved, so nothing to save and nothing to reset.
+    // The page says the three values, labelled, and holds the buttons: nothing is typed on it.
     assert!(visible(cx, "about-title"));
     for (field, said) in [
         ("about-name-label", "Name"),
@@ -1012,10 +1012,25 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     ] {
         assert_eq!(label(cx, field).as_deref(), Some(said), "{field}");
     }
-    assert!(!present(cx, "about-save"), "no Save at rest");
+    for key in ["name", "pronouns", "notes"] {
+        assert_eq!(
+            label(cx, &format!("about-{key}-value")).as_deref(),
+            Some("Not set"),
+            "{key}"
+        );
+    }
+    assert!(visible(cx, "about-edit"), "Edit opens the dialog");
+    assert!(!present(cx, "about-save"), "no Save on the page");
+    assert!(!present(cx, "about-dialog-title"), "no dialog at rest");
     assert!(editor.read_with(cx, |e, _| !e.is_set()));
 
-    // Typed, saved: Save unfolds, the daemon keeps it, a toast says so.
+    // Edit opens the dialog with the three fields; typed and saved, it closes and a toast says so.
+    click(cx, "about-edit");
+    assert!(visible(cx, "about-dialog-title"), "the dialog opens");
+    assert!(
+        visible(cx, "about-name-field-box"),
+        "its fields are in the dialog"
+    );
     let (name, pronouns, notes) = editor.read_with(cx, |e, _| {
         (
             e.name_field().cloned().unwrap(),
@@ -1027,13 +1042,12 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     type_line(&pronouns, "he/him", cx);
     type_area(&notes, "Backend developer, new to Rust.", cx);
     assert!(editor.read_with(cx, |e, cx| e.is_edited(cx)));
-    assert!(visible(cx, "about-save"), "Save unfolds beside the change");
     click(cx, "about-save");
     until(&shell, cx, "what was typed is saved", |cx| {
         editor.read_with(cx, |e, _| e.is_set())
     });
     settle(cx);
-    assert!(!present(cx, "about-save"), "no Save once saved");
+    assert!(!present(cx, "about-dialog-title"), "the dialog closed");
     let said = shell.read_with(cx, |s, cx| {
         s.toasts()
             .read(cx)
@@ -1045,6 +1059,8 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
         said,
         Some(Some("Agents started from now on read it.".to_owned()))
     );
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Sam"));
+    assert_eq!(label(cx, "about-pronouns-value").as_deref(), Some("he/him"));
 
     // The value read back: from the daemon, and from the file in the configuration folder.
     let shown = user.call("about.show", json!({})).unwrap();
@@ -1053,32 +1069,33 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     assert_eq!(shown["notes"], "Backend developer, new to Rust.");
     let file = std::fs::read_to_string(user.path("config/flottille/about.toml")).unwrap();
     assert!(file.contains("Sam") && file.contains("he/him"), "{file}");
-    assert_eq!(
-        editor.read_with(cx, |e, cx| e.typed(cx)),
-        Some((
-            "Sam".to_owned(),
-            "he/him".to_owned(),
-            "Backend developer, new to Rust.".to_owned()
-        ))
-    );
 
-    // Changed from another client, the fields follow.
+    // Changed from another client, the page follows, and the dialog opens on it.
     user.call("about.set", json!({"name": "Samira"})).unwrap();
     until(&shell, cx, "the change of another client is shown", |cx| {
-        editor.read_with(cx, |e, cx| {
-            e.typed(cx).is_some_and(|(name, _, _)| name == "Samira")
-        })
+        label(cx, "about-name-value").as_deref() == Some("Samira")
     });
+    click(cx, "about-edit");
+    assert_eq!(
+        editor
+            .read_with(cx, |e, cx| e.typed(cx))
+            .map(|(name, _, _)| name),
+        Some("Samira".to_owned())
+    );
+    // Cancel closes it and keeps nothing typed.
+    type_line(&name, "Someone else", cx);
+    click(cx, "about-dialog-cancel");
+    settle(cx);
+    assert!(!present(cx, "about-dialog-title"), "Cancel closes it");
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Samira"));
 
-    // Reset forgets all three.
+    // Reset, on the page, forgets all three.
     click(cx, "about-reset");
     until(&shell, cx, "the fields are reset", |cx| {
         editor.read_with(cx, |e, _| !e.is_set())
     });
-    assert_eq!(
-        editor.read_with(cx, |e, cx| e.typed(cx)),
-        Some((String::new(), String::new(), String::new()))
-    );
+    settle(cx);
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Not set"));
     assert!(!user.path("config/flottille/about.toml").exists());
 }
 

@@ -3966,8 +3966,8 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             ("features", "Features"),
             ("vault", "Vault"),
             ("machines", "Machines"),
-            ("general", "General"),
             ("usage", "Usage"),
+            ("general", "General"),
         ]
     );
     let user = providers_user();
@@ -3989,6 +3989,42 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             "the guidance has no tab of its own"
         );
     });
+}
+
+#[gpui_kit::test]
+fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    // Tall enough for every section of General to be laid out in view.
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    until(
+        &shell,
+        cx,
+        "the developer mode and the version are read",
+        |cx| {
+            page.read_with(cx, |p, _| p.developer().is_some())
+                && cx.update(|window, _| window.try_find("version-title").is_some())
+        },
+    );
+    settle(cx);
+    let tops: Vec<_> = cx.update(|window, _| {
+        [
+            "about-title",
+            "appearance-title",
+            "workspaces-title",
+            "check-flottille-title",
+            "version-title",
+            "developer-title",
+        ]
+        .map(|id| (id, window.find(id).bounds().top()))
+        .to_vec()
+    });
+    assert!(
+        tops.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "About you first, the version and the update, then Developer mode last: {tops:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -12957,9 +12993,7 @@ fn type_folder(
 }
 
 #[gpui_kit::test]
-fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
-    cx: &mut TestAppContext,
-) {
+fn the_folder_for_projects_from_other_machines_is_typed_in_a_dialog(cx: &mut TestAppContext) {
     let user = user();
     let atlas = project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -12970,16 +13004,21 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
         section.read_with(cx, |section, _| section.shown().is_some())
     });
     settle(cx);
-    // The data folder, its field filled, nothing to save nor to undo.
+    // The page says the data folder and holds Change: no field on it, nothing to undo.
     let shown = section.read_with(cx, |s, _| s.shown().cloned()).unwrap();
-    assert_eq!(
-        shown.folder,
-        user.path("data/flottille/projects").to_str().unwrap()
-    );
+    let data = user.path("data/flottille/projects");
+    assert_eq!(shown.folder, data.to_str().unwrap());
     assert!(shown.own.is_none());
+    assert_eq!(
+        text_of("travelled-folder-value", cx).as_deref(),
+        data.to_str()
+    );
     cx.update(|window, _| {
-        assert!(window.find("travelled-folder-path").visible());
-        assert!(window.try_find("travelled-folder-save").is_none());
+        assert!(window.find("travelled-folder-change").visible());
+        assert!(
+            window.try_find("travelled-folder-path").is_none(),
+            "no field on the page"
+        );
         assert!(window.try_find("travelled-folder-default").is_none());
         let made = window
             .find("travelled-folder-made")
@@ -12991,12 +13030,24 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     let typed = |text: &str, cx: &mut VisualTestContext| {
         let field = section
             .read_with(cx, |section, _| section.field().cloned())
-            .expect("the field is made once the section is drawn");
+            .expect("the field is made once the dialog is drawn");
         field.update_in(cx, |field, window, cx| field.set_value(text, window, cx));
         settle(cx);
     };
 
-    // A folder inside a project's is refused, under the field.
+    // Change opens the dialog, its field filled with the folder kept.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-dialog-title").visible());
+        assert!(window.find("travelled-folder-path").visible());
+    });
+    assert_eq!(
+        section.read_with(cx, |s, cx| s.typed(cx)).as_deref(),
+        data.to_str()
+    );
+
+    // A folder inside a project's is refused, under the field, and the dialog stays open.
     typed(atlas.join("others").to_str().unwrap(), cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the refusal", |cx| {
@@ -13005,20 +13056,28 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     settle(cx);
     let said = section.read_with(cx, |s, _| s.problem().unwrap().to_owned());
     assert!(said.contains("the project atlas"), "{said}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-problem").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-problem").visible());
+        assert!(window.find("travelled-folder-dialog-title").visible());
+    });
 
-    // A folder of the user's: kept in its file, and the data folder offered back.
+    // A folder of the user's: kept in its file, the dialog closed, the data folder offered back.
     typed("~/from-others", cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the folder kept", |cx| {
         section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_some()))
     });
     settle(cx);
-    // The refusal folded away with the save that went through.
-    cx.update(|window, _| assert!(window.try_find("travelled-folder-problem").is_none()));
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("travelled-folder-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("travelled-folder-problem").is_none());
+        assert!(window.find("travelled-folder-default").visible());
+    });
     let text = std::fs::read_to_string(user.path("config/flottille/travelled.toml")).unwrap();
     assert!(text.contains("from-others"), "{text}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-default").visible()));
 
     cx.update(|window, cx| window.click("travelled-folder-default", cx));
     until(&shell, cx, "the data folder again", |cx| {
@@ -13070,10 +13129,14 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         user.path("work/atlas-work").to_str().unwrap()
     );
 
-    // A folder of my own: its field unfolds, and Save keeps what was typed, not what it expands to.
+    // A folder of my own: its dialog opens, and Save keeps what was typed, not what it expands
+    // to. Nothing is typed on the page.
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
-    cx.update(|window, _| assert!(window.find("workspaces-path-default").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("workspaces-dialog-title").visible());
+        assert!(window.find("workspaces-path-default").visible());
+    });
     assert!(
         !section.read_with(cx, |s, cx| s.savable(cx)),
         "nothing typed"
@@ -13092,8 +13155,27 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("path = \"~/Worktrees/<project>\""), "{text}");
     settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("workspaces-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("workspaces-path-default").is_none());
+        assert!(window.find("workspaces-change-default").visible());
+    });
+    assert_eq!(
+        text_of("workspaces-own-default", cx).as_deref(),
+        Some("~/Worktrees/<project>")
+    );
+    cx.update(|window, cx| window.click("workspaces-change-default", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("workspaces-dialog-title").visible()));
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find("workspaces-dialog-title").is_none()));
 
-    // Another kind folds the field away.
+    // Another kind folds the folder away.
     cx.update(|window, cx| window.click("workspaces-choice-default-data", cx));
     until(&shell, cx, "the daemon keeps the data folder", |cx| {
         section.read_with(cx, |s, _| {
@@ -13101,7 +13183,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         })
     });
     settle(cx);
-    cx.update(|window, _| assert!(window.try_find("workspaces-path-default").is_none()));
+    cx.update(|window, _| assert!(window.try_find("workspaces-own-default").is_none()));
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
     type_folder(&section, "~/Worktrees/<project>", cx);
