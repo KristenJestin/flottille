@@ -239,6 +239,7 @@ impl MainArea {
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         if self.modal.take().is_some() {
             self.project_settings = None;
+            cx.set_global(crate::machines::UnderModal(false));
             cx.notify();
         }
     }
@@ -281,10 +282,12 @@ impl MainArea {
             }
             self.modal = Some(page.clone());
             self.last_modal = Some(page);
+            cx.set_global(crate::machines::UnderModal(true));
             cx.notify();
             return;
         }
         self.modal = None;
+        cx.set_global(crate::machines::UnderModal(false));
         // Another project's page is a new one: its content enters, the old one is gone.
         self.project = match (&page, forms) {
             (Page::Project { name }, Some((composer, new_workspace))) => {
@@ -379,6 +382,9 @@ impl Render for MainArea {
         let page = match &self.page {
             // Nothing read yet of the page's machine: what there is is not known (#1579).
             Page::Empty if !self.read || self.reading => page,
+            // Under a modal opened before any page, nothing is said of the projects: the modal is
+            // what was asked.
+            Page::Empty if self.modal.is_some() => page,
             Page::Empty => page.child(
                 div()
                     .size_full()
@@ -410,6 +416,13 @@ impl Render for MainArea {
         };
         let page = page.children(veil);
         let modal = self.modal_layer(window, cx);
+        // A project's settings' own dialogs, after their modal: over it, under the host's.
+        let dialogs = match &self.last_project_settings {
+            Some(settings) if matches!(self.last_modal, Some(Page::ProjectSettings { .. })) => {
+                settings.update(cx, |page, cx| page.dialogs(cx))
+            }
+            _ => Vec::new(),
+        };
         root.flex()
             .flex_col()
             .child(self.not_answering_banner(not_answering, cx))
@@ -417,6 +430,7 @@ impl Render for MainArea {
             .child(silent_line(self.machine_silent.clone(), cx))
             .child(page)
             .children(modal)
+            .children(dialogs)
     }
 }
 
@@ -433,10 +447,14 @@ impl MainArea {
         let width = (viewport.width - px(96.)).min(px(1040.)).max(px(240.));
         let height = (viewport.height - px(200.)).max(px(240.));
         let shell = self.shell.clone();
+        // Deferred: Escape reaches it from the window's root, inside the shell's own update.
         let close = move |window: &mut Window, cx: &mut gpui_kit::App| {
-            shell
-                .update(cx, |shell, cx| shell.close_modal(window, cx))
-                .ok();
+            let shell = shell.clone();
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_modal(window, cx))
+                    .ok();
+            });
         };
         let body = |view: gpui_kit::AnyView| {
             div()

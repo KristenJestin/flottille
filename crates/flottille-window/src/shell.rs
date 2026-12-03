@@ -7430,6 +7430,11 @@ impl Shell {
     /// which still exists. A session's page shows the agent that was shown there.
     pub fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = None;
+        // A modal is no place of the history: Back or Forward closes it, as a click outside.
+        if self.selected.as_ref().is_some_and(is_modal) {
+            self.close_modal(window, cx);
+            return;
+        }
         let exists = |visit: &crate::history::Visit| self.visit_exists(visit, cx);
         let Some(at) = self.history.find(way, exists) else {
             return;

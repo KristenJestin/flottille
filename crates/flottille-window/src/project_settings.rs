@@ -3153,8 +3153,6 @@ impl Render for ProjectSettingsPage {
                 .flex_none()
                 .child(element)
         };
-        let modal = self.dialog_modal(cx).into_any_element();
-        let confirm = self.removal.clone();
         // The header and the tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
@@ -3196,9 +3194,18 @@ impl Render for ProjectSettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
-            .child(modal)
-            .child(self.repositories.clone())
-            .child(confirm)
+    }
+}
+
+impl ProjectSettingsPage {
+    /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
+    /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
+    pub fn dialogs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.dialog_modal(cx).into_any_element(),
+            self.repositories.clone().into_any_element(),
+            self.removal.clone().into_any_element(),
+        ]
     }
 }
 
