@@ -37,6 +37,12 @@ struct Slot {
     was_open: bool,
 }
 
+/// The dialogs open changed: one opened or closed. The window's root, which says which overlays
+/// are open as it is drawn, is drawn again.
+pub struct StackChanged;
+
+impl gpui_kit::EventEmitter<StackChanged> for Modals {}
+
 /// The dialogs, the first opened first and the one on top last.
 pub struct Modals {
     slots: Vec<Slot>,
@@ -176,10 +182,15 @@ impl Render for Modals {
         // A dialog that closed gives the focus back to the one that is on top now: the user is
         // where they were, and Escape goes on closing the one in front.
         let mut closed = false;
+        let mut changed = false;
         for slot in &mut self.slots {
             let open = (slot.open)(cx);
             closed |= slot.was_open && !open;
+            changed |= slot.was_open != open;
             slot.was_open = open;
+        }
+        if changed {
+            cx.emit(StackChanged);
         }
         if closed
             && let Some(focus) = self

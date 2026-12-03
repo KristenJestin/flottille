@@ -967,6 +967,12 @@ impl Shell {
         };
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| modals.fallback(focus.clone()));
+        // A dialog opened or closed draws the shell again: the overlays open are said as it is
+        // drawn, and Escape must never reach one that closed from its own field (#1145).
+        cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
+            cx.notify()
+        })
+        .detach();
         let switcher = {
             let (this, focus) = (this.clone(), focus.clone());
             cx.new(|cx| Switcher::new(this, focus, window, cx))
