@@ -829,22 +829,31 @@ const QUESTION: &str = "question";
 /// which the session would get twice. It says what the user answered, and that notice is read from
 /// then: the pilot sends again at once if it still has something to say.
 pub fn pilot_answer_refusal(daemon: &Daemon, caller: &str, session: &str) -> Option<String> {
-    let prefix = format!("{REQUEST_ANSWERED}-");
     let kept = following(daemon, caller, Some(session));
+    unread_notice(daemon, caller, |id| {
+        kept.iter().any(|following| {
+            id.starts_with(&format!("{REQUEST_ANSWERED}-{}-{QUESTION}-", following.id))
+        })
+    })
+}
+
+/// As [`pilot_answer_refusal`], for the pilot `caller` of the session that `launch` started on
+/// another machine: that machine's notice is kept here under the launch's name
+/// (`across::tell_answered`).
+pub fn remote_pilot_answer_refusal(daemon: &Daemon, caller: &str, launch: &str) -> Option<String> {
+    let prefix = format!("{launch}-{REQUEST_ANSWERED}-{launch}-{QUESTION}-");
+    unread_notice(daemon, caller, |id| id.starts_with(&prefix))
+}
+
+/// The body of the notice of an answer queued for `caller` whose id `of` accepts, read from now:
+/// the wake that would carry it says nothing more.
+fn unread_notice(daemon: &Daemon, caller: &str, of: impl Fn(&str) -> bool) -> Option<String> {
     let queued = daemon
         .read(|store| store.deliveries(caller, "queued"))
         .ok()?;
     let notice = queued
         .into_iter()
-        .filter(|delivery| delivery.kind == REQUEST_ANSWERED)
-        .find(|delivery| {
-            kept.iter().any(|following| {
-                delivery
-                    .id
-                    .starts_with(&format!("{prefix}{}-{QUESTION}-", following.id))
-            })
-        })?;
-    // Read now: the wake that would carry it says nothing more.
+        .find(|delivery| delivery.kind == REQUEST_ANSWERED && of(&delivery.id))?;
     let ids = [notice.id.clone()];
     let _ = daemon.write(|store| store.move_deliveries(caller, &ids, "queued", "sent", "refusal"));
     Some(notice.body)
@@ -872,7 +881,7 @@ fn tell_leads(
     }
     if remote {
         // Its pilot there has no following here: one message per launch holds what waits for it.
-        crate::across::tell_answered(daemon, root, REQUEST_ANSWERED, body);
+        crate::across::tell_answered(daemon, root, REQUEST_ANSWERED, kind, body);
     }
 }
 
