@@ -1186,6 +1186,8 @@ pub struct OpenQuestion {
     pub seq: u64,
     pub text: String,
     pub at: u64,
+    /// Its questions with their answers to choose, as its card asks them.
+    pub questions: Vec<flottille_core::question::Question>,
 }
 
 impl OpenQuestion {
@@ -1199,6 +1201,7 @@ impl OpenQuestion {
                 seq: number(question, "seq"),
                 text: text(question, "question"),
                 at: number(question, "at"),
+                questions: flottille_core::question::of(question),
             })
             .collect()
     }
@@ -3768,6 +3771,7 @@ mod tests {
                     seq: 7,
                     text: "Which one?".to_owned(),
                     at: 40,
+                    questions: Vec::new(),
                 }],
             )]),
             briefs: &HashMap::new(),

@@ -2631,6 +2631,29 @@ impl SessionPage {
                     });
                 }
             }
+            // A question an agent the session launched asks its launcher is a line of its
+            // conversation, not a card: its card is the tree's, at that line.
+            if self.shown != self.opened.id {
+                let blocks = view.model.blocks();
+                for asked in self.shown_questions().unwrap_or_default() {
+                    if waiting.iter().any(|w| w.seq == asked.seq) || blocks.is_empty() {
+                        continue;
+                    }
+                    let at = blocks
+                        .iter()
+                        .rposition(|block| {
+                            matches!(block, Block::Asked { text, .. } if *text == asked.text)
+                        })
+                        .unwrap_or(blocks.len() - 1);
+                    waiting.push(crate::ask_dock::Waiting {
+                        at,
+                        seq: asked.seq,
+                        questions: asked.questions.clone(),
+                        when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
+                        answered: false,
+                    });
+                }
+            }
             waiting.sort_by_key(|w| w.at);
             waiting
         });
