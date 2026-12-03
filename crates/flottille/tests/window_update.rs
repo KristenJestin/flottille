@@ -1420,3 +1420,107 @@ fn a_download_of_unknown_size_says_so_in_the_top_bar(cx: &mut TestAppContext) {
     advance(cx, Duration::from_millis(300));
     assert_ne!(left(cx, "update-bar-1-fill"), first, "the stripe moves");
 }
+
+// ── Install when idle (#1572) ──────────────────────────────────────────────────────────────────
+
+/// The sidebar's foot of the issue is the top bar's button since #1574: its hollow dot and its
+/// tooltip, and its popover's state line, say what will be installed when idle.
+#[gpui_kit::test]
+fn the_top_bar_says_what_will_be_installed_when_idle(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    let waiting =
+        json!({"check": "install", "latest": LATEST, "staged": LATEST, "restart": "idle"});
+
+    say(&shell, build_says(waiting), cx);
+
+    advance(cx, PANEL * 2);
+    assert_eq!(dot(cx), Some("hollow"));
+    let said = "0.4.5-beta.6 will be installed when idle";
+    assert_eq!(label(cx, "update").as_deref(), Some(said));
+    click(cx, "update");
+    assert_eq!(label(cx, "update-state-text").as_deref(), Some(said));
+    assert!(
+        visible(cx, "update-restart-now"),
+        "Restart now stays offered"
+    );
+    // The one-time Restart when idle of Check only says it as before.
+    say(
+        &shell,
+        build_says(json!({"staged": LATEST, "restart": "idle"})),
+        cx,
+    );
+    advance(cx, PANEL * 2);
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("Restarts to update once no agent runs")
+    );
+}
+
+#[gpui_kit::test]
+fn the_restart_is_a_toast_after_it(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(
+        &shell,
+        build_says(json!({"check": "install", "staged": LATEST, "restart": "idle"})),
+        cx,
+    );
+    assert!(crate::window_any_machine::toasts(&shell, cx).is_empty());
+
+    // The daemon came back on the build it staged.
+    let mut back = build_says(json!({"check": "install"}));
+    back.version = LATEST.to_owned();
+    say(&shell, back, cx);
+
+    assert_eq!(
+        crate::window_any_machine::toasts(&shell, cx),
+        ["Updated to 0.4.5-beta.6"]
+    );
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update"), "nothing left to say");
+}
+
+#[gpui_kit::test]
+fn a_window_started_again_after_the_update_says_it(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    shell.update(cx, |shell, cx| shell.after_update(cx));
+
+    until(&shell, cx, "the window reads the update", |cx| {
+        shell.read_with(cx, |s, cx| s.version().read(cx).shown().is_some())
+    });
+
+    let version = shown(&user)["version"].as_str().unwrap().to_owned();
+    assert_eq!(
+        crate::window_any_machine::toasts(&shell, cx),
+        [format!("Updated to {version}")]
+    );
+}
+
+#[gpui_kit::test]
+fn the_update_s_choice_offers_install_when_idle(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = version_open(&user, cx);
+    assert!(selected(cx, "version-check-never"));
+    assert!(visible(cx, "version-check-automatically"), "Check only");
+
+    click(cx, "version-check-install");
+
+    until(&shell, cx, "the daemon installs when idle", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.version()
+                .read(cx)
+                .shown()
+                .is_some_and(|shown| shown.install)
+        })
+    });
+    assert_eq!(shown(&user)["check"], "install");
+    assert_eq!(
+        std::fs::read_to_string(user.path("config/flottille/updates.toml")).unwrap(),
+        "check = \"install\"\n"
+    );
+    settle(cx);
+    assert!(selected(cx, "version-check-install"));
+    assert!(!selected(cx, "version-check-never"));
+}
