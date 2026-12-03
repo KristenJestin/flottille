@@ -475,7 +475,11 @@ impl LedRows {
                 window,
                 cx,
             );
-            let named = tied(key, 1, Some(second), &tie, p, named);
+            let glyph = self.marks.get(key).map_or(16., |mark| {
+                crate::state::glyph(mark.read(cx).status().read(cx).state().mark())
+            });
+            let turn = crate::session::Turn { second, glyph };
+            let named = tied(key, 1, Some(turn), &tie, p, named, cx);
             drawn.push(Item::new(led_item_id(key), slot.placement, named).into_any_element());
         }
         drawn

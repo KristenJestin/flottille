@@ -335,6 +335,17 @@ pub fn mark_id(mark: Mark) -> SharedString {
     format!("state-mark-{shape}").into()
 }
 
+/// The side of the shape a mark is drawn with, in its 16 px box at rest: what a line that ties
+/// it to another meets (#1641).
+pub fn glyph(mark: Mark) -> f32 {
+    match mark {
+        Mark::Spinner => 12.,
+        Mark::Pulse | Mark::Hollow => 8.,
+        Mark::Clock | Mark::Person => 13.,
+        Mark::Check | Mark::Cross => 15.,
+    }
+}
+
 fn slug(state: AgentState) -> String {
     state.label().to_lowercase().replace(' ', "-")
 }
@@ -354,14 +365,16 @@ impl Render for StateIcon {
                 } else {
                     self.shown.phase(SPIN_TURN, cx)
                 };
-                spinner(p.run, turn).size(size(12.)).into_any_element()
+                spinner(p.run, turn)
+                    .size(size(glyph(Mark::Spinner)))
+                    .into_any_element()
             }
             Mark::Pulse => {
                 let t = if still { 0.0 } else { self.shown.pulse(cx) };
                 let ease = 1.0 - (1.0 - t).powi(2);
                 let halo = 8.0 + 14.0 * ease;
                 div()
-                    .size(size(8.))
+                    .size(size(glyph(Mark::Pulse)))
                     .relative()
                     .flex()
                     .items_center()
@@ -377,25 +390,25 @@ impl Render for StateIcon {
                     .into_any_element()
             }
             Mark::Hollow => div()
-                .size(size(8.))
+                .size(size(glyph(Mark::Hollow)))
                 .rounded_full()
                 .border(px(1.4))
                 .border_color(p.faint)
                 .into_any_element(),
             Mark::Clock => gpui_design_system::icon(Icon::Clock)
-                .size(size(13.))
+                .size(size(glyph(Mark::Clock)))
                 .text_color(p.pend)
                 .into_any_element(),
             Mark::Person => gpui_design_system::icon(crate::glyphs::PERSON)
-                .size(size(13.))
+                .size(size(glyph(Mark::Person)))
                 .text_color(p.away)
                 .into_any_element(),
             Mark::Check => round(p.ok_bg)
-                .size(size(15.))
+                .size(size(glyph(Mark::Check)))
                 .child(check(p.ok).size(relative(0.6)))
                 .into_any_element(),
             Mark::Cross => round(p.fail_bg)
-                .size(size(15.))
+                .size(size(glyph(Mark::Cross)))
                 .child(cross(p.fail).size(relative(0.5)))
                 .into_any_element(),
         };

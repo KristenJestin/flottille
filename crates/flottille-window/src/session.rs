@@ -14,7 +14,7 @@
 //! The root agent has no name on screen: where a text names it, it is "the conversation".
 
 use crate::glyphs;
-use crate::state::{AgentState, Pill, StateIcon, Status};
+use crate::state::{AgentState, Pill, StateIcon, Status, glyph};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -30,10 +30,10 @@ use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::typography::BODY;
 use gpui_design_system::{
     Badge, Button, Card, Confirm, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
-    Piece, PulsingLabel, Side, Skeleton, Toast, TokenEvent, TokenField, TokenText, Type, awaiting,
-    changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon, palette, path_line,
-    presence, presence_of, section_label, selectable, space, text_region, tint, tipped,
-    tipped_when_cut, toast, toggle_id, turning,
+    Piece, PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText,
+    Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon,
+    palette, path_line, presence, presence_of, section_label, selectable, space, text_region, tint,
+    tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning,
 };
 use gpui_kit::base::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
@@ -8217,6 +8217,8 @@ pub(crate) const RAIL_ROW: f32 = 44.;
 
 /// The side of a row's status icon, which sits first on the row's first line.
 const MARK: f32 = 16.;
+/// The side of a machine's icon on the row of a launch on another machine.
+const REMOTE_MARK: f32 = 13.;
 /// The height of a row's first line, which holds its icon.
 pub(crate) const FIRST_LINE: f32 = 20.;
 /// The height of a row's second line, in the mono face at 11 pixels.
@@ -8249,6 +8251,8 @@ pub(crate) struct Lines {
     /// How much of a second line its parent's row shows (0 to 1), which moves the parent's icon
     /// up with its first line (#1641).
     parent_second_line: f32,
+    /// The side of its parent's drawn icon, whose bottom its line leaves from.
+    parent_glyph: f32,
 }
 
 /// The lines of each row of the rail, in order: `rows` holds, for each row, the parent and the
@@ -8284,105 +8288,89 @@ fn rail_lines(rows: &[Option<(&str, u64)>]) -> Vec<Lines> {
         .collect()
 }
 
-/// The lines a row carries: the turn into a child's row at `turn` (its depth, and how much of a
-/// second line it shows), from under its parent's icon into the left side of its own, at that
-/// icon's middle; the line below it, and those that go on past it, each under the icon of
-/// the parent of the children it ties.
-fn rail_tie(
-    id: &str,
-    lines: &Lines,
-    turn: Option<(u64, f32)>,
-    height: Option<Pixels>,
-    color: gpui_kit::Hsla,
-) -> Stateful<Div> {
-    let line = |x: f32| div().absolute().left(px(x)).w(px(1.)).bg(color);
-    // The line of the children at `level` runs under their parent's icon, one level up.
-    let x = |level: u64| mark_at(level.saturating_sub(1), 0.).0;
-    let middle = turn.map_or(0., |(_, second)| mark_at(0, second).1);
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .map(|d| match height {
-            Some(height) => d.h(height),
-            None => d.bottom_0(),
-        })
-        .id(ElementId::Name(format!("tie-{id}").into()))
-        .children(lines.through.iter().map(|&level| {
-            line(x(level))
-                .id(ElementId::Name(
-                    format!("elbow-through-{id}-{level}").into(),
-                ))
-                .top_0()
-                .map(|d| match height {
-                    Some(height) => d.h(height),
-                    None => d.bottom_0(),
-                })
-                .test_support()
-        }))
-        .children(turn.map(|(level, _)| {
-            // The first child's line leaves from the bottom of its parent's icon, a row up.
-            let top = match lines.first {
-                true => mark_at(0, lines.parent_second_line).1 + MARK / 2. - RAIL_ROW,
-                false => 0.,
-            };
-            let end = mark_at(level, 0.).0 - MARK / 2.;
-            div()
-                .id(ElementId::Name(format!("elbow-turn-{id}").into()))
-                .absolute()
-                .left(px(x(level)))
-                .top(px(top))
-                .w(px(end - x(level)))
-                .h(px(middle - top))
-                .border_l_1()
-                .border_b_1()
-                .border_color(color)
-                .rounded_bl(px(6.))
-                .test_support()
-        }))
-        .children(turn.filter(|_| lines.below).map(|(level, _)| {
-            line(x(level))
-                .id(ElementId::Name(format!("elbow-below-{id}").into()))
-                .top(px(middle))
-                .bottom_0()
-                .test_support()
-        }))
+/// How a child's row is tied to its parent: how much of a second line it shows (0 to 1, which
+/// moves its icon up with its first line) and the side of its icon's drawn shape, which its turn
+/// ends against.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turn {
+    pub second: f32,
+    pub glyph: f32,
+}
+
+/// Where the kit's connector runs on the rail's rows (#1641): each level's line under the
+/// middle of its parent's icon, the turn ending against the left side of the child's drawn icon
+/// (`glyph` wide), and a first child's line leaving from under its parent's drawn icon a row up.
+fn tie_at(lines: &Lines, glyph: f32, p: Palette) -> TieAt {
+    let (centre, _) = mark_at(0, 0.);
+    let from = match lines.first {
+        true => RAIL_ROW - mark_at(0, lines.parent_second_line).1 - lines.parent_glyph / 2.,
+        false => 0.,
+    };
+    TieAt {
+        indent: f32::from(space::LG),
+        // A line of one pixel, centred on the icon.
+        line: centre - 0.5,
+        into: centre - glyph / 2.,
+        from,
+        ink: Some(p.line2),
+    }
+}
+
+/// The levels whose line goes on past a row, as the kit's connector reads them: one entry for
+/// each level from the first, up to `levels`.
+fn through_of(lines: &Lines, levels: u64) -> Vec<bool> {
+    (1..=levels)
+        .map(|level| lines.through.contains(&level))
+        .collect()
 }
 
 /// A row of the rail at `depth`, indented and tied to its parent by the lines `tie` says, which
-/// come in over the row's own entrance: the one place a child's branch is drawn, whether the row
-/// is an agent of the tree, a session its pilot leads or its launch on another machine. A row
-/// that is no child (`child` `None`) carries only the lines that go on past it; a child's says how
-/// much of a second line it shows, which moves its icon. The lines are drawn over the row, so that
-/// a chosen row's fill does not hide the end of its turn.
+/// come in over the row's own entrance: the one place a child's branch is drawn, through the
+/// kit's connector, whether the row is an agent of the tree, a session its pilot leads or its
+/// launch on another machine. A row that is no child (`child` `None`) carries only the lines that
+/// go on past it. The lines are drawn over the row, so that a chosen row's fill does not hide
+/// the end of its turn.
 pub(crate) fn tied(
     key: &str,
     depth: u64,
-    child: Option<f32>,
+    child: Option<Turn>,
     tie: &Lines,
     p: Palette,
     row: impl IntoElement,
+    cx: &App,
 ) -> Div {
+    let id = ElementId::Name(key.to_owned().into());
+    let lines = match child {
+        Some(turn) => {
+            let kit = Tie {
+                through: through_of(tie, depth.saturating_sub(1)),
+                last: !tie.below,
+            };
+            let at = tie_at(tie, turn.glyph, p);
+            // The bottom of the turn is a line of one pixel, centred on the icon's middle.
+            let first_line = mark_at(depth, turn.second).1 + 0.5;
+            Some(tree_tie_at(id, &kit, first_line, 1., &at, cx).into_any_element())
+        }
+        None if !tie.through.is_empty() => {
+            let levels = tie.through.iter().copied().max().unwrap_or_default();
+            let at = tie_at(tie, MARK, p);
+            Some(tree_through(id, &through_of(tie, levels), &at, cx).into_any_element())
+        }
+        None => None,
+    };
     div()
         .relative()
         .flex()
         .items_center()
         .pl(space::LG * depth as f32)
         .child(row)
-        .when(child.is_some() || !tie.through.is_empty(), |d| {
-            d.child(div().absolute().top_0().left_0().w_full().child(enter(
+        .children(lines.map(|lines| {
+            div().absolute().top_0().left_0().w_full().child(enter(
                 ElementId::Name(format!("elbow-{key}").into()),
                 0,
-                rail_tie(
-                    key,
-                    tie,
-                    child.map(|second| (depth, second)),
-                    Some(px(RAIL_ROW)),
-                    p.line2,
-                ),
-            )))
-        })
+                div().relative().w_full().h(px(RAIL_ROW)).child(lines),
+            ))
+        }))
 }
 
 /// The column of a row's status icon, first on its first line, where [`mark_at`] says it is.
@@ -9209,7 +9197,7 @@ fn remote_row(
         format!("{id}-mark"),
         &remote.icon,
         &remote.colour,
-        13.,
+        REMOTE_MARK,
         window,
         cx,
     );
@@ -9274,7 +9262,14 @@ fn remote_row(
         .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
         .test_support();
     let named = match branch {
-        Some((tie, depth)) => tied(&remote.key, depth, Some(1.), tie, p, named).into_any_element(),
+        Some((tie, depth)) => {
+            // A machine's icon is drawn at 13 px, below.
+            let turn = Turn {
+                second: 1.,
+                glyph: REMOTE_MARK,
+            };
+            tied(&remote.key, depth, Some(turn), tie, p, named, cx).into_any_element()
+        }
         None => named.into_any_element(),
     };
     presence(
@@ -9452,6 +9447,12 @@ impl Render for SessionRail {
             Some(a) if a.depth == 0 => root_second,
             _ => 1.,
         };
+        let glyph_of = |id: &str| {
+            self.agents
+                .iter()
+                .find(|a| a.id == id)
+                .map_or(MARK, |a| glyph(a.status.read(cx).state().mark()))
+        };
         let lines: HashMap<String, Lines> = keys
             .into_iter()
             .zip(
@@ -9461,6 +9462,7 @@ impl Render for SessionRail {
                     .map(|(mut lines, parent)| {
                         lines.parent_second_line =
                             parent.map_or(0., |(parent, _)| second_line_of(parent));
+                        lines.parent_glyph = parent.map_or(MARK, |(parent, _)| glyph_of(parent));
                         lines
                     }),
             )
@@ -9725,54 +9727,50 @@ impl Render for SessionRail {
                                 .h(px(FIRST_LINE))
                                 .flex()
                                 .items_center()
-                                .gap(space::XS)
                                 .child(
-                                    div()
+                                    mark_column(mark)
                                         .id(ElementId::Name(
                                             format!("rail-mark-{}", agent.id).into(),
                                         ))
-                                        .size(px(MARK))
-                                        .mr(space::XS)
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(mark)
                                         .test_support(),
                                 )
-                                .child(tipped_when_cut(
-                                    div()
-                                        .id(ElementId::Name(top_id.into()))
-                                        .medium()
-                                        .text_size(px(13.))
-                                        .text_ellipsis()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .aria_label(SharedString::from(name.clone()))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(SharedString::from(name.clone())),
-                                    SharedString::from(name),
-                                    window,
-                                    cx,
-                                ))
-                                .children(runs_chip)
                                 .child(
                                     div()
-                                        .w(GAUGE)
-                                        .flex_none()
-                                        .whitespace_nowrap()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
-                                        .justify_end()
-                                        .child(gauge),
+                                        .items_center()
+                                        .gap(space::XS)
+                                        .child(tipped_when_cut(
+                                            div()
+                                                .id(ElementId::Name(top_id.into()))
+                                                .medium()
+                                                .text_size(px(13.))
+                                                .text_ellipsis()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .aria_label(SharedString::from(name.clone()))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(SharedString::from(name.clone())),
+                                            SharedString::from(name),
+                                            window,
+                                            cx,
+                                        ))
+                                        .children(runs_chip)
+                                        .child(
+                                            div()
+                                                .w(GAUGE)
+                                                .flex_none()
+                                                .whitespace_nowrap()
+                                                .flex()
+                                                .justify_end()
+                                                .child(gauge),
+                                        ),
                                 ),
                         )
-                        // The second line starts under the name, past the icon's column.
-                        .child(
+                        .child(second_line_column(
                             div()
-                                .pl(space::LG + space::SM)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
                                 .children(said.map(|said| {
                                     let said = SharedString::from(said);
                                     let id = ElementId::Name(
@@ -9821,7 +9819,7 @@ impl Render for SessionRail {
                                         },
                                     ))
                                 }),
-                        ),
+                        )),
                 )
                 .map(|d| match (fold, !kid && endable) {
                     (Some((open, turn)), _) => {
@@ -9883,12 +9881,16 @@ impl Render for SessionRail {
                 &agent.id,
                 agent.depth,
                 // A child's row always has its second line.
-                kid.then_some(1.),
+                kid.then(|| Turn {
+                    second: 1.,
+                    glyph: glyph(agent.status.read(cx).state().mark()),
+                }),
                 tie,
                 p,
                 selectable(row, agent.id == self.selected, move |d, hover, chosen| {
                     d.bg(mix(p.hover.opacity(hover), p.card2, chosen))
                 }),
+                cx,
             )
             .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
             .test_support();
@@ -9963,18 +9965,21 @@ impl Render for SessionRail {
                     if !findings.is_empty() {
                         let indent = space::LG * (holder.depth as f32 + 1.0);
                         let through = lines_of(&open.last).through;
+                        let levels = through.iter().copied().max().unwrap_or_default();
                         open.children.push(
                             div()
                                 .relative()
-                                .child(rail_tie(
-                                    &format!("findings-{}", open.holder),
-                                    &Lines {
-                                        through,
-                                        ..Lines::default()
-                                    },
-                                    None,
-                                    None,
-                                    p.line2,
+                                .child(tree_through(
+                                    ElementId::Name(format!("findings-{}", open.holder).into()),
+                                    &through_of(
+                                        &Lines {
+                                            through,
+                                            ..Lines::default()
+                                        },
+                                        levels,
+                                    ),
+                                    &tie_at(&Lines::default(), MARK, p),
+                                    cx,
                                 ))
                                 .children(
                                     findings
