@@ -471,7 +471,6 @@ impl MainArea {
                 let (path, actions) = page.update(cx, |page, cx| page.modal_header(window, cx));
                 let modal = Modal::new("project-settings-dialog", name)
                     .fitting()
-                    .takes_focus()
                     .open(open)
                     .on_close(close)
                     .under_title(Some(path));
@@ -488,7 +487,6 @@ impl MainArea {
                     .update(cx, |page, cx| page.machine_chooser(window, cx));
                 let modal = Modal::new("settings-dialog", "Settings")
                     .fitting()
-                    .takes_focus()
                     .open(open)
                     .on_close(close);
                 let modal = match chooser {

@@ -1956,6 +1956,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A modal asked of another machine: the page under it is the one shown now, of the
+        // machine in front now.
+        if is_modal(&selection) && !self.selected.as_ref().is_some_and(is_modal) {
+            self.behind = Some((self.front.clone(), self.selected.clone()));
+        }
         let to = machine.clone();
         // A session of a machine that is off opens from its ghost (`docs/remote.md`, "Machines
         // are one"): its page says the machine is off, and what is sent waits for it.
@@ -7514,10 +7519,16 @@ impl Shell {
         // A modal over the page: the page, its row and what it reads stay as they are.
         let modal = is_modal(&selection);
         let from_a_modal = self.selected.as_ref().is_some_and(is_modal);
-        if modal && !from_a_modal {
+        // Recorded when the modal is asked (`reach` brings another machine's pages first).
+        if modal && !from_a_modal && self.behind.is_none() {
             self.behind = Some((self.front.clone(), self.selected.clone()));
         } else if !modal {
             self.behind = None;
+        }
+        // The window's root holds the keys under a modal: Escape closes the topmost dialog
+        // first, then the modal.
+        if modal && !from_a_modal {
+            window.focus(&self.focus, cx);
         }
         if let Some(Selection::Session(old)) = &self.selected
             && !modal
