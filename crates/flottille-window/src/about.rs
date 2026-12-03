@@ -9,29 +9,25 @@
 //!
 //! With a hub (`docs/remote.md`, "Settings for all machines"), the section is drawn on All machines
 //! or on one machine. On All machines it edits the values every machine uses, a change signed with
-//! the device key (`about.share`). On a machine it says once that the values are all machines'
-//! unless changed there; a field changed there is the machine's own, its edge in the colour of
-//! what is set apart and one line under it, "Changed on pc", with Use all machines' value, which
+//! the device key (`about.share`). On a machine each field says where its value comes from, on its
+//! label line (`shared_mark`): All machines, or This machine once the machine changed it, its edge
+//! then in the colour of what is set apart, with Use all machines' value beside the mark, which
 //! drops it (`about.set` of the field empty).
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Field, Section, SetHere, Toast, follow_theme, palette, presence, presence_of, space,
-    tint, toast,
+    Button, Field, Section, Toast, follow_theme, palette, presence, presence_of, space, tint, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    Window, div, px,
+    SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::actions::Command;
 use crate::commands::{boxed_edged, line_field, perform_later, spaced, stack};
-
-/// What a machine's section says once while it follows the values of all machines.
-pub const SHARED_LINE: &str = "The values of all machines, unless changed here.";
+use crate::shared_mark::{SharedMark, on_label_line};
 
 /// The way back of a field changed on a machine.
 pub const USE_ALL: &str = "Use all machines' value";
@@ -117,8 +113,6 @@ pub struct AboutEditor {
     resetting: bool,
     /// The section is drawn on All machines: it edits the values every machine uses.
     on_all: bool,
-    /// The machine whose section this is, by name: what a field changed there says.
-    machine: String,
     /// The machine has a hub and another machine to share with: Settings offers All machines.
     hub: bool,
     _subscriptions: Vec<Subscription>,
@@ -143,25 +137,16 @@ impl AboutEditor {
             waiting: false,
             resetting: false,
             on_all: false,
-            machine: String::new(),
             hub: false,
             _subscriptions: Vec::new(),
         }
     }
 
-    /// Where the section is drawn: on All machines, or on `machine`, which has a hub and another
+    /// Where the section is drawn: on All machines, or on a machine, which has a hub and another
     /// machine to share with or not. Coming to All machines or leaving it puts in the fields what
     /// that place holds.
-    pub fn place(
-        &mut self,
-        on_all: bool,
-        machine: String,
-        hub: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn place(&mut self, on_all: bool, hub: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.hub = hub;
-        self.machine = machine;
         if self.on_all == on_all {
             return;
         }
@@ -430,25 +415,23 @@ impl AboutEditor {
         cx.notify();
     }
 
-    /// `field`, under the mark of a field the machine holds itself, its edge in the colour of what
-    /// is set apart, both moving as it becomes the machine's own or follows all machines again.
-    fn own_field(
+    /// `field` with the mark of where its value comes from on its label line, while the machine
+    /// has a hub: All machines, or This machine with the way back.
+    fn marked_field(
         &self,
         key: &'static str,
         field: impl IntoElement,
+        shown: bool,
         cx: &mut Context<Self>,
-    ) -> SetHere {
+    ) -> gpui_kit::AnyElement {
         let editor = cx.entity().downgrade();
-        SetHere::new(
-            gpui_kit::ElementId::Name(format!("about-{key}-own").into()),
-            field,
-            format!("Changed on {}", self.machine),
-            USE_ALL,
-        )
-        .set(self.is_own(key))
-        .on_reset(move |_, cx| {
-            editor.update(cx, |editor, cx| editor.use_all(key, cx)).ok();
-        })
+        let mark = SharedMark::new(format!("about-{key}"))
+            .shown(shown)
+            .own(self.is_own(key))
+            .on_reset(move |_, cx| {
+                editor.update(cx, |editor, cx| editor.use_all(key, cx)).ok();
+            });
+        on_label_line(field, mark)
     }
 
     /// The edge of the field `key`'s box: the colour of what is set apart while the machine holds
@@ -534,31 +517,17 @@ impl Render for AboutEditor {
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )),
             );
-        // Said once, on a machine that has a hub: the fields follow all machines unless changed.
+        // On a machine that has a hub, each field says where its value comes from.
         let follows = !self.on_all
             && self.hub
             && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
-        let name = self.own_field("name", name, cx);
-        let pronouns = self.own_field("pronouns", pronouns, cx);
-        let notes = self.own_field("notes", notes, cx);
+        let name = self.marked_field("name", name, follows, cx);
+        let pronouns = self.marked_field("pronouns", pronouns, follows, cx);
+        let notes = self.marked_field("notes", notes, follows, cx);
         Section::new("about", "About you")
             .sentence(SENTENCE)
             .child(
                 stack(space::MD)
-                    .child(
-                        presence(
-                            "about-shared-block",
-                            follows,
-                            div()
-                                .id("about-shared")
-                                .aria_label(SHARED_LINE)
-                                .text_size(px(12.5))
-                                .text_color(p.mute)
-                                .child(SHARED_LINE)
-                                .test_support(),
-                        )
-                        .space(space::MD),
-                    )
                     .child(spaced(space::MD, name))
                     .child(spaced(space::MD, pronouns))
                     .child(spaced(space::MD, notes))
