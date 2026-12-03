@@ -40,6 +40,10 @@ struct Slot {
 /// The dialogs, the first opened first and the one on top last.
 pub struct Modals {
     slots: Vec<Slot>,
+    /// What holds this machine's update back while a dialog is open: a restart would lose what
+    /// the user is filling (`docs/releases.md`, "Install when idle").
+    hold: Option<Box<dyn Fn() -> crate::actions::UpdateHold>>,
+    held: Option<crate::actions::UpdateHold>,
     /// The window's own focus: where the keys go when the dialog on top has no field to take them.
     fallback: Option<FocusHandle>,
     _watching: Vec<Subscription>,
@@ -64,6 +68,8 @@ impl Modals {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            hold: None,
+            held: None,
             fallback: None,
             _watching: Vec::new(),
         }
@@ -120,6 +126,11 @@ impl Modals {
         });
         self._watching
             .push(cx.observe(view, |_, _, cx| cx.notify()));
+    }
+
+    /// How a dialog open holds the update back: taken while one is, let go when none is.
+    pub fn hold_update_with(&mut self, hold: Box<dyn Fn() -> crate::actions::UpdateHold>) {
+        self.hold = Some(hold);
     }
 
     /// The focus a closed dialog gives to the one below when that one has no field of its own.
@@ -180,6 +191,12 @@ impl Render for Modals {
             let open = (slot.open)(cx);
             closed |= slot.was_open && !open;
             slot.was_open = open;
+        }
+        let any_open = self.slots.iter().any(|slot| slot.was_open);
+        if any_open && self.held.is_none() {
+            self.held = self.hold.as_ref().map(|hold| hold());
+        } else if !any_open {
+            self.held = None;
         }
         if closed
             && let Some(focus) = self

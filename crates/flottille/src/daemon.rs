@@ -990,6 +990,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let mut watched: HashMap<(String, String), forge::Watch> = HashMap::new();
     // Held while this connection is a window's.
     let mut window: Option<items::Window> = None;
+    // This connection's hold on the update (`update.hold`): let go with it.
+    let mut update_hold: Option<crate::updates::Hold> = None;
     let client_left = loop {
         let line = tokio::select! {
             line = lines.next_line() => line,
@@ -1031,6 +1033,15 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             let unknown = Message::error(Some(request.id), code::UNKNOWN_METHOD, message);
             let _ = out.send(unknown).await;
             continue;
+        }
+        match request.method.as_str() {
+            // The user's door alone, as `update.restart`: never a request carried from another
+            // machine.
+            "update.hold" if update_hold.is_none() && asked_by.is_none() => {
+                update_hold = Some(crate::updates::Hold::take(&daemon));
+            }
+            "update.release" => update_hold = None,
+            _ => {}
         }
         if request.method == "workspace.forge"
             && let Ok(asked) = serde_json::from_value::<WorkspaceForge>(request.params.clone())

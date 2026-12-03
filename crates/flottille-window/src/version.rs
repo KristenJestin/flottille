@@ -129,7 +129,7 @@ impl Shown {
             return waiting;
         }
         if self.when_idle {
-            return "Restarts to update once no agent runs".to_owned();
+            return "Restarts to update once Flottille is idle".to_owned();
         }
         if self.staged.is_some() {
             return READY.to_owned();
@@ -238,7 +238,7 @@ impl Shown {
             return said(DotKind::Hollow, waiting);
         }
         if self.when_idle {
-            return said(DotKind::Hollow, "Updates once no agent runs".to_owned());
+            return said(DotKind::Hollow, "Updates once Flottille is idle".to_owned());
         }
         if self.staged.is_some() {
             return said(DotKind::Ok, "Ready: restart to update".to_owned());
@@ -534,7 +534,7 @@ impl VersionSection {
         cx.notify();
     }
 
-    /// The confirmation's answer: now, stopping the sessions, or once no agent runs.
+    /// The confirmation's answer: now, stopping the sessions, or once Flottille is idle.
     pub fn confirm_restart(&mut self, idle: bool, cx: &mut Context<Self>) {
         self.confirming = false;
         let when = if idle { "idle" } else { "now" };

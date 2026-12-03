@@ -50,6 +50,26 @@ pub fn restart_asked() -> bool {
 #[derive(Default)]
 pub struct Live {
     state: Mutex<State>,
+    /// The connections that hold the update back (`update.hold`): a window whose dialog is being
+    /// filled.
+    holds: std::sync::atomic::AtomicUsize,
+}
+
+/// A connection's hold on the update (`update.hold`): released by `update.release`, or when the
+/// connection closes, whichever way.
+pub struct Hold(Arc<Daemon>);
+
+impl Hold {
+    pub fn take(daemon: &Arc<Daemon>) -> Hold {
+        daemon.updates.holds.fetch_add(1, Ordering::SeqCst);
+        Hold(daemon.clone())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.updates.holds.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +89,9 @@ struct State {
     download_failed: Option<String>,
     /// A restart asked for once idle.
     when_idle: bool,
+    /// That restart is Install when idle's, which choosing another setting cancels; the user's
+    /// own Restart when idle stays.
+    by_install: bool,
 }
 
 /// What the daemon does of the updates on its own (`updates.toml`'s `check`).
@@ -183,6 +206,7 @@ fn shown(daemon: &Daemon) -> Value {
         "downloading": state.downloading.map(|(done, total)| json!({"done": done, "total": total})),
         "download_failed": state.download_failed,
         "restart": state.when_idle.then_some("idle"),
+        "holds": daemon.updates.holds.load(Ordering::SeqCst),
         "refused": REFUSED.get(),
         "stops": stops(daemon),
     })
@@ -316,7 +340,7 @@ fn install_if_asked(daemon: &Arc<Daemon>) {
     let latest = daemon.updates.state.lock().unwrap().latest.clone();
     match (staged, latest) {
         (Some(staged), latest) if latest.as_ref().is_none_or(|latest| *latest == staged) => {
-            restart_when_idle(daemon);
+            restart_when_idle(daemon, true);
         }
         (_, Some(_)) => {
             start_download(daemon);
@@ -340,9 +364,15 @@ fn start_download(daemon: &Arc<Daemon>) {
     tokio::spawn(download(daemon.clone()));
 }
 
-/// Asks the restart once idle, once.
-fn restart_when_idle(daemon: &Arc<Daemon>) {
-    let already = std::mem::replace(&mut daemon.updates.state.lock().unwrap().when_idle, true);
+/// Asks the restart once idle, once: `by_install` when Install when idle asks it. The user's ask
+/// wins over Install's, which a change of the setting would cancel.
+fn restart_when_idle(daemon: &Arc<Daemon>, by_install: bool) {
+    let already = {
+        let mut state = daemon.updates.state.lock().unwrap();
+        let already = std::mem::replace(&mut state.when_idle, true);
+        state.by_install = by_install && (!already || state.by_install);
+        already
+    };
     if !already {
         tokio::spawn(when_idle(daemon.clone(), daemon.stopping()));
     }
@@ -386,9 +416,10 @@ async fn download(daemon: Arc<Daemon>) {
     }
 }
 
-/// Whether a restart would cut something: an agent's turn, a run an agent started, a setup step
-/// or a workspace being made, a download. A session that only waits for its user, its process
-/// kept, does not count: it is resumed after the restart as after any.
+/// Whether a restart would cut something: an agent's turn, a run (an agent's or the user's, not a
+/// service), a review starting or running, a setup step or a workspace being made, a download, or
+/// a dialog being filled (a connection's hold). A session that only waits for its user, its
+/// process kept, does not count: it is resumed after the restart as after any.
 fn busy(daemon: &Daemon) -> Result<bool, Failure> {
     let agents = daemon
         .read(Store::agents)
@@ -396,7 +427,9 @@ fn busy(daemon: &Daemon) -> Result<bool, Failure> {
     Ok(agents
         .iter()
         .any(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working))
-        || crate::runs::an_agent_s_run_goes_on(daemon)
+        || crate::runs::a_run_goes_on(daemon)
+        || crate::extensions::a_review_goes_on(daemon)
+        || daemon.updates.holds.load(Ordering::SeqCst) > 0
         || !daemon.step_outputs.lock().unwrap().is_empty()
         || !daemon.preparing.lock().unwrap().is_empty()
         || daemon.updates.state.lock().unwrap().downloading.is_some())
@@ -412,6 +445,10 @@ fn restart(daemon: &Daemon) {
 /// Restarts once idle (`busy`), unless the daemon stops first.
 async fn when_idle(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     loop {
+        // Cancelled: another setting was chosen while Install's restart waited.
+        if !daemon.updates.state.lock().unwrap().when_idle {
+            return;
+        }
         if busy(&daemon).is_ok_and(|busy| !busy) {
             restart(&daemon);
             return;
@@ -439,10 +476,12 @@ struct Restart {
 }
 
 /// Answers an `update.*` request of the user: `update.show`, `update.set`, `update.check`,
-/// `update.download`, `update.cancel`, `update.restart`. No tool of an agent reaches them.
+/// `update.download`, `update.cancel`, `update.restart`, `update.hold`, `update.release` (the
+/// connection's hold is taken and let go by the daemon's connection, which ends it with itself).
+/// No tool of an agent reaches them.
 pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     match method {
-        "update.show" => {}
+        "update.show" | "update.hold" | "update.release" => {}
         "update.set" => {
             let Set { check, channel } = serde_json::from_value(params)?;
             if check.is_none() && channel.is_none() {
@@ -477,6 +516,13 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     &format!("check = \"{check}\"\n"),
                 )
                 .map_err(|e| Failure::new("unavailable", format!("updates.toml: {e}")))?;
+                if check != "install" {
+                    let mut state = daemon.updates.state.lock().unwrap();
+                    if state.by_install {
+                        state.when_idle = false;
+                        state.by_install = false;
+                    }
+                }
             }
             if let Some(channel) = &channel {
                 update::choose(paths, channel)
@@ -520,7 +566,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             }
             match when.as_str() {
                 "now" => restart(daemon),
-                "idle" => restart_when_idle(daemon),
+                "idle" => restart_when_idle(daemon, false),
                 _ => {
                     return Err(Failure::new(
                         "invalid-params",

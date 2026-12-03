@@ -2132,6 +2132,35 @@ fn ask(
     answer
 }
 
+/// This machine's update held back while it is kept (`update.hold`): a connection of its own,
+/// on a thread of its own, which closes when it is dropped and so releases the hold, as it does
+/// when the window is gone.
+pub struct UpdateHold {
+    _release: std::sync::mpsc::Sender<()>,
+}
+
+/// Holds the update of the daemon `local` reaches back until the hold is dropped.
+pub fn hold_update(local: &Connect) -> UpdateHold {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let local = local.clone();
+    std::thread::Builder::new()
+        .name("flottille-update-hold".into())
+        .spawn(move || {
+            let Ok(mut held) = connected(&local) else {
+                return;
+            };
+            if held
+                .ask_within("update.hold", json!({}), BOUNDS.quick)
+                .is_ok()
+            {
+                // Until the window lets go: the sender dropped.
+                let _ = released.recv();
+            }
+        })
+        .expect("a thread for the update's hold");
+    UpdateHold { _release: release }
+}
+
 fn connected(connect: &Connect) -> Result<Conn, String> {
     let stream = connect().map_err(|e| format!("cannot reach Flottille: {e}"))?;
     Conn::new(stream).map_err(|e| e.to_string())

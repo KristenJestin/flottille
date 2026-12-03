@@ -3121,26 +3121,19 @@ pub(crate) fn is_going(daemon: &Daemon, id: &str) -> bool {
         .is_some_and(|going| going.end.borrow().is_none())
 }
 
-/// Whether a run an agent started goes on, which a restart to update would cut (#1548): a task
-/// that keeps running (`serve`) is not one, as it starts again with the daemon.
-pub(crate) fn an_agent_s_run_goes_on(daemon: &Daemon) -> bool {
-    let going: Vec<Run> = daemon
+/// Whether a run goes on that a restart to update would cut (#1548): an agent's or one the user
+/// started, a task that keeps running included (a stop marks it interrupted; nothing starts it
+/// again). A service of the machine, of no project (`start_service`), is not one: it stops with
+/// the daemon at any stop and is started again on demand.
+pub(crate) fn a_run_goes_on(daemon: &Daemon) -> bool {
+    daemon
         .mcp
         .runs
         .runs
         .lock()
         .unwrap()
         .values()
-        .filter(|going| going.run.agent.is_some() && going.end.borrow().is_none())
-        .map(|going| going.run.clone())
-        .collect();
-    going.iter().any(|run| match &run.name {
-        None => true,
-        Some(name) => projects::load_project(daemon, &run.project)
-            .ok()
-            .and_then(|project| project.tasks.get(name).map(|task| !task.serve))
-            .unwrap_or(true),
-    })
+        .any(|going| !going.run.project.is_empty() && going.end.borrow().is_none())
 }
 
 /// Waits until the run is ready, or has ended: whether it is ready. A run that says no ready is

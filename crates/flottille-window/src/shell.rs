@@ -825,7 +825,12 @@ impl Shell {
             this.clone(),
         ));
         let sidebar = cx.new(|_| Sidebar::new(this.clone()));
-        let modals = cx.new(|_| Modals::new());
+        let modals = cx.new(|_| {
+            let mut modals = Modals::new();
+            let local = local.clone();
+            modals.hold_update_with(Box::new(move || crate::actions::hold_update(&local)));
+            modals
+        });
         let version = cx.new(|_| crate::version::VersionSection::new(this.clone()));
         let machines = {
             let (modals, remote) = (modals.clone(), remote.clone());
