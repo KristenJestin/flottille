@@ -290,6 +290,91 @@ fn the_user_answers_a_question_a_led_session_asks_its_pilot() {
     });
 }
 
+/// A led session that asked its pilot a question, and the user's answer to it from the card:
+/// the pilot, its MCP session and the session.
+fn answered_by_the_user(user: &User) -> (String, Mcp, String) {
+    let (lead, mcp) = lead(user);
+    let (led, led_mcp) = launch(
+        user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    eventually("the led session's first turn", || turns(user, &led) == 1);
+    let asked = led_mcp.call(
+        "ask",
+        json!({"questions": [{"question": "Which provider?",
+            "options": [{"label": "The first"}, {"label": "Another"}]}]}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    eventually("the session waits on its pilot", || {
+        entry(user, &lead, &led)["waiting_on"] == "pilot"
+    });
+    let seq = entry(user, &lead, &led)["launcher_questions"][0]["seq"]
+        .as_u64()
+        .unwrap();
+    user.call(
+        "agent.answer",
+        json!({"agent": led, "question": seq, "answers": [{"choices": ["The first"]}]}),
+    )
+    .unwrap();
+    (lead, mcp, led)
+}
+
+/// The bodies of the notices of the user's answers stored for `agent`, oldest first.
+fn notices(user: &User, agent: &str) -> Vec<String> {
+    flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(agent, "session-request-answered", 64)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+#[test]
+fn a_pilot_is_told_the_user_answered_its_led_session_s_question() {
+    let user = User::with_fake_agent();
+
+    let (lead, _, _) = answered_by_the_user(&user);
+
+    let told = notices(&user, &lead);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("user answered"), "{told:?}");
+    assert!(told[0].contains("Login"), "{told:?}");
+    assert!(told[0].contains("The first"), "{told:?}");
+}
+
+#[test]
+fn a_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
+    let user = User::with_fake_agent();
+    // The session's turn on the user's answer is held until the refusal is seen: its end, which
+    // wakes the pilot and hands it the notice, comes after the pilot's own answer.
+    user.fake_script(json!({"turns": [
+        {"when": "The first", "do": [{"hold": "release"}, {"say": "Thanks."}]}
+    ]}));
+    let (lead, mcp, led) = answered_by_the_user(&user);
+    let told = notices(&user, &lead);
+    assert_eq!(told.len(), 1, "{told:?}");
+
+    let late = mcp.call(
+        "session_send",
+        json!({"session": led, "text": "Use the second one."}),
+    );
+
+    assert!(late.error, "{}", late.text);
+    assert!(late.text.contains("user answered"), "{}", late.text);
+    assert!(late.text.contains("The first"), "{}", late.text);
+    // Nothing was sent to the session: it got the user's answer alone.
+    let writes =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries_of(&led, "session", 64)
+            .unwrap();
+    assert!(writes.is_empty(), "{writes:?}");
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
 #[test]
 fn the_user_stops_a_child_a_session_launched() {
     let user = User::with_fake_agent();

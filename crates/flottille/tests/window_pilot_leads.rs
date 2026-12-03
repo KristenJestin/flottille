@@ -15,7 +15,8 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::leads::led_row_id;
 use flottille_window::link::Connect;
-use flottille_window::model::{RemoteAgent, RemoteAgents};
+use flottille_window::machines::{Launched, Machines};
+use flottille_window::model::{RemoteAgent, RemoteAgents, remote_agents};
 use flottille_window::state::AgentState;
 use flottille_window::tree::{
     SessionRow, session_id, session_place_id, session_summary_id, session_summary_part_id,
@@ -273,6 +274,53 @@ fn a_session_an_agent_launched_is_not_in_the_sidebar(cx: &mut TestAppContext) {
         !present(cx, toggle_id(session_id(&lead))),
         "no pilot's chevron"
     );
+}
+
+#[gpui_kit::test]
+fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    let highlighted = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.project("atlas")
+                .and_then(|node| {
+                    node.read(cx)
+                        .sessions(cx)
+                        .into_iter()
+                        .find(|row| row.read(cx).id() == lead)
+                })
+                .map(|row| row.read(cx).is_selected())
+        })
+    };
+    assert_eq!(highlighted(cx), Some(false), "nothing is open yet");
+
+    // The launch has no row of the sidebar: its page opens from a link or the bell.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Session(led.clone()),
+            window,
+            cx,
+        )
+    });
+    until(
+        &shell,
+        cx,
+        "the launcher's row takes the selected state",
+        |cx| highlighted(cx) == Some(true),
+    );
+    assert!(!present(cx, session_id(&led)), "the launch has no row");
+
+    // Another page: the launcher's row lets it go.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(flottille_window::shell::Selection::Settings, window, cx)
+    });
+    until(&shell, cx, "the launcher's row lets the state go", |cx| {
+        highlighted(cx) == Some(false)
+    });
 }
 
 /// The state the mark of `agent`'s row among the Agents of the page open is drawn with.
@@ -1127,7 +1175,7 @@ fn only_a_child_turns() -> Value {
 
 /// What the window knows of a launch of `lead` on the machine `server`: its key is its row's id
 /// among the Agents.
-fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
+fn launched(lead: &str, agent: &str, kind: &str) -> RemoteAgent {
     RemoteAgent {
         key: format!("server:{agent}"),
         machine: "server".into(),
@@ -1135,16 +1183,11 @@ fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
         caller: lead.into(),
         kind: kind.into(),
         title: format!("Work of {agent}"),
-        state: if ended { "reported" } else { "running" }.into(),
-        mark: if ended {
-            AgentState::Completed
-        } else {
-            AgentState::Running
-        },
+        state: "running".into(),
+        mark: AgentState::Running,
         icon: "desktop".into(),
         colour: "grey".into(),
         offline: false,
-        ended,
         from: None,
         here: false,
     }
@@ -1185,7 +1228,7 @@ fn a_led_launch_that_ends_leaves_no_line_under_the_last_child(cx: &mut TestAppCo
 
     // A session the pilot leads on another machine comes under its child: the child's line goes
     // on to it.
-    know(vec![launched(&lead, "s1", "led", false)], cx);
+    know(vec![launched(&lead, "s1", "led")], cx);
     settle(cx);
     assert!(present(cx, row.clone()), "the launch's row");
     assert!(
@@ -1212,10 +1255,10 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
     let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
     let (row, key) = (
         ElementId::Name("rail-remote-c1-row".into()),
-        launched(&lead, "c1", "child", false).key,
+        launched(&lead, "c1", "child").key,
     );
 
-    know(vec![launched(&lead, "c1", "child", false)], cx);
+    know(vec![launched(&lead, "c1", "child")], cx);
     settle(cx);
     assert!(present(cx, row.clone()), "the child's row");
     let (pilot, kid, remote) = cx.update(|window, _| {
@@ -1247,8 +1290,30 @@ fn a_child_of_another_machine_that_ended_leaves_the_panel(cx: &mut TestAppContex
     let (lead, child) = pilot_with_child(&user);
     let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
 
-    know(vec![launched(&lead, "c1", "child", true)], cx);
+    // As the window learns it: the launches of `remote.launches`, through `Machines`.
+    let launch = |agent: &str, state: &str, heard: Option<&str>| Launched {
+        machine: "server".into(),
+        caller: lead.clone(),
+        kind: "child".into(),
+        title: format!("Work of {agent}"),
+        agent: agent.into(),
+        state: state.into(),
+        heard: heard.map(str::to_owned),
+        heard_at: None,
+        at: 1,
+        making: None,
+    };
+    let machines = Machines {
+        launches: vec![
+            launch("c1", "ended", Some("child-report")),
+            launch("c2", "started", None),
+        ],
+        ..Machines::default()
+    };
+    know(remote_agents(&machines), cx);
     settle(cx);
+
+    assert!(present(cx, ElementId::Name("rail-remote-c2-row".into())));
     assert!(!present(cx, ElementId::Name("rail-remote-c1-row".into())));
     assert!(!present(cx, format!("rail-ended-{lead}")), "no `N ended`");
 }
@@ -1259,7 +1324,7 @@ fn a_launched_session_of_another_machine_is_in_its_launcher_s_panel(cx: &mut Tes
     let (lead, child) = pilot_with_child(&user);
     let (shell, cx) = on_the_pilot(&user, &lead, &child, cx);
 
-    know(vec![launched(&lead, "s1", "led", false)], cx);
+    know(vec![launched(&lead, "s1", "led")], cx);
     settle(cx);
     let row = ElementId::Name("rail-remote-s1-row".into());
     assert!(

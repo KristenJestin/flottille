@@ -93,7 +93,6 @@ fn until(
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
-        common::unfold_pilots(shell, cx);
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
@@ -168,13 +167,6 @@ fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
-fn led_by(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
-    shell.read_with(cx, |s, cx| {
-        s.session(id)
-            .and_then(|row| row.read(cx).led_by().map(str::to_owned))
-    })
-}
-
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..30 {
         cx.executor().advance_clock(Duration::from_millis(16));
@@ -211,7 +203,7 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
 
     // The user's now: among the project's sessions, a row of its own, led by no one.
     until(&shell, cx, "the session detached, in the sidebar", |cx| {
-        listed(&shell, cx).contains(&led) && led_by(&shell, &led, cx).is_none()
+        listed(&shell, cx).contains(&led)
     });
     let shown = user.call("agent.show", json!({"agent": led})).unwrap();
     assert_eq!(shown["agent"]["detached_from"], lead.as_str());

@@ -564,3 +564,106 @@ fn a_pilot_s_answer_still_queued_when_its_machine_goes_off_answers_the_question(
     a_while();
     assert!(questions(&server).is_empty(), "{:#?}", questions(&server));
 }
+
+/// A session led by `pc`'s root, started on `server`, that asked its pilot a question while its
+/// turn is held, and the user's answer to it there: the root's id, its MCP session and the
+/// session.
+fn answered_by_the_user(pc: &Machine, server: &Machine) -> (String, Mcp, String) {
+    script(
+        server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": QUESTION}}},
+            {"hold": "release"}
+        ]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (root, mcp) = pc.root("full");
+    let started = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&started));
+    // The turn is held: the pilot is woken at its end, after the user's answer.
+    tool_answer(server, "Your question went to agent");
+    let tree = || {
+        server
+            .user
+            .call("agent.tree", json!({"agent": session}))
+            .unwrap()["agents"][0]
+            .clone()
+    };
+    eventually("the session waiting on its pilot", || {
+        tree()["waiting_on"] == "pilot"
+    });
+    let seq = tree()["launcher_questions"][0]["seq"].clone();
+    server
+        .user
+        .call(
+            "agent.answer",
+            json!({"agent": session, "question": seq,
+                "answers": [{"text": "JSON first, the users ask for it."}]}),
+        )
+        .unwrap();
+    (root, mcp, session)
+}
+
+/// The bodies of the notices of the user's answers stored for `agent` on `machine`.
+fn notices(machine: &Machine, agent: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(agent, "session-request-answered", 64)
+        .unwrap()
+        .into_iter()
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+#[test]
+fn a_remote_pilot_is_told_the_user_answered_its_led_session_s_question() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+
+    let (root, _mcp, _session) = answered_by_the_user(&pc, &server);
+
+    eventually("the pilot there is told", || {
+        !notices(&pc, &root).is_empty()
+    });
+    a_while();
+    let told = notices(&pc, &root);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("user answered"), "{told:?}");
+    assert!(told[0].contains("Finish the export"), "{told:?}");
+    assert!(told[0].contains("JSON first"), "{told:?}");
+    release(&server);
+}
+
+#[test]
+fn a_remote_pilot_s_late_answer_to_a_question_the_user_answered_is_refused() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (root, mcp, session) = answered_by_the_user(&pc, &server);
+    eventually("the pilot there is told", || {
+        !notices(&pc, &root).is_empty()
+    });
+
+    let late = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "CSV first, JSON next."}),
+    );
+
+    let text = refused(&late);
+    assert!(text.contains("user answered"), "{text}");
+    assert!(text.contains("JSON first"), "{text}");
+    // Nothing was kept for the session: it got the user's answer alone.
+    a_while();
+    let writes = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "session", 64)
+        .unwrap();
+    assert!(writes.is_empty(), "{writes:?}");
+    // The pilot knows now: its message goes through.
+    done(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "CSV first, JSON next."}),
+    ));
+    release(&server);
+}
