@@ -448,6 +448,8 @@ fn the_compaction_s_rare_settings_are_under_more_settings(cx: &mut TestAppContex
     until(&shell, cx, "the features are listed", |cx| {
         present(cx, "features-compaction")
     });
+    // The rows replace the skeleton with a fade: they are present before they are all shown.
+    settle(cx);
     click(cx, "features-compaction");
     until(&shell, cx, "the compaction is read", |cx| {
         page.read_with(cx, |p, _| p.compaction().is_some())
