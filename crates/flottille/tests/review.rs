@@ -2777,3 +2777,63 @@ fn a_turn_of_a_review_agent_is_counted_as_review() {
     let own = rows.iter().find(|row| row.agent == session).unwrap();
     assert_eq!(own.purpose.as_deref(), Some("session"), "{own:?}");
 }
+
+#[test]
+fn a_compaction_of_a_review_agent_is_counted_in_its_review() {
+    // The pass fills its context: Flottille's compactor summarises it at the end of its turn.
+    let details = format!(
+        "Details: {}",
+        "the login form posts its errors. ".repeat(60)
+    );
+    let user = User::with_fake_agent().with_compactor(
+        json!([{"say": "## Goal\nReview the login.\n## Next steps\nReport."}]),
+        "",
+    );
+    user.fake_script(json!({"turns": [
+        {"when": "of the change of workspace", "do": [{"hang": true}]},
+        {"when": "The change, in each repository", "times": 1, "do": [{"say": details},
+            {"usage": {"used": 150_000, "size": 200_000}}]}
+    ]}));
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot_id = reviews(&user, &session)[0]["pilot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+    };
+    eventually("the compaction's turn", || {
+        store()
+            .iter()
+            .any(|row| row.purpose.as_deref() == Some("compaction"))
+    });
+    let rows = store();
+    let compaction = rows
+        .iter()
+        .find(|row| row.purpose.as_deref() == Some("compaction"))
+        .unwrap();
+    // Part of the review's cost: its pilot, as its agents' turns.
+    assert_eq!(
+        compaction.review.as_deref(),
+        Some(pilot_id.as_str()),
+        "{compaction:?}"
+    );
+    let stats = user.call("usage.stats", json!({"by": "purpose"})).unwrap();
+    let reviewed: f64 = rows
+        .iter()
+        .filter(|row| row.review.is_some())
+        .map(|row| flottille_core::usage::weighted(&row.used))
+        .sum();
+    assert_eq!(
+        stats["reviews"]["weighted"].as_f64(),
+        Some(reviewed),
+        "{stats}"
+    );
+    assert_eq!(stats["reviews"]["count"], 1, "{stats}");
+}

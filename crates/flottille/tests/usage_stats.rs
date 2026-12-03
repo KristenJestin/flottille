@@ -783,3 +783,46 @@ fn older_turns_count_as_unknown_effort_and_purpose() {
     assert_eq!(stats["reviews"]["count"], 0, "{stats}");
     assert!(stats["reviews"]["per_review"].is_null(), "{stats}");
 }
+
+#[test]
+fn a_review_s_judgements_and_compactions_are_in_its_cost() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            Row {
+                effort: Some("xhigh"),
+                purpose: Some("review"),
+                review: Some("p1"),
+                ..spent("app", None, "s1", "p1", 300)
+            },
+            // The compaction of its pilot and a judgement of one of its calls.
+            Row {
+                effort: Some("low"),
+                purpose: Some("compaction"),
+                review: Some("p1"),
+                ..spent("app", None, "s1", "compactor", 100)
+            },
+            Row {
+                effort: Some(""),
+                purpose: Some("judge"),
+                review: Some("p1"),
+                ..spent("app", None, "s1", "judge", 50)
+            },
+            // The session's own judgement is not the review's.
+            Row {
+                effort: Some(""),
+                purpose: Some("judge"),
+                ..spent("app", None, "s1", "judge", 20)
+            },
+        ],
+    );
+
+    let stats = stats(&user, None, "purpose");
+    let reviews = &stats["reviews"];
+    assert_eq!(reviews["count"], 1, "{stats}");
+    assert_eq!(reviews["per_review"].as_f64(), Some(450.0), "{stats}");
+    // Its agents and efforts are its own agents'.
+    assert_eq!(reviews["agents"], 1, "{stats}");
+    assert_eq!(reviews["efforts"], json!(["xhigh"]), "{stats}");
+}
