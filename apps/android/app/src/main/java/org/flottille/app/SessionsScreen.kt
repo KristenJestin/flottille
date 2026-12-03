@@ -395,7 +395,8 @@ private fun EndedGroup(tree: Tree, folds: Folds, open: Boolean, view: PhoneView,
                     )
                     when (line) {
                         is Line.EndedProject -> Row(
-                            move.fillMaxWidth().testTag(line.key).padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 3.dp),
+                            move.fillMaxWidth().testTag(line.key).semantics(mergeDescendants = true) {}
+                                .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 3.dp),
                             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
