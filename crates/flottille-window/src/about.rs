@@ -257,6 +257,9 @@ impl AboutEditor {
             let (name, pronouns, notes) = self.values_of(&shown);
             Self::put(&fields, [&name, &pronouns, &notes], window, cx);
         }
+        // The first field takes the focus, as every form's dialog gives it.
+        let focus = fields.name.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         self.editing = true;
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();

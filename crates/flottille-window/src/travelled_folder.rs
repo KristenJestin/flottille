@@ -113,6 +113,9 @@ impl TravelledFolder {
             field.update(cx, |field, cx| field.set_value(&shown.folder, window, cx));
         }
         self.problem = None;
+        // Its field takes the focus, as every form's dialog gives it.
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         self.editing = true;
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();

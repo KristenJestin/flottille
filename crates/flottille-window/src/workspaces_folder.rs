@@ -162,6 +162,9 @@ impl WorkspacesFolder {
             .unwrap_or_default();
         field.update(cx, |field, cx| field.set_value(&kept, window, cx));
         self.problem = None;
+        // Its field takes the focus, as every form's dialog gives it.
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         self.editing = true;
         modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();
