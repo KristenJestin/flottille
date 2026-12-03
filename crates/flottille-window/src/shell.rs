@@ -58,6 +58,7 @@ use crate::session_link::PullRequest;
 use crate::settings::{Reveal, SettingsPage};
 use crate::tree::{Arranged, ArrangedGroup};
 use crate::tree::{EndedNode, MachineNode, ProjectNode, SessionRow, Sidebar};
+use crate::update_bar::{RESTART_DIALOG, RestartAsk, UpdateBar};
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
@@ -823,7 +824,6 @@ impl Shell {
             local.clone(),
             this.clone(),
         ));
-        let top = cx.new(|_| TopBar::new(this.clone()));
         let sidebar = cx.new(|_| Sidebar::new(this.clone()));
         let modals = cx.new(|_| Modals::new());
         let version = cx.new(|_| crate::version::VersionSection::new(this.clone()));
@@ -861,6 +861,12 @@ impl Shell {
             let this = this.clone();
             cx.new(|_| crate::whats_new::WhatsNewPage::new(this))
         };
+        let update = cx.new(|cx| UpdateBar::new(version.clone(), whats_new.clone(), cx));
+        let top = cx.new(|_| TopBar::new(this.clone(), update));
+        let restart_ask = cx.new(|cx| RestartAsk::new(version.clone(), cx));
+        modals.update(cx, |modals, cx| {
+            modals.add_view(RESTART_DIALOG, &restart_ask, RestartAsk::is_open, cx)
+        });
         let main = {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
             let whats_new = whats_new.clone();
@@ -5833,18 +5839,20 @@ impl Shell {
         &self.version
     }
 
-    /// What the daemon says of an update: the Version section and the sidebar's foot show it,
+    /// The page of what is new, whose notes the top bar's button says too.
+    pub fn whats_new(&self) -> &Entity<crate::whats_new::WhatsNewPage> {
+        &self.whats_new
+    }
+
+    /// What the daemon says of an update: the Version section and the top bar's button show it,
     /// and a daemon of another build than this window's has the window start again from the
     /// binary that replaced it, on the page it shows.
     fn update_shown(&mut self, value: &serde_json::Value, cx: &mut Context<Self>) {
         let shown = crate::version::Shown::of(value);
-        let foot = shown.foot_line();
         let build = shown.build_line();
         let full = shown.full.clone();
         self.version
             .update(cx, |section, cx| section.set_shown(shown, cx));
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_version_line(foot, cx));
         self.whats_new
             .update(cx, |page, cx| page.set_build(Some(build), cx));
         let Some((own, reexec)) = self.build.clone() else {
@@ -5863,15 +5871,13 @@ impl Shell {
         }
     }
 
-    /// What the daemon says is new since the version last run: the page, the sidebar's mark and
+    /// What the daemon says is new since the version last run: the page, the top bar's button and
     /// the Version section follow it. Never opens the page: the user does.
     fn whats_new_shown(&mut self, value: &serde_json::Value, cx: &mut Context<Self>) {
         let notes = crate::whats_new::Notes::of(value);
-        let (mark, since) = (notes.mark(), notes.since.clone());
+        let since = notes.since.clone();
         self.whats_new
             .update(cx, |page, cx| page.set_notes(notes, cx));
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_whats_new(mark, cx));
         self.version
             .update(cx, |section, cx| section.set_whats_new(since, cx));
     }
@@ -8016,19 +8022,23 @@ impl Render for Shell {
     }
 }
 
-/// The top bar: the mark, search, and the bell with the count of what waits for the user.
+/// The top bar: the mark, the update's button while there is something to say of it, search, and
+/// the bell with the count of what waits for the user.
 pub struct TopBar {
     shell: WeakEntity<Shell>,
     /// The unread notifications: those that need the user, and the others.
     counts: (usize, usize),
     online: bool,
     menu: bool,
+    /// The update's button, left of Search, and its panel.
+    update: Entity<UpdateBar>,
 }
 
 impl TopBar {
-    fn new(shell: WeakEntity<Shell>) -> Self {
+    fn new(shell: WeakEntity<Shell>, update: Entity<UpdateBar>) -> Self {
         Self {
             shell,
+            update,
             counts: (0, 0),
             online: true,
             menu: false,
@@ -8154,6 +8164,7 @@ impl Render for TopBar {
                         .child("reconnecting…"),
                 )
             })
+            .child(self.update.clone())
             .child(pressable(
                 div()
                     .id("top-search")

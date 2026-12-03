@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use gpui_design_system::{Icon, Icons};
 use gpui_kit::{AssetSource, Result, SharedString};
 
+/// The update in the top bar: an arrow up in a circle.
+pub const UPDATE: Icon = Icon::Lucide("circle-arrow-up");
 /// The agents: a network of nodes.
 pub const AGENTS: Icon = Icon::Lucide("network");
 /// Hides a project on this machine.
@@ -49,6 +51,7 @@ const STOP_SVG: &[u8] = include_bytes!("../assets/icons/stop.svg");
 gpui_kit::assets::icon_assets!(
     Lucide,
     [
+        CircleArrowUp,
         GitPullRequest,
         Network,
         Ticket,
@@ -112,6 +115,7 @@ mod tests {
         let listed = Assets.list("").unwrap();
         for icon in [
             AGENTS,
+            UPDATE,
             SHIELD,
             PULL_REQUEST,
             TICKET,

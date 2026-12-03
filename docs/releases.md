@@ -651,8 +651,7 @@ is the old one or the new one, never half of one.
   be read (not TOML, or another value) means never too, and the section says why. **Nothing is ever
   downloaded or applied without the user's click** (Download, Restart to update), whatever the
   setting.
-- **The window says it**: the foot of the sidebar (`0.4.0-beta.124 is available`, then
-  `Downloading…`, then `Ready to restart`; it opens the section) and Settings, General, **Version**: this build's version, channel and commit, the
+- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for no agent to run, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
   `--channel` does, and checks for an update at once, the result fading in on the Update row (it
@@ -742,10 +741,12 @@ unreadable to the one it is for.
   keeps them. With the check for updates off the daemon makes no request, and the page says the
   notes were not read, with **Check again** (also for a read that failed: offline, GitHub); a
   user's `flottille changes --since` reads them whatever the setting.
-- **The mark**: at the first start of a newer version, the foot of the sidebar, above the
-  update's place, says **What's new** with a dot. It appears and folds away with a fade, and is
-  the only thing that happens: the page opens when the mark is clicked, and opening it records it
-  for good (the dot and the mark go). Nothing else opens it.
+- **The mark**: at the first start of a newer version, the update's button of the top bar says
+  it with an ink dot (`What's new in 0.4: since 0.4.0-beta.103`), and its popover has a row
+  **What's new in 0.4 · since 0.4.0-beta.103** with a dot. The button unfolds and fades in, folds
+  away and fades out, and is the only thing that happens: the page opens when the row is clicked
+  (until the dialog of #1575), and opening it records it for good (the dots and, with no update
+  waiting, the button go). Nothing else opens it.
 - **The page** is a page of the window, left by going elsewhere: **What's new in 0.4**, under it,
   small, **since 0.4.0-beta.103** and this build's version, channel and commit, then, when the
   release has them, its **Highlights**, then one section per area (Remote, Window, Agents, Tools,

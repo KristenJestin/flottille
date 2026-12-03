@@ -2796,17 +2796,22 @@ fn what_is_new_and_its_mark_are_still_at_rest(cx: &mut TestAppContext) {
     let found = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| window.try_find(id.to_owned()).is_some_and(|f| f.visible()))
     };
-    until(&shell, cx, "the mark appears", |cx| {
-        found(cx, "sidebar-whats-new")
-    });
+    until(&shell, cx, "the button appears", |cx| found(cx, "update"));
     settle(&shell, cx);
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "the mark, (frames drawn, frames asked)"
+        "the top bar's button, (frames drawn, frames asked)"
     );
 
-    cx.update(|window, cx| window.click("sidebar-whats-new", cx));
+    cx.update(|window, cx| window.click("update", cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the popover, (frames drawn, frames asked)"
+    );
+    cx.update(|window, cx| window.click("update-whats-new", cx));
     until(&shell, cx, "the page lists the changes", |cx| {
         found(cx, "whats-new-change-1")
     });
