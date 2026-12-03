@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Answer, Mcp, server_of};
 use flottille_core::protocol::Event;
+use flottille_core::store::Store;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::session::{SessionPage, state_of};
@@ -276,6 +277,7 @@ fn a_subscription_shows_in_the_rail_with_its_pull_request_its_events_and_when_it
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
 
     let listed = rows(&page, cx);
     assert_eq!(listed.len(), 1, "{listed:?}");
@@ -284,14 +286,13 @@ fn a_subscription_shows_in_the_rail_with_its_pull_request_its_events_and_when_it
         label(cx, &format!("subscription-pull-{id}")).unwrap(),
         "#12 of api"
     );
-    assert_eq!(
-        label(cx, &format!("subscription-events-{id}")).unwrap(),
-        "checks, review, approved"
-    );
-    let times = label(cx, &format!("subscription-times-{id}")).unwrap();
+    // Its events and its times are in the title's tooltip (#1640).
+    let tip = tooltip(cx, &format!("subscription-pull-{id}")).unwrap();
     assert!(
-        times.contains("since") && times.contains("expires in 30 min"),
-        "{times}"
+        tip.starts_with("checks, review, approved · ")
+            && tip.contains("since")
+            && tip.contains("expires in 30 min"),
+        "{tip}"
     );
     assert!(
         present(cx, &format!("subscription-cancel-{id}")),
@@ -312,7 +313,7 @@ fn a_session_with_no_subscription_has_no_section(cx: &mut TestAppContext) {
     settle(cx);
     let _ = shell;
 
-    assert!(!present(cx, "rail-subscriptions-title"));
+    assert!(!present(cx, HEADING));
 }
 
 #[gpui_kit::test]
@@ -327,6 +328,7 @@ fn cancel_ends_the_subscription_through_the_daemon_and_the_row_folds_away(cx: &m
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
 
     cx.update(|window, cx| window.click(format!("subscription-cancel-{id}"), cx));
@@ -343,7 +345,7 @@ fn cancel_ends_the_subscription_through_the_daemon_and_the_row_folds_away(cx: &m
     let shown = mcp.call("forge", json!({"action": "show"}));
     assert!(!shown.text.contains("Your subscriptions"), "{}", shown.text);
     assert!(!present(cx, &format!("subscription-pull-{id}")));
-    assert!(!present(cx, "rail-subscriptions-title"));
+    assert!(!present(cx, HEADING));
     // Nothing is delivered of what the agent no longer waits for.
     script(&user, ended());
     a_round(&user);
@@ -375,8 +377,7 @@ fn a_subscription_that_delivers_stays_in_the_rail_until_its_pull_request_is_merg
     until(&shell, cx, "the rail lists the subscription", |cx| {
         !rows(&page, cx).is_empty()
     });
-    let id = rows(&page, cx)[0].id.clone();
-    let times = label(cx, &format!("subscription-times-{id}")).unwrap();
+    let times = rows(&page, cx)[0].times(0);
     assert!(
         times.starts_with("since") && times.ends_with(" · until merged or closed"),
         "{times}"
@@ -817,6 +818,7 @@ fn a_repository_that_is_the_project_folder_is_named_by_the_project_in_the_rail(
         !rows(&page, cx).is_empty()
     });
     settle(cx);
+    unfold_subscriptions(cx);
 
     let id = rows(&page, cx)[0].id.clone();
     assert_eq!(
@@ -889,12 +891,13 @@ fn a_paused_following_says_so_in_the_rail_and_resume_resumes_it(cx: &mut TestApp
         rows(&page, cx).iter().any(|row| row.following)
     });
     settle(cx);
+    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
     assert_eq!(
         label(cx, &format!("subscription-pull-{id}")).unwrap(),
         "Following Docs"
     );
-    let times = label(cx, &format!("subscription-times-{id}")).unwrap();
+    let times = rows(&page, cx)[0].times(0);
     assert!(
         times.starts_with("since") && !times.contains("expires"),
         "{times}"
@@ -982,6 +985,11 @@ fn a_following_says_what_its_session_waits_for_you_and_folds_it_away_once_answer
         json!({"title": "Staging", "brief": "Sign in to staging.", "kind": "led"}),
     );
     assert!(!launched.error, "{}", launched.text);
+    until(&shell, cx, "the rail lists the following", |cx| {
+        rows(&page, cx).iter().any(|row| row.following)
+    });
+    settle(cx);
+    unfold_subscriptions(cx);
 
     until(
         &shell,
@@ -1092,6 +1100,7 @@ fn a_child_asks_below_a_followed_session<'a>(
     });
     // The session's own answers have come and gone: only the child's request is still to come.
     rest(&shell, cx);
+    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
     assert!(rows(&page, cx)[0].waits.is_empty());
     assert!(!present(cx, &format!("subscription-waits-{id}")));
@@ -1205,21 +1214,42 @@ const HEADING: &str = "rail-subscriptions-heading";
 /// The list under it, which scrolls past its maximum height.
 const LIST: &str = "rail-subscriptions-list";
 
-/// [`lead`], its agent having asked to be woken `count` times, for as many reasons.
+/// [`lead`], its agent waiting on `count` wakes, for as many reasons.
 fn lead_waking(user: &User, count: usize) -> (String, Mcp) {
     let (lead, mcp) = lead(user);
-    for n in 0..count {
-        wake(&mcp, n);
+    let answer = mcp.call("wake", json!({"minutes": 20, "why": "the deploy number 0"}));
+    assert!(!answer.error, "{}", answer.text);
+    for n in 1..count {
+        wake(user, n);
     }
     (lead, mcp)
 }
 
-fn wake(mcp: &Mcp, n: usize) {
-    let answer = mcp.call(
-        "wake",
-        json!({"minutes": 20 + n, "why": format!("the deploy number {n}")}),
-    );
-    assert!(!answer.error, "{}", answer.text);
+/// One more wake of the agent, the `n`th: the daemon keeps one wake an agent asked for, so the
+/// others are written beside it, as a restart would find them.
+fn wake(user: &User, n: usize) {
+    let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    let mut wake = store
+        .subscriptions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.source == "timer")
+        .unwrap();
+    wake.id = format!("{}-{n}", wake.id);
+    wake.target = json!({"why": format!("the deploy number {n}")});
+    wake.expires_at += n as u64 * 60_000;
+    store.subscribe(&wake).unwrap();
+}
+
+/// What the tooltip of `id` says, once the pointer rested on it.
+fn tooltip(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    cx.update(|window, cx| window.hover(id.to_owned(), cx));
+    for _ in 0..90 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    label(cx, &format!("{id}-tooltip"))
 }
 
 /// The session open, its `count` subscriptions listed and the window at rest.
@@ -1305,10 +1335,7 @@ fn a_subscription_is_one_line_with_its_details_in_its_tooltip(cx: &mut TestAppCo
     assert!(!present(cx, &format!("subscription-times-{id}")));
 
     // The events, since when and until when are said under the pointer.
-    let title = format!("subscription-pull-{id}");
-    cx.update(|window, cx| window.hover(title.clone(), cx));
-    settle(cx);
-    let tip = label(cx, &format!("{title}-tooltip")).expect("a tooltip");
+    let tip = tooltip(cx, &format!("subscription-pull-{id}")).expect("a tooltip");
     assert!(
         tip.contains("checks, review, approved")
             && tip.contains("since")
@@ -1344,21 +1371,23 @@ fn eight_subscriptions_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn the_section_under_subscriptions_stays_in_sight(cx: &mut TestAppContext) {
     let user = user();
-    let (lead, _mcp) = lead_waking(&user, 8);
-    let (_shell, cx) = listed(&user, &lead, 8, cx);
+    // Twenty of them, drawn whole, would run far past the bottom of the window.
+    let (lead, _mcp) = lead_waking(&user, 20);
+    let (_shell, cx) = listed(&user, &lead, 20, cx);
     unfold_subscriptions(cx);
 
+    // The section ends right under its list, whatever the number of subscriptions, and in
+    // sight: what the rail draws under it starts there.
     let list = bounds_of(cx, LIST);
-    let runs = bounds_of(cx, "rail-runs");
-    assert!(runs.top() >= list.bottom(), "under the list");
+    let section = bounds_of(cx, "rail-subscriptions");
     assert!(
-        runs.top() - list.bottom() <= gpui_design_system::space::MD,
-        "right under it, whatever the number of subscriptions: {runs:?} {list:?}"
+        section.bottom() - list.bottom() <= gpui_design_system::space::MD,
+        "right under the list: {section:?} {list:?}"
     );
-    let rail = bounds_of(cx, "rail-scroll");
+    let rail = bounds_of(cx, "rail");
     assert!(
-        bounds_of(cx, "rail-runs-title").bottom() <= rail.bottom(),
-        "the Runs heading is in sight: {rail:?}"
+        section.bottom() <= rail.bottom(),
+        "what comes under it is in sight: {section:?} {rail:?}"
     );
 }
 
@@ -1380,13 +1409,15 @@ fn two_subscriptions_take_their_own_height_with_no_scrollbar(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_subscription_that_opens_unfolds_inside_the_scrolling_list(cx: &mut TestAppContext) {
     let user = user();
+    script(&user, pull());
     let (lead, mcp) = lead_waking(&user, 7);
     let (shell, cx) = listed(&user, &lead, 7, cx);
     unfold_subscriptions(cx);
     let page = session_page(&shell, cx);
     let before: Vec<String> = rows(&page, cx).into_iter().map(|row| row.id).collect();
 
-    wake(&mcp, 7);
+    // One that opens through the daemon, which says so to the window.
+    subscribe(&mcp, json!(["checks"]));
     until(&shell, cx, "the eighth is listed", |cx| {
         rows(&page, cx).len() == 8
     });
