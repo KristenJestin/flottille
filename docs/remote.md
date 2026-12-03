@@ -3462,14 +3462,18 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   was left as is kept in the app's storage, not in the window's state on a machine (`window.get`),
   so the phone and the window fold apart. "Ended" is one group pinned below every project, its
   rows newest ended first by their last exchange (the view has no `ended_at`).
-- **What the phone lists of the sessions an agent launched** (#1522): the window moves such a
-  session to its launcher's Agents panel; the phone has none, so the session is a row under its
-  launcher's, folded, in the one list. A launched session whose launcher is not a row of the same
-  group (another project, a launcher the phone does not list, a live session of an ended launcher,
-  an ended session of a live one) keeps a row of its own, as the window keeps one for a session
-  whose launcher is no row yet: none disappears. An ended session sits under its launcher in
-  "Ended" only when that is ended too, and "leads N" counts the launched sessions that live. A
-  session handed to the user (`led_by` none) is the user's own, whatever launched it.
+- **What the phone lists of the sessions an agent launched** (#1522): exactly what the window
+  lists. The window moves a session to its launcher's Agents panel when its launcher is a known
+  row, in any project and in any group (`Snapshot::launched`); the phone has no panel, so the
+  session is under that launcher's row, folded, wherever the row is: a session launched in
+  another project is under its launcher's project, a live session of an ended launcher is under
+  it in "Ended", an ended session of a live launcher is under it in the list and in "Ended" is
+  nothing of it. The decision lives in the core (`flottille-mobile`: a session has a `pilot` only
+  when its launcher is a session it lists, found by the launch's own `launched_from` when it has
+  one, a loop of launchers dropping the edge that closes it), tested on the window's cases; the
+  Kotlin only draws it. A session whose launcher is no row the phone lists yet keeps a row of its
+  own until it is, as in the window. "Leads N" counts every launched session of the row, ended
+  included. A session handed to the user (`led_by` none) is the user's own, whatever launched it.
 - **A renamed session's row on the phone gains a line for its key** (#1488): the phone's row has a
   second line only for a pilot or an ended session, not the window's two, so a renamed session that
   has a key is one line higher than the others, and that line unfolds.
