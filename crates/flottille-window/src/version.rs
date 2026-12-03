@@ -24,9 +24,9 @@ use gpui_design_system::{
     awaiting, changing, hoverable, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
+    div, px,
 };
 use serde_json::{Value, json};
 
@@ -936,8 +936,8 @@ impl VersionSection {
                         div()
                             .id("update-title")
                             .aria_label(title.clone())
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text()
+                            .medium()
                             .text_color(p.text)
                             .child(title)
                             .test_support(),
@@ -952,7 +952,7 @@ impl VersionSection {
                             .test_support(),
                     ),
             )
-            .child(div().text_size(px(13.)).text_color(p.text).child(state))
+            .child(div().ui_text().text_color(p.text).child(state))
             .child(
                 presence(
                     "update-download-line",
@@ -1018,52 +1018,61 @@ impl VersionSection {
                 })
                 .gap(space::SM),
             )
-            .child(div().h(px(1.)).bg(p.line))
+            // The ways on, under a line.
             .child(
-                presence_of(
-                    "update-whats-new-line",
-                    news.map(|news| news.line),
-                    move |line| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Button::quiet("update-whats-new", line)
-                                        .full_width()
-                                        .on_click(move |_, window, cx| {
-                                            close_news(window, cx);
-                                            to_news
-                                                .update(cx, |this, cx| {
-                                                    this.open_whats_new(window, cx)
-                                                })
-                                                .ok();
-                                        }),
-                                ),
-                            )
-                            // The dot says it was not opened yet.
-                            .children(unread.then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .pt(space::SM)
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(
+                        presence_of(
+                            "update-whats-new-line",
+                            news.map(|news| news.line),
+                            move |line| {
                                 div()
-                                    .id("update-whats-new-dot")
-                                    .flex_none()
-                                    .child(Badge::dot(DotKind::Ink))
-                                    .test_support()
-                            }))
-                            .into_any_element()
-                    },
-                )
-                .gap(space::SM),
-            )
-            .child(
-                Button::quiet("update-settings", "Version settings")
-                    .full_width()
-                    .on_click(move |_, window, cx| {
-                        close_settings(window, cx);
-                        to_settings
-                            .update(cx, |this, cx| this.open_settings(window, cx))
-                            .ok();
-                    }),
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Button::quiet("update-whats-new", line)
+                                                .full_width()
+                                                .on_click(move |_, window, cx| {
+                                                    close_news(window, cx);
+                                                    to_news
+                                                        .update(cx, |this, cx| {
+                                                            this.open_whats_new(window, cx)
+                                                        })
+                                                        .ok();
+                                                }),
+                                        ),
+                                    )
+                                    // The dot says it was not opened yet.
+                                    .children(unread.then(|| {
+                                        div()
+                                            .id("update-whats-new-dot")
+                                            .flex_none()
+                                            .child(Badge::dot(DotKind::Ink))
+                                            .test_support()
+                                    }))
+                                    .into_any_element()
+                            },
+                        )
+                        .gap(space::SM),
+                    )
+                    .child(
+                        Button::quiet("update-settings", "Version settings")
+                            .full_width()
+                            .on_click(move |_, window, cx| {
+                                close_settings(window, cx);
+                                to_settings
+                                    .update(cx, |this, cx| this.open_settings(window, cx))
+                                    .ok();
+                            }),
+                    ),
             )
             .into_any_element()
     }
