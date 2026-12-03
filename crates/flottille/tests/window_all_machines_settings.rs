@@ -20,7 +20,7 @@ use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::all_settings::{AllSettings, DEFAULT_SAID};
 use flottille_window::link::Sign;
-use flottille_window::shared_mark::{ALL, THIS};
+use flottille_window::shared_mark::ALL;
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -465,7 +465,7 @@ fn rules_changed_on_a_machine_are_its_own_until_it_uses_all_machines(cx: &mut Te
     click(&shell, "settings-tabs-agents", cx);
 
     until(&shell, cx, "the rules are the server's own", |cx| {
-        label(cx, "shared-rules-mark-tag").as_deref() == Some(THIS)
+        label(cx, "shared-rules-mark-tag").as_deref() == Some("server")
     });
     settle(&shell, cx);
     assert_eq!(label(cx, "shared-rules-reset").as_deref(), Some(USE_ALL));
@@ -699,7 +699,7 @@ fn a_shade_chosen_on_a_machine_stays_marked_when_all_machines_change(cx: &mut Te
     choose(&shell, "server", cx);
 
     until(&shell, cx, "the server's shade is marked", |cx| {
-        label(cx, "shared-appearance-mark-tag").as_deref() == Some(THIS)
+        label(cx, "shared-appearance-mark-tag").as_deref() == Some("server")
     });
     assert_eq!(
         call(&server, "appearance.show", json!({}))["shade"],

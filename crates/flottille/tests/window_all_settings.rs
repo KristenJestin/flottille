@@ -217,7 +217,7 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     click(&shell, "settings-tabs-agents", cx);
 
     until(&shell, cx, "the section is the server's own", |cx| {
-        label(cx, "shared-sessions-mark-tag").as_deref() == Some(THIS)
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some("server")
     });
     settle(&shell, cx);
     assert_eq!(label(cx, "shared-sessions-reset").as_deref(), Some(USE_ALL));
@@ -237,6 +237,26 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     eventually("the server follows all machines again", || {
         call(&server, "sessions.show")["days"] == 30
     });
+}
+
+/// From pc's window, pc's own page says "This machine"; another machine's names it.
+#[gpui_kit::test]
+fn on_the_windows_own_page_a_changed_section_says_this_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    share(&pc, json!({"sessions.end_inactive_days": "30"}));
+    eventually("pc follows", || call(&pc, "sessions.show")["days"] == 30);
+    pc.user.call("sessions.set", json!({"days": 3})).unwrap();
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    click(&shell, "settings-tabs-agents", cx);
+
+    until(&shell, cx, "the section is pc's own", |cx| {
+        label(cx, "shared-sessions-mark-tag").as_deref() == Some(THIS)
+    });
+    assert_eq!(
+        label(cx, "shared-new-sessions-mark-tag").as_deref(),
+        Some(ALL)
+    );
 }
 
 #[gpui_kit::test]
