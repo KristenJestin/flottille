@@ -424,10 +424,18 @@ fn a_long_label_and_the_mark_never_overlap_in_a_narrow_window(cx: &mut TestAppCo
     until(&shell, cx, "the server's About you is read", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some_and(|s| s.all.is_some()))
     });
-    cx.simulate_resize(size(px(380.), px(2400.)));
+    cx.simulate_resize(size(px(300.), px(2400.)));
     settle(&shell, cx);
 
     let keys = ["name", "pronouns", "notes"];
+    // The column is too narrow for the longest label, the mark and the way back side by side:
+    // without that, nothing here could overlap.
+    let (box_left, box_right) = span(cx, "about-notes-box").expect("the field");
+    assert!(
+        box_right - box_left < 400.0,
+        "the column is not narrow: {}",
+        box_right - box_left
+    );
     let apart = |cx: &mut VisualTestContext, state: &str| {
         for key in keys {
             let (_, text_right) = span(cx, &format!("about-{key}-label-text")).expect(key);
