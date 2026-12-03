@@ -2614,7 +2614,11 @@ impl ProjectSettingsPage {
                     cx.background_executor().now() + STAGGER * MAX_STAGGER as u32 + ENTER,
                 ));
             }
-            _ => self.scroll.set_offset(Point::default()),
+            // A scroll to the tracker still under way is dropped: this tab starts at its top.
+            _ => {
+                self.scroll_to = None;
+                self.scroll.set_offset(Point::default());
+            }
         }
         self.revealed = Some(at);
         cx.notify();
