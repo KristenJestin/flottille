@@ -179,7 +179,8 @@ fn install_when_idle_is_chosen_on_all_machines(cx: &mut TestAppContext) {
     shell.update(cx, |s, _| s.sign_with(signing(&pc)));
     all_machines(&shell, cx);
 
-    // Four choices: the kit's select.
+    // Four choices: the kit's select, opened then chosen in.
+    click(&shell, "all-update-check", cx);
     click(&shell, "all-update-check-install", cx);
     click(&shell, "all-updates-save", cx);
 
