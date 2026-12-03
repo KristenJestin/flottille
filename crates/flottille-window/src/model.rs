@@ -4194,6 +4194,43 @@ mod tests {
     }
 
     #[test]
+    fn a_row_under_its_pilot_says_its_wait_in_the_words_of_this_machine() {
+        // Idle in its machine's list, its ghost says it waits for a wake.
+        let line = agent("a1", None, "idle", None);
+        let wake = json!([{"agent": "a1", "source": "timer", "events": ["wake"],
+            "target": {"why": "later"}, "expires_at": 600_000}]);
+        let mut machines = led_on_server("started", Some("session-turn-ended"), Some("idle"));
+        let listed = machines.lists.machines[0]
+            .1
+            .iter_mut()
+            .find(|l| l.id == "a1")
+            .unwrap();
+        listed.line = line.clone();
+        listed.subscriptions = wake.clone();
+        let row = the_led_row(&machines);
+
+        // The same session on this machine.
+        let here = Snapshot::build(Answers {
+            projects: &json!({"projects": [{"name": "app", "folder": "/work/app"}]}),
+            workspaces: &json!({"workspaces": []}),
+            agents: &json!({"agents": [line]}),
+            approvals: &json!({}),
+            vault_asks: &json!({"asks": []}),
+            needs_user: &HashSet::new(),
+            questions: &HashMap::new(),
+            briefs: &HashMap::new(),
+            commands: &json!({"commands": []}),
+            subscriptions: &json!({"subscriptions": wake}),
+        });
+        let here = here.sessions.iter().find(|s| s.id == "a1").unwrap();
+        assert_eq!(here.mark, Some(AgentState::Waiting));
+        assert_eq!(row.mark, here.mark);
+        assert_eq!(row.mark_said, here.mark_said);
+        assert_eq!(row.waits, here.waits);
+        assert_eq!(row.elsewhere.as_ref().unwrap().state, "waiting");
+    }
+
+    #[test]
     fn a_held_launch_needs_you_before_its_machine_lists_it() {
         let row = the_led_row(&led_on_server("held", None, None));
         assert_eq!(row.mark, Some(AgentState::NeedsYou));
