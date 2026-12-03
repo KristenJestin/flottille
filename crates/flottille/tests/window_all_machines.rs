@@ -302,36 +302,41 @@ fn a_field_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
 
     type_name(&editor, "Samuel", cx);
     settle(&shell, cx);
-    click(&shell, "about-save", cx);
+    // Not `click`: it settles 40 frames, and the way back may unfold inside them, before a frame
+    // is sampled. The tag's right edge is followed from the click on, every frame: it is what the
+    // way back pushes, whatever width the tag's word has.
+    cx.update(|window, cx| window.click("about-save".to_owned(), cx));
+    let right = |cx: &mut VisualTestContext| span(cx, "about-name-mark-tag").expect("the tag").1;
+    let mut rights = vec![right(cx)];
     // The page is another machine's, seen from pc's window: the mark names it, since "This
     // machine" would read as pc.
     let deadline = Instant::now() + Duration::from_secs(60);
     while label(cx, "about-name-mark-tag").as_deref() != Some("server") {
         assert!(Instant::now() < deadline, "the mark never changed");
         step(&shell, cx);
+        rights.push(right(cx));
         std::thread::sleep(Duration::from_millis(25));
     }
-    // The way back unfolds beside the tag: the tag slides left through in-between positions
-    // instead of jumping, and ends where the way back leaves it.
-    let mut lefts = vec![left(cx, "about-name-mark-tag").expect("the tag")];
+    // The way back unfolds beside the tag as the word changes: the tag slides left through
+    // in-between positions instead of jumping, and ends where the way back leaves it.
     for _ in 0..40 {
         step(&shell, cx);
-        lefts.push(left(cx, "about-name-mark-tag").expect("the tag"));
+        rights.push(right(cx));
         std::thread::sleep(Duration::from_millis(25));
     }
     settle(&shell, cx);
-    let ended = left(cx, "about-name-mark-tag").expect("the tag");
-    let first = lefts[0];
+    let ended = right(cx);
+    let first = rights[0];
     assert!(ended < first, "the tag did not move: {first} to {ended}");
     assert!(
-        lefts
+        rights
             .iter()
             .any(|at| ended + 1.0 < *at && *at < first - 1.0),
-        "the tag jumped to its place: {lefts:?}"
+        "the tag jumped to its place: {rights:?}"
     );
     assert!(
-        lefts.windows(2).all(|pair| pair[1] <= pair[0] + 0.5),
-        "the tag went back and forth: {lefts:?}"
+        rights.windows(2).all(|pair| pair[1] <= pair[0] + 0.5),
+        "the tag went back and forth: {rights:?}"
     );
     let (back_left, back_right) = span(cx, "about-name-reset").expect("the way back");
     let (_, tag_right) = span(cx, "about-name-mark-tag").expect("the tag");
@@ -357,11 +362,6 @@ fn a_field_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     assert_eq!(tops(cx), at_rest, "the way back pushed a field");
     assert_eq!(about(&server)["own"], json!([]));
     assert_eq!(about(&server)["name"], about(&server)["all"]["name"]);
-}
-
-/// The left edge of the element `id`.
-fn left(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
-    span(cx, id).map(|(left, _)| left)
 }
 
 /// The left and right edges of the element `id`.
