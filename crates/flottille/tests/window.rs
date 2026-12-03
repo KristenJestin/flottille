@@ -13719,9 +13719,11 @@ fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_folds(
         "it moved up: {alone:?} {waits:?}"
     );
 
-    // It folds away: the icon comes back down, and the line with it.
+    // It folds away: the icon comes back down, and the line with it. A cancelled wake is read
+    // with the tree at the lead's next turn, which ends with nothing left to wait for.
     let cancelled = mcp.call("wake", json!({"cancel": true}));
     assert!(!cancelled.error, "{}", cancelled.text);
+    send(&user, &lead, "go on");
     until(&shell, cx, "the waiting line folded away", |cx| {
         cx.update(|window, _| window.try_find(waiting.clone()).is_none())
     });
