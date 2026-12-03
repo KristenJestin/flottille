@@ -1037,26 +1037,35 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
 
 #[gpui_kit::test]
 fn a_failed_check_is_said_by_the_top_bar_and_not_by_a_toast(cx: &mut TestAppContext) {
-    let user = User::new();
-    let (shell, cx) = bar_window(&user, cx);
+    // A daemon that checks, where nothing answers: the check fails, as offline does.
+    let user = User::new()
+        .with_update_check()
+        .with_env("FLOTTILLE_RELEASES", "http://127.0.0.1:9/repos/o/r");
+    let (shell, cx) = window(&user, cx);
 
-    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    until(&shell, cx, "the top bar says the check failed", |cx| {
+        label(cx, "update").as_deref() == Some("Could not check for an update")
+    });
     advance(cx, PANEL * 2);
-
     assert_eq!(dot(cx), Some("needs"));
-    assert_eq!(
-        label(cx, "update").as_deref(),
-        Some("Could not check for an update")
-    );
-    let toasts = shell.read_with(cx, |s, cx| s.toasts().read(cx).toasts().count());
-    assert_eq!(toasts, 0, "the bar says it, nothing pops up");
     click(cx, "update");
     assert_eq!(
         label(cx, "update-state-text").as_deref(),
         Some("Could not check for an update"),
         "and the panel's first line"
     );
-    assert!(visible(cx, "update-check"), "Check again");
+    assert!(label(cx, "update-message").is_some(), "with its reason");
+
+    // Check again reaches the daemon, which fails again: still no toast.
+    click(cx, "update-check");
+    until(&shell, cx, "the daemon checked again", |cx| {
+        advance(cx, Duration::from_millis(200));
+        !shell.read_with(cx, |s, cx| s.version().read(cx).shown().unwrap().checking)
+    });
+    advance(cx, PANEL * 2);
+    assert_eq!(dot(cx), Some("needs"));
+    let toasts = shell.read_with(cx, |s, cx| s.toasts().read(cx).toasts().count());
+    assert_eq!(toasts, 0, "the bar says it, nothing pops up");
 }
 
 #[gpui_kit::test]
@@ -1309,13 +1318,25 @@ fn version_settings_opens_settings_at_the_version(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
-    let user = User::new();
+    // A session ended: the foot has its Ended group.
+    let user = with_a_long_turn();
+    add_project(&user);
+    let agent = start(&user, "hello");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "the turn never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    user.call("agent.stop", json!({"agent": agent})).unwrap();
     let (shell, cx) = bar_window(&user, cx);
+    until(&shell, cx, "the foot holds Ended", |cx| {
+        visible(cx, "ended-footer")
+    });
+    // An update and what is new waiting: they are in the top bar, whatever they say.
     say(&shell, build_says(json!({"latest": LATEST})), cx);
     new_since(&shell, Some("0.4.5-beta.3"), false, cx);
     advance(cx, PANEL * 2);
 
-    // The update and what is new are in the top bar, whatever they say.
     assert!(visible(cx, "update"));
     for id in [
         "sidebar-whats-new",
@@ -1324,4 +1345,78 @@ fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
     ] {
         assert!(!visible(cx, id), "{id}");
     }
+    // Nothing is under Ended: its footer is the sidebar's last row.
+    let bottom = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| f32::from(window.find(id.to_owned()).bounds().bottom()))
+    };
+    let (ended, sidebar) = (bottom(cx, "ended-footer"), bottom(cx, "sidebar"));
+    assert!(
+        (ended - sidebar).abs() < 0.5,
+        "the foot ends with Ended: {ended} against {sidebar}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_recheck_after_a_failed_check_keeps_the_button(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    advance(cx, PANEL * 2);
+    assert_eq!(dot(cx), Some("needs"));
+
+    // The daemon keeps the failure while it checks again (every 6 hours, or Check again).
+    say(
+        &shell,
+        build_says(json!({"failed": "offline", "checking": true})),
+        cx,
+    );
+    advance(cx, PANEL * 2);
+    assert!(visible(cx, "update"), "the button stays while it checks");
+    assert_eq!(width(cx, "update-slot"), Some(28.), "and does not fold");
+    assert_eq!(dot(cx), Some("needs"));
+    click(cx, "update");
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("Checking…"),
+        "the panel says it checks"
+    );
+
+    // Still offline: the failure is as it was.
+    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    advance(cx, PANEL * 2);
+    assert_eq!(dot(cx), Some("needs"));
+    assert_eq!(width(cx, "update-slot"), Some(28.));
+}
+
+#[gpui_kit::test]
+fn a_download_of_unknown_size_says_so_in_the_top_bar(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+
+    say(&shell, downloading(5_000_000, None), cx);
+    advance(cx, PANEL * 2);
+
+    // No share to fill a ring with: the dot of a build to download, the tooltip without a share.
+    assert_eq!(dot(cx), Some("run"));
+    assert!(!visible(cx, "update-ring-1"), "no ring");
+    assert_eq!(
+        label(cx, "update").as_deref(),
+        Some(format!("Downloading {NEWER}").as_str())
+    );
+    click(cx, "update");
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("Downloading…")
+    );
+    assert_eq!(
+        label(cx, "update-amount").as_deref(),
+        Some("5.0 MB"),
+        "the bytes received, no total"
+    );
+    let track = width(cx, "update-bar-1").unwrap();
+    let stripe = width(cx, "update-bar-1-fill").unwrap();
+    assert!(stripe > 0. && stripe < track, "an indeterminate stripe");
+    let first = left(cx, "update-bar-1-fill");
+    advance(cx, Duration::from_millis(300));
+    assert_ne!(left(cx, "update-bar-1-fill"), first, "the stripe moves");
 }
