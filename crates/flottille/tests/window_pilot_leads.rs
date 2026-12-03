@@ -1107,11 +1107,8 @@ fn a_lasting_launch_and_a_child_share_one_row(cx: &mut TestAppContext) {
         label(cx, format!("rail-runs-on-{led}"))
     );
     // The branch line turns into it, and the child's goes on to it.
-    assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
-    assert!(
-        present(cx, format!("elbow-below-{child}")),
-        "the child's line stops"
-    );
+    assert!(present(cx, turn_of(&led)), "no branch line");
+    assert!(present(cx, below_of(&child)), "the child's line stops");
 }
 
 #[gpui_kit::test]
@@ -1136,7 +1133,7 @@ fn the_only_led_row_of_a_pilot_is_tied_to_it(cx: &mut TestAppContext) {
         )
     });
     assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
-    assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
+    assert!(present(cx, turn_of(&led)), "no branch line");
 }
 
 /// A pilot in `atlas` with one live child, `Review`, and no led session: their ids.
@@ -1233,7 +1230,7 @@ fn a_led_launch_that_ends_leaves_no_line_under_the_last_child(cx: &mut TestAppCo
     settle(cx);
     assert!(present(cx, row.clone()), "the launch's row");
     assert!(
-        present(cx, format!("elbow-below-{child}")),
+        present(cx, below_of(&child)),
         "the child's line goes on to the launch"
     );
 
@@ -1242,7 +1239,7 @@ fn a_led_launch_that_ends_leaves_no_line_under_the_last_child(cx: &mut TestAppCo
     settle(cx);
     assert!(!present(cx, row), "the row is gone");
     assert!(
-        !present(cx, format!("elbow-below-{child}")),
+        !present(cx, below_of(&child)),
         "a line that leads to nothing"
     );
 }
@@ -1274,15 +1271,9 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
     assert_eq!(remote.left(), kid.left(), "{kid:?} {remote:?}");
     assert!(kid.bottom() <= remote.top(), "{kid:?} {remote:?}");
     // Its branch line turns into it, and its sibling's goes on to it.
-    assert!(present(cx, format!("elbow-turn-{key}")), "no branch line");
-    assert!(
-        present(cx, format!("elbow-below-{child}")),
-        "the sibling's line stops"
-    );
-    assert!(
-        !present(cx, format!("elbow-below-{key}")),
-        "the last line goes on"
-    );
+    assert!(present(cx, turn_of(&key)), "no branch line");
+    assert!(present(cx, below_of(&child)), "the sibling's line stops");
+    assert!(!present(cx, below_of(&key)), "the last line goes on");
 }
 
 #[gpui_kit::test]
@@ -1433,4 +1424,14 @@ fn the_agents_panel_scrolls_within_its_height(cx: &mut TestAppContext) {
     });
     let overflow = rail.read_with(cx, |rail, _| rail.agents_overflow());
     assert!(overflow > 0.0, "it scrolls: {overflow}");
+}
+
+/// The turn of the kit's connector on the rail's row `row`.
+fn turn_of(row: &str) -> ElementId {
+    gpui_design_system::tie_turn_id(ElementId::Name(row.to_owned().into()))
+}
+
+/// The line that goes on below the turn on the rail's row `row`.
+fn below_of(row: &str) -> ElementId {
+    gpui_design_system::tie_below_id(ElementId::Name(row.to_owned().into()))
 }

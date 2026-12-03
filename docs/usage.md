@@ -40,6 +40,55 @@ that some agents give is kept in the store as it is, and is not shown here.
   no ratio.
 - Turns in the main checkout (`main`) are in the totals, never in a task.
 
+## What a turn was for: `purpose`
+
+Each turn records what it was for, from what launched its agent: set by the launch, never guessed
+from a title, and the same for the agents an agent launched. One closed list, its words the same in
+the store, `usage.stats`, `flottille usage` and the window:
+
+- `session`: the user's session and the agents it launched, the sessions it led included (each is
+  a session of its own);
+- `review`: an agent of a review, its pilot or one of its passes, the agents Review launched
+  (`extensions.md`, "Review"). The pass's title says the review's dimension (`Review: bugs`,
+  `Review: security`), and each row keeps the review's pilot, which one review's agents share;
+- `judge`: the Auto judge's turn, judging a call of a session's agent (`design.md` §7);
+- `compaction`: Flottille's compactor summarising an agent (`design.md` §5.8);
+- `routine`: a routine's run; nothing launches one yet, the word is kept for it;
+- `spec`: a session Specs started to write a spec, and its agents (`extensions.md`, "Specs").
+  The session Specs launches to develop a spec does a task's work: it is a `session`.
+
+**`role` is not `purpose`.** The role is the kind of agent (`lead`, `worker`, the role a launch
+named), what it is told to be; the purpose is the work it was launched for. A review's passes and
+a session's child are both `worker`s; only the purpose tells the review apart.
+
+The judge and the compactor are a model asked one question, not an agent of the tree: their turn
+is counted in the session of the agent they judged or summarised, in its place, under their own
+name (`judge`, `compactor`), and is none of the session's agents' turns (a ticket's time spent
+leaves it out). When the agent is one of a review's, the turn also keeps the review's pilot: it is
+part of that review's cost. A launch another machine asked for is judged here with no session of
+this machine: its turn has an empty session.
+
+## The effort
+
+Each turn records the reasoning effort its agent ran with (`low` … `max`, the provider's own
+words), or none, empty, when the agent had no such setting. The judge runs with none; the
+compactor with the effort its settings give.
+
+Rows recorded before the purpose and the effort were read as `unknown`, in both splits: never as
+none, nor as a session.
+
+## The cost of a review
+
+Beside the cost of a task, the statistics give the cost of one review on average: the weighted
+tokens of a review's turns, its agents' and the judgements and compactions done for them, over the
+number of reviews they were (a review is its pilot), how many agents a review ran on average (its
+own, the judge and the compactor not counted), the efforts they ran at, and its share of the cost
+per merged task, so that "a review costs X % of a task" is read directly. A review's turns are in
+its task's cost already: the share says how much of it. The share is a ratio of two averages, the
+cost of a review over the cost per merged task, not the part of one task's cost its reviews took;
+and a review run outside a workspace (of the project folder, or of a pull request) is in no task,
+while its cost is in the review's.
+
 ## What was on: `tuning`
 
 Each turn records the optimisations that were on during it, as a sorted, comma-separated list of
@@ -51,7 +100,12 @@ replayed tasks. Rows recorded before the list existed read as empty.
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
 **Usage** tab of Settings read the same numbers, over a period, of every project or of one, split
-by day, model, provider, role or tuning.
+by day, model, provider, role, tuning, effort, purpose or session. A split by session lists the
+sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
+part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
+second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost
+per merged task, a bar per purpose with its share of the total, and the costliest sessions, each
+opening its session.
 
 ## Defaults taken, to confirm
 
@@ -65,3 +119,17 @@ by day, model, provider, role or tuning.
 - **Days are the machine's own**: a turn's day is the day it started, in the machine's time zone.
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
+- **A purpose is read from the launch records** when the turn ends: Review's record of its pilot
+  and passes, Specs' record of the sessions it started to write a spec, walking up from the agent
+  to its root. Nothing launches a routine yet, so no turn is `routine` today.
+- **Developing a spec is a `session`**: the work of its development session is a task's; only
+  writing the spec is `spec`.
+- **The walk stops at a parent on another machine**: an agent launched here by an agent of another
+  machine is counted where it ran, as a `session`, whatever its parent there was for.
+- **A judgement or a compaction whose turn did not end is not counted**: one that timed out or
+  failed gave no answer, and no usage is known of it.
+- **The effort is the one the agent said it took, or the one chosen**, as what an agent runs on is
+  said (`tools.md`, "What an agent runs on"): an effort the user changes is counted from the turn
+  after the agent took it.
+- **Any two splits combine**, not only `purpose,effort` and `purpose,model`; the same one twice is
+  refused.

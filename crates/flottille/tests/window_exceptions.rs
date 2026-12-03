@@ -12,13 +12,16 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
 use flottille_window::Shell;
-use flottille_window::exceptions::ExceptionRow;
+use flottille_window::exceptions::{ExceptionList, ExceptionRow};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
+
+/// The most a list of the rail is tall.
+const LIST_MAX: gpui_kit::Pixels = px(flottille_window::session::RAIL_LIST_MAX);
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -349,4 +352,46 @@ fn the_exception_of_a_sub_agent_is_listed_on_the_session_with_its_holder(cx: &mu
     settle(cx);
     assert!(!present(cx, &format!("exception-said-{worker}-force-push")));
     assert!(store.exception(&worker, "force-push").unwrap().is_none());
+}
+
+/// The rail's Exceptions section alone, in a window as wide as the rail, holding `count` rows.
+fn exceptions_of(count: usize, list: &Entity<ExceptionList>, cx: &mut VisualTestContext) {
+    let rows = (0..count)
+        .map(|n| {
+            ExceptionRow::of(&json!({
+                "session": "a1", "rule": format!("rule-{n}"), "why": "To publish the branch.",
+                "granted_at": 0, "scope": {"branch": "app/login"},
+            }))
+        })
+        .collect();
+    list.update(cx, |list, cx| list.set(rows, cx));
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn many_exceptions_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let (list, cx) = cx.add_window_view(|_, _| {
+        ExceptionList::new(gpui_kit::WeakEntity::new_invalid(), "a1".into())
+    });
+    cx.simulate_resize(size(px(290.), px(800.)));
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("rail-exceptions-list").bounds().size.height)
+    };
+
+    // A few take their own height, with no bar.
+    exceptions_of(1, &list, cx);
+    let one = height(cx);
+    assert!(one < LIST_MAX, "{one:?}");
+    assert!(!present(cx, "rail-exceptions-list-scrollbar"));
+
+    // Many stop at the rail's maximum and scroll inside it.
+    exceptions_of(8, &list, cx);
+    assert_eq!(height(cx), LIST_MAX);
+    assert!(present(cx, "rail-exceptions-list-scrollbar"));
 }

@@ -26,7 +26,7 @@ use flottille_window::project_settings::{
 use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
-use flottille_window::state::icon_id;
+use flottille_window::state::{Mark, icon_id, mark_id};
 use flottille_window::tree::{project_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
@@ -13811,7 +13811,11 @@ fn the_project_page_says_when_the_default_cannot_be_followed(cx: &mut TestAppCon
 }
 
 /// The bounds of the element `id` of the open window.
-fn bounds_of(cx: &mut VisualTestContext, id: String) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+fn bounds_of(
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
     cx.update(|window, _| window.find(id).bounds())
 }
 
@@ -13832,32 +13836,227 @@ fn lead_and_two_workers<'a>(
     (lead, first, second, cx)
 }
 
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// The middle of the vertical line a turn draws: its left border, one pixel wide.
+fn line_x(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.left() + gpui_kit::px(0.5)
+}
+
+/// Where a turn meets its row: its bottom border, one pixel high.
+fn turn_y(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.bottom() - gpui_kit::px(0.5)
+}
+
+/// The turn of the kit's connector on the rail's row `row`.
+fn turn_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The line that goes on below the turn on the row `row`.
+fn below_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_below_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The shape the state icon of the row `row` is drawn with, and the bounds of that shape.
+fn glyph_of(cx: &mut VisualTestContext, row: &str) -> (Mark, gpui_kit::Bounds<gpui_kit::Pixels>) {
+    let scope = format!("rail-mark-{row}");
+    cx.update(|window, _| {
+        let within = window.within(scope.clone());
+        [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| {
+            within
+                .try_find(mark_id(mark))
+                .map(|found| (mark, found.bounds()))
+        })
+        .unwrap_or_else(|| panic!("no icon drawn in {scope}"))
+    })
+}
+
 #[gpui_kit::test]
-fn a_child_s_elbow_turns_at_the_middle_of_its_mark(cx: &mut TestAppContext) {
+fn a_parent_s_line_leaves_from_the_middle_of_its_icon(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let (mark, icon) = glyph_of(cx, &lead);
+    assert_eq!(mark, Mark::Hollow, "a lead between its turns");
+    let turn = bounds_of(cx, turn_of(&first));
+    assert!(
+        near(line_x(turn), icon.center().x),
+        "under the middle of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+    assert!(
+        near(turn.top(), icon.bottom()),
+        "from the bottom of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_ends_at_its_icon_s_middle(cx: &mut TestAppContext) {
     let user = team_user();
     let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
     for child in [&first, &second] {
-        let row = bounds_of(cx, format!("rail-row-{child}"));
-        let turn = bounds_of(cx, format!("elbow-turn-{child}"));
-        let mark = bounds_of(cx, format!("rail-mark-{child}"));
-        let name = bounds_of(cx, format!("rail-name-{child}"));
-        let wrapper = bounds_of(cx, format!("rail-agent-{child}"));
-        // The line of the turn is the last pixel of its box.
-        let at = turn.bottom() - gpui_kit::px(0.5);
+        let (mark, icon) = glyph_of(cx, child);
+        assert_eq!(mark, Mark::Spinner, "a worker in its turn");
+        let turn = bounds_of(cx, turn_of(child));
         assert!(
-            f32::from(at - mark.center().y).abs() <= 1.,
-            "at the middle of the mark: {turn:?} {mark:?} {row:?}"
+            near(turn.right(), icon.left()),
+            "against the left side of the drawn icon: {turn:?} {icon:?}"
         );
         assert!(
-            at > name.top() && at < row.bottom() - gpui_kit::px(4.),
-            "in the row, not at its bottom: {turn:?} {name:?} {row:?}"
-        );
-        assert!(
-            turn.right() <= row.left() && turn.left() > wrapper.left(),
-            "it runs into the row from the left: {turn:?} {row:?} {wrapper:?}"
+            near(turn_y(turn), icon.center().y),
+            "at the vertical middle of the icon: {turn:?} {icon:?}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_two_line_row_is_met_at_its_icon_not_between_its_lines(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let turn = bounds_of(cx, turn_of(&first));
+    let (_, icon) = glyph_of(cx, &first);
+    let name = bounds_of(cx, format!("rail-name-{first}"));
+    let said = bounds_of(cx, format!("rail-runs-on-{first}"));
+    assert!(
+        f32::from(icon.center().y - name.center().y).abs() <= 1.,
+        "the icon sits on the first line: {icon:?} {name:?}"
+    );
+    let at = turn_y(turn);
+    assert!(
+        at > name.top() && at < name.bottom() && at < said.top(),
+        "the turn meets the first line, not between the two: {turn:?} {name:?} {said:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_line_stops_at_the_last_child(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
+
+    let below = bounds_of(cx, below_of(&first));
+    let last = bounds_of(cx, turn_of(&second));
+    let (_, icon) = glyph_of(cx, &second);
+    assert!(
+        near(below.left(), last.left()),
+        "one line down to the last child: {below:?} {last:?}"
+    );
+    assert!(
+        near(turn_y(last), icon.center().y),
+        "it ends in the last child's turn: {last:?} {icon:?}"
+    );
+    cx.update(|window, _| {
+        assert!(
+            window.try_find(below_of(&second)).is_none(),
+            "nothing runs on below the last child"
+        );
+        assert!(
+            window
+                .try_find(gpui_design_system::tie_through_id(
+                    gpui_kit::ElementId::Name(second.clone().into()),
+                    0
+                ))
+                .is_none(),
+            "nothing runs past the last child"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds(
+    cx: &mut TestAppContext,
+) {
+    let user = team_user();
+    let (lead, mcp, _) = lead_in_w(&user);
+    let (first, _a) = worker(&user, &mcp, "build the form");
+    let (_second, _b) = worker(&user, &mcp, "write the tests");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the three agents", |cx| {
+        rail_ids(&page, cx).len() == 3
+    });
+    settle(cx);
+    let waiting = format!("rail-waiting-{lead}");
+    let meets = |cx: &mut VisualTestContext| {
+        let (_, icon) = glyph_of(cx, &lead);
+        let turn = bounds_of(cx, turn_of(&first));
+        assert!(
+            near(turn.top(), icon.bottom()) && near(line_x(turn), icon.center().x),
+            "from the bottom of the root's icon: {turn:?} {icon:?}"
+        );
+        icon
+    };
+    let alone = meets(cx);
+
+    // Its second line unfolds: its icon moves up with its first line, and the line with it.
+    let woken = mcp.call("wake", json!({"minutes": 20, "why": "the build"}));
+    assert!(!woken.error, "{}", woken.text);
+    until(&shell, cx, "the root says what it waits for", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_some())
+    });
+    settle(cx);
+    let waits = meets(cx);
+    assert!(
+        waits.top() < alone.top(),
+        "it moved up: {alone:?} {waits:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_follows_its_icon_as_it_swaps(cx: &mut TestAppContext) {
+    let user = team_user();
+    // The child's turn lasts until the test releases it: running, then idle.
+    user.fake_script(json!({"turns": [
+        {"when": "HOLD", "do": [{"hold": "release"}]},
+    ]}));
+    let (lead, mcp, _) = lead_in_w(&user);
+    let child = worker_doing(&mcp, "HOLD", "build the form");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the child", |cx| {
+        rail_ids(&page, cx).len() == 2
+    });
+    settle(cx);
+    until(&shell, cx, "the child runs", |cx| {
+        glyph_of(cx, &child).0 == Mark::Spinner
+    });
+    settle(cx);
+
+    // Its turn ends: its spinner swaps to the idle ring, which grows in from smaller.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the child's icon swaps", |cx| {
+        glyph_of(cx, &child).0 == Mark::Hollow
+    });
+    let mut mid = 0;
+    for _ in 0..30 {
+        let (mark, icon) = glyph_of(cx, &child);
+        let turn = bounds_of(cx, turn_of(&child));
+        assert!(
+            near(turn.right(), icon.left()),
+            "against the left side of the icon as drawn now: {turn:?} {icon:?}"
+        );
+        if mark == Mark::Hollow && f32::from(icon.size.width) < 7.9 {
+            mid += 1;
+        }
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert!(mid > 0, "sampled while the icon swaps");
 }
 
 #[gpui_kit::test]
@@ -13865,9 +14064,9 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     let user = team_user();
     let (lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
-    let first_turn = bounds_of(cx, format!("elbow-turn-{first}"));
-    let below = bounds_of(cx, format!("elbow-below-{first}"));
-    let second_turn = bounds_of(cx, format!("elbow-turn-{second}"));
+    let first_turn = bounds_of(cx, turn_of(&first));
+    let below = bounds_of(cx, below_of(&first));
+    let second_turn = bounds_of(cx, turn_of(&second));
     let first_row = bounds_of(cx, format!("rail-agent-{first}"));
     assert_eq!(below.left(), first_turn.left(), "one line");
     assert_eq!(below.left(), second_turn.left(), "one line");
@@ -13888,7 +14087,7 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     );
     cx.update(|window, _| {
         assert!(
-            window.try_find(format!("elbow-below-{second}")).is_none(),
+            window.try_find(below_of(&second)).is_none(),
             "nothing goes on past the last child"
         );
         assert!(

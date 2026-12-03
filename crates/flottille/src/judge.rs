@@ -18,9 +18,10 @@ use agent_client_protocol::schema::v1::{
     SessionConfigOptionValue, SessionNotification, SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, Lines};
-use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
+use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
 use flottille_core::approval::Judgement;
 use flottille_core::provider::{Judge, Settings};
+use flottille_core::usage::Purpose;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -351,7 +352,17 @@ pub async fn judge(
         return judged(judgement, None, None);
     }
     let prompt = prompt(daemon, grant, tool, args, reasons, card);
-    answered(daemon, judge, prompt, &grant.place, started).await
+    let session = tree::root_of(daemon, &grant.agent);
+    let review = review_of(daemon, &grant.agent);
+    answered(
+        daemon,
+        judge,
+        prompt,
+        &grant.place,
+        (&session, review.as_deref()),
+        started,
+    )
+    .await
 }
 
 /// The judgement of a launch another machine asked for (`docs/remote.md`, "Starting a session on
@@ -377,7 +388,8 @@ pub async fn judge_launch(
         None,
         &[],
     );
-    answered(daemon, judge, prompt, place, started)
+    // The launch's caller is on the other machine: no session here.
+    answered(daemon, judge, prompt, place, ("", None), started)
         .await
         .judgement
 }
@@ -388,6 +400,7 @@ async fn answered(
     judge: &Judge,
     prompt: String,
     place: &Place,
+    (session, review): (&str, Option<&str>),
     started: std::time::Instant,
 ) -> Judged {
     let failed = |why: String| Judgement {
@@ -401,7 +414,12 @@ async fn answered(
         answer,
         duration: started.elapsed(),
     };
-    let answer = match tokio::time::timeout(timeout(), ask(daemon, judge, &prompt)).await {
+    let answer = match tokio::time::timeout(
+        timeout(),
+        ask(daemon, judge, &prompt, place, (session, review)),
+    )
+    .await
+    {
         Err(_) => {
             let judgement = failed(format!(
                 "it gave no answer within {} seconds",
@@ -852,16 +870,48 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
 /// The judge's answer to one prompt: its provider's ACP agent started in bare mode with no tool,
 /// in an empty folder, a new session with no MCP server, the model set, one prompt, and the text
 /// it said.
-async fn ask(daemon: &Daemon, judge: &Judge, prompt: &str) -> Result<String, String> {
+async fn ask(
+    daemon: &Daemon,
+    judge: &Judge,
+    prompt: &str,
+    place: &Place,
+    (session, review): (&str, Option<&str>),
+) -> Result<String, String> {
     let instructions = instructions(&daemon.paths)?;
     let model = Model {
         provider: &judge.provider,
         model: judge.model.as_deref(),
         effort: None,
     };
-    Ok(one_turn(daemon, &model, "judge", &instructions, prompt)
-        .await?
-        .said)
+    let counted = Counted {
+        purpose: Purpose::Judge,
+        session,
+        project: &place.project,
+        workspace: place.workspace.as_deref(),
+        review,
+    };
+    Ok(
+        one_turn(daemon, &model, "judge", &instructions, prompt, &counted)
+            .await?
+            .said,
+    )
+}
+
+/// Where the turn of a model asked one question is counted (`docs/usage.md`, "What a turn was
+/// for"): what it was for, and the session and the place it worked for; the pilot of the review
+/// whose agent it worked for, whose cost it is part of.
+pub struct Counted<'a> {
+    pub purpose: Purpose,
+    pub session: &'a str,
+    pub project: &'a str,
+    pub workspace: Option<&'a str>,
+    pub review: Option<&'a str>,
+}
+
+/// The pilot of the review the agent `id` is an agent of, if it is one of a review's.
+pub fn review_of(daemon: &Daemon, id: &str) -> Option<String> {
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    crate::extensions::purpose(daemon, &agent)?.1
 }
 
 /// A model of a provider, with its effort, that Flottille asks one question with no tool: the
@@ -882,13 +932,15 @@ pub struct Turned {
 
 /// One turn of a model: its provider's ACP agent started in bare mode with no tool, in an empty
 /// folder of its own (`folder`, under the state folder), a new session with no MCP server, the
-/// model and the effort set, one prompt. Its whole process group is stopped after it.
+/// model and the effort set, one prompt. Its whole process group is stopped after it. What its
+/// turn used is recorded as `counted` says, its agent and its role named after its folder.
 pub async fn one_turn(
     daemon: &Daemon,
     model: &Model<'_>,
     folder: &str,
     instructions: &str,
     prompt: &str,
+    counted: &Counted<'_>,
 ) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
@@ -896,6 +948,7 @@ pub async fn one_turn(
     tokio::task::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
+    let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;
     // Named after its folder: a provider that writes its instructions to a file names it so.
@@ -974,10 +1027,23 @@ pub async fn one_turn(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
-            Ok(session(cx, &folder, meta, model, prompt).await)
+            let started_at = flottille_core::store::now_ms();
+            let answer = session(cx, &folder, meta, model, prompt).await;
+            if let Ok(answer) = &answer {
+                record(daemon, name, model, counted, started_at, answer);
+            }
+            Ok(answer)
         })
         .await;
     let _ = child.start_kill();
+    let result = result.map(|answer| {
+        answer.map(|answer| {
+            answer["stopReason"]
+                .as_str()
+                .unwrap_or("end_turn")
+                .to_owned()
+        })
+    });
     match result {
         Ok(Ok(stop)) => Ok(Turned {
             said: said.lock().unwrap().clone(),
@@ -999,15 +1065,57 @@ impl Drop for Group {
     }
 }
 
-/// One session of a model: open, set the model and the effort, play the prompt. Why its turn
-/// ended.
+/// Records what the turn of a model asked one question used, one row per model, as `counted`
+/// says: a model it did not name is the one it was given.
+fn record(
+    daemon: &Daemon,
+    name: &str,
+    model: &Model<'_>,
+    counted: &Counted<'_>,
+    started_at: u64,
+    answer: &Value,
+) {
+    let ended_at = flottille_core::store::now_ms();
+    let rows: Vec<TurnUsage> = crate::acp::used(answer)
+        .into_iter()
+        .map(|used| TurnUsage {
+            agent: name.to_owned(),
+            title: None,
+            session: counted.session.to_owned(),
+            project: counted.project.to_owned(),
+            workspace: counted.workspace.map(str::to_owned),
+            provider: model.provider.to_owned(),
+            role: name.to_owned(),
+            started_at,
+            ended_at,
+            stop_reason: answer["stopReason"]
+                .as_str()
+                .unwrap_or("end_turn")
+                .to_owned(),
+            used: Used {
+                model: used.model.or_else(|| model.model.map(str::to_owned)),
+                ..used
+            },
+            tuning: flottille_core::usage::tuning([]),
+            effort: Some(model.effort.unwrap_or_default().to_owned()),
+            purpose: Some(counted.purpose.as_str().to_owned()),
+            review: counted.review.map(str::to_owned),
+        })
+        .collect();
+    if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {
+        eprintln!("flottille daemon: {name}: recording its usage: {error}");
+    }
+}
+
+/// One session of a model: open, set the model and the effort, play the prompt. The prompt's
+/// answer.
 async fn session(
     cx: ConnectionTo<AcpAgent>,
     folder: &Path,
     meta: Option<serde_json::Map<String, Value>>,
     chosen: &Model<'_>,
     prompt: &str,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     cx.send_request(
         InitializeRequest::new(ProtocolVersion::V1)
             .client_info(Implementation::new("Flottille", VERSION)),
@@ -1079,11 +1187,7 @@ async fn session(
         .block_task()
         .await
         .map_err(|e| format!("its turn failed: {e}"))?;
-    let answer = serde_json::to_value(&answer).unwrap_or_default();
-    Ok(answer["stopReason"]
-        .as_str()
-        .unwrap_or("end_turn")
-        .to_owned())
+    Ok(serde_json::to_value(&answer).unwrap_or_default())
 }
 
 /// A model asked one question, as its provider's bare options take an agent: no tool, its

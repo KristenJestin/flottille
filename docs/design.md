@@ -477,10 +477,15 @@ review) subscribes to it instead of reading again and again. Four parts, each it
 Left for later: relaunching an agent that has ended when an event comes; a rhythm faster than
 the rounds' for a subscription that needs it.
 
-The window shows them: the session page's rail lists the session's open subscriptions (the pull
-request or the ticket, the events, since when and until when: `until merged or closed`,
-`until closed` for a ticket, or the deadline the agent gave; a wake, `Wake: <why>` and when it is due), each with a Cancel that ends it through the daemon
-(`subscription.cancel`); the following of a session an agent started, `Following <title>`, since
+The window shows them: the session page's rail lists the session's open subscriptions, the
+agents' business more than the user's, so each takes one line (#1640): its icon, the pull request
+or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel that ends it through
+the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
+closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
+title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
+and how many are open; a click unfolds it, kept with the page as the rail's other folds are), and
+its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
+stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
 a vault entry asked: staging-login: …`), unfolding when a request comes, its words fading into the
 next when one comes or goes, and folding away once nothing of the user's waits (#1305), and, paused because the two sessions wrote to each other fifty times without the user, a line
@@ -1053,7 +1058,8 @@ with `exception`, its reason, saying exactly what the rule refuses and why it is
   call runs there through the code it runs through locally, its ask included. Kept until the code
   follows.
 - Allowed, the call is done and the rule no longer stops **that session** until it ends (even to
-  be resumed) or the user withdraws it, in the window (the session's rail, Exceptions) or with
+  be resumed) or the user withdraws it, in the window (the session's rail, Exceptions, whose list
+  stops at the rail's one height and scrolls inside, as Subscriptions does) or with
   `flottille exception withdraw`. Other sessions and the session's own sub-agents still ask for
   themselves. Denied or left unanswered, nothing changes. The exception and the answer stay in the
   session's history (`exception.granted`, `exception.withdrawn`). A session holds one exception
@@ -1672,13 +1678,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
   **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
   select of every project or one, with Check again; then **Cost per merged task**, a list of
-  labelled values (the cost, the tasks merged, failed and in progress, the weighted tokens with
-  the share of cache reads), and one line, only when there are some, saying that the tasks of
-  projects with no forge have no known outcome and are left out; then the weighted tokens **By
-  day** (the newest first), **By model** and **By tuning** (the most used first), each part a row
-  with its amount, the share of it that was cache reads and a meter against the largest. Each part
-  waits behind its skeleton; a new period or project reads them again, the rows unfolding, folding
-  away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
+  labelled values (the cost, the tasks merged, failed and in progress, the cost per review with
+  how many, their agents, efforts and share of a merged task, the weighted tokens with the share
+  of cache reads), and one line, only when there are some, saying that the tasks of projects with
+  no forge have no known outcome and are left out; then the weighted tokens **By day** (the newest
+  first), **By model** and **By tuning** (the most used first), each part a row with its amount,
+  the share of it that was cache reads and a meter against the largest; **By purpose** (the most
+  used first), each purpose a row with its amount, its share of the total said and drawn as its
+  meter; **By session**, the costliest sessions by title, the rest in one row, a row opening its
+  session. Each part waits behind its skeleton; a new period or project reads them again, the
+  rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
   the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with

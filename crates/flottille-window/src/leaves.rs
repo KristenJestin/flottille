@@ -3,20 +3,21 @@
 //! (`session_send`, `docs/tools.md`, "Sessions that talk to each other"), the session's own to
 //! write and the others' to write to it, each with a Withdraw that the daemon carries out
 //! (`leave.withdraw`). Nothing is drawn while there is none; a row unfolds when a leave is given
-//! and folds away when it ends, withdrawn or with either session.
+//! and folds away when it ends, withdrawn or with either session. The list stops at the rail's
+//! maximum height and scrolls inside it.
 
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Palette, Type, icon, palette, presence, space,
+    Button, Icon, Item, Listing, Palette, ScrollArea, Type, icon, palette, presence, space,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, div,
-    px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::runs::rail_label;
-use crate::session::{SessionPage, said_at};
+use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// A leave that names the session, as `leave.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +81,8 @@ pub struct LeaveList {
     rows: Vec<LeaveRow>,
     /// The rows as drawn: one that ends folds away before it is gone.
     list: Listing<LeaveRow>,
+    /// How far the list is scrolled within the rail's maximum height (#1640).
+    scroll: ScrollHandle,
 }
 
 impl LeaveList {
@@ -89,6 +92,7 @@ impl LeaveList {
             root,
             rows: Vec::new(),
             list: Listing::default(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -213,7 +217,9 @@ impl Render for LeaveList {
                     .child(rail_label("Write access", None, cx))
                     .test_support(),
             )
-            .children(rows)
+            .child(
+                ScrollArea::new("rail-leaves-list", &self.scroll, px(RAIL_LIST_MAX)).children(rows),
+            )
             .test_support();
         presence("rail-leaves-presence", present, section)
     }
