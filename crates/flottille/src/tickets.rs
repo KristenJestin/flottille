@@ -1564,6 +1564,9 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
             };
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
+            if matches!(written, Outcome::Done(_)) {
+                record_changes(daemon, &project, agent, &asked, &key);
+            }
             written
         }
         action => Outcome::Refused(format!(
@@ -1574,6 +1577,51 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
     match outcome {
         Outcome::Done(text) => Outcome::Done(text + &found),
         other => other,
+    }
+}
+
+/// The changes a `tickets` call made, once the tracker took it, for the rounds to say they were an
+/// agent's (`posts::record_change`): a closing, a reopening, a status, and the assignees put on or
+/// taken off a GitHub issue. A Jira assignee is named by an account, which no event names back:
+/// that change stays the tracker's to say.
+fn record_changes(daemon: &Daemon, project: &Project, agent: &str, asked: &TicketsCall, key: &Key) {
+    let Some((repository, item)) = events::item_of(project, key) else {
+        return;
+    };
+    let source = match key {
+        Key::Issue(_) => "github",
+        Key::Jira(_) => "jira",
+    };
+    let mut whats = Vec::new();
+    match asked.action.as_str() {
+        "close" => whats.push(crate::who::CLOSED.to_owned()),
+        "reopen" => whats.push("state:open".to_owned()),
+        "status" => whats.extend(
+            asked
+                .status
+                .as_ref()
+                .map(|status| format!("status:{status}")),
+        ),
+        "edit" if source == "github" => {
+            let named = |list: &Option<Vec<String>>, sign: char| -> Vec<String> {
+                list.iter()
+                    .flatten()
+                    .map(|login| format!("assignees:{sign}{}", login.trim_start_matches('@')))
+                    .collect()
+            };
+            whats.extend(named(&asked.assignees, '+'));
+            whats.extend(named(&asked.remove_assignees, '-'));
+        }
+        _ => {}
+    }
+    let on = (
+        project.name.as_str(),
+        source,
+        repository.as_str(),
+        item.as_str(),
+    );
+    for what in whats {
+        crate::posts::record_change(daemon, on, agent, &what);
     }
 }
 

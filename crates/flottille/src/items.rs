@@ -1029,13 +1029,23 @@ async fn read_round(
             // Read once, for a change someone made; never on a poll that found none, and for an
             // item someone waits for alone: the others' changes need no author.
             if crate::subscriptions::watches(&subscribed, &fetched.item) {
+                let item = &fetched.item;
+                let made = crate::posts::changes_of(
+                    daemon,
+                    &project.name,
+                    &item.source,
+                    &item.repository,
+                    &item.key,
+                );
                 crate::who::attribute(
                     crate::who::Read {
                         forge: reader.history_forge(),
                         number: &fetched.item.key,
                         me: me.as_deref(),
                         since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        round: old.map(|old| old.seen_at),
                         merged_by: fetched.merged_by.as_deref(),
+                        made: &made,
                     },
                     &mut found,
                 )

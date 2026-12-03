@@ -88,7 +88,10 @@ pub struct Post {
     pub repository: String,
     /// The pull request's number or the ticket's key.
     pub key: String,
-    /// `comment`, or `body` for the item's own text (its description).
+    /// `comment`, `body` for the item's own text (its description), `delete_branch` for the wish
+    /// that a merged pull request lose its branch, or `change` for a transition, an assignment,
+    /// a closing or a merge an agent made (its `fingerprint` then says which: `state:closed`,
+    /// `assignees:+maya`, `merged`…).
     pub kind: String,
     /// The comment's id as the forge answered it; none where it answers none.
     pub comment_id: Option<String>,
@@ -96,6 +99,8 @@ pub struct Post {
     pub fingerprint: Option<String>,
     /// When it was posted, in milliseconds.
     pub posted_at: u64,
+    /// The agent that made a `change`; none for the other kinds.
+    pub agent: Option<String>,
 }
 
 /// What `items.list` keeps.

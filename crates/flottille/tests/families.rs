@@ -5943,6 +5943,12 @@ fn comment_of(id: Option<&str>) -> (String, Option<String>) {
     ("comment".to_owned(), id.map(str::to_owned))
 }
 
+/// A closing, a reopening or a merge the agent's tool made, recorded for the rounds to say whose
+/// it was (`#1625`); it holds no comment id.
+fn change_of() -> (String, Option<String>) {
+    ("change".to_owned(), None)
+}
+
 #[test]
 fn every_post_of_an_agent_on_github_is_recorded_with_the_id_gh_answers() {
     let user = user();
@@ -6008,9 +6014,12 @@ fn a_comment_that_closes_or_reopens_is_recorded_by_its_text_as_gh_and_bkt_give_n
         json!({"action": "close", "number": 12, "comment": "Superseded by #20"}),
     );
     judged_then_done(&user, answer, || words(user.gh_received()), "pr close");
-    assert_eq!(recorded(&user, "github", ".", "12"), [comment_of(None)]);
+    assert_eq!(
+        recorded(&user, "github", ".", "12"),
+        [change_of(), comment_of(None)]
+    );
     let posts = store(&user).posts("app", "github", ".", "12").unwrap();
-    assert!(posts[0].fingerprint.is_some());
+    assert!(posts[1].fingerprint.is_some());
 
     let user = self::user();
     on_bitbucket(&user);
@@ -6038,7 +6047,12 @@ fn a_comment_that_closes_or_reopens_is_recorded_by_its_text_as_gh_and_bkt_give_n
     }
     assert_eq!(
         recorded(&user, "bitbucket", ".", "3"),
-        [comment_of(None), body_of(None), comment_of(None)]
+        [
+            comment_of(None),
+            body_of(None),
+            change_of(),
+            comment_of(None)
+        ]
     );
 }
 
