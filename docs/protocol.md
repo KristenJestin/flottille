@@ -2372,7 +2372,8 @@ that started a root for the user (`null` for a root the user started, and for a 
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
 starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
 then `null`), `launched_from` (in `agent.show`, `agent.list` and the tree) the agent of another
-machine that started it here, `{"machine", "agent", "kind"}`, `null` for any other: with `kind`
+machine that started it here, `{"machine", "agent", "kind", "session"}` (`session` the root of
+that agent's tree there, whose Agents panel holds it), `null` for any other: with `kind`
 `child` it is that agent's child, at its depth plus one, its `parent` that agent stood in for here
 (`<agent>@<machine's key>`), and only that agent writes to it (`docs/remote.md`, "A tree across machines"), `reported_at` when it reported,
 `quiet_turns` its turns ended without a report in a row, `waiting_on_answer` whether a question of
@@ -2437,7 +2438,8 @@ event (numbered after `after`), then `delivery.sent` when a prompt takes it (`do
 it, so that a client follows the turn of its own message even when another client writes to the
 agent at the same time.
 `refused` when the agent is in a final state, the message is empty, or the agent is a child: only
-its parent writes to it, and the sentence names its root.
+its parent writes to it, and the sentence names its root. A question it asks its parent the user
+answers with `agent.answer` (#1537).
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
@@ -2522,8 +2524,9 @@ answers as `agent.send`: `{"agent", "after", "delivery"}`. `refused` when the as
 the user's answer (answered, replaced, never asked of the user), when an answer to it waits or was
 taken already (one withdrawn with `agent.unqueue` does not count, the ask may be answered again), when
 the answers do not fit its questions (`1 answers for 3 questions: answer each`, `question 2 has no
-answer`, `question 1 has no option Maybe`, `question 1 takes one option`), for a child, or for an
-agent in a final state.
+answer`, `question 1 has no option Maybe`, `question 1 takes one option`), for a child that waits
+on no answer, or for an agent in a final state. A child's ask to its parent, while it waits
+(`launcher_questions` of `agent.tree`), is answered the same way (#1537).
 
 #### `agent.unqueue`
 
@@ -2572,9 +2575,9 @@ and the sentence names its root.
 
 #### `agent.stop`
 
-`{"agent"}`. Stops a root and its tree, deepest first (`docs/agents.md`, "The tree"):
-`{"agent"}`, the root once ended. `refused` when it is in a final state, or a child (the sentence
-names its root).
+`{"agent"}`. Stops an agent and what it launched, deepest first (`docs/agents.md`, "The tree"): a
+root, or a child an agent launched, which its launcher hears of (#1537): `{"agent"}`, the agent
+once ended. `refused` when it is in a final state.
 
 #### `agent.resume`
 
@@ -2690,7 +2693,11 @@ does it with `agent_send` (`docs/tools.md`).
 #### `agent.tree`
 
 `{"agent"}`. The whole tree of the agent's root, each agent before its children:
-`{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "extensions"}]}`. `agent` is the agent in short
+`{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "extensions", "attention", "asks", "launcher_questions"}]}`.
+The sessions an agent of the tree leads (`led_by`, its lasting launches) are its children too,
+each after its launcher's own children and followed by its own tree, at any depth (#1537,
+`docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
+its launcher's tree is listed there. `agent` is the agent in short
 (`id`, `provider`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `launched_from`, `depth`, `epoch`, `state`,
 `state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
@@ -2722,6 +2729,14 @@ names of the commands, in the order of their first use, and `received` what the 
 for it. `extensions` is what the extensions active in its project say of it, each under its name
 (`docs/extensions.md`, "Data"), `{}` when none does: Specs' is `{"spec", "title", "status",
 "work"}`, the spec a session it started writes (`work` `writing`) or develops (`developing`).
+`attention` is the most urgent mark of the agent and of everything under it, `null` when none has
+one: `{"state", "agent", "why"}`, `state` `needs_user` (a request held for the user, `why` `a
+request`, or a question to them, `a question`), else `running`, else `waiting` (on its launcher or a
+subscription), `agent` the agent that has it (the first in the tree's order, the agent's own before
+its children's); a session's `needs_user` is true when its `attention` is. `asks` is the short text
+of the question the agent asked its launcher (`waiting_on` `parent` or `pilot`), `null` otherwise,
+and `launcher_questions` those questions as `questions` gives them, which the user may answer too
+(`agent.answer` takes a child's question while it waits).
 
 #### `agent.read`
 
@@ -2753,7 +2768,9 @@ messages, the oldest first, each cut at 600 characters.
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
 roots; `more` says whether roots follow, and `before` (the id of the last root of the page before)
 reads on after it, even if that root has ended since. `hidden` is how many ended roots a live-only
-listing leaves out. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
+listing leaves out. A session an agent leads is in its launcher's tree, unless that tree is not
+listed (another `project`, or a launcher that ended in a live-only listing): it is then a root of
+its own, so that what it needs of the user is still said. `refused` when `before` is not a root agent. The pilot door's `agents_list` and
 `agent_status` are built on it.
 
 #### `agent.show`

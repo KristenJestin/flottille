@@ -439,6 +439,9 @@ pub struct Shell {
     /// The pages of the sessions last shown, the one shown and the one left before it on each
     /// machine, still following their session: coming back shows it at once.
     kept_pages: HashMap<String, Entity<SessionPage>>,
+    /// The connections a page shows a launch of another machine through, by machine (`None`:
+    /// this one), made the first time one is shown (#1537).
+    reaches: HashMap<Option<String>, (Actions, Follow)>,
     /// Whether the machine of the page shown said anything since it was shown, and the wait past
     /// which its page says it does not answer.
     heard: bool,
@@ -1058,6 +1061,7 @@ impl Shell {
             marked_there: HashSet::new(),
             asked_there: HashMap::new(),
             kept_pages: HashMap::new(),
+            reaches: HashMap::new(),
             heard: true,
             silent: None,
             pages_read: true,
@@ -1148,6 +1152,7 @@ impl Shell {
         };
         let mut launched = crate::model::remote_agents(read);
         launched.retain(|remote| !self.closing.contains(&remote.key));
+        launched.extend(crate::model::launched_here(&self.snapshot, read));
         if cx
             .try_global::<crate::model::RemoteAgents>()
             .is_none_or(|now| now.0 != launched)
@@ -1181,6 +1186,7 @@ impl Shell {
             .chain(self.copies.keys())
             .chain(self.bells.keys())
             .chain(self.ended_there.keys())
+            .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
             .filter(|machine| read.machine(machine).is_none())
@@ -1223,6 +1229,17 @@ impl Shell {
             self.kept_pages
                 .retain(|_, page| page.read(cx).machine() != Some(machine.as_str()));
             self.started_there.retain(|(of, _)| *of != machine);
+            // What a page showed of it is let go: its link stops reaching for it.
+            self.reaches.remove(&Some(machine.clone()));
+            let pages: Vec<_> = self
+                .session_page
+                .iter()
+                .chain(self.kept_pages.values())
+                .cloned()
+                .collect();
+            for page in pages {
+                page.update(cx, |page, cx| page.forget_launches_of(&machine, cx));
+            }
         }
     }
 
@@ -2035,17 +2052,11 @@ impl Shell {
         self.listen(cx);
     }
 
-    /// The pages of `machine`, made the first time it is shown: its own connections, signed
-    /// with the device key, its own Settings. Nothing is read before a page asks.
-    fn pages_for(
-        &mut self,
-        machine: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Pages {
-        let this = cx.entity().downgrade();
+    /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
+    /// and how a page follows a session there.
+    fn connections_to(&self, machine: Option<&str>) -> (Actions, Follow) {
         let updates = link::Updates::from(self.sender.clone());
-        let (actions, follow) = match (machine, self.key.clone()) {
+        match (machine, self.key.clone()) {
             (Some(name), Some(key)) => {
                 let aim = crate::machines::Aim::default();
                 aim.set(Some((name.to_owned(), key)));
@@ -2079,7 +2090,51 @@ impl Shell {
                 }
                 (actions, follow)
             }
+        }
+    }
+
+    /// Shows in `page`, its launcher's page, a launch of `machine` (`None`: this one) that is
+    /// not of the page's machine: it opens there as an agent of the page's own tree does, and is
+    /// read and stopped on its machine through the same paths (#1537, `docs/remote.md`,
+    /// "Machines are one").
+    pub fn show_launch(
+        &mut self,
+        page: &Entity<SessionPage>,
+        machine: Option<String>,
+        launch: crate::session::Launch,
+        cx: &mut Context<Self>,
+    ) {
+        let reach = match self.reaches.get(&machine) {
+            Some(reach) => reach.clone(),
+            None => {
+                let reach = self.connections_to(machine.as_deref());
+                self.reaches.insert(machine.clone(), reach.clone());
+                reach
+            }
         };
+        page.update(cx, |page, cx| page.show_launch(machine, launch, reach, cx));
+    }
+
+    /// The machine (`None`: this one) and the id there of the session of the row `row`.
+    pub fn launch_of_row(&self, row: &str) -> Option<(Option<String>, String)> {
+        if self.snapshot.session(row).is_some() {
+            return Some((None, row.to_owned()));
+        }
+        let there = self.snapshot.elsewhere(row)?.elsewhere.as_ref()?;
+        let machine = (!there.here).then(|| there.machine.clone());
+        Some((machine, there.agent.clone()))
+    }
+
+    /// The pages of `machine`, made the first time it is shown: its own connections, signed
+    /// with the device key, its own Settings. Nothing is read before a page asks.
+    fn pages_for(
+        &mut self,
+        machine: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pages {
+        let this = cx.entity().downgrade();
+        let (actions, follow) = self.connections_to(machine);
         let (settings, rules) = settings_of(&this, machine, &self.shared, window, cx);
         let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
         let extensions = cx.new(|_| Registry::new(asks));
@@ -3793,6 +3848,9 @@ impl Shell {
     }
 
     fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answer_a_launch_shown(&update, window, cx) {
+            return;
+        }
         match update {
             Update::Machine { machine, update } => self.apply_of(machine, *update, window, cx),
             // This machine's: what fills its pages goes to them, wherever they wait.
@@ -3801,6 +3859,62 @@ impl Shell {
             }
             update => self.take(update, window, cx),
         }
+    }
+
+    /// What the machine of a launch a page shows in its launcher's page answered to what the page
+    /// asked of it (its Stop, an answer, a picture): it goes to that page, as a local one's does,
+    /// whichever machine's pages are in front. Whether it did.
+    fn answer_a_launch_shown(
+        &mut self,
+        update: &Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (machine, outcome) = match update {
+            Update::Machine { machine, update } => match update.as_ref() {
+                Update::Done(outcome) => (Some(machine.as_str()), outcome),
+                _ => return false,
+            },
+            Update::Done(outcome) => (None, outcome),
+            _ => return false,
+        };
+        let (Outcome::Stopped { session, .. }
+        | Outcome::QuestionAnswered { session, .. }
+        | Outcome::ImageRead { session, .. }) = outcome
+        else {
+            return false;
+        };
+        let Some(page) = self
+            .session_page
+            .iter()
+            .chain(self.kept_pages.values())
+            .find(|page| page.read(cx).shows_launch(machine, session))
+            .cloned()
+        else {
+            return false;
+        };
+        match outcome.clone() {
+            Outcome::Stopped { refused, .. } => {
+                page.update(cx, |page, cx| page.stop_answered(refused, cx));
+            }
+            Outcome::QuestionAnswered {
+                session,
+                seq,
+                refused,
+            } => {
+                if refused.is_none() {
+                    crate::question_card::answers_sent(&session, seq, cx);
+                }
+                page.update(cx, |page, cx| {
+                    page.question_answered(seq, refused, window, cx)
+                });
+            }
+            Outcome::ImageRead { name, image, .. } => {
+                page.update(cx, |page, cx| page.picture_read(name, image, cx));
+            }
+            _ => {}
+        }
+        true
     }
 
     /// An update of another machine's connections: what its pages asked fills its pages only,
@@ -4045,7 +4159,7 @@ impl Shell {
                     .session_page
                     .iter()
                     .chain(self.kept_pages.values())
-                    .find(|page| page.read(cx).token() == Some(token))
+                    .find(|page| page.read(cx).takes(token))
                     .cloned();
                 if let Some(page) = page {
                     page.update(cx, |page, cx| page.apply(token, update, cx));
@@ -4223,11 +4337,11 @@ impl Shell {
                 if refused.is_none() {
                     crate::question_card::answers_sent(&session, seq, cx);
                 }
-                if let Some(page) = self
-                    .session_page
-                    .clone()
-                    .filter(|page| page.read(cx).id() == session)
-                {
+                // The page of the session, or the one that shows the agent it launched that asked.
+                if let Some(page) = self.session_page.clone().filter(|page| {
+                    let page = page.read(cx);
+                    page.id() == session || page.shown() == session
+                }) {
                     page.update(cx, |page, cx| {
                         page.question_answered(seq, refused, window, cx)
                     });
@@ -4304,6 +4418,11 @@ impl Shell {
                     && page.read(cx).id() == session
                 {
                     page.update(cx, |page, cx| page.end_answered(refused, cx));
+                } else if let Some(page) = self.session_page.clone()
+                    && page.read(cx).shown() == session
+                {
+                    // An agent the session launched, stopped from its page: the page says it.
+                    page.update(cx, |page, cx| page.stop_answered(refused, cx));
                 }
             }
             Outcome::EndingRead { session, read } => {
@@ -5907,11 +6026,10 @@ impl Shell {
         self.sessions.values().cloned().collect()
     }
 
-    /// The sessions the session `id` leads, here and on other machines, as its page's Agents
-    /// list them.
+    /// The sessions the session `id` leads, here and on other machines: the rows of its tree
+    /// take their titles, and those its tree does not hold have a row of their own (#1537).
     fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
-        let read = &self.snapshot;
-        crate::leads::led_lines(id, read.sessions.iter().chain(read.elsewhere.iter()))
+        crate::leads::led_lines_of(&self.snapshot, id)
     }
 
     /// The pull request of a session: the daemon's, with what it is about, else the one of the
@@ -6343,6 +6461,23 @@ impl Shell {
                 .update(cx, |sidebar, cx| sidebar.set_ended(group, present, cx));
         }
         self.say_unlisted(cx);
+        // What an agent launched has no row of the sidebar (#1537), but a row all the same, never
+        // drawn: its state, for its page opened from its launcher's panel, a link or the bell.
+        let launched: Vec<&crate::model::Session> = snapshot
+            .sessions
+            .iter()
+            .chain(&snapshot.elsewhere)
+            .filter(|s| snapshot.launched(s) && !sessions.contains_key(&s.id))
+            .collect();
+        let mut unshown = Vec::new();
+        self.session_rows(
+            launched.into_iter(),
+            &snapshot.homes,
+            &mut sessions,
+            &mut unshown,
+            now,
+            cx,
+        );
         match grouped {
             true => {
                 // The user's list folds away as it was, and its rows come back when it does: the
@@ -6443,6 +6578,8 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_leads(led, cx));
             }
         }
+        // A child launched here by an agent of another machine is a row of its launcher's page.
+        self.share_remote_agents(cx);
         // The sessions on other machines are found there, not here: they are not in `sessions`.
         let read = self.snapshot.clone();
         let hidden = self.hidden.clone();
@@ -7254,7 +7391,11 @@ impl Shell {
         if let (Selection::Session(id), Some(page)) = (&visit.selection, self.session_page.clone())
         {
             let agent = visit.agent.unwrap_or_else(|| id.clone());
-            page.update(cx, |page, cx| page.show(&agent, cx));
+            // A launch of another machine than the page's shows again, read there.
+            match page.read(cx).launch_shown(&agent) {
+                Some((machine, launch)) => self.show_launch(&page, machine, launch, cx),
+                None => page.update(cx, |page, cx| page.show(&agent, cx)),
+            }
         }
         // A project's page shows the tab it was left on: Progress, or Work again.
         if matches!(visit.selection, Selection::Project(_))

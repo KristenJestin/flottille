@@ -814,9 +814,10 @@ fn stopping_the_lead_stops_both_workers() {
         "agent_send",
         json!({"agent_id": one, "message": "never read"}),
     ));
-    let refusal = user.call("agent.stop", json!({"agent": two})).unwrap_err();
-    assert_eq!(refusal.0, "refused");
-    assert!(refusal.1.contains("its root"), "{}", refusal.1);
+    // The user stops a child alone too (#1537): its siblings and its root go on.
+    user.call("agent.stop", json!({"agent": two})).unwrap();
+    eventually("the child's stop", || state(&user, &two) == "ended");
+    assert_ne!(state(&user, &lead_id), "ended");
 
     user.call("agent.stop", json!({"agent": lead_id})).unwrap();
 

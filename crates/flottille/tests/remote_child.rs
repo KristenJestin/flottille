@@ -57,7 +57,7 @@ fn a_child_launched_from_another_machine_has_a_child_s_tools() {
     assert_eq!(shown["depth"], 1, "{shown}");
     assert_eq!(
         shown["launched_from"],
-        json!({"machine": "pc", "agent": caller, "kind": "child"})
+        json!({"machine": "pc", "agent": caller, "kind": "child", "session": caller})
     );
     // The list says it too, as the window, the CLI and the phone read it.
     let listed = server

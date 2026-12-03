@@ -3182,7 +3182,7 @@ fn the_header_has_no_editor_button_and_the_workspace_menu_opens_the_place_s_fold
 }
 
 #[gpui_kit::test]
-fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut TestAppContext) {
+fn ended_children_leave_the_panel(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let done = worker_doing(&mcp, "REPORT", "write the notes");
@@ -3210,45 +3210,21 @@ fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut
     });
     settle(cx);
 
-    // The running child keeps its place; the two ended ones are behind one folded row.
+    // The running child keeps its place; the ended ones have no row, and no `N ended` (#1537).
     cx.update(|window, _| {
         assert!(window.try_find(format!("rail-row-{lead}")).is_some());
         assert!(window.try_find(format!("rail-row-{running}")).is_some());
         assert!(window.try_find(format!("rail-row-{done}")).is_none());
         assert!(window.try_find(format!("rail-row-{stopped}")).is_none());
-        assert!(window.try_find(format!("rail-ended-{lead}")).is_some());
+        assert!(window.try_find(format!("rail-ended-{lead}")).is_none());
     });
     assert_eq!(
         page.read_with(cx, |p, cx| p.rail().read(cx).rows()),
         [
             RailRow::Agent(lead.clone()),
-            RailRow::Agent(running.clone()),
-            RailRow::Ended {
-                parent: lead.clone(),
-                count: 2,
-                open: false
-            }
+            RailRow::Agent(running.clone())
         ]
     );
-
-    // A click opens it, and the ended children come back; a second click folds it again.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| {
-        assert!(window.try_find(format!("rail-row-{done}")).is_some());
-        assert!(window.try_find(format!("rail-row-{stopped}")).is_some());
-    });
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| assert!(window.try_find(format!("rail-row-{done}")).is_none()));
-
-    // An ended child shown in the conversation stays reachable from the row.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, cx| window.click(format!("rail-row-{stopped}"), cx));
-    until(&shell, cx, "the ended child's conversation", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.shown() == stopped)
-    });
 }
 
 /// Runs the clock `by` forward, a frame at a time, as the platform would.
@@ -3261,65 +3237,6 @@ fn run_for(by: Duration, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         gone += step;
     }
-}
-
-/// The height the ended children of `parent` take in the rail, once a frame is drawn; `None`
-/// when they are not drawn at all.
-fn ended_height(parent: &str, cx: &mut VisualTestContext) -> Option<f32> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let group = window.try_find(format!("rail-ended-children-{parent}"))?;
-        Some(f32::from(group.bounds().size.height))
-    })
-}
-
-#[gpui_kit::test]
-fn the_ended_row_opens_and_folds_its_children_with_an_animation(cx: &mut TestAppContext) {
-    let user = team_user();
-    let (lead, mcp, _) = lead_in_w(&user);
-    let done = worker_doing(&mcp, "REPORT", "write the notes");
-    eventually("it has ended", || {
-        user.call("agent.show", json!({"agent": done})).unwrap()["agent"]["state"] == "ended"
-    });
-    let (shell, cx) = open_session(&user, &lead, 1280., cx);
-    let page = session_page(&shell, cx);
-    until(&shell, cx, "the rail knows the ended child", |cx| {
-        rail_ids(&page, cx).contains(&done)
-            && page.read_with(cx, |p, cx| {
-                matches!(
-                    p.state(&done, cx),
-                    Some(AgentState::Completed | AgentState::Stopped)
-                )
-            })
-    });
-    settle(cx);
-    assert_eq!(ended_height(&lead, cx), None, "folded, nothing is drawn");
-
-    // Opening: the child grows into place, then the rail asks for no more frames.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    let first = ended_height(&lead, cx).expect("drawn from the first frame");
-    run_for(Duration::from_millis(60), cx);
-    let part_way = ended_height(&lead, cx).unwrap();
-    run_for(Duration::from_millis(600), cx);
-    let open = ended_height(&lead, cx).unwrap();
-    assert!(
-        first < part_way && part_way < open,
-        "it grows: {first} then {part_way} then {open}"
-    );
-    assert!(open > 20., "a whole row: {open}");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
-
-    // Folding: still drawn part way, shrinking, gone once the animation ended.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    run_for(Duration::from_millis(60), cx);
-    let leaving = ended_height(&lead, cx).expect("still drawn, leaving");
-    assert!(
-        leaving < open && leaving > 0.,
-        "it shrinks: {leaving} of {open}"
-    );
-    run_for(Duration::from_millis(600), cx);
-    assert_eq!(ended_height(&lead, cx), None, "gone once the fold ended");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
 fn row_ids(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<gpui_kit::EntityId> {
@@ -6530,10 +6447,10 @@ fn no_visible_text_of_a_session_holds_lead(cx: &mut TestAppContext) {
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
         bar,
-        "Reading build the form. It belongs to the conversation: only the conversation takes \
-         your messages."
+        "Launched by the conversation, which talks to it. You can answer its questions or stop \
+         it."
     );
-    assert_eq!(back, "Back to the conversation");
+    assert_eq!(back, "Back");
     said.extend([bar, back]);
 
     assert!(said.iter().all(|text| !text.contains("lead")), "{said:?}");

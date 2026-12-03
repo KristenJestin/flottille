@@ -907,11 +907,10 @@ sends it in chunks.
   element: a video plays in the user's own player, never in the window.
 
 The command line takes `--machine <name>` on every command (`FLOTTILLE_MACHINE` too). The window
-shows the sessions of every machine in one list ("One list of every machine", decided by the
-maintainer on 2026-11-20); a led session on another machine appears under its pilot with the
-machine's name. **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session
-an agent launched is shown in its launcher's Agents panel, on any machine, not in the sidebar. Kept
-until the code follows.
+shows the user's sessions of every machine in one list ("One list of every machine", decided by the
+maintainer on 2026-11-20); a session an agent launched is shown in its launcher's Agents panel, on
+any machine, with the machine's mark, never in the sidebar (#1537, [Machines are
+one](#machines-are-one)).
 
 ### Pictures sent to another machine
 
@@ -1023,13 +1022,15 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   reading, writing, answering, Allow/Deny and Stop go to the session's machine, every request
   signed for it and carried by this machine's daemon ("Requests from another machine's clients"),
   which alone decides; the ghost shows the result when its event comes back.
-- **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session an agent
-  launched is in its launcher's Agents panel, on any machine, never under its launcher's row in the
-  sidebar; the look follows the prototype validated in its own issue. Kept until the code follows.
+- A session an agent launched is in its launcher's Agents panel, on any machine, never under its
+  launcher's row in the sidebar (#1537): the ghost of a launch is kept all the same, the light list
+  still naming it.
 
   **Led from another machine.** A session led by an agent of another machine (`agent_launch`
-  `led` with `machine`) shows under its pilot's row, with its machine's mark, on every window, as a
-  led session of the same machine does (#1340). The list's `pilot` is a session of the same list
+  `led` with `machine`) is in its pilot's Agents panel, with its machine's mark, on every window,
+  as a led session of the same machine is, and no row of the sidebar (#1340, #1537). The pilot's
+  page of its own machine is that machine's, whose tree holds the sessions it leads there; one it
+  leads on another machine is a row of that page too, from the lists. The list's `pilot` is a session of the same list
   only (an id of another machine there would make every machine of before refuse the whole list,
   whose fields are closed), so a runner tells its peers these pilots in a message of its own,
   `pilots`, after its sessions and whenever they change: each led session's id, its pilot's
@@ -1041,9 +1042,9 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   it only when the machine named lists that pilot. On the pilot's machine the window takes its own
   launches for it and none of these claims: a list never puts a row under a session of the machine
   that reads it. On the session's machine the window reads it from the session itself (its
-  `led_by`, the stand-in of its pilot, and its `launched_from`). A row whose pilot is in another
-  project row, or is no row, stays among its own project's and says who leads it (`led by agent
-  r1 of pc`), as a session led from another project does. A session detached is the user's: under
+  `led_by`, the stand-in of its pilot, and its `launched_from`). A session whose pilot is no row
+  (its machine's list not read yet) keeps a row among its own project's and says who leads it
+  (`led by agent r1 of pc`) until it is. A session detached is the user's: under
   no row. A member machine is not trusted to be right: when two machines' claims close a loop of
   any length (`s1` of server under `r1` of lab, `r1` under `s1`), the window drops the claim that
   would close it, and any row it still finds in no walk from a root it draws as a root, so a lying
@@ -1507,14 +1508,13 @@ caller removes no other workspace, of any name, and `machine` goes with no other
 (`refused: with machine, workspace only removes the workspace there of a session or child you
 started: …`).
 
-**Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a session an agent
-launched, on any machine, is in its launcher's Agents panel, one-shot and lasting alike, and a child
-that reported is tidied away by itself; the look follows the prototype validated in its own issue.
-Kept until the code follows.
+A session an agent launched, on any machine, is in its launcher's Agents panel, one-shot and lasting
+alike, and an agent that ended (a child that reported included) leaves the panel by itself (#1537,
+[Machines are one](#machines-are-one)): no row of the sidebar, no "N ended".
 
 **Built (#819), in the window.** While the window shows this machine, each led session and each
 child an agent of this machine started on another (`remote.launches`, `protocol.md`) has a row
-under its pilot's session, or the session whose tree holds its parent: its title (the launch's),
+in the Agents panel of its pilot's session, or of the session whose tree holds its parent: its title (the launch's),
 then the machine's name and its state: the one that machine's list says (`server · running`,
 `needs you`, `idle`, #1280), else as last known, `running` (no delivery came yet), `needs you`
 (held for the user there), `waiting` (its last delivery a turn's end, a question or a request),

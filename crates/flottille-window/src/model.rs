@@ -490,7 +490,33 @@ pub struct Session {
     /// How many launches of led sessions its root asked wait for the user's approval: each needs
     /// the user in its summary.
     pub held: usize,
+    /// Its own mark and its words, while it carries a launch's (`Snapshot::carry_launched`):
+    /// carrying again starts from them, never from what it carried.
+    pub own_mark: Option<(Option<AgentState>, String)>,
+    /// For a child an agent of another machine launched here: that agent, whose Agents panel
+    /// holds it once its row is known (#1537).
+    pub launcher: Option<Launcher>,
 }
+
+/// The agent of another machine that launched a child here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launcher {
+    pub machine: String,
+    /// The root of its tree there, whose page lists the child.
+    pub session: String,
+    /// Its id there: the child's row sits under its own in that page.
+    pub agent: String,
+}
+
+/// What [`Snapshot::carry_launched`] reads of a session: its id, its launcher's session, its
+/// mark, what it needs of the user and its title.
+type MarkOf = (
+    String,
+    Option<String>,
+    Option<AgentState>,
+    Option<&'static str>,
+    String,
+);
 
 /// Whether a request of `approval.list` is a held launch of a led session.
 fn is_held_launch(request: &Value) -> bool {
@@ -689,6 +715,11 @@ pub struct RemoteAgent {
     pub offline: bool,
     /// A child that ended with its report: the rail gathers it in its parent's "N ended".
     pub ended: bool,
+    /// The machine of the agent that launched it, `None` for this one: only a page of that
+    /// machine lists it.
+    pub from: Option<String>,
+    /// It runs on this machine, launched by an agent of another one: it is read here.
+    pub here: bool,
 }
 
 /// What [`remote_agents`] says now, kept where a page reads it with no read of the shell, which
@@ -740,7 +771,64 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
                 colour,
                 offline,
                 ended: reported(launched),
+                from: None,
+                here: false,
             }
+        })
+        .collect()
+}
+
+/// The children agents of other machines launched on this one, which live: each is a row of its
+/// launcher's page here, as on its launcher's machine (#1537, `docs/remote.md`, "Machines are
+/// one"), read on this machine.
+pub fn launched_here(
+    snapshot: &Snapshot,
+    machines: &crate::machines::Machines,
+) -> Vec<RemoteAgent> {
+    use crate::state::AgentState;
+    let Some(this) = machines
+        .this
+        .clone()
+        .or_else(|| snapshot.this_machine.clone())
+    else {
+        return Vec::new();
+    };
+    let (icon, colour) = machines
+        .members
+        .iter()
+        .find(|member| member.name == this)
+        .map_or_else(
+            || ("desktop".to_owned(), "grey".to_owned()),
+            crate::machines::Member::look,
+        );
+    snapshot
+        .sessions
+        .iter()
+        .filter(|session| !session.ended)
+        .filter_map(|session| {
+            let launcher = session.launcher.as_ref()?;
+            let state = match session.mark {
+                Some(AgentState::Running) => "running",
+                Some(AgentState::NeedsYou) => "needs you",
+                Some(AgentState::Waiting) => "waiting",
+                _ => "idle",
+            };
+            Some(RemoteAgent {
+                key: session.id.clone(),
+                machine: this.clone(),
+                agent: session.id.clone(),
+                caller: launcher.agent.clone(),
+                kind: "child".to_owned(),
+                title: session.title.clone(),
+                state: state.to_owned(),
+                mark: session.mark.unwrap_or(AgentState::Idle),
+                icon: icon.clone(),
+                colour: colour.clone(),
+                offline: false,
+                ended: false,
+                from: Some(launcher.machine.clone()),
+                here: true,
+            })
         })
         .collect()
 }
@@ -1002,6 +1090,19 @@ fn child_of(agent: &Value) -> Option<String> {
     })
 }
 
+/// The agent of another machine whose child the root `agent` is, from its `launched_from`.
+fn launcher_of(agent: &Value) -> Option<Launcher> {
+    let from = &agent["launched_from"];
+    let session = from["session"]
+        .as_str()
+        .filter(|_| from["kind"] == "child")?;
+    Some(Launcher {
+        machine: text(from, "machine"),
+        session: session.to_owned(),
+        agent: text(from, "agent"),
+    })
+}
+
 fn number(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
@@ -1085,6 +1186,8 @@ pub struct OpenQuestion {
     pub seq: u64,
     pub text: String,
     pub at: u64,
+    /// Its questions with their answers to choose, as its card asks them.
+    pub questions: Vec<flottille_core::question::Question>,
 }
 
 impl OpenQuestion {
@@ -1098,6 +1201,7 @@ impl OpenQuestion {
                 seq: number(question, "seq"),
                 text: text(question, "question"),
                 at: number(question, "at"),
+                questions: flottille_core::question::of(question),
             })
             .collect()
     }
@@ -1491,6 +1595,8 @@ impl Snapshot {
                     subject: Subject::of(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
+                    own_mark: None,
+                    launcher: launcher_of(agent),
                     id,
                 }
             })
@@ -1549,7 +1655,7 @@ impl Snapshot {
             .map(|record| Workspace::of(&record))
             .collect();
         workspaces.sort_by(|a, b| (&a.project, &a.name).cmp(&(&b.project, &b.name)));
-        Snapshot {
+        let mut snapshot = Snapshot {
             projects,
             unconfigured,
             sessions,
@@ -1564,7 +1670,9 @@ impl Snapshot {
                 .collect(),
             homes: Vec::new(),
             this_machine: None,
-        }
+        };
+        snapshot.carry_launched();
+        snapshot
     }
 
     /// Takes the notification centre as `notifications.list` answered it.
@@ -1604,7 +1712,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.project == project && !s.ended)
+            .filter(|s| s.project == project && !s.ended && !self.launched(s))
             .collect();
         live.sort_by(|a, b| {
             (b.exchanged_at, b.created_at)
@@ -1661,7 +1769,7 @@ impl Snapshot {
             .sessions
             .iter()
             .chain(&self.elsewhere)
-            .filter(|s| s.ended)
+            .filter(|s| s.ended && !self.launched(s))
             .collect();
         ended.sort_by(|a, b| b.ended_at.cmp(&a.ended_at).then(a.id.cmp(&b.id)));
         ended
@@ -1697,6 +1805,27 @@ impl Snapshot {
                 ..session.clone()
             })
             .collect()
+    }
+
+    /// Whether an agent launched `session`: a child, or a session whose launcher's row is known,
+    /// on any machine. It belongs to that launcher's Agents panel, never to the sidebar, which
+    /// holds the user's sessions only (#1537, `docs/remote.md`, "Machines are one"); a session
+    /// handed to the user is theirs. One whose launcher is no row, its machine's list not read
+    /// yet, keeps its own until it is.
+    pub fn launched(&self, session: &Session) -> bool {
+        let known = |id: &str| {
+            self.sessions
+                .iter()
+                .chain(&self.elsewhere)
+                .any(|row| row.id == id)
+        };
+        session.child
+            || session.pilot.as_deref().is_some_and(known)
+            || session.launcher.as_ref().is_some_and(|launcher| {
+                let (machine, root) = (&launcher.machine, &launcher.session);
+                known(&elsewhere_id(machine, root))
+                    || (self.this_machine.as_deref() == Some(machine.as_str()) && known(root))
+            })
     }
 
     pub fn session(&self, id: &str) -> Option<&Session> {
@@ -1785,6 +1914,8 @@ impl Snapshot {
                 subject: there.subject,
                 renamed: false,
                 held: 0,
+                own_mark: None,
+                launcher: None,
             });
         }
         self.elsewhere = added;
@@ -1926,6 +2057,8 @@ impl Snapshot {
                     subject: there.subject,
                     renamed: false,
                     held: 0,
+                    own_mark: None,
+                    launcher: None,
                 });
                 if !self
                     .projects
@@ -1952,8 +2085,76 @@ impl Snapshot {
         self.arrange(machines, front);
         self.drop_pilot_loops();
         self.tie_across();
+        self.carry_launched();
         self.projects.sort_by(|a, b| a.name.cmp(&b.name));
         self
+    }
+
+    /// Each launcher's row carries the most urgent mark of its whole launched tree, at any depth
+    /// and on any machine (#1537): a launch that needs the user, else one that runs. Its tooltip
+    /// names that launch (`Needs you: a request of bench`).
+    pub fn carry_launched(&mut self) {
+        for session in self.sessions.iter_mut().chain(self.elsewhere.iter_mut()) {
+            if let Some((mark, said)) = session.own_mark.take() {
+                session.mark = mark;
+                session.mark_said = said;
+            }
+        }
+        let all: Vec<MarkOf> = self
+            .sessions
+            .iter()
+            .chain(&self.elsewhere)
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.pilot.clone(),
+                    s.mark,
+                    s.needs,
+                    s.title.clone(),
+                )
+            })
+            .collect();
+        let rank = |mark: Option<AgentState>| match mark {
+            Some(AgentState::NeedsYou) => 2,
+            Some(AgentState::Running) => 1,
+            _ => 0,
+        };
+        for session in self.sessions.iter_mut().chain(self.elsewhere.iter_mut()) {
+            // The launches under it, depth first, each once.
+            let mut found: Option<(AgentState, Option<&'static str>, &str)> = None;
+            let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
+            let mut below: Vec<&str> = vec![session.id.as_str()];
+            while let Some(launcher) = below.pop() {
+                for (id, pilot, mark, needs, title) in &all {
+                    if pilot.as_deref() != Some(launcher) || !seen.insert(id) {
+                        continue;
+                    }
+                    below.push(id);
+                    if rank(*mark) > found.map_or(0, |(mark, _, _)| rank(Some(mark))) {
+                        found = Some((mark.unwrap_or(AgentState::Idle), *needs, title));
+                    }
+                }
+            }
+            let Some((mark, needs, title)) = found else {
+                continue;
+            };
+            // Its own need, said by its own words, stays; a need only a launch knows of is said
+            // with that launch's name.
+            let own_said = rank(session.mark) > rank(Some(mark))
+                || (rank(session.mark) == rank(Some(mark)) && session.needs.is_some())
+                || (mark == AgentState::Running && session.mark == Some(AgentState::Running));
+            if own_said {
+                continue;
+            }
+            session.own_mark = Some((session.mark, session.mark_said.clone()));
+            session.mark = Some(mark);
+            session.mark_said = match mark {
+                AgentState::NeedsYou => {
+                    format!("Needs you: {} of {title}", needs.unwrap_or("a request"))
+                }
+                _ => format!("Running: {title}"),
+            };
+        }
     }
 
     /// Drops the pilot of a row that would close a loop, of any length, among the rows' pilots:
@@ -2367,7 +2568,98 @@ mod tests {
             .iter()
             .map(|s| s.id.as_str())
             .collect();
-        assert!(app.contains(&"r1@pc") && app.contains(&"a1"), "{app:?}");
+        // Led from another machine, it is in its pilot's panel as a local one is: no row of the
+        // sidebar (#1537).
+        assert!(app.contains(&"r1@pc") && !app.contains(&"a1"), "{app:?}");
+        let lines = crate::leads::led_lines_of(&snapshot, "r1@pc");
+        let keys: Vec<&str> = lines.iter().map(|line| line.key.as_str()).collect();
+        assert_eq!(keys, ["a1"]);
+    }
+
+    #[test]
+    fn a_session_led_on_another_machine_is_in_its_pilot_s_panel_and_not_in_the_sidebar() {
+        let mut led = listed("s2", "app", 4);
+        led.pilot = Some("r1".to_owned());
+        let snapshot = build(json!({"agents": []}), json!({}), &[]).with_lists(
+            &machines_listing("server", vec![("pc", vec![listed("r1", "app", 5), led])]),
+            None,
+        );
+
+        let app: Vec<&str> = snapshot
+            .live_sessions_of("app")
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(app, ["r1@pc"]);
+        // Its pilot's page is that machine's: its tree holds it by its id there, and its title
+        // comes from its line.
+        let lines = crate::leads::led_lines_of(&snapshot, "r1@pc");
+        let keys: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|line| (line.key.as_str(), line.title.as_str()))
+            .collect();
+        assert_eq!(keys, [("s2", "Work s2")]);
+    }
+
+    /// `c1` of this machine, a child `b1` of `pc` launched here, whose tree's root there is `b0`.
+    fn child_from_pc() -> Value {
+        let mut child = agent("c1", None, "working", None);
+        child["depth"] = json!(1);
+        child["launched_from"] =
+            json!({"machine": "pc", "agent": "b1", "kind": "child", "session": "b0"});
+        json!({"agents": [agent("r1", None, "idle", None), child]})
+    }
+
+    #[test]
+    fn a_child_launched_from_another_machine_leaves_the_sidebar_once_its_launcher_is_a_row() {
+        // `pc` does not list its launcher's session yet: the child keeps a row, as any session
+        // whose launcher is no row does.
+        let machines = machines_listing("server", vec![("pc", vec![])]);
+        let snapshot = build(child_from_pc(), json!({}), &[])
+            .with_elsewhere(&machines)
+            .with_lists(&machines, None);
+        assert_eq!(in_the_sidebar(&snapshot), ["c1", "r1"]);
+
+        let machines = machines_listing("server", vec![("pc", vec![listed("b0", "app", 5)])]);
+        let snapshot = build(child_from_pc(), json!({}), &[])
+            .with_elsewhere(&machines)
+            .with_lists(&machines, None);
+        assert_eq!(in_the_sidebar(&snapshot), ["b0@pc", "r1"]);
+        assert!(snapshot.session("c1").is_some(), "still known");
+    }
+
+    #[test]
+    fn a_child_launched_on_another_machine_is_in_its_launcher_s_panel_and_not_in_the_sidebar() {
+        // On `pc`, its launcher's machine: the launch of `r1` on `server` is its child.
+        let mut machines = two_machines("online");
+        machines.launches = vec![crate::machines::Launched {
+            machine: "server".into(),
+            caller: "r1".into(),
+            kind: "child".into(),
+            title: "Render the year".into(),
+            agent: "c1".into(),
+            state: "started".into(),
+            heard: None,
+            heard_at: None,
+            at: 1,
+            making: None,
+        }];
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        assert!(!in_the_sidebar(&snapshot).contains(&"c1@server".to_owned()));
+        let agents = remote_agents(&machines);
+        assert!(
+            agents
+                .iter()
+                .any(|found| found.agent == "c1" && found.caller == "r1"),
+            "{agents:?}"
+        );
     }
 
     #[test]
@@ -3479,6 +3771,7 @@ mod tests {
                     seq: 7,
                     text: "Which one?".to_owned(),
                     at: 40,
+                    questions: Vec::new(),
                 }],
             )]),
             briefs: &HashMap::new(),
@@ -3690,6 +3983,103 @@ mod tests {
             });
         }
         machines
+    }
+
+    /// The ids of the sessions the sidebar lists in `app`, live and ended.
+    fn in_the_sidebar(snapshot: &Snapshot) -> Vec<String> {
+        let mut ids: Vec<String> = snapshot
+            .level_sessions("app", false)
+            .into_iter()
+            .chain(snapshot.ended_sessions())
+            .map(|session| session.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_session_an_agent_launched_is_not_in_the_sidebar() {
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        led["launched_by"] = json!("r1");
+        let mut led_ended = agent("r4", None, "ended", None);
+        led_ended["led_by"] = json!("r1");
+        led_ended["launched_by"] = json!("r1");
+        // Handed to the user: theirs.
+        let mut handed = agent("r3", None, "idle", None);
+        handed["launched_by"] = json!("r1");
+        let machines = led_on_server("started", None, Some("running"));
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, led_ended, handed]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        // r1 and r3 here, and the user's own session on server.
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3", "s1@server"]);
+        // Still known, for its launcher's Agents panel.
+        assert!(snapshot.session("r2").is_some());
+        assert!(snapshot.elsewhere.iter().any(|s| s.id == "a1@server"));
+    }
+
+    #[test]
+    fn a_launcher_s_row_carries_the_most_urgent_mark_of_its_tree() {
+        // r1 leads r2, which leads r3, which holds a request for the user.
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        let mut deeper = agent("r3", None, "idle", None);
+        deeper["led_by"] = json!("r2");
+        deeper["title"] = json!("bench");
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, deeper]}),
+            json!({"requests": [{"agent": "r3", "tool": "fs_write", "number": 1}]}),
+            &["r3"],
+        );
+
+        let session = |id: &str| snapshot.session(id).unwrap();
+        assert_eq!(session("r1").mark, Some(AgentState::NeedsYou));
+        assert_eq!(session("r1").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r2").mark, Some(AgentState::NeedsYou));
+        assert_eq!(session("r3").mark_said, "Needs you: a permission");
+
+        // On another machine too: a launch that runs there marks its launcher here.
+        let machines = led_on_server("started", Some("session-turn-ended"), Some("running"));
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None)]}),
+            json!({"requests": []}),
+            &[],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+        let launcher = snapshot.session("r1").unwrap();
+        assert_eq!(launcher.mark, Some(AgentState::Running));
+        assert_eq!(launcher.mark_said, "Running: Finish the export");
+    }
+
+    #[test]
+    fn a_launcher_s_tooltip_names_the_launch_that_needs_the_user_through_both_passes() {
+        // r1 leads r2, which leads bench, which holds a permission: the lists of the machines,
+        // read again, carry the marks a second time.
+        let mut led = agent("r2", None, "idle", None);
+        led["led_by"] = json!("r1");
+        let mut deeper = agent("r3", None, "idle", None);
+        deeper["led_by"] = json!("r2");
+        deeper["title"] = json!("bench");
+        let machines = two_machines("online");
+        let snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), led, deeper]}),
+            json!({"requests": [{"agent": "r3", "tool": "fs_write", "number": 1}]}),
+            &["r3"],
+        )
+        .with_elsewhere(&machines)
+        .with_lists(&machines, None);
+
+        let session = |id: &str| snapshot.session(id).unwrap();
+        assert_eq!(session("r1").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r2").mark_said, "Needs you: a permission of bench");
+        assert_eq!(session("r3").mark_said, "Needs you: a permission");
     }
 
     /// The row of `a1` under its pilot `r1`, as the tree shows it with `machines`.

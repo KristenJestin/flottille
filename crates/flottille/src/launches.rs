@@ -1824,9 +1824,31 @@ pub(crate) fn launched_from(daemon: &Daemon, agent: &str) -> Option<(String, Str
 /// `null` for an agent started here.
 pub(crate) fn launched_from_shown(daemon: &Daemon, agent: &str) -> Value {
     match launched_from(daemon, agent) {
-        Some((caller, machine, kind)) => json!({"machine": machine, "agent": caller, "kind": kind}),
+        Some((caller, machine, kind)) => {
+            let mut shown = json!({"machine": machine, "agent": caller, "kind": kind});
+            // The root of the caller's tree there: its session's row is where the launch belongs
+            // (`docs/remote.md`, "Machines are one").
+            if let Some(session) = launcher_session(daemon, agent) {
+                shown["session"] = session.into();
+            }
+            shown
+        }
         None => Value::Null,
     }
+}
+
+/// For an agent started here for an agent of another machine: the root of that agent's tree
+/// there, as its launch named it.
+fn launcher_session(daemon: &Daemon, agent: &str) -> Option<String> {
+    let launch = daemon
+        .read(|store| store.launches("in", None, LaunchFilter::Agent(agent)))
+        .ok()?
+        .into_iter()
+        .next()?;
+    launch.asked["asked"]["tree"]
+        .as_str()
+        .filter(|tree| !tree.is_empty())
+        .map(str::to_owned)
 }
 
 /// Whether `agent` is a session another agent started: here (`launched_by`), or on another

@@ -313,7 +313,7 @@ fn chevron(pilot: &str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
+fn a_review_is_a_row_with_its_checks_under_it(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
 
@@ -324,8 +324,8 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert_eq!(rows[0], RailRow::Agent(session.clone()));
     assert_eq!(
         rows[1],
-        RailRow::Review {
-            pilot: pilot_id.clone(),
+        RailRow::Fold {
+            holder: pilot_id.clone(),
             count: 1,
             open: true
         }
@@ -1871,11 +1871,13 @@ fn a_part_set_from_the_command_line_is_not_stale_in_an_open_window(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn an_ended_child_of_another_machine_under_a_review_pilot_is_in_its_ended(cx: &mut TestAppContext) {
+fn an_ended_child_of_another_machine_under_a_review_pilot_leaves_the_panel(
+    cx: &mut TestAppContext,
+) {
     let user = User::with_fake_agent();
     let (shell, cx, _session, pilot_id, _check, _) = review_rail(&user, cx);
-    // A child the review's pilot started on another machine, which reported: no agent of this
-    // machine, so the review's group draws it as the ended child it is, and counts it.
+    // A child the review's pilot started on another machine, which reported: it ended, and the
+    // panel shows no ended agent, of this machine or another (#1537).
     let key = "child1@server".to_owned();
     cx.update(|_, cx| {
         cx.set_global(flottille_window::model::RemoteAgents(vec![
@@ -1892,12 +1894,16 @@ fn an_ended_child_of_another_machine_under_a_review_pilot_is_in_its_ended(cx: &m
                 colour: "grey".into(),
                 offline: false,
                 ended: true,
+                from: None,
+                here: false,
             },
         ]));
         cx.refresh_windows();
     });
     let row = "rail-remote-child1".to_owned();
-    until(&shell, cx, "its row in the review's group", |cx| {
-        present(cx, &row)
-    });
+    for _ in 0..5 {
+        until(&shell, cx, "a frame", |_| true);
+        settle(cx);
+        assert!(!present(cx, &row), "no row of it");
+    }
 }

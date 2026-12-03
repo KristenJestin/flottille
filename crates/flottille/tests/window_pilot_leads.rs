@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
-use flottille_window::leads::{led_item_id, led_pull_id, led_row_id, led_waits_id};
+use flottille_window::leads::led_row_id;
 use flottille_window::link::Connect;
 use flottille_window::model::{RemoteAgent, RemoteAgents};
 use flottille_window::state::AgentState;
@@ -252,7 +252,7 @@ fn a_pilot_s_row_sums_up_the_sessions_it_leads(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_pilot_s_led_rows_are_folded_by_default(cx: &mut TestAppContext) {
+fn a_session_an_agent_launched_is_not_in_the_sidebar(cx: &mut TestAppContext) {
     // The led session asks the user to allow a launch of its own: it needs them.
     let user = user(json!([
         launch_docs(),
@@ -265,18 +265,109 @@ fn a_pilot_s_led_rows_are_folded_by_default(cx: &mut TestAppContext) {
         label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 needs you")
     });
     settle(cx);
-    assert_eq!(listed(&shell, "atlas", cx), std::slice::from_ref(&lead));
-    assert!(!present(cx, session_id(&led)), "the led row is folded");
-    // Folded, its mark is the most urgent of what it hides, as before.
-    let mark = shell.read_with(cx, |s, cx| {
-        s.session(&lead).and_then(|row| row.read(cx).mark())
-    });
-    assert_eq!(mark, Some(AgentState::NeedsYou));
 
-    // Unfolded by the user, its led row sits under it.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
+    // The sidebar holds the user's sessions only: no row of it, and nothing to unfold.
+    assert_eq!(listed(&shell, "atlas", cx), std::slice::from_ref(&lead));
+    assert!(!present(cx, session_id(&led)));
+    assert!(
+        !present(cx, toggle_id(session_id(&lead))),
+        "no pilot's chevron"
+    );
+}
+
+/// The state the mark of `agent`'s row among the Agents of the page open is drawn with.
+fn rail_mark(shell: &Entity<Shell>, agent: &str, cx: &mut VisualTestContext) -> Option<AgentState> {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .session_page()
+            .and_then(|page| page.read(cx).rail().read(cx).mark_of(agent, cx))
+    })
+}
+
+#[gpui_kit::test]
+fn a_led_row_of_the_agents_panel_says_it_needs_the_user(cx: &mut TestAppContext) {
+    // The led session asks the user to allow a launch of its own.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
+    ]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "its row says it needs the user", |cx| {
+        rail_mark(&shell, &led, cx) == Some(AgentState::NeedsYou)
+    });
+}
+
+#[gpui_kit::test]
+fn a_folded_row_takes_the_most_urgent_mark_it_hides(cx: &mut TestAppContext) {
+    // The led session leads one of its own, which works on.
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "led"}}}]},
+        {"when": "Proofread the docs", "do": [{"hang": true}]}
+    ]));
+    let (lead, led) = docs(&user);
+    eventually("its own launch is held", || !requests(&user).is_empty());
+    let number = requests(&user)[0]["number"].as_u64().unwrap();
+    let proofs = allow(&user, &led, number);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    let proofs_row = ElementId::Name(format!("rail-row-{proofs}").into());
+
+    // A launch's own launches are folded: its row says that one runs.
+    until(&shell, cx, "the folded row says what it hides runs", |cx| {
+        rail_mark(&shell, &led, cx) == Some(AgentState::Running)
+    });
     settle(cx);
-    assert_eq!(listed(&shell, "atlas", cx), [lead.clone(), led.clone()]);
+    assert!(!present(cx, proofs_row.clone()), "folded");
+
+    // Unfolded, it says its own state, and the launch says its own.
+    cx.update(|window, cx| {
+        window.click(
+            toggle_id(ElementId::Name(format!("rail-row-{led}").into())),
+            cx,
+        )
+    });
+    until(&shell, cx, "its own launch's row", |cx| {
+        present(cx, proofs_row.clone())
+    });
+    settle(cx);
+    assert_eq!(rail_mark(&shell, &led, cx), Some(AgentState::Idle));
+    assert_eq!(rail_mark(&shell, &proofs, cx), Some(AgentState::Running));
+}
+
+#[gpui_kit::test]
+fn a_launcher_s_row_carries_the_most_urgent_mark_of_its_tree(cx: &mut TestAppContext) {
+    let user = user(json!([
+        launch_docs(),
+        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
+    ]));
+    let (lead, _led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row needs you", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.session(&lead).and_then(|row| row.read(cx).mark())
+        }) == Some(AgentState::NeedsYou)
+    });
+    // Its tooltip names the launch that needs the user.
+    let said = shell.read_with(cx, |s, cx| {
+        s.session(&lead).map(|row| row.read(cx).said().to_owned())
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("Needs you: a permission of Write the docs")
+    );
 }
 
 /// The project `app` of one repository on GitHub `acme/api`, its issues the tracker, and its
@@ -462,14 +553,6 @@ fn opacities(id: &ElementId, cx: &mut VisualTestContext) -> Vec<f32> {
     seen_at
 }
 
-/// The title the sidebar's row of `session` holds: the session's own.
-fn titled(shell: &Entity<Shell>, session: &str, cx: &mut VisualTestContext) -> Option<String> {
-    shell.read_with(cx, |s, cx| {
-        s.session(session)
-            .map(|row| row.read(cx).title().to_owned())
-    })
-}
-
 #[gpui_kit::test]
 fn the_pilot_s_page_has_no_leads_section(cx: &mut TestAppContext) {
     let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
@@ -502,8 +585,18 @@ fn the_pilot_s_page_has_no_leads_section(cx: &mut TestAppContext) {
     );
 }
 
+/// The page shown in the window: its id, and the agent whose conversation it shows.
+fn showing(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        s.main().read(cx).session_page().map(|page| {
+            let page = page.read(cx);
+            (page.id().to_owned(), page.shown().to_owned())
+        })
+    })
+}
+
 #[gpui_kit::test]
-fn the_agents_panel_has_a_row_for_each_session_the_pilot_leads(cx: &mut TestAppContext) {
+fn an_agent_opened_from_the_panel_has_stop_and_back_and_no_input(cx: &mut TestAppContext) {
     let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
     let (lead, led) = docs(&user);
     let (shell, cx) = window(&user, cx);
@@ -511,146 +604,143 @@ fn the_agents_panel_has_a_row_for_each_session_the_pilot_leads(cx: &mut TestAppC
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
     until(&shell, cx, "the led session among its Agents", |cx| {
-        present(cx, led_row_id(&led))
+        present(cx, led_row.clone())
     });
     settle(cx);
 
-    // Its own title, as the sidebar holds it, and nothing more while there is nothing to do.
-    assert_eq!(label(cx, led_row_id(&led)), titled(&shell, &led, cx));
-    assert_eq!(
-        label(cx, led_row_id(&led)).as_deref(),
-        Some("Write the docs")
+    // A click opens its conversation in the pilot's page, as a child's: the panel stays.
+    cx.update(|window, cx| window.click(led_row.clone(), cx));
+    until(&shell, cx, "its conversation", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), led.clone()))
+    });
+    settle(cx);
+    assert!(present(cx, led_row.clone()), "the panel stays");
+    assert!(
+        present(cx, format!("rail-row-{lead}")),
+        "the parent stays in view"
     );
-    assert!(!present(cx, led_waits_id(&led)), "no state word");
-    assert!(!present(cx, led_pull_id(&led)), "no absent pull request");
-    let (agents, row) = cx.update(|window, _| {
-        (
-            found(window, "rail-agents".to_owned()).bounds(),
-            found(window, led_row_id(&led)).bounds(),
-        )
+    // The header says who launched it, as a link.
+    assert_eq!(
+        label(cx, flottille_window::session::LAUNCHED_BY).as_deref(),
+        Some("launched by the conversation")
+    );
+    // No input: a bar with Stop and Back.
+    let page = shell.read_with(cx, |s, cx| {
+        s.main().read(cx).session_page().cloned().unwrap()
     });
     assert!(
-        row.top() >= agents.top() && row.bottom() <= agents.bottom(),
-        "{agents:?} {row:?}"
+        page.read_with(cx, |p, _| p.reply().is_none()),
+        "no composer"
     );
+    let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
+    assert_eq!(
+        bar,
+        "Launched by the conversation, which talks to it. You can answer its questions or stop it."
+    );
+    assert_eq!(back, "Back");
+    assert!(present(cx, flottille_window::session::STOP_SHOWN));
+    assert!(present(cx, "back-to-root"));
 
-    // A click opens it.
-    cx.update(|window, cx| window.click(led_row_id(&led), cx));
-    until(&shell, cx, "the led session's page", |cx| {
-        shell
-            .read_with(cx, |s, cx| {
-                s.main()
-                    .read(cx)
-                    .session_page()
-                    .map(|page| page.read(cx).id().to_owned())
-            })
-            .as_deref()
-            == Some(led.as_str())
+    // Back: the pilot's conversation and its composer.
+    cx.update(|window, cx| window.click("back-to-root", cx));
+    until(&shell, cx, "the pilot's conversation", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), lead.clone()))
     });
+    // The link opens the launcher too.
+    cx.update(|window, cx| window.click(led_row.clone(), cx));
+    until(&shell, cx, "its conversation again", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), led.clone()))
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(flottille_window::session::LAUNCHED_BY, cx));
+    until(&shell, cx, "the launcher's conversation", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), lead.clone()))
+    });
+
+    // Stop stops it, on its own.
+    cx.update(|window, cx| window.click(led_row.clone(), cx));
+    until(&shell, cx, "its conversation once more", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), led.clone()))
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(flottille_window::session::STOP_SHOWN, cx));
+    eventually("it ended", || {
+        agents(&user)
+            .iter()
+            .any(|a| a["id"] == led.as_str() && a["state"] == "ended")
+    });
+    assert!(
+        agents(&user)
+            .iter()
+            .any(|a| a["id"] == lead.as_str() && a["state"] != "ended"),
+        "its launcher goes on"
+    );
+}
+
+/// Whether the window says, in a toast, that an agent was not stopped.
+fn stop_refused_said(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .any(|toast| toast.title() == flottille_window::session::NOT_STOPPED)
+    })
 }
 
 #[gpui_kit::test]
-fn a_led_row_of_the_agents_panel_says_it_needs_the_user(cx: &mut TestAppContext) {
-    // The led session asks the user to allow a launch of its own.
-    let user = user(json!([
-        launch_docs(),
-        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
-            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
-    ]));
+fn a_refused_stop_of_an_agent_opened_from_the_panel_is_said(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
     let (lead, led) = docs(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the pilot's summary says it needs you", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 needs you")
-    });
-    open(&shell, &lead, cx);
-    until(&shell, cx, "its row says it needs the user", |cx| {
-        label(cx, led_waits_id(&led)).is_some_and(|said| said.starts_with("needs you"))
-    });
-}
-
-#[gpui_kit::test]
-fn a_led_row_of_the_agents_panel_says_its_failing_pull_request(cx: &mut TestAppContext) {
-    let user = user(json!([
-        {"when": "lead the login work", "do": [
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Login", "brief": "Fix the login form", "kind": "led",
-                    "workspace": "login"}}},
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Notes", "brief": "Write the release notes",
-                    "kind": "led"}}}]},
-        {"when": "Fix the login form", "do": [
-            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "repository": "api",
-                "run": 900}}},
-            {"say": "Following the run."}
-        ]},
-        {"when": "Write the release notes", "do": [{"hang": true}]}
-    ]));
-    app(&user);
-    forge(&user);
-    user.call(
-        "workspace.link_ticket",
-        json!({"project": "app", "name": "login", "ticket": "#5"}),
-    )
-    .unwrap();
-    let lead = user
-        .call(
-            "agent.start",
-            json!({"project": "app", "message": "lead the login work"}),
-        )
-        .unwrap()["agent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // Both launches are held: the user allows them in the order they were asked.
-    eventually("both launches are held", || requests(&user).len() == 2);
-    let mut numbers: Vec<u64> = requests(&user)
-        .iter()
-        .map(|r| r["number"].as_u64().unwrap())
-        .collect();
-    numbers.sort();
-    let led = allow(&user, &lead, numbers[0]);
-    user.call("approval.approve", json!({"number": numbers[1]}))
-        .unwrap();
-    eventually("the second led session exists", || {
-        agents(&user).iter().filter(|a| a["led_by"] == lead).count() == 2
-    });
-    let notes = agents(&user)
-        .into_iter()
-        .find(|a| a["led_by"] == lead && a["id"] != led)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's row", |cx| {
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
-    until(&shell, cx, "its failing pull request on its row", |cx| {
-        label(cx, led_pull_id(&led)).as_deref() == Some("#12, checks failing")
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
+    until(&shell, cx, "the led session among its Agents", |cx| {
+        present(cx, led_row.clone())
     });
-    until(&shell, cx, "the other led session's row", |cx| {
-        present(cx, led_row_id(&notes))
+    settle(cx);
+    cx.update(|window, cx| window.click(led_row.clone(), cx));
+    until(&shell, cx, "its conversation", |cx| {
+        showing(&shell, cx) == Some((lead.clone(), led.clone()))
     });
     settle(cx);
 
-    // Its own title, not its ticket's; waiting for a run is no wait on a person.
-    assert_eq!(
-        label(cx, led_row_id(&led)).as_deref(),
-        Some("Fix the login form")
-    );
-    assert!(!present(cx, led_waits_id(&led)));
-    assert!(!present(cx, led_waits_id(&notes)), "working is not said");
-    assert!(!present(cx, led_pull_id(&notes)));
-    // In launch order.
-    let (first, second) = cx.update(|window, _| {
-        (
-            found(window, led_row_id(&led)).bounds(),
-            found(window, led_row_id(&notes)).bounds(),
-        )
+    // It ends meanwhile, before the page hears of it: the daemon refuses the Stop, and the page
+    // that sent it says so.
+    user.call("agent.stop", json!({"agent": led})).unwrap();
+    cx.update(|window, cx| window.click(flottille_window::session::STOP_SHOWN, cx));
+    until(&shell, cx, "the refusal said", |cx| {
+        stop_refused_said(&shell, cx)
     });
-    assert!(first.bottom() <= second.top(), "{first:?} {second:?}");
+}
+
+#[gpui_kit::test]
+fn a_session_handed_to_the_user_moves_to_the_sidebar(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
+    let (lead, led) = docs(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&lead))
+    });
+    open(&shell, &lead, cx);
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
+    until(&shell, cx, "the led session among its Agents", |cx| {
+        present(cx, led_row.clone())
+    });
+    assert!(!listed(&shell, "atlas", cx).contains(&led));
+
+    // Detached from its lead, it is the user's: it leaves the panel for the sidebar.
+    user.call("agent.detach", json!({"agent": led})).unwrap();
+    until(&shell, cx, "its row in the sidebar", |cx| {
+        listed(&shell, "atlas", cx).contains(&led)
+    });
+    until(&shell, cx, "its row gone from the panel", |cx| {
+        !present(cx, led_row.clone())
+    });
 }
 
 #[gpui_kit::test]
@@ -676,7 +766,7 @@ fn a_held_launch_waits_for_the_user_in_the_rail_until_its_session_takes_a_row(
     // Allowed, it starts: its session takes a row among the Agents.
     let led = allow(&user, &lead, number);
     until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_row_id(&led))
+        present(cx, format!("rail-row-{led}"))
     });
 }
 
@@ -699,14 +789,24 @@ fn heights(cx: &mut VisualTestContext, id: &gpui_kit::ElementId) -> Vec<f32> {
 }
 
 #[gpui_kit::test]
-fn a_led_row_unfolds_and_what_it_asks_folds_away(cx: &mut TestAppContext) {
-    let user = user(json!([
-        launch_docs(),
-        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
-            "arguments": {"title": "Proofs", "brief": "Proofread the docs", "kind": "handed"}}}]}
-    ]));
+fn a_launch_arriving_unfolds_its_row_into_the_panel(cx: &mut TestAppContext) {
+    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
     atlas(&user);
-    let (lead, number) = pilot(&user, "atlas", DOCS);
+    // A session of the user's that launches nothing yet: its page is open when the launch comes.
+    let lead = user
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": "a session of its own"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn ended", || {
+        agents(&user)
+            .iter()
+            .any(|a| a["id"] == lead.as_str() && a["state"] == "idle")
+    });
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's row", |cx| {
         present(cx, session_id(&lead))
@@ -714,90 +814,22 @@ fn a_led_row_unfolds_and_what_it_asks_folds_away(cx: &mut TestAppContext) {
     open(&shell, &lead, cx);
     settle(cx);
 
-    // Its session starts: its row unfolds among the Agents.
+    // It launches a session: its row unfolds among the Agents, from nothing.
+    user.call("agent.send", json!({"agent": lead, "message": DOCS}))
+        .unwrap();
+    eventually("the launch is held", || !requests(&user).is_empty());
+    let number = requests(&user)[0]["number"].as_u64().unwrap();
     let led = allow(&user, &lead, number);
-    until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_item_id(&led))
+    let item = ElementId::Name(format!("rail-agent-item-{led}").into());
+    until(&shell, cx, "the launch's row", |cx| {
+        present(cx, item.clone())
     });
-    let coming = heights(cx, &led_item_id(&led));
+    let coming = heights(cx, &item);
     let full = *coming.last().unwrap();
     assert!(
         full > 0.0 && coming.iter().any(|&h| h > 0.0 && h < full),
         "the row unfolds: {coming:?}"
     );
-
-    // It asks the user for a launch, which they allow: the words fold away, never leave at once.
-    until(&shell, cx, "its row says it needs the user", |cx| {
-        present(cx, led_waits_id(&led))
-    });
-    settle(cx);
-    let asked = requests(&user)[0]["number"].as_u64().unwrap();
-    user.call("approval.approve", json!({"number": asked}))
-        .unwrap();
-    until(&shell, cx, "nothing needs the user any more", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
-    });
-    let going = drawn(led_waits_id(&led), cx);
-    assert!(
-        going.first() == Some(&true),
-        "the words fold away: {going:?}"
-    );
-    assert!(going.last() == Some(&false), "then leave: {going:?}");
-}
-
-/// The launch row of another machine can arrive after the led row was drawn: the led row folds
-/// away as the launch row takes its place, never leaves at once.
-#[gpui_kit::test]
-fn a_led_row_folds_away_as_the_row_of_its_launch_arrives(cx: &mut TestAppContext) {
-    let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
-    let (lead, led) = docs(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the pilot's row", |cx| {
-        present(cx, session_id(&lead))
-    });
-    open(&shell, &lead, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_row_id(&led))
-    });
-    // A launch's row is listed once the page knows the tree its caller is of.
-    until(&shell, cx, "the page's tree", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .session_page()
-                .is_some_and(|page| page.read(cx).tree().iter().any(|a| a.id == lead))
-        })
-    });
-    settle(cx);
-    let item = led_item_id(&led);
-    let full = cx.update(|window, _| f32::from(found(window, item.clone()).bounds().size.height));
-
-    // The launch's row of that same session comes, with no more poll: the lines stay as they are.
-    cx.update(|_, cx| {
-        cx.set_global(RemoteAgents(vec![RemoteAgent {
-            key: led.clone(),
-            machine: "server".into(),
-            agent: "a1".into(),
-            caller: lead.clone(),
-            kind: "led".into(),
-            title: "Write the docs".into(),
-            state: "running".into(),
-            mark: AgentState::Running,
-            icon: "desktop".into(),
-            colour: "grey".into(),
-            offline: false,
-            ended: false,
-        }]));
-        // As the window does when it shares them.
-        cx.refresh_windows();
-    });
-    let going = heights(cx, &item);
-    assert!(
-        going.iter().any(|&h| h > 0.0 && h < full),
-        "the row folds away: {going:?} of {full}"
-    );
-    assert_eq!(going.last(), Some(&0.0), "then is gone: {going:?}");
-    assert!(present(cx, "rail-remote-a1"), "the launch's row is there");
 }
 
 #[gpui_kit::test]
@@ -838,11 +870,10 @@ fn the_summary_counts_the_red_check_its_led_row_shows(cx: &mut TestAppContext) {
     }
     open(&shell, &lead, cx);
     until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_row_id(&led))
+        present(cx, format!("rail-row-{led}"))
     });
     settle(cx);
-    // What the pilot counts is what its row among the Agents says, as every client's summary.
-    assert!(!present(cx, led_pull_id(&led)));
+    // What the pilot counts is what the tree's lines say, as every client's summary.
     assert_eq!(
         label(cx, session_summary_id(&lead)).as_deref(),
         Some("leads 1")
@@ -984,9 +1015,7 @@ fn pilot_with_child_turns() -> Value {
 }
 
 #[gpui_kit::test]
-fn a_led_row_sits_under_its_pilot_indented_as_its_child_is_after_the_child(
-    cx: &mut TestAppContext,
-) {
+fn a_lasting_launch_and_a_child_share_one_row(cx: &mut TestAppContext) {
     let user = user(pilot_with_child_turns());
     let (lead, child, led) = pilot_with_child_and_docs(&user);
     let (shell, cx) = window(&user, cx);
@@ -995,26 +1024,24 @@ fn a_led_row_sits_under_its_pilot_indented_as_its_child_is_after_the_child(
     });
     open(&shell, &lead, cx);
     let child_row = ElementId::Name(format!("rail-row-{child}").into());
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
     let pilot_row = ElementId::Name(format!("rail-row-{lead}").into());
-    until(&shell, cx, "the child's row and the led row", |cx| {
-        present(cx, child_row.clone()) && present(cx, led_row_id(&led))
-    });
+    until(
+        &shell,
+        cx,
+        "the child's row and the lasting launch's",
+        |cx| present(cx, child_row.clone()) && present(cx, led_row.clone()),
+    );
     settle(cx);
 
+    // One row shape, one tree: the lasting launch's row is a child's, not a row of its own kind.
+    assert!(!present(cx, led_row_id(&led)), "no second drawing");
     let (pilot, kid, row, led_title, child_title) = cx.update(|window, _| {
         (
             found(window, pilot_row.clone()).bounds(),
             found(window, child_row.clone()).bounds(),
-            found(
-                window,
-                ElementId::Name(format!("rail-led-row-{led}").into()),
-            )
-            .bounds(),
-            found(
-                window,
-                ElementId::Name(format!("rail-led-title-{led}").into()),
-            )
-            .bounds(),
+            found(window, led_row.clone()).bounds(),
+            found(window, ElementId::Name(format!("rail-name-{led}").into())).bounds(),
             found(window, ElementId::Name(format!("rail-name-{child}").into())).bounds(),
         )
     });
@@ -1022,17 +1049,19 @@ fn a_led_row_sits_under_its_pilot_indented_as_its_child_is_after_the_child(
     assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
     assert_eq!(row.left(), kid.left(), "{kid:?} {row:?}");
     assert!(kid.bottom() <= row.top(), "{kid:?} {row:?}");
-    // Its title is a child's, not a larger one.
+    assert_eq!(row.size.height, kid.size.height);
     assert_eq!(led_title.size.height, child_title.size.height);
+    // Its second line says its place, where a child's says its model.
+    assert!(
+        label(cx, format!("rail-runs-on-{led}")).is_some_and(|said| said.starts_with("main")),
+        "{:?}",
+        label(cx, format!("rail-runs-on-{led}"))
+    );
     // The branch line turns into it, and the child's goes on to it.
     assert!(present(cx, format!("elbow-turn-{led}")), "no branch line");
     assert!(
         present(cx, format!("elbow-below-{child}")),
         "the child's line stops"
-    );
-    assert!(
-        !present(cx, format!("elbow-below-{led}")),
-        "the last line goes on"
     );
 }
 
@@ -1046,14 +1075,15 @@ fn the_only_led_row_of_a_pilot_is_tied_to_it(cx: &mut TestAppContext) {
     });
     open(&shell, &lead, cx);
     let pilot_row = ElementId::Name(format!("rail-row-{lead}").into());
+    let led_row = ElementId::Name(format!("rail-row-{led}").into());
     until(&shell, cx, "the pilot's row and the led row", |cx| {
-        present(cx, pilot_row.clone()) && present(cx, led_row_id(&led))
+        present(cx, pilot_row.clone()) && present(cx, led_row.clone())
     });
     settle(cx);
     let (pilot, row) = cx.update(|window, _| {
         (
-            found(window, ElementId::Name(format!("rail-row-{lead}").into())).bounds(),
-            found(window, led_row_id(&led)).bounds(),
+            found(window, pilot_row.clone()).bounds(),
+            found(window, led_row.clone()).bounds(),
         )
     });
     assert!(row.left() > pilot.left(), "{pilot:?} {row:?}");
@@ -1115,6 +1145,8 @@ fn launched(lead: &str, agent: &str, kind: &str, ended: bool) -> RemoteAgent {
         colour: "grey".into(),
         offline: false,
         ended,
+        from: None,
+        here: false,
     }
 }
 
@@ -1210,25 +1242,129 @@ fn a_child_started_on_another_machine_is_indented_under_its_caller_with_its_bran
 }
 
 #[gpui_kit::test]
-fn a_child_of_another_machine_that_ended_keeps_its_branch_line(cx: &mut TestAppContext) {
+fn a_child_of_another_machine_that_ended_leaves_the_panel(cx: &mut TestAppContext) {
     let user = user(only_a_child_turns());
     let (lead, child) = pilot_with_child(&user);
     let (_shell, cx) = on_the_pilot(&user, &lead, &child, cx);
-    let key = launched(&lead, "c1", "child", true).key;
 
     know(vec![launched(&lead, "c1", "child", true)], cx);
     settle(cx);
-    // It is among the pilot's ended children: open the row that gathers them.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
+    assert!(!present(cx, ElementId::Name("rail-remote-c1-row".into())));
+    assert!(!present(cx, format!("rail-ended-{lead}")), "no `N ended`");
+}
+
+#[gpui_kit::test]
+fn a_launched_session_of_another_machine_is_in_its_launcher_s_panel(cx: &mut TestAppContext) {
+    let user = user(only_a_child_turns());
+    let (lead, child) = pilot_with_child(&user);
+    let (shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+
+    know(vec![launched(&lead, "s1", "led", false)], cx);
     settle(cx);
-    let row = ElementId::Name("rail-remote-c1-row".into());
-    assert!(present(cx, row.clone()), "the ended child's row");
+    let row = ElementId::Name("rail-remote-s1-row".into());
+    assert!(
+        present(cx, row.clone()),
+        "its row among its launcher's Agents"
+    );
     let (pilot, remote) = cx.update(|window, _| {
         (
             found(window, format!("rail-row-{lead}")).bounds(),
             found(window, row.clone()).bounds(),
         )
     });
-    assert!(remote.left() > pilot.left(), "{pilot:?} {remote:?}");
-    assert!(present(cx, format!("elbow-turn-{key}")), "no branch line");
+    assert!(
+        remote.left() > pilot.left(),
+        "under its launcher: {pilot:?} {remote:?}"
+    );
+    // Its launcher's own session alone is in the sidebar.
+    assert_eq!(listed(&shell, "atlas", cx), std::slice::from_ref(&lead));
+}
+
+#[gpui_kit::test]
+fn an_agent_that_ended_leaves_the_panel(cx: &mut TestAppContext) {
+    let user = user(json!([
+        {"when": DOCS, "do": [
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Review", "brief": "Review the pull request",
+                    "kind": "child"}}},
+            {"mcp": {"tool": "agent_launch",
+                "arguments": {"title": "Check", "brief": "Check the links", "kind": "child"}}}]},
+        {"when": "Review the pull request", "do": [{"hang": true}]},
+        {"when": "Check the links", "do": [{"hang": true}]}
+    ]));
+    atlas(&user);
+    let lead = user
+        .call("agent.start", json!({"project": "atlas", "message": DOCS}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("both children", || {
+        agents(&user)
+            .iter()
+            .filter(|a| a["parent"] == lead.as_str())
+            .count()
+            == 2
+    });
+    let children: Vec<String> = agents(&user)
+        .iter()
+        .filter(|a| a["parent"] == lead.as_str())
+        .map(|a| a["id"].as_str().unwrap().to_owned())
+        .collect();
+    let (shell, cx) = on_the_pilot(&user, &lead, &children[0], cx);
+    let gone = ElementId::Name(format!("rail-agent-item-{}", children[0]).into());
+
+    user.call("agent.stop", json!({"agent": children[0]}))
+        .unwrap();
+    until(&shell, cx, "its row folding away", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|page| {
+                page.read(cx)
+                    .tree()
+                    .iter()
+                    .any(|a| a.id == children[0] && a.state == "ended")
+            })
+        })
+    });
+    let going = heights(cx, &gone);
+    assert!(
+        going.iter().any(|&h| h > 0.0) && going.last() == Some(&0.0),
+        "the row folds away: {going:?}"
+    );
+    settle(cx);
+    assert!(
+        !present(cx, format!("rail-row-{}", children[0])),
+        "it left the panel"
+    );
+    assert!(!present(cx, format!("rail-ended-{lead}")), "no `N ended`");
+    assert!(present(cx, format!("rail-row-{}", children[1])));
+}
+
+#[gpui_kit::test]
+fn the_agents_panel_scrolls_within_its_height(cx: &mut TestAppContext) {
+    let user = user(pilot_with_child_turns());
+    let (lead, child, _led) = pilot_with_child_and_docs(&user);
+    let (shell, cx) = on_the_pilot(&user, &lead, &child, cx);
+    // A short window: three rows are more than half its height.
+    cx.simulate_resize(size(px(1280.), px(220.)));
+    settle(cx);
+
+    let list = cx.update(|window, _| {
+        found(window, flottille_window::session::AGENTS_LIST.to_owned()).bounds()
+    });
+    assert!(
+        f32::from(list.size.height) <= 110.5,
+        "within half the window: {list:?}"
+    );
+    let rail = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .session_page()
+            .unwrap()
+            .read(cx)
+            .rail()
+            .clone()
+    });
+    let overflow = rail.read_with(cx, |rail, _| rail.agents_overflow());
+    assert!(overflow > 0.0, "it scrolls: {overflow}");
 }

@@ -275,11 +275,15 @@ fn every_label(cx: &mut VisualTestContext) -> Vec<String> {
 
 /// The page of the window's machine's session `id`, open.
 fn open_page(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
-    until(shell, cx, "the session is in the tree", |cx| {
-        cx.update(|window, _| window.try_find(session_id(id)).is_some())
+    until(shell, cx, "the session is known", |cx| {
+        common::known(shell, id, cx)
     });
     settle(shell, cx);
-    cx.update(|window, cx| window.click(session_id(id), cx));
+    // A session an agent launched has no row of the sidebar (#1537): it opens as a link opens it.
+    match cx.update(|window, _| window.try_find(session_id(id)).is_some()) {
+        true => cx.update(|window, cx| window.click(session_id(id), cx)),
+        false => common::open_here(shell, id, cx),
+    }
     until(shell, cx, "the session's page", |cx| {
         page_of(shell, cx).is_some()
     });
@@ -838,11 +842,17 @@ fn it_works_when_the_window_shows_another_machine(cx: &mut TestAppContext) {
     // The window of pc, the files' machine, showing server's page of the held session.
     let (shell, cx) = window(&pc, cx);
     let row = elsewhere_id("server", &agent);
-    until(&shell, cx, "the row of the session on server", |cx| {
-        cx.update(|window, _| window.try_find(session_id(&row)).is_some())
+    // Launched by an agent of pc, it is in its launcher's Agents panel, no row of the sidebar
+    // (#1537): it opens as a link of the window opens it.
+    until(&shell, cx, "the session on server known", |cx| {
+        common::known(&shell, &row, cx)
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(session_id(&row), cx));
+    assert!(!cx.update(|window, _| window.try_find(session_id(&row)).is_some()));
+    let there = agent.clone();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_elsewhere("server".to_owned(), there, window, cx)
+    });
     until(&shell, cx, "server's page of the session", |cx| {
         shell.read_with(cx, |s, _| s.machine_shown().as_deref() == Some("server"))
             && page_of(&shell, cx).is_some()

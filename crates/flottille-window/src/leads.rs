@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::model::Session;
-use crate::session::{Lines, RAIL_ROW, tied};
+use crate::session::{Launch, Lines, RAIL_ROW, SessionPage, tied};
 use crate::shell::{Selection, Shell};
 use crate::state::{AgentState, StateIcon, Status};
 
@@ -95,7 +95,17 @@ fn waits_on_someone(session: &Session) -> Option<String> {
 
 /// The sessions the pilot `pilot` leads, in launch order.
 pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session>) -> Vec<LedLine> {
-    let mut led: Vec<&Session> = sessions.into_iter().filter(|s| led_by(s, pilot)).collect();
+    // One led from another project is in its pilot's panel too: it has no row of the sidebar.
+    let mut led: Vec<&Session> = sessions
+        .into_iter()
+        .filter(|s| {
+            led_by(s, pilot)
+                || (s.led_from_elsewhere
+                    && s.pilot.as_deref() == Some(pilot)
+                    && !s.ended
+                    && !s.child)
+        })
+        .collect();
     led.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
     led.dedup_by(|a, b| a.id == b.id);
     led.into_iter()
@@ -107,6 +117,29 @@ pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session
             failing: failing(session),
         })
         .collect()
+}
+
+/// The sessions the session `pilot` leads, as its page's Agents list them. The page of a session
+/// of another machine is that machine's: its tree holds those of its own machine, each by its id
+/// there, which their lines take, as a local page's tree holds a local one (#1537).
+pub fn led_lines_of(snapshot: &crate::model::Snapshot, pilot: &str) -> Vec<LedLine> {
+    let rows = || snapshot.sessions.iter().chain(&snapshot.elsewhere);
+    let machine_of = |id: &str| {
+        rows()
+            .find(|row| row.id == id)
+            .and_then(|row| row.elsewhere.as_ref())
+            .filter(|there| !there.here)
+            .map(|there| (there.machine.clone(), there.agent.clone()))
+    };
+    let mut lines = led_lines(pilot, rows());
+    if let Some((machine, _)) = machine_of(pilot) {
+        for line in &mut lines {
+            if let Some((_, agent)) = machine_of(&line.key).filter(|(there, _)| *there == machine) {
+                line.key = agent;
+            }
+        }
+    }
+    lines
 }
 
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as
@@ -250,6 +283,15 @@ impl LedRows {
         self.failed.retain(|key, _| kept.contains(key));
     }
 
+    /// The title of the led session `key`, as its pilot was last given it.
+    pub(crate) fn title_of(&self, key: &str) -> Option<&str> {
+        self.lines
+            .iter()
+            .flatten()
+            .find(|line| line.key == key)
+            .map(|line| line.title.as_str())
+    }
+
     /// The keys of the rows drawn, in the order drawn.
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.rows.rows().map(|row| row.key)
@@ -308,6 +350,7 @@ impl LedRows {
         &mut self,
         lines: &HashMap<String, Lines>,
         shell: Option<WeakEntity<Shell>>,
+        page: WeakEntity<SessionPage>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -360,7 +403,8 @@ impl LedRows {
                 facts.waits.is_some(),
                 div().children(waits),
             );
-            let (shell, session) = (shell.clone(), key.to_owned());
+            let (shell, page, session) = (shell.clone(), page.clone(), key.to_owned());
+            let named_title = line.title.clone();
             let row = div()
                 .id(ElementId::Name(format!("rail-led-row-{key}").into()))
                 .w_full()
@@ -395,15 +439,28 @@ impl LedRows {
                         )
                         .child(below),
                 )
+                // It opens in its pilot's page, as an agent of its tree does, read on its own
+                // machine (#1537).
                 .on_click(move |_, window, cx| {
-                    if let Some(shell) = &shell {
-                        let session = session.clone();
-                        shell
-                            .update(cx, |shell, cx| {
-                                shell.open(Selection::Session(session), window, cx)
-                            })
-                            .ok();
-                    }
+                    let (Some(shell), Some(page)) = (shell.as_ref(), page.upgrade()) else {
+                        return;
+                    };
+                    let (session, title) = (session.clone(), named_title.clone());
+                    let launcher = page.read(cx).id().to_owned();
+                    shell
+                        .update(cx, |shell, cx| match shell.launch_of_row(&session) {
+                            Some((machine, agent)) => {
+                                let launch = Launch {
+                                    key: session,
+                                    agent,
+                                    launcher,
+                                    title,
+                                };
+                                shell.show_launch(&page, machine, launch, cx)
+                            }
+                            None => shell.open(Selection::Session(session), window, cx),
+                        })
+                        .ok();
                 });
             let named = div()
                 .id(led_row_id(key))

@@ -249,12 +249,6 @@ fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32
     })
 }
 
-/// The frame a session's row unfolds in.
-fn frame_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> gpui_kit::ElementId {
-    let row = shell.read_with(cx, |s, _| s.session(id).expect("the row").entity_id());
-    gpui_kit::ElementId::Name(format!("tree-row-{}", row.as_u64()).into())
-}
-
 /// The window on `pc`, the rows of both machines' sessions in its tree.
 fn the_tree<'a>(
     world: &World,
@@ -262,7 +256,8 @@ fn the_tree<'a>(
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(&world.pc, cx);
     until(&shell, cx, "the rows of both machines", |cx| {
-        present(cx, session_id(&world.led))
+        present(cx, session_id(&world.lead))
+            && common::known(&shell, &world.led, cx)
             && present(cx, session_id(&world.there))
             && present(cx, ended_id())
     });
@@ -283,55 +278,6 @@ fn by_machine(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     });
     settle(shell, cx);
     assert!(shell.read_with(cx, |s, _| s.is_by_machine()));
-}
-
-/// The lead's led rows fold away from the frame of the click, and are gone once folded; then
-/// unfold from it: the daemon is not heard in between.
-fn the_led_fold_moves_at_once(
-    world: &World,
-    shell: &Entity<Shell>,
-    cx: &mut VisualTestContext,
-    arrangement: &str,
-) {
-    let led = frame_of(shell, &world.led, cx);
-    let full = height(cx, led.clone());
-    assert!(full > 0., "{arrangement}: the led row is drawn");
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&world.lead)), cx));
-    frame(cx, Duration::from_millis(70));
-    let folding = height(cx, led.clone());
-    assert!(
-        folding > 0. && folding < full,
-        "{arrangement}: the led row folds away at once: {folding} of {full}"
-    );
-    frames(cx);
-    assert!(
-        !present(cx, session_id(&world.led)),
-        "{arrangement}: the led row is gone once folded"
-    );
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&world.lead)), cx));
-    frame(cx, Duration::from_millis(70));
-    let unfolding = height(cx, led.clone());
-    assert!(
-        unfolding > 0. && unfolding < full,
-        "{arrangement}: the led row unfolds at once: {unfolding} of {full}"
-    );
-    frames(cx);
-    assert_eq!(height(cx, led), full, "{arrangement}: unfolded in full");
-}
-
-#[gpui_kit::test]
-fn folding_a_session_s_led_sessions_moves_at_once(cx: &mut TestAppContext) {
-    let world = world();
-    let (shell, cx) = the_tree(&world, cx);
-    // The project's row holds the sessions of both machines.
-    assert!(present(cx, project_id("app")));
-
-    the_led_fold_moves_at_once(&world, &shell, cx, "one list");
-
-    by_machine(&shell, cx);
-    the_led_fold_moves_at_once(&world, &shell, cx, "by machine");
 }
 
 /// A click on `click` moves the fold `fold` in the first frame after it, the daemon not polled;
@@ -361,18 +307,16 @@ fn every_fold_of_the_sidebar_starts_in_the_frame_of_its_click(cx: &mut TestAppCo
     let world = world();
     let (shell, cx) = the_tree(&world, cx);
 
-    // One list: a project, a session's led sessions, Ended.
+    // One list: a project, Ended. A session's led sessions are in its Agents panel (#1537).
     starts_at_once(
         cx,
         "project",
         toggle_id(project_id("app")),
         "fold-project-app".into(),
     );
-    let led = frame_of(&shell, &world.led, cx);
-    starts_at_once(cx, "session", toggle_id(session_id(&world.lead)), led);
     starts_at_once(cx, "Ended", ended_id(), "fold-ended".into());
 
-    // By machine: a machine, a project under it, a session's led sessions, Ended.
+    // By machine: a machine, a project under it, Ended.
     by_machine(&shell, cx);
     starts_at_once(
         cx,
@@ -385,13 +329,6 @@ fn every_fold_of_the_sidebar_starts_in_the_frame_of_its_click(cx: &mut TestAppCo
         "project on a machine",
         toggle_id(project_on_id("app", "pc")),
         "fold-project-app-on-pc".into(),
-    );
-    let led = frame_of(&shell, &world.led, cx);
-    starts_at_once(
-        cx,
-        "session on a machine",
-        toggle_id(session_id(&world.lead)),
-        led,
     );
     starts_at_once(cx, "Ended by machine", ended_id(), "fold-ended".into());
 }

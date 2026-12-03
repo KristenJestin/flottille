@@ -1,7 +1,7 @@
 //! A session led by the agent that started it (#521) in the window, on GPUI's test platform in
-//! front of a real daemon whose agents are the fake ACP agent: its row sits under its pilot's and
-//! folds with it, and the user detaches it from its pilot from the row's menu. No window opens on a
-//! screen.
+//! front of a real daemon whose agents are the fake ACP agent: it has no row of the sidebar, its
+//! pilot's Agents panel holding it (#1537), and the user detaches it from its pilot from its page's
+//! menu. No window opens on a screen.
 
 use crate::common;
 
@@ -15,11 +15,9 @@ use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::{
-    session_detach_id, session_end_id, session_id, session_mark_id, session_menu_id,
-    session_summary_id, session_waits_id,
+    session_end_id, session_id, session_menu_id, session_summary_id, session_waits_id,
 };
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::{tie_below_id, tie_id, tie_through_id, tie_turn_id, toggle_id};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -187,63 +185,36 @@ fn settle(cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn the_sidebar_nests_a_led_session_under_its_pilot(cx: &mut TestAppContext) {
-    let user = user();
-    let (lead, led) = lead_and_led(&user);
-    let (shell, cx) = window(&user, cx);
-
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
-    });
-
-    // Under its pilot: right after the pilot's row, in its own style, with who leads it.
-    assert_eq!(listed(&shell, cx), [lead.clone(), led.clone()]);
-    assert_eq!(
-        led_by(&shell, &led, cx).as_deref(),
-        Some("begin the docs session")
-    );
-    assert_eq!(led_by(&shell, &lead, cx), None);
-
-    // It folds with its pilot's rows and keeps its own row meanwhile.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    settle(cx);
-    assert_eq!(listed(&shell, cx), std::slice::from_ref(&lead));
-    assert!(shell.read_with(cx, |s, _| s.session(&led).is_some()));
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    settle(cx);
-    assert_eq!(listed(&shell, cx), [lead.clone(), led.clone()]);
-}
-
-#[gpui_kit::test]
 fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut TestAppContext) {
     let user = user();
     let (lead, led) = lead_and_led(&user);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the led session known", |cx| {
+        common::known(&shell, &led, cx)
     });
-    // The row unfolds as it comes: it is clicked once it is there in full.
-    settle(cx);
+    assert!(!listed(&shell, cx).contains(&led), "no row of the sidebar");
     // Its page says who leads it, and that the user's messages go straight to it.
-    cx.update(|window, cx| window.click(session_id(&led), cx));
+    common::open_here(&shell, &led, cx);
     until(&shell, cx, "the page says who leads it", |cx| {
         label(cx, "session-led-by".into()).as_deref() == Some("led by begin the docs session")
     });
     let note = label(cx, "session-led-note".into()).expect("the note");
     assert!(note.contains("straight to this session"), "{note}");
 
-    cx.update(|window, cx| window.hover(session_id(&led), cx));
+    until(&shell, cx, "its rail's menu", |cx| {
+        label(cx, "rail-agent-menu".into()).is_some()
+    });
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&led), cx));
+    cx.update(|window, cx| window.click("rail-agent-menu", cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_detach_id(&led), cx));
+    cx.update(|window, cx| window.click("rail-agent-detach", cx));
 
-    until(&shell, cx, "the session detached", |cx| {
-        led_by(&shell, &led, cx).is_none()
+    // The user's now: among the project's sessions, a row of its own, led by no one.
+    until(&shell, cx, "the session detached, in the sidebar", |cx| {
+        listed(&shell, cx).contains(&led) && led_by(&shell, &led, cx).is_none()
     });
     let shown = user.call("agent.show", json!({"agent": led})).unwrap();
     assert_eq!(shown["agent"]["detached_from"], lead.as_str());
-    // Back among the project's sessions, its own: no longer under its pilot.
     let rows = listed(&shell, cx);
     assert!(rows.contains(&led) && rows.contains(&lead), "{rows:?}");
     until(&shell, cx, "a toast says it was detached", |cx| {
@@ -271,368 +242,6 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
     });
 }
 
-/// A lead that launches two led sessions, one of which launches a third: the sessions' ids.
-struct Family {
-    lead: String,
-    docs: String,
-    spec: String,
-    tests: String,
-}
-
-fn family(user: &User) -> Family {
-    user.fake_script(json!({"turns": [
-        {"when": "begin the docs session", "do": [
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}},
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Tests", "brief": "Run the tests", "kind": "led"}}}]},
-        {"when": "Write the docs", "do": [{"mcp": {"tool": "agent_launch",
-            "arguments": {"title": "Spec", "brief": "Write the spec", "kind": "led"}}}]}
-    ]}));
-    project(user);
-    user.call(
-        "agent.start",
-        json!({"project": "atlas", "message": "begin the docs session"}),
-    )
-    .unwrap();
-    // Each launch comes to the user and the session starts once they allow it.
-    eventually("the four sessions exist", || {
-        let held = user.call("approval.list", json!({})).unwrap()["requests"].clone();
-        for request in held.as_array().unwrap() {
-            user.call("approval.approve", json!({"number": request["number"]}))
-                .unwrap();
-        }
-        agents(user).len() == 4
-    });
-    let by_title = |title: &str| {
-        agents(user)
-            .into_iter()
-            .find(|agent| agent["title"] == title)
-            .unwrap_or_else(|| panic!("a session titled {title}"))["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let lead = agents(user)
-        .into_iter()
-        .find(|agent| agent["led_by"].is_null())
-        .expect("the lead")["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    Family {
-        lead,
-        docs: by_title("Docs"),
-        spec: by_title("Spec"),
-        tests: by_title("Tests"),
-    }
-}
-
-/// The element id of the frame a session's row unfolds in.
-fn frame_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> gpui_kit::ElementId {
-    let row = shell.read_with(cx, |s, _| s.session(id).expect("the row").entity_id());
-    gpui_kit::ElementId::Name(format!("tree-row-{}", row.as_u64()).into())
-}
-
-fn frame_bounds(
-    shell: &Entity<Shell>,
-    id: &str,
-    cx: &mut VisualTestContext,
-) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    let frame = frame_of(shell, id, cx);
-    bounds(cx, frame)
-}
-
-fn bounds(
-    cx: &mut VisualTestContext,
-    id: gpui_kit::ElementId,
-) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    cx.update(|window, _| window.find(id).bounds())
-}
-
-/// One frame, `by` later.
-fn after(cx: &mut VisualTestContext, by: Duration) {
-    cx.executor().advance_clock(by);
-    cx.run_until_parked();
-    cx.update(|window, cx| window.simulate_next_frame(cx));
-}
-
-fn the_family<'a>(
-    user: &User,
-    cx: &'a mut TestAppContext,
-) -> (Family, Entity<Shell>, &'a mut VisualTestContext) {
-    let family = family(user);
-    let (shell, cx) = window(user, cx);
-    until(&shell, cx, "the family's rows", |cx| {
-        [&family.docs, &family.spec, &family.tests]
-            .iter()
-            .all(|id| label(cx, session_id(id)).is_some())
-    });
-    settle(cx);
-    (family, shell, cx)
-}
-
-#[gpui_kit::test]
-fn unfolding_a_sessions_children_is_animated_like_folding_them(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, shell, cx) = the_family(&user, cx);
-    let full = frame_bounds(&shell, &family.docs, cx).size.height;
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    after(cx, Duration::from_millis(70));
-    let folding = frame_bounds(&shell, &family.docs, cx).size.height;
-    assert!(
-        folding > px(0.) && folding < full,
-        "the children fold away: {folding:?} of {full:?}"
-    );
-    settle(cx);
-    assert_eq!(listed(&shell, cx), std::slice::from_ref(&family.lead));
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    after(cx, Duration::from_millis(70));
-    let unfolding = frame_bounds(&shell, &family.docs, cx).size.height;
-    assert!(
-        unfolding > px(0.) && unfolding < full,
-        "the children unfold from nothing, as they fold away: {unfolding:?} of {full:?}"
-    );
-    settle(cx);
-    assert_eq!(frame_bounds(&shell, &family.docs, cx).size.height, full);
-}
-
-#[gpui_kit::test]
-fn a_child_session_row_is_tied_to_its_parent_by_a_connector(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, shell, cx) = the_family(&user, cx);
-
-    // The first row has nothing above it to be tied to.
-    assert_eq!(label(cx, tie_id(session_id(&family.lead))), None);
-    for child in [&family.docs, &family.tests, &family.spec] {
-        assert!(
-            label(cx, tie_id(session_id(child))).is_some(),
-            "{child} has its connector"
-        );
-    }
-
-    // It comes down from under the parent's title, turns right at the middle of the row's first
-    // line, and runs into the row.
-    let parent = bounds(
-        cx,
-        gpui_kit::ElementId::Name(format!("session-{}-title", family.lead).into()),
-    );
-    let row = bounds(cx, session_id(&family.docs));
-    let turn = bounds(cx, tie_turn_id(session_id(&family.docs)));
-    let title = bounds(
-        cx,
-        gpui_kit::ElementId::Name(format!("session-{}-title", family.docs).into()),
-    );
-    let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| f32::from(a - b).abs() <= 1.5;
-    assert_eq!(turn.top(), row.top(), "it comes down from the row above");
-    assert!(
-        turn.left() > parent.left() && turn.left() < parent.left() + px(12.),
-        "under the start of the parent's title: {turn:?} {parent:?}"
-    );
-    assert!(
-        near(turn.bottom() - px(0.5), title.center().y),
-        "at the middle of the first line: {turn:?} {title:?}"
-    );
-    assert!(
-        turn.right() > row.left() && turn.right() <= title.left(),
-        "it runs into the row: {turn:?} {row:?} {title:?}"
-    );
-
-    // A grandchild is tied one level deeper, under its pilot's icon.
-    let docs_turn = bounds(cx, tie_turn_id(session_id(&family.docs)));
-    let spec_turn = bounds(cx, tie_turn_id(session_id(&family.spec)));
-    assert!(spec_turn.left() > docs_turn.left());
-    let spec_row = bounds(cx, session_id(&family.spec));
-    assert!(spec_row.left() > row.left(), "indented under its pilot");
-    assert_eq!(
-        listed(&shell, cx).len(),
-        4,
-        "no row was added for the connector"
-    );
-}
-
-#[gpui_kit::test]
-fn a_led_session_s_connector_ends_without_an_arrowhead(cx: &mut TestAppContext) {
-    let user = user();
-    let (lead, led) = lead_and_led(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's connector", |cx| {
-        label(cx, tie_id(session_id(&led))).is_some()
-    });
-    settle(cx);
-
-    // The row draws its connector and its turn, and nothing after the turn: the mark that ended
-    // it (`↳`, with the tooltip "led by …") is gone, whoever leads the session being said by the
-    // session's own header.
-    cx.update(|window, _| {
-        assert!(window.try_find(tie_turn_id(session_id(&led))).is_some());
-        let arrowhead = gpui_kit::ElementId::Name(format!("session-led-{led}").into());
-        assert!(window.try_find(arrowhead).is_none(), "no arrowhead");
-    });
-    assert_eq!(label(cx, tie_id(session_id(&lead))), None);
-}
-
-#[gpui_kit::test]
-fn the_last_child_ends_the_connector(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, shell, cx) = the_family(&user, cx);
-
-    let children: Vec<String> = listed(&shell, cx)
-        .into_iter()
-        .filter(|id| led_by(&shell, id, cx).is_some() && *id != family.spec)
-        .collect();
-    let (last, others) = children.split_last().expect("two children");
-    assert_eq!(
-        label(cx, tie_id(session_id(last))).as_deref(),
-        Some("Last branch"),
-        "└"
-    );
-    cx.update(|window, _| assert!(window.try_find(tie_below_id(session_id(last))).is_none()));
-    for other in others {
-        assert_eq!(
-            label(cx, tie_id(session_id(other))).as_deref(),
-            Some("Branch"),
-            "├"
-        );
-        cx.update(|window, _| assert!(window.try_find(tie_below_id(session_id(other))).is_some()));
-    }
-
-    // Its only child ends its own connector, and the line of its pilot goes on past it while the
-    // pilot has a sibling below.
-    assert_eq!(
-        label(cx, tie_id(session_id(&family.spec))).as_deref(),
-        Some("Last branch")
-    );
-    let docs_is_last = last == &family.docs;
-    cx.update(|window, _| {
-        assert_eq!(
-            window
-                .try_find(tie_through_id(session_id(&family.spec), 0))
-                .is_some(),
-            !docs_is_last
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn the_connector_folds_away_with_the_children(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, shell, cx) = the_family(&user, cx);
-    let tie = tie_id(session_id(&family.docs));
-    assert!(label(cx, tie.clone()).is_some());
-    let full = frame_bounds(&shell, &family.docs, cx).size.height;
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    after(cx, Duration::from_millis(70));
-    let folding = frame_bounds(&shell, &family.docs, cx).size.height;
-    assert!(
-        folding > px(0.) && folding < full,
-        "the frame the connector is drawn in is folding: {folding:?} of {full:?}"
-    );
-    assert!(
-        label(cx, tie.clone()).is_some(),
-        "it is still drawn while the children fold away"
-    );
-    settle(cx);
-    assert_eq!(label(cx, tie.clone()), None, "gone with the children");
-
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    settle(cx);
-    assert!(label(cx, tie).is_some(), "back with them");
-}
-
-/// The family and a second root, which leads no one: its id.
-fn the_family_and_a_lone_root<'a>(
-    user: &User,
-    cx: &'a mut TestAppContext,
-) -> (Family, String, Entity<Shell>, &'a mut VisualTestContext) {
-    let family = family(user);
-    let lone = user
-        .call(
-            "agent.start",
-            json!({"project": "atlas", "message": "a session of its own"}),
-        )
-        .unwrap()["agent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (shell, cx) = window(user, cx);
-    until(&shell, cx, "the family's rows and the lone root's", |cx| {
-        [&family.docs, &family.spec, &family.tests, &lone]
-            .iter()
-            .all(|id| label(cx, session_id(id)).is_some())
-    });
-    settle(cx);
-    (family, lone, shell, cx)
-}
-
-fn title_of(cx: &mut VisualTestContext, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    bounds(
-        cx,
-        gpui_kit::ElementId::Name(format!("session-{id}-title").into()),
-    )
-}
-
-#[gpui_kit::test]
-fn roots_with_and_without_children_share_their_title_offset(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, lone, _shell, cx) = the_family_and_a_lone_root(&user, cx);
-
-    let with = title_of(cx, &family.lead);
-    let without = title_of(cx, &lone);
-    assert_eq!(
-        with.left(),
-        without.left(),
-        "two roots are one level: {with:?} {without:?}"
-    );
-
-    // The chevron is in the row's trailing area, after the title, not before it.
-    let chevron = bounds(cx, toggle_id(session_id(&family.lead)));
-    assert!(
-        chevron.left() >= with.right(),
-        "the chevron is after the title: {chevron:?} {with:?}"
-    );
-    let row = bounds(cx, session_id(&family.lead));
-    assert!(chevron.right() <= row.right());
-}
-
-#[gpui_kit::test]
-fn a_led_session_is_offset_one_step_and_draws_its_connector(cx: &mut TestAppContext) {
-    let user = user();
-    let (family, lone, _shell, cx) = the_family_and_a_lone_root(&user, cx);
-
-    let lead = title_of(cx, &family.lead);
-    let docs = title_of(cx, &family.docs);
-    let spec = title_of(cx, &family.spec);
-    let step = docs.left() - lead.left();
-    assert!(
-        step > px(0.),
-        "a led session is indented: {lead:?} {docs:?}"
-    );
-    assert_eq!(
-        spec.left() - docs.left(),
-        step,
-        "every level is indented by the same step"
-    );
-    assert_eq!(
-        title_of(cx, &lone).left(),
-        lead.left(),
-        "only the led sessions are indented"
-    );
-
-    // The line from its parent turns into the row, ending before its title.
-    let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| f32::from(a - b).abs() <= 1.5;
-    let turn = bounds(cx, tie_turn_id(session_id(&family.docs)));
-    assert!(
-        turn.left() >= lead.left() && turn.right() <= docs.left(),
-        "it comes down inside the parent's title and ends before the child's: {turn:?} {lead:?} {docs:?}"
-    );
-    assert!(near(turn.bottom() - px(0.5), docs.center().y));
-    assert!(label(cx, tie_id(session_id(&lone))).is_none());
-}
-
 fn mark_of(
     shell: &Entity<Shell>,
     id: &str,
@@ -644,7 +253,7 @@ fn mark_of(
 }
 
 #[gpui_kit::test]
-fn a_folded_root_shows_that_a_led_session_runs(cx: &mut TestAppContext) {
+fn a_launcher_s_row_spins_while_the_session_it_launched_runs(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
@@ -654,37 +263,18 @@ fn a_folded_root_shows_that_a_led_session_runs(cx: &mut TestAppContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (lead, led) = lead_and_led(&user);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session runs", |cx| {
-        mark_of(&shell, &led, cx) == Some(flottille_window::state::AgentState::Running)
+    // The pilot waits for it, and its row carries the most urgent mark of its tree: it spins for
+    // the session it launched, which has no row of its own (#1537).
+    until(&shell, cx, "the launcher's row spins", |cx| {
+        mark_of(&shell, &lead, cx) == Some(flottille_window::state::AgentState::Running)
     });
     settle(cx);
-
-    // Unfolded, each row shows its own: the led session spins, its pilot waits for it.
-    assert_eq!(
-        mark_of(&shell, &lead, cx),
-        Some(flottille_window::state::AgentState::Waiting)
-    );
-
-    // Folded, the pilot's row shows what its hidden led session does.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    settle(cx);
     assert_eq!(listed(&shell, cx), std::slice::from_ref(&lead));
+    assert!(label(cx, session_id(&led)).is_none(), "no row of its own");
     assert_eq!(
-        mark_of(&shell, &lead, cx),
-        Some(flottille_window::state::AgentState::Running),
-        "the folded root spins for the session it hides"
-    );
-
-    // Unfolded again, nothing changes: the pilot waits, the led session spins.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    settle(cx);
-    assert_eq!(
-        mark_of(&shell, &lead, cx),
-        Some(flottille_window::state::AgentState::Waiting)
-    );
-    assert_eq!(
-        mark_of(&shell, &led, cx),
-        Some(flottille_window::state::AgentState::Running)
+        user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["state"],
+        "idle",
+        "the pilot itself is at rest"
     );
 }
 
@@ -717,13 +307,14 @@ fn a_pilot_s_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppConte
         {"when": "Write the docs", "do": [{"hang": true}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let (lead, led) = lead_and_led(&user);
+    let (lead, _) = lead_and_led(&user);
+    let lone = lone(&user);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary", |cx| {
         label(cx, session_summary_id(&lead)).is_some()
     });
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the lone session's row", |cx| {
+        label(cx, session_id(&lone)).is_some()
     });
     settle(cx);
 
@@ -739,12 +330,24 @@ fn a_pilot_s_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppConte
         "inside the row: {summary:?} in {row:?}"
     );
     assert!(summary.size.height <= px(17.), "one line high: {summary:?}");
-    // The row is as high as one that sums up nothing: the led session's, on its own line.
+    // The row is as high as one that sums up nothing.
     assert_eq!(
         row.size.height,
-        bounds(session_id(&led), cx).size.height,
+        bounds(session_id(&lone), cx).size.height,
         "the second line keeps its height"
     );
+}
+
+/// A session of the user's own in `atlas`, which leads no one: its id.
+fn lone(user: &User) -> String {
+    user.call(
+        "agent.start",
+        json!({"project": "atlas", "message": "a session of its own"}),
+    )
+    .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 /// The project `web` beside `atlas`, one repository with no remote.
@@ -778,13 +381,14 @@ fn leading_in_web(title: &str) -> User {
 fn a_long_wait_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext) {
     let title = "Documentation of the authentication and authorisation subsystem internals";
     let user = leading_in_web(title);
-    let (lead, led) = started_led(&user);
+    let (lead, _) = started_led(&user);
+    let lone = lone(&user);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot says what it waits for", |cx| {
         label(cx, session_waits_id(&lead)).is_some()
     });
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the lone session's row", |cx| {
+        label(cx, session_id(&lone)).is_some()
     });
     settle(cx);
 
@@ -806,10 +410,10 @@ fn a_long_wait_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext) {
         "inside the row: {waits:?} in {row:?}"
     );
     assert!(waits.size.height <= px(17.), "one line high: {waits:?}");
-    // The row is as high as one that waits for nothing: the led session's, on its own line.
+    // The row is as high as one that waits for nothing.
     assert_eq!(
         row.size.height,
-        bounds(session_id(&led), cx).size.height,
+        bounds(session_id(&lone), cx).size.height,
         "the second line keeps its height"
     );
 }
@@ -923,13 +527,12 @@ fn asking() -> User {
     user
 }
 
-/// The page of the led session, opened from its row.
+/// The page of the led session, opened as a link of the window opens it.
 fn open_led(shell: &Entity<Shell>, led: &str, cx: &mut VisualTestContext) -> Entity<SessionPage> {
-    until(shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(led)).is_some()
+    until(shell, cx, "the led session known", |cx| {
+        common::known(shell, led, cx)
     });
-    settle(cx);
-    cx.update(|window, cx| window.click(session_id(led), cx));
+    common::open_here(shell, led, cx);
     until(shell, cx, "the led session's page", |cx| {
         shell
             .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -1039,122 +642,6 @@ fn once_the_pilot_stops_following_the_card_says_it_asks_you(cx: &mut TestAppCont
     assert!(label(cx, format!("row-{asked}-asked-note").into()).is_none());
 }
 
-/// A lead with two led sessions that are in a turn, as the sidebar draws them: two-line rows.
-fn two_in_a_turn(user: &User) -> Family {
-    user.fake_script(json!({"turns": [
-        {"when": "begin the docs session", "do": [
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}},
-            {"mcp": {"tool": "agent_launch",
-                "arguments": {"title": "Tests", "brief": "Run the tests", "kind": "led"}}}]},
-        {"when": "Write the docs", "do": [{"hang": true}]},
-        {"when": "Run the tests", "do": [{"hang": true}]}
-    ]}));
-    project(user);
-    user.call(
-        "agent.start",
-        json!({"project": "atlas", "message": "begin the docs session"}),
-    )
-    .unwrap();
-    eventually("the three sessions exist", || {
-        let held = user.call("approval.list", json!({})).unwrap()["requests"].clone();
-        for request in held.as_array().unwrap() {
-            user.call("approval.approve", json!({"number": request["number"]}))
-                .unwrap();
-        }
-        agents(user).len() == 3
-    });
-    let by_title = |title: &str| {
-        agents(user)
-            .into_iter()
-            .find(|agent| agent["title"] == title)
-            .unwrap_or_else(|| panic!("a session titled {title}"))["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let lead = agents(user)
-        .into_iter()
-        .find(|agent| agent["led_by"].is_null())
-        .expect("the lead")["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    Family {
-        lead,
-        docs: by_title("Docs"),
-        spec: String::new(),
-        tests: by_title("Tests"),
-    }
-}
-
-fn the_led_in_a_turn<'a>(
-    user: &User,
-    cx: &'a mut TestAppContext,
-) -> (Family, Entity<Shell>, &'a mut VisualTestContext) {
-    let family = two_in_a_turn(user);
-    let (shell, cx) = window(user, cx);
-    until(&shell, cx, "both led sessions spin", |cx| {
-        [&family.docs, &family.tests]
-            .iter()
-            .all(|id| mark_of(&shell, id, cx) == Some(flottille_window::state::AgentState::Running))
-    });
-    settle(cx);
-    (family, shell, cx)
-}
-
-#[gpui_kit::test]
-fn a_led_row_s_tie_turns_at_the_middle_of_its_first_line(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let (family, _shell, cx) = the_led_in_a_turn(&user, cx);
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    settle(cx);
-    cx.update(|window, cx| window.click(toggle_id(session_id(&family.lead)), cx));
-    settle(cx);
-
-    let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| f32::from(a - b).abs() <= 1.;
-    for led in [&family.docs, &family.tests] {
-        let row = bounds(cx, session_id(led));
-        let turn = bounds(cx, tie_turn_id(session_id(led)));
-        let mark = bounds(cx, session_mark_id(led));
-        let title = title_of(cx, led);
-        assert_eq!(turn.top(), row.top(), "it comes down from the row above");
-        // The turn's line is its bottom border, the last pixel of its box.
-        assert!(
-            near(turn.bottom() - px(0.5), mark.center().y),
-            "at the middle of the mark: {turn:?} {mark:?} {row:?}"
-        );
-        assert!(
-            near(turn.bottom() - px(0.5), title.center().y),
-            "at the middle of the title: {turn:?} {title:?} {row:?}"
-        );
-    }
-}
-
-#[gpui_kit::test]
-fn the_tie_runs_on_between_two_rows_of_the_same_lead(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let (family, shell, cx) = the_led_in_a_turn(&user, cx);
-
-    let rows = listed(&shell, cx);
-    let (first, second) = (rows[1].clone(), rows[2].clone());
-    let below = bounds(cx, tie_below_id(session_id(&first)));
-    let next = bounds(cx, tie_turn_id(session_id(&second)));
-    let row = bounds(cx, session_id(&first));
-    assert_eq!(
-        below.left(),
-        bounds(cx, tie_turn_id(session_id(&first))).left()
-    );
-    assert_eq!(below.left(), next.left(), "one line: {below:?} {next:?}");
-    assert!(
-        next.top() - below.bottom() <= px(0.5),
-        "no gap between the first row's line and the second row's turn: {below:?} {next:?} {row:?}"
-    );
-    let _ = family;
-}
-
 /// A lead whose led session, "Docs", works in a workspace holding a file not committed.
 fn lead_and_led_with_unsaved_work(user: &User) -> (String, String) {
     user.fake_script(json!({"turns": [
@@ -1179,8 +666,8 @@ fn the_end_confirmation_lists_the_led_sessions_and_their_unsaved_work(cx: &mut T
     let user = user();
     let (lead, led) = lead_and_led_with_unsaved_work(&user);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, session_summary_id(&lead)).is_some()
     });
     settle(cx);
 
@@ -1231,24 +718,25 @@ fn the_end_confirmation_lists_the_led_sessions_and_their_unsaved_work(cx: &mut T
 #[gpui_kit::test]
 fn a_session_with_no_led_session_lists_none_in_its_end_confirmation(cx: &mut TestAppContext) {
     let user = user();
-    let (_, led) = lead_and_led(&user);
+    project(&user);
+    let lone = lone(&user);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the session's row", |cx| {
+        label(cx, session_id(&lone)).is_some()
     });
     settle(cx);
 
-    cx.update(|window, cx| window.hover(session_id(&led), cx));
+    cx.update(|window, cx| window.hover(session_id(&lone), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&led), cx));
+    cx.update(|window, cx| window.click(session_menu_id(&lone), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_end_id(&led), cx));
+    cx.update(|window, cx| window.click(session_end_id(&lone), cx));
     settle(cx);
     std::thread::sleep(Duration::from_millis(300));
     settle(cx);
 
     assert_eq!(
-        label(cx, ("sidebar-end-led-".to_owned() + &led).into()),
+        label(cx, ("sidebar-end-led-".to_owned() + &lone).into()),
         None
     );
     assert_eq!(
@@ -1262,8 +750,8 @@ fn the_session_page_s_end_confirmation_lists_the_led_sessions_too(cx: &mut TestA
     let user = user();
     let (lead, led) = lead_and_led_with_unsaved_work(&user);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, session_summary_id(&lead)).is_some()
     });
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&lead), cx));

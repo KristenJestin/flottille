@@ -14,7 +14,6 @@ use flottille_window::shell::Selection;
 use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -1626,9 +1625,7 @@ fn led_by_lead(user: &User, mcp: &common::mcp::Mcp, title: &str) -> String {
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folded(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let lead = idle_session(&user);
     let (url, authorization) = common::mcp::server_of(&user, 0);
@@ -1636,31 +1633,23 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
     let first = led_by_lead(&user, &mcp, "Docs");
     let second = led_by_lead(&user, &mcp, "Tests");
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "both led sessions under their pilot", |cx| {
-        cx.update(|window, _| {
-            window.try_find(session_id(&first)).is_some()
-                && window.try_find(session_id(&second)).is_some()
-        })
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "unfolded: (frames drawn, frames asked)"
+    // The led sessions are in the pilot's Agents panel, no rows of the sidebar (#1537).
+    until(
+        &shell,
+        cx,
+        "the pilot's row and both led sessions known",
+        |cx| {
+            cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+                && common::known(&shell, &first, cx)
+                && common::known(&shell, &second, cx)
+        },
     );
-
-    // The pilot folds its led sessions away.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    until(&shell, cx, "the led rows folded away", |cx| {
-        cx.update(|window, _| window.try_find(session_id(&first)).is_none())
-    });
     settle(&shell, cx);
 
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "folded: (frames drawn, frames asked)"
+        "(frames drawn, frames asked)"
     );
 }
 

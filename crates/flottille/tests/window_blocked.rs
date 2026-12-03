@@ -638,7 +638,7 @@ fn a_blocked_led_session(user: &User) -> (String, String) {
 }
 
 #[gpui_kit::test]
-fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
+fn a_blocked_led_session_stays_in_its_pilot_s_panel(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (lead, led) = a_blocked_led_session(&user);
@@ -647,20 +647,25 @@ fn a_blocked_led_session_stays_under_its_pilot(cx: &mut TestAppContext) {
     until(&shell, cx, "the pilot's row", |cx| {
         label(cx, session_id(&lead)).is_some()
     });
-    common::unfold_pilots(&shell, cx);
-    until(&shell, cx, "the led row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the led session known", |cx| {
+        common::known(&shell, &led, cx)
     });
     settle(cx);
 
-    // Its pilot speaks for it: it stays under it, its mark and its line saying who.
-    assert_eq!(listed(&shell, cx), [lead.clone(), led.clone()]);
-    let (mark, waits) = shell.read_with(cx, |s, cx| {
-        let row = s.session(&led).unwrap().read(cx);
-        (row.mark(), row.waits().to_owned())
+    // Its pilot speaks for it: no row of the sidebar, at the foot or elsewhere (#1537), its
+    // mark and its line saying who in its pilot's panel.
+    assert_eq!(listed(&shell, cx), std::slice::from_ref(&lead));
+    let (mark, waits) = shell.read_with(cx, |s, _| {
+        let session = s.snapshot().session(&led).unwrap();
+        (session.mark, session.waits.clone())
     });
     assert_eq!(mark, Some(AgentState::Blocked));
     assert_eq!(waits, "waits for Maya · review of #12");
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    let row = format!("rail-row-{led}");
+    until(&shell, cx, "its row in its pilot's panel", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
 }
 
 #[gpui_kit::test]
@@ -740,14 +745,14 @@ fn a_blocked_pilot_stays_with_the_sessions_it_leads(cx: &mut TestAppContext) {
     until(&shell, cx, "the pilot's row", |cx| {
         label(cx, session_id(&lead)).is_some()
     });
-    common::unfold_pilots(&shell, cx);
-    until(&shell, cx, "the led row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    until(&shell, cx, "the led session known", |cx| {
+        common::known(&shell, &led, cx)
     });
     settle(cx);
 
-    // It stays in its project with the session it leads, its mark saying it is blocked.
-    assert_eq!(listed(&shell, cx), [lead.clone(), led.clone()]);
+    // It stays in its project, its mark saying it is blocked; the session it leads is in its
+    // panel, not the sidebar (#1537).
+    assert_eq!(listed(&shell, cx), std::slice::from_ref(&lead));
     let mark = shell.read_with(cx, |s, cx| s.session(&lead).unwrap().read(cx).mark());
     assert_eq!(mark, Some(AgentState::Blocked));
 }
