@@ -1213,6 +1213,10 @@ fn the_rail_drops_a_child_s_request_once_answered(cx: &mut TestAppContext) {
 const HEADING: &str = "rail-subscriptions-heading";
 /// The list under it, which scrolls past its maximum height.
 const LIST: &str = "rail-subscriptions-list";
+/// A subscription's line.
+const ROW: gpui_kit::Pixels = px(flottille_window::session::RAIL_LINE);
+/// The most the list is tall.
+const LIST_MAX: gpui_kit::Pixels = px(flottille_window::session::RAIL_LIST_MAX);
 
 /// [`lead`], its agent waiting on `count` wakes, for as many reasons.
 fn lead_waking(user: &User, count: usize) -> (String, Mcp) {
@@ -1286,7 +1290,7 @@ fn expanded(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
 fn the_subscriptions_section_is_folded_at_first_and_shows_its_count(cx: &mut TestAppContext) {
     let user = user();
     let (lead, _mcp) = lead_waking(&user, 8);
-    let (_shell, cx) = listed(&user, &lead, 8, cx);
+    let (shell, cx) = listed(&user, &lead, 8, cx);
 
     assert_eq!(expanded(cx, HEADING), Some(false), "folded at first");
     assert_eq!(
@@ -1295,10 +1299,29 @@ fn the_subscriptions_section_is_folded_at_first_and_shows_its_count(cx: &mut Tes
     );
     assert_eq!(label(cx, &format!("{HEADING}-count")).as_deref(), Some("8"));
     assert!(!present(cx, LIST), "no row is drawn while it is folded");
+    assert_eq!(
+        bounds_of(cx, HEADING).size.height,
+        px(32.),
+        "as tall as the rail's other headings"
+    );
 
     unfold_subscriptions(cx);
     assert_eq!(expanded(cx, HEADING), Some(true));
     assert!(present(cx, LIST), "a click unfolds it");
+
+    // A Cancel takes it off the count at once, while its row folds away.
+    let page = session_page(&shell, cx);
+    let gone = rows(&page, cx)[0].id.clone();
+    cx.update(|window, cx| window.click(format!("subscription-cancel-{gone}"), cx));
+    until(&shell, cx, "the daemon ended it", |cx| {
+        rows(&page, cx).len() == 7
+    });
+    assert_eq!(label(cx, &format!("{HEADING}-count")).as_deref(), Some("7"));
+    assert!(
+        present(cx, &format!("subscription-item-{gone}")),
+        "its row is still folding away"
+    );
+    settle(cx);
 
     // Kept as chosen while the session's page stays.
     unfold_subscriptions(cx);
@@ -1328,7 +1351,7 @@ fn a_subscription_is_one_line_with_its_details_in_its_tooltip(cx: &mut TestAppCo
     assert!(present(cx, &format!("subscription-cancel-{id}")));
     assert_eq!(
         bounds_of(cx, &format!("subscription-row-{id}")).size.height,
-        flottille_window::subscriptions::ROW,
+        ROW,
         "one line"
     );
     assert!(!present(cx, &format!("subscription-events-{id}")));
@@ -1353,13 +1376,10 @@ fn eight_subscriptions_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppCo
 
     assert_eq!(
         bounds_of(cx, LIST).size.height,
-        flottille_window::subscriptions::LIST_MAX,
+        LIST_MAX,
         "the list stops at its maximum"
     );
-    assert!(
-        flottille_window::subscriptions::LIST_MAX < flottille_window::subscriptions::ROW * 8.,
-        "which is less than eight rows"
-    );
+    assert!(LIST_MAX < ROW * 8., "which is less than eight rows");
     assert!(
         present(cx, &format!("{LIST}-scrollbar")),
         "a bar says it scrolls"
@@ -1373,21 +1393,35 @@ fn the_section_under_subscriptions_stays_in_sight(cx: &mut TestAppContext) {
     let user = user();
     // Twenty of them, drawn whole, would run far past the bottom of the window.
     let (lead, _mcp) = lead_waking(&user, 20);
-    let (_shell, cx) = listed(&user, &lead, 20, cx);
+    // And under them, the session holds an exception: the rail's Exceptions section.
+    Store::open(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .grant_exception(
+            &lead,
+            "force-push",
+            "To publish the rebased branch.",
+            1,
+            &flottille_core::approval::Scope::default(),
+        )
+        .unwrap();
+    let (shell, cx) = listed(&user, &lead, 20, cx);
+    until(&shell, cx, "the rail lists the exception", |cx| {
+        present(cx, "rail-exceptions")
+    });
+    settle(cx);
     unfold_subscriptions(cx);
 
-    // The section ends right under its list, whatever the number of subscriptions, and in
-    // sight: what the rail draws under it starts there.
     let list = bounds_of(cx, LIST);
-    let section = bounds_of(cx, "rail-subscriptions");
+    let under = bounds_of(cx, "rail-exceptions");
+    assert!(under.top() >= list.bottom(), "under the list");
     assert!(
-        section.bottom() - list.bottom() <= gpui_design_system::space::MD,
-        "right under the list: {section:?} {list:?}"
+        under.top() - list.bottom() <= gpui_design_system::space::MD,
+        "right under it, whatever the number of subscriptions: {under:?} {list:?}"
     );
     let rail = bounds_of(cx, "rail");
     assert!(
-        section.bottom() <= rail.bottom(),
-        "what comes under it is in sight: {section:?} {rail:?}"
+        under.top() >= rail.top() && under.bottom() <= rail.bottom(),
+        "the section under it is in sight: {under:?} {rail:?}"
     );
 }
 
@@ -1400,7 +1434,7 @@ fn two_subscriptions_take_their_own_height_with_no_scrollbar(cx: &mut TestAppCon
 
     assert_eq!(
         bounds_of(cx, LIST).size.height,
-        flottille_window::subscriptions::ROW * 2.,
+        ROW * 2.,
         "as tall as its rows, no empty space"
     );
     assert!(!present(cx, &format!("{LIST}-scrollbar")), "no bar");
@@ -1415,12 +1449,18 @@ fn a_subscription_that_opens_unfolds_inside_the_scrolling_list(cx: &mut TestAppC
     unfold_subscriptions(cx);
     let page = session_page(&shell, cx);
     let before: Vec<String> = rows(&page, cx).into_iter().map(|row| row.id).collect();
+    assert_eq!(label(cx, &format!("{HEADING}-count")).as_deref(), Some("7"));
 
     // One that opens through the daemon, which says so to the window.
     subscribe(&mcp, json!(["checks"]));
     until(&shell, cx, "the eighth is listed", |cx| {
         rows(&page, cx).len() == 8
     });
+    assert_eq!(
+        label(cx, &format!("{HEADING}-count")).as_deref(),
+        Some("8"),
+        "the count says it as it opens"
+    );
     let id = rows(&page, cx)
         .into_iter()
         .map(|row| row.id)
@@ -1434,20 +1474,15 @@ fn a_subscription_that_opens_unfolds_inside_the_scrolling_list(cx: &mut TestAppC
         cx.run_until_parked();
         heights.push(size_of(cx, &item).map_or(px(0.), |size| size.height));
         assert!(
-            bounds_of(cx, LIST).size.height <= flottille_window::subscriptions::LIST_MAX,
+            bounds_of(cx, LIST).size.height <= LIST_MAX,
             "the list never grows past its maximum"
         );
     }
     assert!(
-        heights
-            .iter()
-            .any(|&h| h > px(0.) && h < flottille_window::subscriptions::ROW),
+        heights.iter().any(|&h| h > px(0.) && h < ROW),
         "it unfolds, it does not appear: {heights:?}"
     );
-    assert_eq!(
-        *heights.last().unwrap(),
-        flottille_window::subscriptions::ROW
-    );
+    assert_eq!(*heights.last().unwrap(), ROW);
     assert!(
         bounds_of(cx, &format!("{LIST}-scroll")).top() == bounds_of(cx, LIST).top()
             && bounds_of(cx, &format!("subscription-item-{}", before[0])).top()
