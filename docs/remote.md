@@ -1709,9 +1709,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   each folded or not, a folded one showing the most urgent mark of what it hides; their sessions in
   compact two-line rows newest first, the state the row's mark (a spinner, a pulsing dot for what
   needs the user, the time of the last exchange at rest), so that a row never moves when its
-  session reports; a session led by another under its pilot, indented with the window's connector,
-  **folded by default**, the pilot's row saying `leads 3 · 1 waiting` and, folded, carrying the
-  most urgent mark of its own and theirs; the ended sessions out of the list, in one **Ended**
+  session reports; a session an agent launched is no row of the list (#1537): its launcher's row
+  says `leads 3 · 1 waiting` and carries the most urgent mark of its own and theirs; the ended sessions out of the list, in one **Ended**
   group pinned at the bottom, folded by default, each row saying its project and its machine's
   icon, and the group saying once of a machine that is not online that its ended sessions are not
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
