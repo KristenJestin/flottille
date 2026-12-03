@@ -1,5 +1,5 @@
-//! The window's side of #1119: the Version section of Settings, General, and the sidebar's foot
-//! say the update, Restart to update asks first when agents run, and a window whose daemon came
+//! The window's side of #1119: the Version section of Settings, General, and the top bar's button
+//! (#1574) say the update, Restart to update asks first when agents run, and a window whose daemon came
 //! back on another build starts again from the new binary, on the page it showed. On GPUI's test
 //! platform in front of a real daemon in temporary folders, its agents the fake ACP agent, its
 //! binary a link to the real one in a folder of its own: no window opens on a screen, nothing is
@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
+use gpui_design_system::{palette, seen};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -173,7 +175,7 @@ fn shown(user: &User) -> Value {
 }
 
 #[gpui_kit::test]
-fn the_version_section_and_the_sidebar_s_foot_say_a_build_staged(cx: &mut TestAppContext) {
+fn the_version_section_and_the_top_bar_say_a_build_staged(cx: &mut TestAppContext) {
     let user = User::new();
     let binary = installed();
     start_through(&user, &binary.path);
@@ -199,9 +201,8 @@ fn the_version_section_and_the_sidebar_s_foot_say_a_build_staged(cx: &mut TestAp
         label(cx, "version-build-text")
     );
     assert!(visible(cx, "version-restart-button"));
-    until(&shell, cx, "the sidebar's foot says it", |cx| {
-        visible(cx, "sidebar-version")
-            && label(cx, "sidebar-version").as_deref() == Some("Ready to restart")
+    until(&shell, cx, "the top bar says it", |cx| {
+        label(cx, "update").as_deref() == Some("Ready: restart to update")
     });
 }
 
@@ -828,4 +829,487 @@ fn the_window_restarts_flottille_after_the_binary_was_replaced(cx: &mut TestAppC
         std::fs::read_to_string(&ran).is_ok_and(|said| said.ends_with('\n'))
     });
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "new daemon stop\n");
+}
+
+// ── The top bar's button and its popover (#1574) ───────────────────────────────────────────────
+
+const BUILD: &str = "0.4.5-beta.5";
+const LATEST: &str = "0.4.5-beta.6";
+
+/// What the daemon says of this build, with `extra` on top.
+fn build_says(extra: Value) -> flottille_window::version::Shown {
+    let mut said = json!({
+        "version": BUILD, "full": "", "build_channel": "beta", "commit": "3f9a2c1", "channel": "beta",
+    });
+    said.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    flottille_window::version::Shown::of(&said)
+}
+
+/// A window whose daemon has said the update, the top bar settled.
+fn bar_window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the window reads the update", |cx| {
+        shell.read_with(cx, |s, cx| s.version().read(cx).shown().is_some())
+    });
+    // What the daemon said at the connection, replaced by the test's own words.
+    say(&shell, build_says(json!({})), cx);
+    settle(cx);
+    (shell, cx)
+}
+
+/// What is new since `since`, as the daemon says it, read or not.
+fn new_since(shell: &Entity<Shell>, since: Option<&str>, seen: bool, cx: &mut VisualTestContext) {
+    shell.update(cx, |shell, cx| {
+        shell.whats_new().update(cx, |page, cx| {
+            page.set_notes(
+                flottille_window::whats_new::Notes::of(
+                    &json!({"version": BUILD, "since": since, "seen": seen}),
+                ),
+                cx,
+            )
+        })
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// The kind of dot on the top bar's button, read from its colours: none when it has none.
+fn dot(cx: &mut VisualTestContext) -> Option<&'static str> {
+    if !visible(cx, "update-dot") {
+        return None;
+    }
+    let p = cx.update(|_, cx| palette(cx));
+    let (fill, ring) = (
+        seen::colour("update-dot-fill").unwrap(),
+        seen::colour("update-dot-ring").unwrap(),
+    );
+    Some(if fill == p.run {
+        "run"
+    } else if fill == p.ok {
+        "ok"
+    } else if fill == p.wait {
+        "needs"
+    } else if fill == p.text {
+        "ink"
+    } else if fill.a == 0.0 && ring == p.text {
+        "hollow"
+    } else {
+        panic!("a dot of no kind: {fill:?} {ring:?}")
+    })
+}
+
+fn gone(cx: &mut VisualTestContext, id: &str) -> bool {
+    advance(cx, PANEL * 2);
+    !visible(cx, id)
+}
+
+#[gpui_kit::test]
+fn nothing_new_and_up_to_date_shows_no_button(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+
+    assert!(!visible(cx, "update"), "no button");
+    assert_eq!(dot(cx), None);
+    assert!(!visible(cx, "update-popover-menu"), "and no panel under it");
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.version().read(cx).shown().unwrap().version, BUILD)
+    });
+    assert_eq!(pending(cx), 0, "nothing is redrawn at rest");
+}
+
+/// The frames asked and not yet drawn.
+fn pending(cx: &mut VisualTestContext) -> usize {
+    cx.update(|window, cx| window.simulate_next_frame(cx))
+}
+
+#[gpui_kit::test]
+fn the_top_bar_s_dot_says_each_state_of_the_update(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    let said = |cx: &mut VisualTestContext, kind: Option<&str>, tooltip: &str| {
+        advance(cx, PANEL * 2);
+        assert_eq!(label(cx, "update").as_deref(), Some(tooltip));
+        assert_eq!(dot(cx), kind, "{tooltip}");
+    };
+
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    said(cx, Some("run"), "0.4.5-beta.6 is available");
+
+    // A download has no dot: a ring around the icon says how far it is.
+    say(
+        &shell,
+        build_says(
+            json!({"latest": LATEST, "downloading": {"done": 41_000_000, "total": 100_000_000}}),
+        ),
+        cx,
+    );
+    said(cx, None, "Downloading 0.4.5-beta.6 · 41 %");
+    let share = seen::seen("update-ring").expect("the ring is drawn");
+    assert!((share - 0.41).abs() < 0.01, "{share}");
+
+    say(&shell, build_says(json!({"staged": LATEST})), cx);
+    said(cx, Some("ok"), "Ready: restart to update");
+
+    say(
+        &shell,
+        build_says(json!({"staged": LATEST, "restart": "idle"})),
+        cx,
+    );
+    said(cx, Some("hollow"), "Updates once no agent runs");
+
+    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    said(cx, Some("needs"), "Could not check for an update");
+
+    say(&shell, build_says(json!({})), cx);
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update"), "nothing left, no button");
+
+    new_since(&shell, Some("0.4.5-beta.3"), false, cx);
+    said(cx, Some("ink"), "What's new in 0.4: since 0.4.5-beta.3");
+
+    // Up to date with nothing unread has no button but while its panel is open: it says so.
+    click(cx, "update");
+    new_since(&shell, Some("0.4.5-beta.3"), true, cx);
+    said(cx, None, "Flottille 0.4.5-beta.5 · up to date");
+}
+
+#[gpui_kit::test]
+fn the_top_bar_s_dot_cross_fades_between_states(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    let p = cx.update(|_, cx| palette(cx));
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL / 4);
+    let coming = seen::seen("update-dot").unwrap();
+    assert!(0.0 < coming && coming < 1.0, "the dot fades in: {coming}");
+    advance(cx, PANEL * 2);
+    assert_eq!(seen::colour("update-dot-fill"), Some(p.run));
+
+    say(&shell, build_says(json!({"staged": LATEST})), cx);
+    advance(cx, PANEL / 2);
+    let mid = seen::colour("update-dot-fill").unwrap();
+    assert!(mid != p.run && mid != p.ok, "between the two: {mid:?}");
+    advance(cx, PANEL * 2);
+    assert_eq!(seen::colour("update-dot-fill"), Some(p.ok));
+    assert_eq!(pending(cx), 0, "at rest again");
+}
+
+#[gpui_kit::test]
+fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    let search = left(cx, "top-search");
+
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL / 3);
+    let part = width(cx, "update-slot").expect("the slot is drawn");
+    assert!(0.0 < part && part < 28., "it unfolds: {part}");
+    advance(cx, PANEL * 2);
+    assert_eq!(width(cx, "update-slot"), Some(28.));
+    assert!(
+        left(cx, "top-search") < search,
+        "the bar's other controls slide over: {} then {search}",
+        left(cx, "top-search")
+    );
+
+    say(&shell, build_says(json!({})), cx);
+    advance(cx, PANEL / 3);
+    let part = width(cx, "update-slot").expect("still drawn while it folds");
+    assert!(0.0 < part && part < 28., "it folds away: {part}");
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update"));
+    assert_eq!(left(cx, "top-search"), search, "the bar is as it was");
+    assert_eq!(pending(cx), 0);
+}
+
+#[gpui_kit::test]
+fn a_failed_check_is_said_by_the_top_bar_and_not_by_a_toast(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+
+    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    advance(cx, PANEL * 2);
+
+    assert_eq!(dot(cx), Some("needs"));
+    assert_eq!(
+        label(cx, "update").as_deref(),
+        Some("Could not check for an update")
+    );
+    let toasts = shell.read_with(cx, |s, cx| s.toasts().read(cx).toasts().count());
+    assert_eq!(toasts, 0, "the bar says it, nothing pops up");
+    click(cx, "update");
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("Could not check for an update"),
+        "and the panel's first line"
+    );
+    assert!(visible(cx, "update-check"), "Check again");
+}
+
+#[gpui_kit::test]
+fn the_popover_says_the_state_and_offers_its_action(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update-popover-menu"), "closed until a click");
+
+    click(cx, "update");
+
+    assert!(visible(cx, "update-popover-menu"));
+    assert_eq!(
+        label(cx, "update-title").as_deref(),
+        Some("Flottille 0.4.5-beta.5")
+    );
+    assert_eq!(label(cx, "update-build").as_deref(), Some("beta · 3f9a2c1"));
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("0.4.5-beta.6 is available")
+    );
+    assert!(visible(cx, "update-download"), "Download");
+    assert!(visible(cx, "update-settings"), "Version settings");
+    assert!(!visible(cx, "update-restart") && !visible(cx, "update-check"));
+
+    say(&shell, build_says(json!({"staged": LATEST})), cx);
+    advance(cx, PANEL * 2);
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some(flottille_window::version::READY)
+    );
+    assert!(visible(cx, "update-restart"), "Restart to update");
+    assert!(gone(cx, "update-download"), "the other action folds away");
+
+    say(
+        &shell,
+        build_says(json!({"staged": LATEST, "restart": "idle"})),
+        cx,
+    );
+    advance(cx, PANEL * 2);
+    assert!(visible(cx, "update-restart-now"), "Restart now");
+    assert!(!visible(cx, "update-restart"));
+
+    say(&shell, build_says(json!({"failed": "offline"})), cx);
+    advance(cx, PANEL * 2);
+    assert!(visible(cx, "update-check"), "Check again");
+    assert!(!visible(cx, "update-restart-now"));
+}
+
+#[gpui_kit::test]
+fn the_popover_closes_on_escape_a_click_outside_and_the_button_again(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+
+    click(cx, "update");
+    assert!(visible(cx, "update-popover-menu"));
+    click(cx, "update");
+    assert!(gone(cx, "update-popover-menu"), "the button again");
+
+    click(cx, "update");
+    assert!(visible(cx, "update-popover-menu"));
+    click(cx, "update-popover-backdrop");
+    assert!(gone(cx, "update-popover-menu"), "a click outside");
+
+    click(cx, "update");
+    cx.simulate_keystrokes("escape");
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update-popover-menu"), "Escape");
+}
+
+#[gpui_kit::test]
+fn the_popover_rises_in_and_fades_out(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+
+    cx.update(|window, cx| window.click("update".to_owned(), cx));
+    advance(cx, PANEL / 3);
+    let coming = seen::seen("update-popover-fade").unwrap();
+    assert!(0.0 < coming && coming < 1.0, "it fades in: {coming}");
+    advance(cx, PANEL * 2);
+    assert_eq!(seen::seen("update-popover-fade"), Some(1.0));
+    assert_eq!(pending(cx), 0, "open and at rest");
+
+    cx.update(|window, cx| window.click("update".to_owned(), cx));
+    advance(cx, PANEL / 3);
+    let leaving = seen::seen("update-popover-fade").unwrap();
+    assert!(0.0 < leaving && leaving < 1.0, "it fades out: {leaving}");
+    assert!(visible(cx, "update-popover-menu"), "drawn until it has");
+    advance(cx, PANEL * 2);
+    assert!(!visible(cx, "update-popover-menu"));
+    assert_eq!(pending(cx), 0, "closed and at rest");
+}
+
+#[gpui_kit::test]
+fn the_popover_s_state_line_cross_fades(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+    click(cx, "update");
+
+    say(&shell, build_says(json!({"staged": LATEST})), cx);
+    advance(cx, Duration::from_millis(40));
+    let part = seen::seen("update-state").unwrap();
+    assert!(part < 1.0, "the line fades back in: {part}");
+    advance(cx, PANEL * 2);
+    assert_eq!(seen::seen("update-state"), Some(1.0));
+}
+
+#[gpui_kit::test]
+fn download_from_the_popover_shows_its_progress_and_cancel(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+    click(cx, "update");
+
+    // The daemon is asked to download; it has nothing to read here, and says so.
+    click(cx, "update-download");
+    until(&shell, cx, "the daemon was asked to download", |_| {
+        shown(&user)["download_failed"].is_string()
+    });
+
+    say(
+        &shell,
+        build_says(
+            json!({"latest": LATEST, "downloading": {"done": 25_100_000, "total": 93_100_000}}),
+        ),
+        cx,
+    );
+    advance(cx, PANEL * 2);
+    assert_eq!(
+        label(cx, "update-state-text").as_deref(),
+        Some("Downloading…")
+    );
+    assert_eq!(
+        label(cx, "update-amount").as_deref(),
+        Some("25.1 MB of 93.1 MB")
+    );
+    assert!(visible(cx, "update-bar-1"));
+    assert!((filled(cx, "update-bar-1") - 0.27).abs() < 0.01);
+    assert!(visible(cx, "update-cancel"));
+    assert!(!visible(cx, "update-download"), "no second download");
+
+    click(cx, "update-cancel");
+    until(&shell, cx, "the bar folds away", |cx| {
+        advance(cx, Duration::from_millis(300));
+        !visible(cx, "update-bar-1")
+    });
+    assert!(!visible(cx, "update-cancel"));
+}
+
+#[gpui_kit::test]
+fn restart_from_the_popover_asks_when_an_agent_runs(cx: &mut TestAppContext) {
+    let user = with_a_long_turn();
+    let binary = installed();
+    start_through(&user, &binary.path);
+    add_project(&user);
+    staged_beside(&binary.path);
+    let agent = start(&user, "work long");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while user.status()["agents"]["running"] != 1 {
+        assert!(Instant::now() < deadline, "the agent never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid = user.status()["pid"].clone();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session runs in the window", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.snapshot()
+                .sessions
+                .iter()
+                .any(|session| session.id == agent && session.mark.is_some())
+        })
+    });
+    until(&shell, cx, "the top bar offers the restart", |cx| {
+        label(cx, "update").as_deref() == Some("Ready: restart to update")
+    });
+    settle(cx);
+    click(cx, "update");
+    until(&shell, cx, "Restart to update is offered", |cx| {
+        visible(cx, "update-restart")
+    });
+
+    click(cx, "update-restart");
+
+    let section = shell.read_with(cx, |s, _| s.version().clone());
+    until(&shell, cx, "the restart asks first", |cx| {
+        section.read_with(cx, |section, _| section.is_confirming())
+    });
+    settle(cx);
+    assert!(
+        visible(cx, "version-restart"),
+        "the one confirmation dialog"
+    );
+    assert_eq!(
+        section.read_with(cx, |section, _| section.stopping().len()),
+        1,
+        "it says which sessions stop"
+    );
+    assert_eq!(shown(&user)["restart"], Value::Null);
+    assert_eq!(
+        user.status()["pid"],
+        pid,
+        "nothing restarted before the answer"
+    );
+
+    click(cx, "version-restart-idle");
+    until(&shell, cx, "the restart waits for no agent to run", |cx| {
+        label(cx, "update").as_deref() == Some("Updates once no agent runs")
+    });
+    assert_eq!(shown(&user)["restart"], "idle");
+    assert_eq!(
+        user.status()["pid"],
+        pid,
+        "the daemon runs on while the agent works"
+    );
+}
+
+#[gpui_kit::test]
+fn version_settings_opens_settings_at_the_version(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    advance(cx, PANEL * 2);
+    click(cx, "update");
+
+    click(cx, "update-settings");
+
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Settings)
+    );
+    until(&shell, cx, "the Version section is shown", |cx| {
+        visible(cx, "version-check-now")
+    });
+    assert!(gone(cx, "update-popover-menu"), "the panel closed");
+}
+
+#[gpui_kit::test]
+fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = bar_window(&user, cx);
+    say(&shell, build_says(json!({"latest": LATEST})), cx);
+    new_since(&shell, Some("0.4.5-beta.3"), false, cx);
+    advance(cx, PANEL * 2);
+
+    // The update and what is new are in the top bar, whatever they say.
+    assert!(visible(cx, "update"));
+    for id in [
+        "sidebar-whats-new",
+        "sidebar-whats-new-dot",
+        "sidebar-version",
+    ] {
+        assert!(!visible(cx, id), "{id}");
+    }
 }

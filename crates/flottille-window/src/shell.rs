@@ -5895,6 +5895,11 @@ impl Shell {
         &self.version
     }
 
+    /// The page of what is new, whose notes the top bar's button says too.
+    pub fn whats_new(&self) -> &Entity<crate::whats_new::WhatsNewPage> {
+        &self.whats_new
+    }
+
     /// What the daemon says of an update: the Version section and the sidebar's foot show it,
     /// and a daemon of another build than this window's has the window start again from the
     /// binary that replaced it, on the page it shows.
