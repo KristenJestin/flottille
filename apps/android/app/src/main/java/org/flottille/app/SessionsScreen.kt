@@ -183,19 +183,19 @@ private class Places(view: PhoneView) {
 }
 
 /**
- * One project's sessions of one group (live, or ended), in order: a session an agent launched sits
- * under its launcher's row, wherever either runs, folded by default; the list holds the user's own
- * sessions and the ones handed to them, as the window's sidebar does (#1522, "Machines are one").
- * A session whose launcher is not a row of this group (another project, not listed, not live) keeps
- * a row of its own, so none ever disappears.
+ * Who launched whom, across every project and both groups: the core gives a session a pilot only
+ * when its launcher is a row the phone lists (the window's `Snapshot::launched`, #1522, "Machines
+ * are one"), so a session with a pilot is never a row of its own. It sits under the row at the top
+ * of its chain, wherever that row is: another project, or the other group.
  */
-private fun lay(sessions: List<SessionRow>, places: Places, folds: Folds): List<Line.Session> {
-    fun id(session: SessionRow) = session.machine to session.agent
-    val byId = sessions.associateBy(::id)
-    fun launcher(session: SessionRow): SessionRow? =
+private class Launches(sessions: List<SessionRow>) {
+    private fun id(session: SessionRow) = session.machine to session.agent
+    private val byId = sessions.associateBy(::id)
+    private fun launcher(session: SessionRow): SessionRow? =
         byId[session.pilotMachine to session.pilot]?.takeIf { session.pilot.isNotEmpty() && id(it) != id(session) }
+
     // The launcher at the top of its chain; a chain that loops ends at the row it started from.
-    fun top(session: SessionRow): SessionRow {
+    private fun top(session: SessionRow): SessionRow {
         val seen = mutableSetOf(id(session))
         var at = session
         while (true) {
@@ -204,10 +204,25 @@ private fun lay(sessions: List<SessionRow>, places: Places, folds: Folds): List<
             at = next
         }
     }
-    val tops = sessions.associateWith(::top)
+
+    private val tops = sessions.associateWith(::top)
+
+    /** Whether [session] stands alone in the list: the user's own, or handed to them. */
+    fun isRow(session: SessionRow) = tops.getValue(session) == session
+
+    /** What [root] launched, at any depth, newest first, in any project and either group. */
+    fun leads(root: SessionRow) = tops.filter { (session, top) -> session != root && top == root }.keys.sortedByDescending { it.created }
+}
+
+/**
+ * One group's rows (live, or ended), in order: each with what its row launched under it, folded by
+ * default; the list holds the user's own sessions and the ones handed to them, as the window's
+ * sidebar does.
+ */
+private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, folds: Folds): List<Line.Session> {
     val out = mutableListOf<Line.Session>()
-    for (root in sessions.filter { tops.getValue(it) == it }) {
-        val leads = sessions.filter { it != root && tops.getValue(it) == root }
+    for (root in roots) {
+        val leads = launches.leads(root)
         val open = leads.isNotEmpty() && folds.isOpen(Folds.lead(root), default = false)
         out += places.row(root, leads, open)
         if (open) leads.forEachIndexed { i, led -> out += places.row(led, led = true, lastLed = i == leads.lastIndex) }
@@ -217,21 +232,22 @@ private fun lay(sessions: List<SessionRow>, places: Places, folds: Folds): List<
 
 private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
     val places = Places(view)
+    val launches = Launches(view.projects.flatMap { it.sessions })
     val out = mutableListOf<Line>()
     val endedLines = mutableListOf<Line>()
     var endedCount = 0
     for (project in view.projects.sortedBy { it.name }) {
         // Newest first, as the window's sidebar: what a session reports never moves its row.
-        val live = project.sessions.filterNot { it.ended() }.sortedByDescending { it.created }
-        val ended = project.sessions.filter { it.ended() }.sortedByDescending { it.last }
+        val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedByDescending { it.created }
+        val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedByDescending { it.last }
         if (live.isNotEmpty()) {
             val open = folds.isOpen(Folds.project(project.name), default = true)
-            out += Line.ProjectHeader(project.name, live.size, open, strongest(live.map { it.mark() }))
-            if (open) out += lay(live, places, folds)
+            out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))
+            if (open) out += lay(live, launches, places, folds)
         }
         if (ended.isNotEmpty()) {
             endedLines += Line.EndedProject(project.name)
-            endedLines += lay(ended, places, folds)
+            endedLines += lay(ended, launches, places, folds)
             endedCount += ended.size
         }
     }
