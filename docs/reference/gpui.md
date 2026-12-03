@@ -262,11 +262,16 @@ the wrong code first).
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
     their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
     px window), `window_rules.rs`.
-13. **Tabs by subject; a part gets a tab of its own when it fits.** A tab holds one subject,
-    the one the user goes to on its own, with several sections of its own: Machines (Remote:
-    whether it is on, the hub, the devices, the addresses) is one,
-    and Usage is, and Notifications will be. Settings has seven tabs (Agents, Approvals,
-    Features, Vault, Machines, General, Usage); a project's settings have six (Repositories,
+13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings' tabs are these
+    eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
+    Machines, Usage, General (layout A, #1145; Notifications comes with 0.5, the seven others are
+    there). **A new part is a section of one of them until it grows sections of its own**: then
+    it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
+    whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
+    for what is on or off, a segmented choice for two to four values that exclude each other (a
+    mode, a level), a select beyond four: never a switch for a choice that is not yes or no.
+    Every edit is a dialog, never a form typed on the page: a section says the state and holds
+    the buttons. A project's settings have six tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault); the project page four at most and room for
     a fifth (Progress, for a project with a tracker). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is

@@ -1546,14 +1546,15 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   it); the tab is never left, so closing the dialog leaves the user on it. The list follows the vault's changes live, its rows
   unfolding and folding away, and an empty list says so. A field saved
   on its own shows its Save only once it changed (rule 4);
-- Settings, in tabs by subject (`reference/gpui.md`, rule 13): **Agents**, **Approvals**,
-  **Features**, **Vault**, **Machines**, **General** and **Usage**, one shown at a time, as in a
-  project's settings. It opens on Agents; a link to a section opens its tab with the section in
-  view (an old link to General's machines section, `general#machines`, opens Machines). A part of
-  Flottille gets a tab of its own when it fits: a subject the user goes to on its own, with
-  several sections of its own (Machines, Usage; Notifications later). A smaller part stays a row of Features, which the user turns on or off,
-  or a section of the tab of its subject. The limit is the mess, not a number: when the tabs are
-  no longer readable at a glance the structure is reviewed (#1145).
+- Settings, in tabs by subject across the top (`reference/gpui.md`, rule 13; layout A, #1145):
+  **Agents**, **Approvals**, **Features**, **Notifications** (with 0.5), **Vault**, **Machines**,
+  **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
+  a link to a section opens its tab with the section in view (an old link to General's machines
+  section, `general#machines`, opens Machines). A new part is a section of one of these tabs
+  until it grows sections of its own; a part the user turns on or off is a row of Features
+  (Routines' global settings are its section **Routines**, with 0.5). Nothing is typed on a page:
+  a section says the state and holds the buttons, and every edit is a dialog of the window's
+  host.
   **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
   start. Each signs in with its own login."): one row per provider, its switch labelled with its
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
@@ -1606,25 +1607,30 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the window").
   **Vault** holds the entries (`vault.md`).
   **General** holds first **About you** ("What every agent is told about you, before the rules, and
-  what an agent writes for another one follows. Each field is optional."): **Name** ("What agents
-  call you."), **How to refer to you** ("One line: he/him, she/her, they.") and **Anything every
-  agent should know** (free text, at most 8,000 characters, its placeholder invented examples), each
-  labelled and marked optional; Reset forgets all three, Save unfolds beside it once a field changed,
-  and a save or a reset is a toast ("About you saved · Agents started from now on read it."); the
-  section enters with the page. With a hub, About you is also Settings of **All machines**, whose
+  what an agent writes for another one follows. Each field is optional."): the page says **Name**,
+  **How to refer to you** and **Anything every agent should know**, each labelled, its value or
+  "Not set", and holds Reset, which forgets all three, and **Edit**, which opens its dialog: the
+  three fields, Name ("What agents call you."), How to refer to you ("One line: he/him, she/her,
+  they.") and the notes (free text, at most 8,000 characters, its placeholder invented examples),
+  each marked optional, and Save, enabled once a field changed, which closes the dialog. A save or
+  a reset is a toast ("About you saved · Agents started from now on read it."); the section enters
+  with the page. With a hub, About you is also Settings of **All machines**, whose
   values every machine uses unless it changes a field, each field saying which it shows, All machines
   or This machine (`remote.md`, "Settings for all machines"). Then **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
   Flottille **Shade**, Light or Dark, unfolding under it, each a segmented choice; off an Omarchy
   desktop the Omarchy choice is shown disabled, its tooltip saying why. Then **Workspaces folder**
   ("Where new workspaces are made. A project can choose its own."): **Where**, radios `In
   Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
-  it gives relative to `~`, and the **Folder** field unfolding under the last (`docs/projects.md`,
-  "Where the workspaces go"). Then **Developer mode**,
-  with no sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or
-  refused, one JSON line each, secrets masked. For working on Flottille."), off by default
-  (`developer.md`), and the path of its log unfolding under it. Last **Version** (`releases.md`,
-  "Updating"): the build, the **Channel** as a Stable or Beta choice that acts at once (an alpha
-  said with its branch and a way back), the update and its actions.
+  it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
+  the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
+  workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
+  said on the page with **Change**, its dialog, and Use the data folder. Then **Check
+  Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
+  Stable or Beta choice that acts at once (an alpha said with its branch and a way back), the
+  update and its actions. Last, under the version and the update, **Developer mode**, with no
+  sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
+  one JSON line each, secrets masked. For working on Flottille."), off by default
+  (`developer.md`), and the path of its log unfolding under it.
   **Machines** is Remote (`remote.md`), and nothing of it is typed on the page: a section says the
   state and holds the buttons, and what is typed, or what a request shows, is a dialog of the
   window's host. First whether remote is on: off, a notice ("Remote is off. This machine can join
