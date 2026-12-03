@@ -1962,16 +1962,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A modal asked of another machine: the page under it is the one shown now, of the
-        // machine in front now.
-        if is_modal(&selection) && !self.selected.as_ref().is_some_and(is_modal) {
-            self.behind = Some((self.front.clone(), self.selected.clone()));
-        }
         let to = machine.clone();
         // A session of a machine that is off opens from its ghost (`docs/remote.md`, "Machines
         // are one"): its page says the machine is off, and what is sent waits for it.
         let off_too = matches!(selection, Selection::Session(_));
         self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
+            // A modal of another machine: the page under it is the one shown now, of the machine
+            // in front now. A reach refused never gets here, and records nothing.
+            if is_modal(&selection) && !shell.selected.as_ref().is_some_and(is_modal) {
+                shell.behind = Some((shell.front.clone(), shell.selected.clone()));
+            }
             shell.bring(to, window, cx);
             shell.select(selection, window, cx);
         });
@@ -3654,6 +3654,7 @@ impl Shell {
             }
             None => {
                 self.selected = None;
+                self.behind = None;
                 self.project_settings = None;
                 self.spec_page = None;
                 self.main.update(cx, |main, cx| {
@@ -7333,6 +7334,15 @@ impl Shell {
         }
         let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
         self.bring(machine, window, cx);
+        // A copy read for the modal (another machine's project's settings) ends with it, as when
+        // another page is shown: only a project's page of the machine in front keeps its own.
+        let of_a_project = matches!(
+            selection,
+            Some(Selection::Project(_) | Selection::Spec { .. })
+        );
+        let front = self.front.clone();
+        self.copies
+            .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
         self.selected = selection;
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
