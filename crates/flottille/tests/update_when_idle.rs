@@ -70,9 +70,11 @@ fn install_when_idle(user: &User) {
 /// What waits, held back: the build is staged, the restart asked once idle, and nothing has
 /// restarted for a while.
 fn held_back(user: &User, marker: &Path) {
-    let shown = shown_until(user, "the build staged", |shown| shown["staged"] == NEWER);
+    // The restart is asked a moment after the build is staged.
+    let shown = shown_until(user, "the build staged, its restart asked", |shown| {
+        shown["staged"] == NEWER && shown["restart"] == "idle"
+    });
     assert_eq!(shown["check"], "install", "{shown}");
-    assert_eq!(shown["restart"], "idle", "{shown}");
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!marker.exists(), "nothing restarts while work goes on");
 }
@@ -610,7 +612,7 @@ fn choosing_never_cancels_a_waiting_install() {
 fn holding(user: &User) -> std::os::unix::net::UnixStream {
     let mut stream = user.connector()().unwrap();
     stream
-        .write_all(b"{\"id\": 1, \"method\": \"update.hold\", \"params\": {}}\n")
+        .write_all(b"{\"id\": \"1\", \"method\": \"update.hold\", \"params\": {}}\n")
         .unwrap();
     let mut answer = String::new();
     BufReader::new(stream.try_clone().unwrap())
@@ -638,7 +640,7 @@ fn a_hold_holds_the_update_back_until_released() {
     install_when_idle(&user);
 
     held_back(&user, &marker);
-    held.write_all(b"{\"id\": 2, \"method\": \"update.release\", \"params\": {}}\n")
+    held.write_all(b"{\"id\": \"2\", \"method\": \"update.release\", \"params\": {}}\n")
         .unwrap();
     eventually("the restart once released", || marker.exists());
 }
