@@ -169,6 +169,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `update.download` | local |
 | `update.cancel` | local |
 | `update.restart` | local |
+| `update.hold` | local |
+| `update.release` | local |
 | `whatsnew.show` | read |
 | `whatsnew.seen` | drive |
 | `whatsnew.fetch` | drive |
@@ -937,7 +939,7 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
 
 - `update.show` answers `{"version", "full", "build_channel", "commit", "channel", "branch",
   "check", "latest", "failed", "checking", "staged", "downloading", "download_failed", "restart",
-  "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
+  "holds", "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
   its commit; the channel checked (and an alpha's branch); `"automatically"`, `"install"` or
   `"never"` (an `updates.toml` that cannot be read is `"never"`, and `failed` says why); the
   channel's latest build when it is newer than this one; why the last check failed; whether a
@@ -961,9 +963,15 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   download running it changes nothing.
 - `update.restart {when}`: `"now"` stops the daemon (its agents stop, and are resumed as after
   any restart) and starts it again from its binary, which applies the build staged; `"idle"` does
-  it once idle: no agent's turn, no run an agent started (a task that keeps running starts again
-  with the daemon), no setup step or workspace being made, no download; a session that only waits
-  for its user does not hold it back. `nothing-staged` when no build is staged.
+  it once idle: no agent's turn, no run going (an agent's or the user's, a task that keeps running
+  included: a stop marks it interrupted; a service of the machine stops with the daemon and does
+  not count), no review starting or running, no setup step or workspace being made, no download,
+  no hold; a session that only waits for its user does not hold it back. `nothing-staged` when no
+  build is staged. A restart Install when idle asked is cancelled by `update.set` of another
+  `check`; one the user asked stays.
+- `update.hold` holds the update back for as long as the connection it is asked on stays open, or
+  until `update.release` on it: a window takes one, on a connection of its own, while one of its
+  dialogs is open. `update.show` says `holds`, how many connections hold it.
 
 Each change emits `update.changed` with what `update.show` answers. `update.download`,
 `update.cancel` and `update.restart` are `local`: they replace this machine's binary. The user's door alone reaches

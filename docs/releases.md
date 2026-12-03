@@ -651,20 +651,26 @@ is the old one or the new one, never half of one.
   cannot be read (not TOML, or another value) means never too, and the section says why. With
   Check only, **nothing is downloaded or applied without the user's click** (Download, Restart to
   update).
-- **Install when idle** (`check = "install"`, the third choice of the Updates row, or
-  `flottille update --auto install`): the daemon downloads each new build of the channel as soon
-  as it sees it (the same download and sum check as Download, every rule of the check kept: the
-  channel, never a downgrade, a link at the staging name refused), then restarts to apply it once
-  Flottille is **idle**: no agent's turn running, no run an agent started still going (a run is
-  never cut by an update; a task that keeps running, `serve`, starts again with the daemon as
-  after any restart), no setup step or workspace being made, no download. A session waiting for
-  its user with its process kept does not hold it back: it is resumed after the restart as after
-  any restart. While it waits, the top bar's button has the hollow dot and says
-  `0.4.5-beta.7 will be installed when idle`, as its popover's state line and the Update row do;
-  after the restart the window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where
-  it always is. A download that fails waits for the next check. The window being in the middle of
-  a dialog does not hold the restart back yet (the daemon does not see the window's dialogs).
-- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for no agent to run, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
+- **Install when idle** (`check = "install"`, the third choice of the Updates row, or `flottille
+  update --auto install`): the daemon downloads each new build of the channel as soon as it sees it
+  (the same download and sum check as Download, every rule of the check kept: the channel, never a
+  downgrade, a link at the staging name refused), then restarts to apply it once Flottille is
+  **idle**: no agent's turn running; no run going, an agent's or a task the user ran, a task that
+  keeps running (`serve`) included (a run is never cut by an update: a stop marks it interrupted,
+  and nothing starts it again); no review starting or running, between its passes included; no setup
+  step or workspace being made; no download; and no window in the middle of a dialog: a window holds
+  the update back while one of its dialogs is open (`update.hold`, on a connection of its own to its
+  machine's daemon, let go when the dialog closes or the window is gone): the window starts again
+  with that machine's new build, whichever machine it shows. A service of the machine
+  (`docs/projects.md`, "Services") does not hold it back: it stops with the daemon, as at any stop,
+  and is started again on demand. A session waiting for its user with its process kept does not hold
+  it back either: it is resumed after the restart as after any restart, its conversation kept.
+  Choosing Check only or Never while the restart waits cancels it (the user's own **Restart when
+  idle** stays). While it waits, the top bar's button has the hollow dot and says `0.4.5-beta.7 will
+  be installed when idle`, as its popover's state line and the Update row do; after the restart the
+  window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where it always is. A download
+  that fails waits for the next check.
+- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
   `--channel` does, and checks for an update at once, the result fading in on the Update row (it
