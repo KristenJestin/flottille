@@ -1289,7 +1289,21 @@ fn scroll_clear_of_the_own_line(shell: &Entity<Shell>, cx: &mut VisualTestContex
                 "machines",
                 "general",
             ] {
-                click(shell, &format!("settings-tabs-{tab}"), cx);
+                // Chosen through the page: in a narrow window the last tabs (General) are
+                // scrolled out of the row's view, and a click needs them in sight.
+                let entry = flottille_window::settings::SECTIONS
+                    .iter()
+                    .position(|(key, _)| *key == tab)
+                    .expect("a tab of Settings");
+                shell.update(cx, |s, cx| {
+                    let page = s
+                        .main()
+                        .read(cx)
+                        .settings_page()
+                        .cloned()
+                        .expect("Settings");
+                    page.update(cx, |page, cx| page.choose(entry, cx));
+                });
                 settle(shell, cx);
                 let at = bounds_of(cx, "settings-page").expect("the page").center();
                 let before = content_top(cx);
