@@ -392,7 +392,8 @@ impl Render for SubscriptionList {
                 .into_any_element()
             })
             .collect();
-        let count = rows.len();
+        // What is open now: a row that ended is no longer counted while it folds away.
+        let count = self.rows.len();
         let this = cx.entity().downgrade();
         let section = div()
             .id("rail-subscriptions")
@@ -404,6 +405,8 @@ impl Render for SubscriptionList {
             .pb(space::MD)
             .child(
                 Group::new("rail-subscriptions-heading", "Subscriptions", count)
+                    // As tall as the rail's other headings (`rail_label`).
+                    .header_height(px(32.))
                     .open(self.open)
                     .on_toggle(move |open, _, cx| {
                         this.update(cx, |list, cx| {
