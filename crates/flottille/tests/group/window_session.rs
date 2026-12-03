@@ -55,8 +55,6 @@ mod window_started_by;
 mod window_steps;
 #[path = "../window_sub_agents.rs"]
 mod window_sub_agents;
-#[path = "../window_tie.rs"]
-mod window_tie;
 #[path = "../window_tools.rs"]
 mod window_tools;
 #[path = "../window_write_spec.rs"]

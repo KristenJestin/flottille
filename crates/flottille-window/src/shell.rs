@@ -14,7 +14,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
-    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Tie, Toast, ToastStack, Type,
+    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
     dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon, keys_held,
     open_overlay, palette, presence, pressable, space, toast,
 };
@@ -3315,62 +3315,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// A row folded or unfolded the led sessions under it: the level that holds it is drawn
-    /// again at once, from what the daemon last said, in the arrangement shown (`show`).
-    pub fn relist(&mut self, session: &str, cx: &mut Context<Self>) {
-        let snapshot = &self.snapshot;
-        let Some(found) = snapshot
-            .sessions
-            .iter()
-            .chain(&snapshot.elsewhere)
-            .find(|s| s.id == session)
-        else {
-            eprintln!("flottille: the fold of {session} has no session to draw it from");
-            return;
-        };
-        let project = found.project.clone();
-        // Grouped by machine, the level is the project's under the session's machine, and holds
-        // that machine's sessions only.
-        let machine = self.grouped.then(|| snapshot.machine_of(found).to_owned());
-        // This machine's session of a project with no settings file is under that row, not under
-        // the group of another machine's project of its name.
-        let gone = snapshot.is_gone_here(&project) && snapshot.is_here(found);
-        let live: Vec<&crate::model::Session> = snapshot
-            .level_sessions(&project, gone)
-            .into_iter()
-            .filter(|s| {
-                machine
-                    .as_deref()
-                    .is_none_or(|m| snapshot.machine_of(s) == m)
-            })
-            .collect();
-        let node = match (gone, &machine) {
-            (true, _) => self.gone.get(&(project.clone(), machine.clone())),
-            (false, Some(machine)) => self
-                .machine_projects
-                .get(&(project.clone(), machine.clone())),
-            (false, None) => self.projects.get(&project),
-        };
-        let Some(node) = node.cloned() else {
-            eprintln!("flottille: the fold of {session} has no level of {project} to draw");
-            return;
-        };
-        // A session with no row yet is left out, said, and the others are drawn.
-        let (live, rows): (Vec<_>, Vec<_>) = live
-            .into_iter()
-            .filter_map(|s| match self.sessions.get(&s.id) {
-                Some(row) => Some((s, row.clone())),
-                None => {
-                    eprintln!("flottille: no row for {} of {project} yet", s.id);
-                    None
-                }
-            })
-            .unzip();
-        let summaries = crate::leads::summaries_of(&self.snapshot);
-        let rows = nested(&live, &rows, &summaries, cx);
-        node.update(cx, |node, cx| node.set_rows(rows, cx));
-    }
-
     /// "Resume" in an ended session's row.
     pub fn resume_of(&mut self, session: &str, cx: &mut Context<Self>) {
         self.sidebar
@@ -3766,12 +3710,6 @@ impl Shell {
                     .collect(),
                 false => last.on_machines.clone(),
             },
-            leads: self
-                .sessions
-                .iter()
-                .filter(|(_, row)| row.read(cx).leads() > 0)
-                .map(|(id, row)| (id.clone(), row.read(cx).is_open()))
-                .collect(),
             ended: self
                 .ended
                 .as_ref()
@@ -6021,11 +5959,6 @@ impl Shell {
         }
     }
 
-    /// The rows of the sidebar's sessions, every one it holds.
-    pub fn session_row_list(&self) -> Vec<Entity<SessionRow>> {
-        self.sessions.values().cloned().collect()
-    }
-
     /// The sessions the session `id` leads, here and on other machines: the rows of its tree
     /// take their titles, and those its tree does not hold have a row of their own (#1537).
     fn led_lines_of(&self, id: &str) -> Vec<crate::leads::LedLine> {
@@ -6072,12 +6005,8 @@ impl Shell {
                 let id = session.id.clone();
                 // A session opened before the tree showed it (one just started).
                 let selected = self.highlighted().as_deref() == Some(session.id.as_str());
-                let open = self.kept.leads.get(&session.id).copied();
                 cx.new(|cx| {
                     let mut row = SessionRow::new(id, this, cx);
-                    if let Some(open) = open {
-                        row.restore_open(open);
-                    }
                     row.set_selected(selected, cx);
                     row
                 })
@@ -6149,9 +6078,6 @@ impl Shell {
                     session.started_by.as_deref().filter(|_| there.is_none()),
                     cx,
                 );
-                if session.ended {
-                    row.set_led_by(None, cx);
-                }
             });
             marks.extend(session.mark);
             shown.push(row.clone());
@@ -6190,7 +6116,7 @@ impl Shell {
                 now,
                 cx,
             );
-            let rows = nested(&live, &rows, &crate::leads::summaries_of(snapshot), cx);
+            let rows = described(&live, &rows, &crate::leads::summaries_of(snapshot), cx);
             let key = (gone.name.clone(), machine.map(str::to_owned));
             let node = self.gone.remove(&key).unwrap_or_else(|| {
                 let this = this.clone();
@@ -6279,7 +6205,7 @@ impl Shell {
                         now,
                         cx,
                     );
-                    let rows = nested(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
+                    let rows = described(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                     let key = (project.name.clone(), home.machine.clone());
                     let node = self.machine_projects.remove(&key).unwrap_or_else(|| {
                         let this = this.clone();
@@ -6372,7 +6298,7 @@ impl Shell {
                     now,
                     cx,
                 );
-                let rows = nested(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
+                let rows = described(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                 let node = self.projects.remove(&project.name).unwrap_or_else(|| {
                     let name = project.name.clone();
                     let this = this.clone();
@@ -8722,117 +8648,37 @@ fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
     )
 }
 
-/// The rows of a project's live sessions as the tree draws them: a session led by another of
-/// them sits right under its pilot's row, indented, while that row is unfolded; the others keep
-/// their order. Each row learns who leads it and how many it leads.
-fn nested(
+/// The rows of a project's live sessions as the tree draws them, in their order: a session an
+/// agent launched is a row of its launcher's Agents, never of the sidebar (#1537), so no row sits
+/// under another. Each row learns what it runs on, when another project's pilot leads it, and
+/// what it says of the sessions it leads.
+fn described(
     live: &[&crate::model::Session],
     rows: &[Entity<SessionRow>],
     summaries: &HashMap<String, Vec<flottille_core::leads::Part>>,
     cx: &mut Context<Shell>,
 ) -> Vec<Entity<SessionRow>> {
-    // The place of each session's pilot among them, when it is one of them.
-    let mut pilots: Vec<Option<usize>> = live
-        .iter()
-        .map(|session| {
-            let pilot = session.pilot.as_deref().filter(|p| *p != session.id)?;
-            live.iter().position(|other| other.id == pilot)
-        })
-        .collect();
-    let mut out = Vec::new();
-    let mut placed = HashSet::new();
-    // Depth first from each session no other leads; `shown` is false under a folded row. The tie
-    // of a row is the lines the rows above it go on with and whether it is its pilot's last.
-    let mut stack: Vec<(usize, bool, Option<Tie>)> = (0..live.len())
-        .rev()
-        .filter(|&at| pilots[at].is_none())
-        .map(|at| (at, true, None))
-        .collect();
-    loop {
-        let Some((at, shown, tie)) = stack.pop() else {
-            // A row no walk reached sits in a loop of pilots, which the model drops; if one got
-            // here, it is a root, so that no row of the project is ever left out.
-            let Some(at) = (0..live.len()).find(|at| !placed.contains(at)) else {
-                break;
-            };
-            pilots[at] = None;
-            stack.push((at, true, None));
-            continue;
-        };
-        if !placed.insert(at) {
-            continue;
-        }
-        let row = &rows[at];
-        let led_by = pilots[at].and(live[at].led_by.as_deref());
-        if row.read(cx).led_by() != led_by {
-            row.update(cx, |row, cx| row.set_led_by(led_by, cx));
-        }
+    for (session, row) in live.iter().zip(rows) {
         // A session led from another project sits among its own project's rows, and says who
         // leads it there, with that project (`model`), before what it runs on.
-        let runs = match (led_by, pilots[at], live[at].led_by.as_deref()) {
-            (Some(_), _, _) => live[at].runs.clone(),
-            (None, None, Some(by)) if live[at].led_from_elsewhere => {
-                match live[at].runs.is_empty() {
-                    true => format!("led by {by}"),
-                    false => format!("led by {by} · {}", live[at].runs),
-                }
-            }
+        let runs = match session.led_by.as_deref() {
+            Some(by) if session.led_from_elsewhere => match session.runs.is_empty() {
+                true => format!("led by {by}"),
+                false => format!("led by {by} · {}", session.runs),
+            },
             _ => String::new(),
         };
         if row.read(cx).runs() != runs {
             row.update(cx, |row, cx| row.set_runs(&runs, cx));
         }
-        if row.read(cx).tie() != tie.as_ref() {
-            let tie = tie.clone();
-            row.update(cx, |row, cx| row.set_tie(tie, cx));
-        }
-        let led: Vec<usize> = (0..live.len())
-            .filter(|&other| pilots[other] == Some(at))
-            .collect();
-        if row.read(cx).leads() != led.len() {
-            row.update(cx, |row, cx| row.set_leads(led.len(), cx));
-        }
         // What it says of them, from the tree's lines as every client's (`leads::summaries`):
         // the same sessions its page's Agents list, wherever their rows sit.
-        let summary = summaries.get(&live[at].id).cloned();
+        let summary = summaries.get(&session.id).cloned();
         if row.read(cx).summary() != summary.as_deref() {
             row.update(cx, |row, cx| row.set_summary(summary, cx));
         }
-        // Folded, the row shows what the sessions it hides ask of the user.
-        let hidden = match row.read(cx).is_open() {
-            true => None,
-            false => {
-                let mut below = led.clone();
-                let mut marks = Vec::new();
-                while let Some(at) = below.pop() {
-                    marks.extend(live[at].mark);
-                    below.extend((0..live.len()).filter(|&other| pilots[other] == Some(at)));
-                }
-                AgentState::strongest(marks)
-            }
-        };
-        if row.read(cx).hidden() != hidden {
-            row.update(cx, |row, cx| row.set_hidden(hidden, cx));
-        }
-        if shown {
-            out.push(row.clone());
-        }
-        let open = shown && row.read(cx).is_open();
-        // A child's line goes on past its own children's rows while it has a sibling below.
-        let through = match &tie {
-            Some(tie) => [tie.through.clone(), vec![!tie.last]].concat(),
-            None => Vec::new(),
-        };
-        let last = led.len().saturating_sub(1);
-        stack.extend(led.into_iter().enumerate().rev().map(|(place, other)| {
-            let tie = Tie {
-                through: through.clone(),
-                last: place == last,
-            };
-            (other, open, Some(tie))
-        }));
     }
-    out
+    rows.to_vec()
 }
 
 #[cfg(test)]
