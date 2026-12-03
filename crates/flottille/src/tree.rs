@@ -3293,8 +3293,17 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         })
     };
     let limit = last("agent.replaced")?.max(last("agent.resumed")?);
-    let taken: Vec<_> = daemon
-        .read(|store| store.last_deliveries_of(id, answers, 64))?
+    let mut taken = daemon.read(|store| store.last_deliveries_of(id, answers, 64))?;
+    // The user answers a question to the pilot from its card too, that ask alone (#1537).
+    if to == "pilot" {
+        taken.extend(
+            daemon
+                .read(|store| store.last_deliveries_of(id, "user", 64))?
+                .into_iter()
+                .filter(|delivery| question::answered_ask(&delivery.id).is_some()),
+        );
+    }
+    let taken: Vec<_> = taken
         .into_iter()
         // A pilot's answer still queued, the session busy, answers too: it reaches the session
         // whatever becomes of the pilot's machine.
@@ -3310,7 +3319,9 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         taken
             .iter()
             .filter(|delivery| {
-                to != "pilot" || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
+                to != "pilot"
+                    || delivery.kind == "user"
+                    || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
             })
             .filter(|delivery| {
                 question::answered_ask(&delivery.id).is_none_or(|asked| asked == seq)
