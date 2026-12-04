@@ -1142,6 +1142,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN purpose TEXT;
     ALTER TABLE turn_usage ADD COLUMN review TEXT;
 ",
+    "
+    -- The log is read by name (the marks read back, the workspaces' branches): an index finds
+    -- them without walking every event, however many there are. A store may have it already,
+    -- made by hand before this migration.
+    CREATE INDEX IF NOT EXISTS events_by_name ON events (name, seq);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -5000,7 +5006,7 @@ impl Store {
         let mut branches = HashMap::new();
         let mut statement = self.connection.prepare_cached(
             "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
-             json_extract(data, '$.branch') FROM events \
+             json_extract(data, '$.branch') FROM events INDEXED BY events_by_name \
              WHERE name IN ('workspace.created', 'workspace.changed') \
              AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
         )?;
@@ -5321,8 +5327,8 @@ impl Store {
     pub fn events_named(&self, names: &[&str], after: u64) -> Result<Vec<Event>> {
         let marks = vec!["?"; names.len()].join(", ");
         let mut statement = self.connection.prepare(&format!(
-            "SELECT seq, at, name, data FROM events WHERE seq > ?1 AND name IN ({marks}) \
-             ORDER BY seq"
+            "SELECT seq, at, name, data FROM events INDEXED BY events_by_name \
+             WHERE seq > ?1 AND name IN ({marks}) ORDER BY seq"
         ))?;
         let values = std::iter::once(rusqlite::types::Value::from(after as i64)).chain(
             names
@@ -6563,6 +6569,87 @@ mod tests {
         store.set_notification_cursor(9).unwrap();
         store.set_notification_cursor(7).unwrap();
         assert_eq!(store.notification_cursor().unwrap(), Some(9));
+    }
+
+    /// The plan of each statement `read` runs, as `EXPLAIN QUERY PLAN` says it.
+    fn plans_of(store: &mut Store, read: impl FnOnce(&Store) -> Result<()>) -> Vec<String> {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&ran);
+        store
+            .connection
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(statement, _) = event {
+                        let sql = statement
+                            .expanded_sql()
+                            .unwrap_or_else(|| statement.sql().into_owned());
+                        into.lock().unwrap().push(sql);
+                    }
+                }),
+            )
+            .unwrap();
+        read(store).unwrap();
+        store
+            .connection
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let ran = std::mem::take(&mut *ran.lock().unwrap());
+        ran.iter()
+            .map(|sql| {
+                let mut plan = store
+                    .connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let lines = plan
+                    .query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|line| line.unwrap())
+                    .collect::<Vec<_>>();
+                format!("{sql}\n{}", lines.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_reads_of_events_by_name_use_an_index() {
+        let mut store = Store::open_in_memory().unwrap();
+        let plans = plans_of(&mut store, |store| {
+            store.events_named(&["vault.asked", "vault.ask_joined"], 0)?;
+            store.events_named(&["agent.reported"], 1_000)?;
+            store.last_event_named("provider.judge_changed")?;
+            store.workspace_branches(None)?;
+            store.workspace_branches(Some("app"))?;
+            Ok(())
+        });
+        let of_the_log: Vec<_> = plans
+            .iter()
+            .filter(|plan| plan.contains("FROM events"))
+            .collect();
+        assert_eq!(of_the_log.len(), 5, "{plans:#?}");
+        for plan in of_the_log {
+            assert!(plan.contains("USING INDEX events_by_name"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction.commit().unwrap();
+        connection
+            .execute_batch("CREATE INDEX events_by_name ON events (name, seq);")
+            .unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     }
 
     #[test]
