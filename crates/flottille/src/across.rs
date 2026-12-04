@@ -1006,11 +1006,12 @@ fn keep_replacing(
                     ));
                 }
             }
-            for old in &old {
-                store.forget_outgoing(&old.id)?;
-            }
+            let forgotten: Vec<String> = old.iter().map(|old| old.id.clone()).collect();
             store
-                .keep_outgoing(&outgoing(machine, launch, name, id, &message, back))
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, launch, name, id, &message, back),
+                )
                 .map(|()| (Ok(()), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))?;
@@ -1048,18 +1049,9 @@ pub(crate) fn keep_close(
     agent: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
-    let id = close_id(machine, agent);
-    let kept = daemon
-        .read(|store| store.outgoing(Some(machine)))
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
-    // A close kept for this session is replaced: the latest is the user's word now.
-    let replacing = kept.iter().any(|outgoing| outgoing.id == id);
-    if !replacing && kept.len() >= MOST_KEPT {
-        return Err(format!("{MOST_KEPT} messages wait for {name} already"));
-    }
     let outgoing = Outgoing {
         seq: 0,
-        id,
+        id: close_id(machine, agent),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -1067,12 +1059,23 @@ pub(crate) fn keep_close(
         back: false,
         at: now_ms(),
     };
+    // Read, checked and kept in one write: two closes kept at once never both take the last place.
     daemon
         .write(|store| {
-            store.forget_outgoing(&outgoing.id)?;
-            store.keep_outgoing(&outgoing).map(|()| ((), None))
+            let kept = store.outgoing(Some(machine))?;
+            // A close kept for this session is replaced: the latest is the user's word now.
+            let replacing = kept.iter().any(|kept| kept.id == outgoing.id);
+            if !replacing && kept.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            store
+                .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
+                .map(|()| (Ok(()), None))
         })
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
     send_kept(daemon, machine);
     Ok(())
 }
@@ -4426,6 +4429,83 @@ mod tests {
                 project.workspaces_root.display()
             );
             assert_eq!(project.name, name);
+        }
+    }
+
+    #[test]
+    fn two_closes_kept_at_once_for_a_machine_one_short_of_its_budget_keep_one_and_refuse_the_other()
+    {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        std::fs::set_permissions(&keys, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let device = flottille_link::MachineKey::load_or_make(&keys)
+            .unwrap()
+            .public();
+        // The race is a matter of timing: rounds enough that a check outside the write is caught.
+        for round in 0..40 {
+            let machine = format!("{round:02}{}", "c1".repeat(31));
+            daemon
+                .write(|store| {
+                    for n in 0..MOST_KEPT - 1 {
+                        store.keep_outgoing(&outgoing(
+                            &machine,
+                            "l1",
+                            "laptop",
+                            format!("waiting-{round}-{n}"),
+                            &MachineMessage::Close(Box::new(close_request(device, "a0"))),
+                            false,
+                        ))?;
+                    }
+                    Ok(((), None))
+                })
+                .unwrap();
+            let at_once = Arc::new(std::sync::Barrier::new(2));
+
+            let kept: Vec<bool> = ["a1", "a2"]
+                .into_iter()
+                .map(|agent| {
+                    let (daemon, at_once, machine) =
+                        (daemon.clone(), at_once.clone(), machine.clone());
+                    let (handle, request) =
+                        (runtime.handle().clone(), close_request(device, agent));
+                    std::thread::spawn(move || {
+                        let _runtime = handle.enter();
+                        at_once.wait();
+                        keep_close(&daemon, &machine, "laptop", agent, request).is_ok()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect();
+
+            assert_eq!(
+                kept.iter().filter(|kept| **kept).count(),
+                1,
+                "round {round}: {kept:?}"
+            );
+            let waiting = daemon.read(|store| store.outgoing(Some(&machine))).unwrap();
+            assert_eq!(waiting.len(), MOST_KEPT, "round {round}");
+        }
+    }
+
+    /// A close as a device sends it, unsigned: what is kept is never checked here.
+    fn close_request(device: flottille_link::PublicKey, agent: &str) -> flottille_link::Request {
+        flottille_link::Request {
+            id: "r1".into(),
+            machine: "laptop".into(),
+            signed: flottille_link::Signed {
+                device,
+                nonce: flottille_link::Nonce([0; 16]),
+                at: now_ms(),
+                method: "agent.close".into(),
+                params: json!({"agent": agent}).to_string(),
+            },
+            sig: flottille_link::Signature([0; 64]),
         }
     }
 

@@ -969,7 +969,6 @@ impl VersionSection {
             .p(space::MD)
             .flex()
             .flex_col()
-            .gap(space::SM)
             .child(
                 div()
                     .flex()
@@ -994,7 +993,13 @@ impl VersionSection {
                             .test_support(),
                     ),
             )
-            .child(div().ui_text().text_color(p.text).child(state))
+            .child(
+                div()
+                    .mt(space::SM)
+                    .ui_text()
+                    .text_color(p.text)
+                    .child(state),
+            )
             .child(
                 presence(
                     "update-download-line",
@@ -1004,7 +1009,7 @@ impl VersionSection {
                         .disabled(self.asking)
                         .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
                 )
-                .gap(space::SM),
+                .space(space::SM),
             )
             .child(
                 presence(
@@ -1012,7 +1017,7 @@ impl VersionSection {
                     shown.downloading.is_some() || self.finishing,
                     self.panel_progress(p, cx),
                 )
-                .gap(space::SM),
+                .space(space::SM),
             )
             .child(
                 presence(
@@ -1023,7 +1028,7 @@ impl VersionSection {
                         .disabled(busy)
                         .on_click(restart_to),
                 )
-                .gap(space::SM),
+                .space(space::SM),
             )
             .child(
                 presence(
@@ -1034,7 +1039,7 @@ impl VersionSection {
                         .disabled(self.asking)
                         .on_click(restart_now),
                 )
-                .gap(space::SM),
+                .space(space::SM),
             )
             .child(
                 presence(
@@ -1045,7 +1050,7 @@ impl VersionSection {
                         .disabled(busy || shown.checking)
                         .on_click(cx.listener(|this, _, _, cx| this.check_now(cx))),
                 )
-                .gap(space::SM),
+                .space(space::SM),
             )
             .child(
                 presence_of("update-message-line", message, move |why| {
@@ -1058,53 +1063,52 @@ impl VersionSection {
                         .test_support()
                         .into_any_element()
                 })
-                .gap(space::SM),
+                .space(space::SM),
             )
             // The ways on, under a line.
             .child(
                 div()
+                    .mt(space::SM)
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
                     .pt(space::SM)
                     .border_t_1()
                     .border_color(p.line)
-                    .child(
-                        presence_of(
-                            "update-whats-new-line",
-                            news.map(|news| news.line),
-                            move |line| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Button::quiet("update-whats-new", line)
-                                                .full_width()
-                                                .on_click(move |_, window, cx| {
-                                                    close_news(window, cx);
-                                                    to_news
-                                                        .update(cx, |this, cx| {
-                                                            this.open_whats_new(window, cx)
-                                                        })
-                                                        .ok();
-                                                }),
-                                        ),
-                                    )
-                                    // The dot says it was not opened yet.
-                                    .children(unread.then(|| {
-                                        div()
-                                            .id("update-whats-new-dot")
-                                            .flex_none()
-                                            .child(Badge::dot(DotKind::Ink))
-                                            .test_support()
-                                    }))
-                                    .into_any_element()
-                            },
-                        )
-                        .gap(space::SM),
-                    )
+                    .child(presence_of(
+                        "update-whats-new-line",
+                        news.map(|news| news.line),
+                        move |line| {
+                            // Its own space under it, which folds away with it.
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .pb(space::SM)
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Button::quiet("update-whats-new", line)
+                                            .full_width()
+                                            .on_click(move |_, window, cx| {
+                                                close_news(window, cx);
+                                                to_news
+                                                    .update(cx, |this, cx| {
+                                                        this.open_whats_new(window, cx)
+                                                    })
+                                                    .ok();
+                                            }),
+                                    ),
+                                )
+                                // The dot says it was not opened yet.
+                                .children(unread.then(|| {
+                                    div()
+                                        .id("update-whats-new-dot")
+                                        .flex_none()
+                                        .child(Badge::dot(DotKind::Ink))
+                                        .test_support()
+                                }))
+                                .into_any_element()
+                        },
+                    ))
                     .child(
                         Button::quiet("update-settings", "Version settings")
                             .full_width()

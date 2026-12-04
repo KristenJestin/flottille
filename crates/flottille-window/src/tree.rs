@@ -426,8 +426,9 @@ impl Mark {
 /// nothing the group's removal clears.
 struct GroupMark {
     mark: Mark,
-    /// The mark that went is still drawn while it folds away: it is held until then, so that the
-    /// heading keeps its slot.
+    /// The mark that went while the group stays folded is still drawn while it fades out: the kit
+    /// keeps the heading's slot and fades the mark as the group folds and opens, but this fade
+    /// (the icon's own `presence`) is the only one when the mark goes with the group still folded.
     leaving: Option<Task<()>>,
 }
 
