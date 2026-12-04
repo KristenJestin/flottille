@@ -3314,7 +3314,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   until it ends.
 
 - A row of a session on another machine says the state that machine's list says of it
-  (`running`, `needs you`, `idle`), the launch keeping its row under its pilot (#1280). A session
+  (`running`, `needs you`, `idle`), the launch keeping its row under its pilot (#1280). One its
+  list says `idle` whose ghost says it waits between turns for what happens outside (a wake, a
+  pull request, a run, a session it follows) says `waiting`, as a row of this machine does, read
+  by the same code, until its wait ends there (#1646). A session
   its machine does not list (a child, or before the list came) says its state as last known from
   what that machine delivered here: `running` once launched until its first delivery, `waiting`
   after a turn's end, a question or a request, until the next delivery says otherwise (a message
