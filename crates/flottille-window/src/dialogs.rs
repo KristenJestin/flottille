@@ -27,23 +27,34 @@ struct Dialogs {
 impl Global for Dialogs {}
 
 fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
-    let (owner, weak) = (cx.entity_id(), AnyWeakEntity::from(cx.weak_entity()));
-    let dialogs = cx.default_global::<Dialogs>();
-    let at = dialogs
-        .open
-        .iter()
-        .position(|(known, by, _)| known == id && *by == owner);
+    let owner = cx.entity_id();
+    // Read first, written only on a change: writing a global tells its observers, and every
+    // draw of every dialog would have the window drawn again.
+    let at = cx.try_global::<Dialogs>().and_then(|dialogs| {
+        dialogs
+            .open
+            .iter()
+            .position(|(known, by, _)| known == id && *by == owner)
+    });
     match (open, at) {
-        (true, None) => dialogs.open.push((id.clone(), owner, weak)),
+        (true, None) => {
+            let weak = AnyWeakEntity::from(cx.weak_entity());
+            cx.default_global::<Dialogs>()
+                .open
+                .push((id.clone(), owner, weak));
+        }
         (false, Some(at)) => {
-            dialogs.open.remove(at);
+            cx.default_global::<Dialogs>().open.remove(at);
         }
         _ => return,
     }
     // Told once the view is drawn: the one told may update entities of its own.
     cx.defer(|cx| {
         let open = any_open(cx);
-        if let Some(on_change) = cx.default_global::<Dialogs>().on_change.clone() {
+        if let Some(on_change) = cx
+            .try_global::<Dialogs>()
+            .and_then(|dialogs| dialogs.on_change.clone())
+        {
             on_change(open, cx);
         }
     });
@@ -75,9 +86,19 @@ pub fn confirm<T: 'static>(
 
 /// Whether a dialog is open; one whose view is gone is forgotten.
 pub fn any_open(cx: &mut App) -> bool {
-    let dialogs = cx.default_global::<Dialogs>();
-    dialogs.open.retain(|(_, _, view)| view.upgrade().is_some());
-    !dialogs.open.is_empty()
+    let gone = cx.try_global::<Dialogs>().is_some_and(|dialogs| {
+        dialogs
+            .open
+            .iter()
+            .any(|(_, _, view)| view.upgrade().is_none())
+    });
+    if gone {
+        cx.default_global::<Dialogs>()
+            .open
+            .retain(|(_, _, view)| view.upgrade().is_some());
+    }
+    cx.try_global::<Dialogs>()
+        .is_some_and(|dialogs| !dialogs.open.is_empty())
 }
 
 /// `on_change` is told each time a dialog opens or closes, with whether one is open.
