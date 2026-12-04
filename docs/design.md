@@ -1160,8 +1160,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   again close it): `Flottille <version>` and `beta · <commit>`, the state's line, the action of
   the state (Download; the download's bar with the amount and Cancel; Restart to update, which asks
   first when an agent runs, in the one confirmation; Restart now while the restart waits; Check
-  again), then `What's new in 0.4 · since <version>` (a dot while unread; it opens the page and
-  records it read) and `Version settings`. A failed check is said by the button and the panel,
+  again), then `What's new in 0.4 · since <version>` (a dot while unread; it opens **What's new** and
+  records it read) and `Version settings`. **What's new** is a dialog over the page it is asked
+  from (the kit's modal, 640 px wide, as tall as the notes up to the window less the modal's
+  margin): its title `What's new in 0.4`, under it `since <version> · this build <version> ·
+  <channel> · <commit>`, a close button; its body scrolls (`docs/releases.md`, "What's new").
+  Escape, a click outside and the close button close it, and the user is where they were, the
+  focus on what had it; from Settings it stacks over Settings. It is no page and no place of the
+  history. A failed check is said by the button and the panel,
   never by a toast. The button unfolds and fades in when something comes and folds away when
   nothing is left, the bar's other controls sliding over it; the dot scales and fades in and out
   and cross-fades between kinds; the popover rises and fades in, its state line cross-fades. The

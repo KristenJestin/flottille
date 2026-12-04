@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::glyphs;
 use crate::version::{Mark, News, VersionSection};
-use crate::whats_new::WhatsNewPage;
+use crate::whats_new::WhatsNew;
 
 /// The button's width: an icon button of the kit.
 const BUTTON: f32 = 28.;
@@ -36,7 +36,7 @@ pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The top bar's update: its popover, and the motion of its slot in the bar.
 pub struct UpdateBar {
     version: Entity<VersionSection>,
-    whats_new: Entity<WhatsNewPage>,
+    whats_new: Entity<WhatsNew>,
     popover: Entity<Popover>,
     /// Whether the button is there, and how far it has unfolded.
     wanted: bool,
@@ -47,7 +47,7 @@ pub struct UpdateBar {
 impl UpdateBar {
     pub fn new(
         version: Entity<VersionSection>,
-        whats_new: Entity<WhatsNewPage>,
+        whats_new: Entity<WhatsNew>,
         cx: &mut Context<Self>,
     ) -> Self {
         let this: Rc<OnceCell<WeakEntity<Popover>>> = Rc::default();
@@ -135,7 +135,7 @@ fn follow<T: 'static>(
 /// What the button says of the update and of what is new: none when nothing is there to say.
 fn mark_of(
     version: &Entity<VersionSection>,
-    whats_new: &Entity<WhatsNewPage>,
+    whats_new: &Entity<WhatsNew>,
     cx: &App,
 ) -> Option<Mark> {
     let unread = whats_new.read(cx).notes().and_then(|notes| notes.unread());
@@ -156,7 +156,7 @@ fn up_to_date(version: &Entity<VersionSection>, cx: &App) -> String {
 }
 
 /// The panel's What's new row: there while something is new since the version last run.
-fn news_of(whats_new: &Entity<WhatsNewPage>, cx: &App) -> Option<News> {
+fn news_of(whats_new: &Entity<WhatsNew>, cx: &App) -> Option<News> {
     let notes = whats_new.read(cx).notes()?;
     let since = notes.since.as_ref()?;
     Some(News {
