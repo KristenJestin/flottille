@@ -14,8 +14,9 @@ use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
+use gpui_kit::base::input::Backspace;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The tabs, in order.
@@ -1283,18 +1284,42 @@ fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
     project(&user, "app");
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, "app", cx);
-    // The fields that were typed on the page: none is drawn on any tab.
-    let typed_in_place = [
-        "workspaces-path-app",
-        "branch-prefix-input-app",
-        "branch-format-input-app",
-        "pull-request-template-text-app",
-    ];
+    // No text field is on the page of any tab: each is in a dialog. The rules editor is the one
+    // exception, a document edited in place (rule 13). Every text field is a tab stop that takes
+    // the input's actions: the focus goes round every stop of the window, and those within the
+    // settings' modal, which takes the focus as it opens, are counted.
+    let modal = cx
+        .update(|window, cx| window.focused(cx))
+        .expect("the settings' modal takes the focus");
     for key in TABS.into_iter().chain(["vault"]) {
         tab(cx, key);
-        for id in typed_in_place {
-            assert!(!present(cx, id), "{id} is typed in place on {key}");
+        let rules = page.read_with(cx, |page, cx| {
+            page.rules()
+                .read(cx)
+                .field()
+                .map(|field| field.read(cx).focus_handle(cx))
+        });
+        cx.update(|window, cx| window.focus(&modal, cx));
+        let mut seen = Vec::new();
+        let mut typed = 0;
+        for _ in 0..400 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let Some(focused) = cx.update(|window, cx| window.focused(cx)) else {
+                break;
+            };
+            if seen.contains(&focused) {
+                break;
+            }
+            seen.push(focused.clone());
+            let field = cx.update(|window, cx| {
+                modal.contains(&focused, window) && window.is_action_available(&Backspace, cx)
+            });
+            if field && rules.as_ref() != Some(&focused) {
+                typed += 1;
+            }
         }
+        assert_eq!(typed, 0, "text fields typed in place on {key}");
     }
 
     // Each value shows on its row with Edit, which opens its dialog.
@@ -1312,6 +1337,20 @@ fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
             "branch-format-edit-app",
             "branch-format-dialog-app-title",
             "branch-format-input-app",
+        ),
+        (
+            "instructions",
+            "message-checks-value-app",
+            "message-checks-edit-app",
+            "message-checks-dialog-app-title",
+            "message-checks-text-app",
+        ),
+        (
+            "instructions",
+            "commit-checks-pre-commit-value-app-.",
+            "commit-checks-pre-commit-edit-app-.",
+            "commit-checks-dialog-app-title",
+            "commit-checks-pre-commit-text-app-.",
         ),
         (
             "instructions",
