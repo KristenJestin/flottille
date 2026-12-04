@@ -2134,31 +2134,63 @@ fn ask(
 
 /// This machine's update held back while it is kept (`update.hold`): a connection of its own,
 /// on a thread of its own, which closes when it is dropped and so releases the hold, as it does
-/// when the window is gone.
+/// when the window is gone. It says when its connection was lost (the daemon restarted or out of
+/// reach): the hold is gone with it, to be taken again.
 pub struct UpdateHold {
     _release: std::sync::mpsc::Sender<()>,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl UpdateHold {
+    /// Whether its connection is still there, the hold with it.
+    pub fn is_held(&self) -> bool {
+        !self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Holds the update of the daemon `local` reaches back until the hold is dropped.
 pub fn hold_update(local: &Connect) -> UpdateHold {
+    use std::io::{BufRead, Read, Write};
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let local = local.clone();
+    let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (local, losing) = (local.clone(), lost.clone());
     std::thread::Builder::new()
         .name("flottille-update-hold".into())
         .spawn(move || {
-            let Ok(mut held) = connected(&local) else {
-                return;
+            let held = || -> std::io::Result<()> {
+                let mut stream = local()?;
+                let asked = json!({"id": "hold", "method": "update.hold", "params": {}});
+                stream.write_all(format!("{asked}\n").as_bytes())?;
+                let mut answer = String::new();
+                std::io::BufReader::new(stream.try_clone()?).read_line(&mut answer)?;
+                // Until the window lets go (the sender dropped), or the daemon closes it.
+                stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+                let mut byte = [0u8; 256];
+                loop {
+                    if let Err(std::sync::mpsc::TryRecvError::Disconnected) = released.try_recv() {
+                        return Ok(());
+                    }
+                    match stream.read(&mut byte) {
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
             };
-            if held
-                .ask_within("update.hold", json!({}), BOUNDS.quick)
-                .is_ok()
-            {
-                // Until the window lets go: the sender dropped.
-                let _ = released.recv();
+            if held().is_err() {
+                losing.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         })
         .expect("a thread for the update's hold");
-    UpdateHold { _release: release }
+    UpdateHold {
+        _release: release,
+        lost,
+    }
 }
 
 fn connected(connect: &Connect) -> Result<Conn, String> {

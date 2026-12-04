@@ -18,6 +18,7 @@ pub mod connection_review;
 pub mod conventions;
 pub mod conversation;
 pub mod device;
+pub mod dialogs;
 pub mod end_led;
 pub mod exceptions;
 pub mod extensions;

@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, Modal, RadioChoices, Select, SelectOption, Type, enter,
-    palette, presence, presence_of, space,
+    Button, Field, ListCard, ListRow, RadioChoices, Select, SelectOption, Type, enter, palette,
+    presence, presence_of, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -743,11 +743,15 @@ impl Render for AddProject {
             (Step::Folder, Some(machine)) => format!("Add a project on {machine}"),
             _ => "Add a project".to_owned(),
         };
-        let modal = Modal::new("add-project-modal", SharedString::from(title))
-            .open(self.open)
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            });
+        let modal = crate::dialogs::modal(
+            "add-project-modal",
+            SharedString::from(title),
+            self.open,
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        });
         if self.step == Step::Machine {
             // Each step enters as it is shown, where the other was.
             return modal

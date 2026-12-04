@@ -3,7 +3,7 @@
 //! own "⋯" menu. The group is the user's view of their projects, kept by the daemon with the rest
 //! of the sidebar's state.
 
-use gpui_design_system::{Button, Field, Modal, space};
+use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -155,8 +155,7 @@ impl Render for GroupName {
                 "Create",
             ),
         };
-        Modal::new(GROUP_NAME, title)
-            .open(self.open)
+        crate::dialogs::modal(GROUP_NAME, title, self.open, cx)
             .sentence(sentence)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();

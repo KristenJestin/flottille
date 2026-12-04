@@ -707,24 +707,28 @@ impl CommandsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("command-removal", format!("Remove the command {name}?"))
-            .sentence(format!(
-                "Typing /{name} in a composer sends it as text from now on."
-            ))
-            .action("Remove command")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "command-removal",
+            format!("Remove the command {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(format!(
+            "Typing /{name} in a composer sends it as text from now on."
+        ))
+        .action("Remove command")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
@@ -735,9 +739,8 @@ impl CommandsSection {
             Form::Editing(Some(name)) => format!("Command /{name}"),
             _ => "New command".to_owned(),
         };
-        let modal = Modal::new("command-modal", title)
-            .open(open)
-            .on_close(move |_, cx| {
+        let modal =
+            crate::dialogs::modal("command-modal", title, open, cx).on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
         let error = problem_line("command-error", self.form_error.clone(), space::LG, cx);

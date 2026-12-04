@@ -161,7 +161,15 @@ fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
             function = Some((at, line.to_owned()));
             (dialog, segmented) = (false, None);
         }
-        if line.contains("Modal::new") || line.contains("Confirm::new") {
+        if [
+            "Modal::new",
+            "Confirm::new",
+            "dialogs::modal(",
+            "dialogs::confirm(",
+        ]
+        .iter()
+        .any(|made| line.contains(made))
+        {
             dialog = true;
         }
         if line.contains("Segmented::new") {
@@ -186,6 +194,55 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
     assert!(
         found.is_empty(),
         "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`:\n{}",
+        found.join("\n")
+    );
+}
+
+// ── A dialog open holds the update back (#1572) ───────────────────────────────────────────────
+
+/// The Settings modals of `page.rs`: they hold no input of their own (every edit in them is a
+/// dialog, which holds), so that Settings left open does not hold the update back for ever.
+const SETTINGS_MODALS: [&str; 2] = ["\"settings-dialog\"", "\"project-settings-dialog\""];
+
+/// A dialog made with the kit's own `Modal::new` or `Confirm::new`, not through `dialogs`, which
+/// says it is open: the window would let its machine's update restart under it.
+fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
+    let lines: Vec<(usize, &str)> = code(source).collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, line))| line.contains("Modal::new(") || line.contains("Confirm::new("))
+        .filter(|(at, (_, line))| {
+            // Its id is on its line, or on the next one when the call is broken.
+            let id = format!("{line} {}", lines.get(at + 1).map_or("", |(_, next)| next));
+            !SETTINGS_MODALS.iter().any(|settings| id.contains(settings))
+        })
+        .map(|(_, (at, line))| (*at, (*line).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_dialog_made_without_dialogs_is_found() {
+    let sample = "let modal = Modal::new(\"task-modal\", title)\n\
+                  Confirm::new(\"remove-task\", question)\n\
+                  Modal::new(\"settings-dialog\", \"Settings\")\n\
+                  crate::dialogs::modal(\"task-modal\", title, open, cx)";
+    assert_eq!(dialogs_not_said(sample).len(), 2);
+}
+
+#[test]
+fn every_dialog_of_the_window_says_it_is_open() {
+    let found = offenders_in(
+        window()
+            .into_iter()
+            .filter(|(file, _)| !file.ends_with("dialogs.rs"))
+            .collect(),
+        dialogs_not_said,
+    );
+    assert!(
+        found.is_empty(),
+        "a dialog is made with `crate::dialogs::modal` or `crate::dialogs::confirm`, which hold \
+         the update back while it is open:\n{}",
         found.join("\n")
     );
 }
@@ -804,7 +861,7 @@ const ADDS: [&str; 4] = [
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button
 /// only says "Add", its title says what is new).
 fn adding_creators(source: &str) -> Vec<(usize, String)> {
-    ["Button::", "Modal::new(", ".action("]
+    ["Button::", "Modal::new(", "dialogs::modal(", ".action("]
         .into_iter()
         .flat_map(|marker| calls(source, marker))
         .flat_map(|(at, call)| {

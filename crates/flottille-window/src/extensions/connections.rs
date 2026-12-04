@@ -1141,11 +1141,12 @@ impl ConnectionsSection {
     /// online, one row each; choosing one shares the connection with it.
     pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
-        let modal = Modal::new(
+        let modal = crate::dialogs::modal(
             SHARE_MODAL,
             format!("Share the connection {} with…", self.shared_name),
+            self.sharing.is_some(),
+            cx,
         )
-        .open(self.sharing.is_some())
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| this.close_share(cx)).ok();
         })
@@ -2426,25 +2427,29 @@ impl ConnectionsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked_name.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("connection-removal", format!("Remove the server {name}?"))
-            .sentence(
-                "Its tool leaves every agent, its server is stopped, and what you accepted of it \
+        crate::dialogs::confirm(
+            "connection-removal",
+            format!("Remove the server {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(
+            "Its tool leaves every agent, its server is stopped, and what you accepted of it \
                  is forgotten.",
-            )
-            .action("Remove server")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        )
+        .action("Remove server")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     // ── The form dialog ──────────────────────────────────────────────────────────────────────
@@ -2682,9 +2687,8 @@ impl ConnectionsSection {
             ),
             None => (title, FORM_SENTENCE.to_owned()),
         };
-        let modal = Modal::new(FORM_MODAL, title)
+        let modal = crate::dialogs::modal(FORM_MODAL, title, self.form != Form::Closed, cx)
             .wide()
-            .open(self.form != Form::Closed)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -3892,10 +3896,9 @@ impl ConnectionsSection {
             .review
             .as_ref()
             .map_or_else(String::new, |r| format!("Review {}", r.name));
-        let modal = Modal::new(REVIEW_MODAL, title)
+        let modal = crate::dialogs::modal(REVIEW_MODAL, title, self.review_open, cx)
             .wide()
             .takes_focus()
-            .open(self.review_open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.review_left(cx)).ok();
             });

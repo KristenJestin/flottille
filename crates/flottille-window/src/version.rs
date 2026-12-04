@@ -582,19 +582,23 @@ impl VersionSection {
         } else {
             "These sessions stop; they are resumed once Flottille is back, as after any restart."
         };
-        Confirm::new("version-restart", "Restart Flottille to update?")
-            .sentence(sentence)
-            .action("Restart now")
-            .open(self.confirming)
-            .on_confirm(move |_, cx| {
-                now.update(cx, |this, cx| this.confirm_restart(false, cx))
-                    .ok();
-            })
-            .on_cancel(move |_, cx| {
-                cancel.update(cx, |this, cx| this.cancel_restart(cx)).ok();
-            })
-            .child(sessions)
-            .child(wait)
+        crate::dialogs::confirm(
+            "version-restart",
+            "Restart Flottille to update?",
+            self.confirming,
+            cx,
+        )
+        .sentence(sentence)
+        .action("Restart now")
+        .on_confirm(move |_, cx| {
+            now.update(cx, |this, cx| this.confirm_restart(false, cx))
+                .ok();
+        })
+        .on_cancel(move |_, cx| {
+            cancel.update(cx, |this, cx| this.cancel_restart(cx)).ok();
+        })
+        .child(sessions)
+        .child(wait)
     }
 
     fn line(

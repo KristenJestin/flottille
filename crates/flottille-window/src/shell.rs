@@ -239,6 +239,9 @@ pub struct Shell {
     build: Option<(String, Reexec)>,
     /// Set once the window asked to start again: it asks once.
     reexecuted: bool,
+    /// This machine's update held back while a dialog is open (`dialogs`), and when it was last
+    /// taken: one whose connection was lost is taken again, at most every `HOLD_AGAIN`.
+    update_hold: Option<(crate::actions::UpdateHold, std::time::Instant)>,
     /// The page to open once the daemon's first read is in: the one shown before a re-exec.
     reopen: Option<(Selection, Option<usize>)>,
     /// The Version section of Settings, General.
@@ -1010,6 +1013,7 @@ impl Shell {
             }),
             build: None,
             reexecuted: false,
+            update_hold: None,
             reopen: None,
             version,
             snapshot: Snapshot::default(),
@@ -7993,8 +7997,35 @@ impl Shell {
     }
 }
 
+/// How long a hold whose connection was lost waits before it is taken again.
+const HOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Shell {
+    /// Holds this machine's update back while the last frame drew a dialog open, lets go once none
+    /// is; a hold whose daemon went away (restarted, or out of reach) is taken again.
+    fn hold_update_while_a_dialog_is_open(&mut self, cx: &mut Context<Self>) {
+        let open = !crate::dialogs::drawn_open(cx).is_empty();
+        if !open {
+            self.update_hold = None;
+            return;
+        }
+        let lost = self
+            .update_hold
+            .as_ref()
+            .is_some_and(|(hold, taken)| !hold.is_held() && taken.elapsed() >= HOLD_AGAIN);
+        if self.update_hold.is_none() || lost {
+            self.update_hold = Some((
+                crate::actions::hold_update(&self.local),
+                std::time::Instant::now(),
+            ));
+        }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Read before anything is drawn: what the last frame drew open, then drawn again.
+        self.hold_update_while_a_dialog_is_open(cx);
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
         for (at, text) in [&judge_notice, &compaction_notice].into_iter().enumerate() {
