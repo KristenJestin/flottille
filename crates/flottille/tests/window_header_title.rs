@@ -377,38 +377,39 @@ fn close_five(user: &User, agent: &str) {
 }
 
 #[gpui_kit::test]
-fn the_header_keeps_its_title_when_the_row_goes(cx: &mut TestAppContext) {
+fn the_header_reads_the_session_not_its_row(cx: &mut TestAppContext) {
     let user = user();
     fixture(&user);
     let login = start(&user, Some("login"), "fix the login form");
+    let docs = start(&user, None, "tidy the docs");
     let late = Late::default();
-    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    let (shell, cx) = shown(
+        &user,
+        &late,
+        &[(&login, "The login fails"), (&docs, "tidy the docs")],
+        cx,
+    );
     cx.update(|window, cx| window.click(session_id(&login), cx));
     turn(&shell, cx);
     settle(cx);
-    user.call("agent.stop", json!({"agent": login})).unwrap();
-    until(&shell, cx, "the session ended", |cx| {
-        shell.read_with(cx, |s, _| {
-            s.snapshot()
-                .session(&login)
-                .is_some_and(|session| session.ended)
-        })
-    });
+    assert_eq!(header(cx).as_deref(), Some("The login fails"));
 
-    // Its workspace removed, the session has no row any more; its page stays open.
-    user.call(
-        "workspace.remove",
-        json!({"project": "app", "name": "login"}),
-    )
-    .unwrap();
-    until(&shell, cx, "the row is gone", |cx| {
-        label(cx, session_id(&login)).is_none()
-    });
+    // The row says something else for a while (as a row that goes, or is not made yet, says
+    // nothing): the header keeps the session's line, by the rule the row follows, not the row.
+    let row = shell.read_with(cx, |s, _| s.session(&login).unwrap().clone());
+    row.update(cx, |row, cx| row.set_subject(None, false, cx));
+    cx.update(|window, cx| window.click(session_id(&docs), cx));
     settle(cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    settle(cx);
+    assert_eq!(
+        label(cx, session_id(&login)).as_deref(),
+        Some("fix the login form")
+    );
     assert_eq!(
         header(cx).as_deref(),
         Some("The login fails"),
-        "the header says what it said, by the same rule, without its row"
+        "the header follows the session, not its row entity"
     );
 }
 
