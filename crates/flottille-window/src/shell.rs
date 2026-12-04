@@ -7757,17 +7757,24 @@ impl Shell {
                         (None, Some(page)) => page.status().clone(),
                         (None, None) => return Page::Empty,
                     };
+                    // Its title is its row's own words, as for a session of this machine.
+                    let title = match self.sessions.get(id) {
+                        Some(shown) => shown.read(cx).first_line().to_string(),
+                        None => row.title.clone(),
+                    };
                     return Page::Session {
                         id: id.clone(),
-                        title: row.title.clone(),
+                        title,
                         place: None,
                         status,
                     };
                 }
                 match (self.snapshot.session(id), self.sessions.get(id), open) {
+                    // The header says what the row says, from the row itself: one title, never
+                    // the session's own beside the ticket's the row shows (#1661).
                     (Some(session), Some(row), _) => Page::Session {
                         id: id.clone(),
-                        title: session.title.clone(),
+                        title: row.read(cx).first_line().to_string(),
                         place: session.place.clone(),
                         status: row.read(cx).status(),
                     },
