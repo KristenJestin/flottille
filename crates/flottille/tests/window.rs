@@ -14299,6 +14299,8 @@ fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppCon
     shell.update_in(cx, |shell, window, cx| {
         shell.open(Selection::Project("atlas".into()), window, cx)
     });
+    // Their modal folds out, then they are let go.
+    settle(cx);
 
     until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }
