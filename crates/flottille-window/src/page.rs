@@ -267,6 +267,9 @@ impl MainArea {
             Page::ProjectSettings { .. } => project_settings,
             _ => None,
         };
+        if !matches!(page, Page::ProjectSettings { .. }) {
+            self.forget_project_settings_once_folded(cx);
+        }
         if let Some(settings) = &self.project_settings {
             let narrow = self.layout == Layout::Narrow;
             settings.update(cx, |page, cx| page.set_narrow(narrow, cx));
@@ -441,6 +444,37 @@ impl Render for MainArea {
 }
 
 impl MainArea {
+    /// A project's settings left are kept while their modal folds out, then let go: what they
+    /// hold goes with them, a dialog left open in them too, which would otherwise hold this
+    /// machine's update back for ever (`dialogs`), never drawn again.
+    fn forget_project_settings_once_folded(&mut self, cx: &mut Context<Self>) {
+        if self.last_project_settings.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(gpui_design_system::motion::PANEL * 2)
+                .await;
+            this.update(cx, |this, cx| {
+                if matches!(this.modal, Some(Page::ProjectSettings { .. })) {
+                    return;
+                }
+                this.last_project_settings = None;
+                if matches!(this.last_modal, Some(Page::ProjectSettings { .. })) {
+                    this.last_modal = None;
+                }
+                match &mut this.leaving {
+                    Some((Page::ProjectSettings { .. }, _)) => this.leaving = None,
+                    Some((_, settings)) => *settings = None,
+                    None => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Settings or a project's settings as the kit's modal over the page: it opens and closes
     /// with the kit's motion (the scrim fades, the dialog fades and rises), and Escape, its close
     /// button and a click outside close it. The dialogs of its edits are the window's host's,
