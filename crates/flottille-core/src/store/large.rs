@@ -556,13 +556,14 @@ pub(super) fn table(measured: &[Measured]) -> String {
     out
 }
 
-/// A user's message sent while the window reads, both through one lock around the store as the
-/// daemon's (`Daemon::read` and `Daemon::write`): how long the message waited for the lock, how
-/// long its write took, and what the WAL did meanwhile.
+/// A user's message sent while the window reads, both through one lock around the store. The
+/// daemon runs its requests on one thread (`locks.rs`): a request answering the window holds
+/// that thread, and the store, for all its reads, and a message sent meanwhile waits for it to
+/// end. How long the message waited, how long its write took, and what the WAL did meanwhile.
 pub(super) struct Sent {
     pub waits: Vec<Duration>,
     pub writes: Vec<Duration>,
-    pub reads: usize,
+    pub refreshes: usize,
     pub wal_before: u64,
     pub wal_after: u64,
     pub checkpoint: Duration,
@@ -579,11 +580,11 @@ impl Sent {
         waits.sort();
         writes.sort();
         format!(
-            "{} messages while {} window reads ran: lock waited p50 {:.1} ms, p95 {:.1} ms, \
+            "{} messages while the window refreshed {} times: waited p50 {:.1} ms, p95 {:.1} ms, \
              max {:.1} ms; write p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms; WAL {} KiB before, \
              {} KiB after; a passive checkpoint then {:.1} ms",
             writes.len(),
-            self.reads,
+            self.refreshes,
             percentile(&waits, 50),
             percentile(&waits, 95),
             percentile(&waits, 100),
@@ -597,43 +598,48 @@ impl Sent {
     }
 }
 
-/// `messages` user's messages to the opened session, one every 20 ms, while another thread runs
-/// the window's reads without pause, each read taking the lock on its own as `Daemon::read` does.
+/// `messages` user's messages to the opened session, one every 20 ms, while the window refreshes
+/// what it shows: the opened session's page, the sidebar's marks, the inbox, the judge, Usage,
+/// all read in one hold of the store, then the window's quiet of 40 ms (`QUIET` of its link)
+/// before the next.
 pub(super) fn send_while_reading(store: Store, path: &Path, messages: usize) -> Sent {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     let wal = || std::fs::metadata(path.with_extension("db-wal")).map_or(0, |m| m.len());
     let wal_before = wal();
     let store = Arc::new(Mutex::new(store));
     let done = Arc::new(AtomicBool::new(false));
-    let reads = Arc::new(AtomicUsize::new(0));
+    let refreshes = Arc::new(AtomicUsize::new(0));
     let reader = {
-        let (store, done, reads) = (Arc::clone(&store), Arc::clone(&done), Arc::clone(&reads));
+        let (store, done, refreshes) = (
+            Arc::clone(&store),
+            Arc::clone(&done),
+            Arc::clone(&refreshes),
+        );
         std::thread::spawn(move || {
             let ids: Vec<String> = (0..LARGE.agents).map(agent_id).collect();
-            let read = |run: &dyn Fn(&Store) -> Result<()>| {
-                run(&store.lock().unwrap()).unwrap();
-                reads.fetch_add(1, Ordering::Relaxed);
-            };
-            while !done.load(Ordering::Relaxed) {
-                read(&|s| s.agent_events_before(OPENED, u64::MAX, 101).map(drop));
+            let refresh = |s: &Store| -> Result<()> {
+                s.agent_events_before(OPENED, u64::MAX, 101)?;
                 for name in [
                     "agent.usage",
                     "agent.asked",
                     "agent.reported",
                     "agent.prompted",
                 ] {
-                    read(&|s| s.last_agent_events(OPENED, name, 1).map(drop));
+                    s.last_agent_events(OPENED, name, 1)?;
                 }
                 for id in ids.iter().step_by(8) {
-                    read(&|s| s.last_agent_events(id, "agent.asked", 1).map(drop));
+                    s.last_agent_events(id, "agent.asked", 1)?;
                 }
-                read(&|s| s.last_activity_of(&ids[..4]).map(drop));
-                read(&|s| {
-                    s.events_named(&["agent.reported", "vault.asked"], 0)
-                        .map(drop)
-                });
-                read(&|s| s.last_event_named("provider.judge_changed").map(drop));
-                read(&|s| s.workspace_branches(None).map(drop));
+                s.last_activity_of(&ids[..4])?;
+                s.events_named(&["agent.reported", "vault.asked"], 0)?;
+                s.last_event_named("provider.judge_changed")?;
+                s.workspace_branches(None)?;
+                Ok(())
+            };
+            while !done.load(Ordering::Relaxed) {
+                refresh(&store.lock().unwrap()).unwrap();
+                refreshes.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(40));
             }
         })
     };
@@ -673,7 +679,7 @@ pub(super) fn send_while_reading(store: Store, path: &Path, messages: usize) -> 
     Sent {
         waits,
         writes,
-        reads: reads.load(Ordering::Relaxed),
+        refreshes: refreshes.load(Ordering::Relaxed),
         wal_before,
         wal_after,
         checkpoint: began.elapsed(),
@@ -695,7 +701,7 @@ fn large_store_measures() {
     );
     let measured = measure_all(&mut store);
     println!("{}", table(&measured));
-    let sent = send_while_reading(store, &dir.path().join("flottille.db"), 200);
+    let sent = send_while_reading(store, &dir.path().join("flottille.db"), 50);
     println!("{}", sent.line());
 }
 
@@ -786,7 +792,7 @@ fn a_store_from_before_names_its_agent_events() {
 }
 
 /// A user's message waits for no slow read of the window: on a store of 200,000 events, nineteen
-/// in twenty wait less than 10 ms for the lock.
+/// in twenty wait less than 50 ms for the window's refresh to end.
 #[test]
 fn a_message_sent_while_the_window_reads_waits_for_no_slow_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -795,5 +801,5 @@ fn a_message_sent_while_the_window_reads_waits_for_no_slow_read() {
     let sent = send_while_reading(store, &path, 50);
     let mut waits = sent.waits.clone();
     waits.sort();
-    assert!(percentile(&waits, 95) < 10.0, "{}", sent.line());
+    assert!(percentile(&waits, 95) < 50.0, "{}", sent.line());
 }
