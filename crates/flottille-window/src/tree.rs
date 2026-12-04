@@ -2181,14 +2181,13 @@ impl SessionRow {
 
     /// The words of its first line: what it is about, unless the user named it.
     pub fn first_line(&self) -> SharedString {
-        match self
-            .subject
-            .as_ref()
-            .filter(|_| !self.renamed && self.summary.is_none())
-        {
-            Some(subject) => subject.line().into(),
-            None => self.title.clone(),
-        }
+        crate::model::first_line(
+            self.subject.as_ref(),
+            self.renamed,
+            self.summary.is_some(),
+            &self.title,
+        )
+        .into()
     }
 
     /// The key's mono word on the second line, fading in as it comes and out as it goes over
