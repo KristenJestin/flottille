@@ -20,8 +20,23 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
-/// Turns the window's recording off for `0` when the test ends, however it ends.
-struct Recording(PathBuf);
+/// The window records for its process, to one file: the tests of this file, each with a daemon
+/// and a file of its own, take turns.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// This test's turn, and the window's recording turned off for `file` when it ends, however it
+/// ends.
+struct Recording(
+    PathBuf,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
+
+impl Recording {
+    fn of(file: PathBuf) -> Recording {
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        Recording(file, turn)
+    }
+}
 
 impl Drop for Recording {
     fn drop(&mut self) {
@@ -52,7 +67,7 @@ fn window<'a>(
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1440.), px(1600.)));
+    cx.simulate_resize(size(px(1280.), px(3600.)));
     (shell, cx)
 }
 
@@ -123,7 +138,7 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
     user.call("developer.set", json!({"timings": true}))
         .unwrap();
     let file = timings_file(&user);
-    let _recording = Recording(file.clone());
+    let _recording = Recording::of(file.clone());
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the window follows the daemon", |_| {
         flottille_window::timings::on()
@@ -182,7 +197,7 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
 fn a_slow_frame_is_recorded_with_its_view() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("timings.jsonl");
-    let _recording = Recording(file.clone());
+    let _recording = Recording::of(file.clone());
     flottille_window::timings::follow(true, &file);
 
     {
@@ -214,7 +229,7 @@ fn a_slow_frame_is_recorded_with_its_view() {
 #[gpui_kit::test]
 fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) {
     let user = User::new();
-    let _recording = Recording(timings_file(&user));
+    let _recording = Recording::of(timings_file(&user));
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
@@ -234,8 +249,11 @@ fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) 
     assert!(!present(cx, "timings-summary"));
 
     click(cx, "timings-switch");
+    until(&shell, cx, "the summary is read", |cx| {
+        page.read_with(cx, |p, _| p.timings_said().is_some())
+    });
     until(&shell, cx, "the summary is shown", |cx| {
-        page.read_with(cx, |p, _| p.timings_said().is_some()) && present(cx, "timings-summary")
+        present(cx, "timings-summary")
     });
     assert_eq!(
         user.call("developer.show", json!({})).unwrap()["timings"],
