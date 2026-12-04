@@ -14239,8 +14239,12 @@ fn a_new_task_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext)
 fn an_edit_dialog_of_settings_holds_the_update_back(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_settings(&shell, cx);
+    let settings = open_settings(&shell, cx);
     choose_settings_tab("general", cx);
+    let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the default is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
     settle(cx);
 
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
