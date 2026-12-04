@@ -204,6 +204,10 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
 /// dialog, which holds), so that Settings left open does not hold the update back for ever.
 const SETTINGS_MODALS: [&str; 2] = ["\"settings-dialog\"", "\"project-settings-dialog\""];
 
+/// What's new (`whats_new.rs`, its `DIALOG`): it holds no input, and it is opened from the
+/// update's own button; left open, it would hold back the install it describes.
+const WHATS_NEW: &str = "Modal::new(DIALOG";
+
 /// A dialog made with the kit's own `Modal::new` or `Confirm::new`, not through `dialogs`, which
 /// says it is open: the window would let its machine's update restart under it.
 fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
@@ -220,7 +224,7 @@ fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
                 .filter(|_| broken)
                 .map_or("", |(_, next)| next);
             let id = format!("{line} {next}");
-            !SETTINGS_MODALS.iter().any(|settings| id.contains(settings))
+            !SETTINGS_MODALS.iter().any(|settings| id.contains(settings)) && !id.contains(WHATS_NEW)
         })
         .map(|(_, (at, line))| (*at, (*line).to_owned()))
         .collect()

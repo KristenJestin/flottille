@@ -14284,3 +14284,21 @@ fn settings_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(update_holds(&user), 0);
 }
+
+#[gpui_kit::test]
+fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+
+    // The project's settings go with their dialog open, as when the project is removed or its
+    // machine leaves: nothing is left to close the dialog.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("atlas".into()), window, cx)
+    });
+
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
+}
