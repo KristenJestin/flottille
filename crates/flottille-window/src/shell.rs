@@ -2519,10 +2519,11 @@ impl Shell {
         &self.rename
     }
 
-    /// "Rename…" in a session's row or header: the dialog, its field holding the title it has.
+    /// "Rename…" in a session's row or header: the dialog, its field holding the words its header
+    /// and row show (#1661).
     pub fn rename_of(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.snapshot.session(row).or(self.snapshot.elsewhere(row));
-        let Some(title) = found.map(|s| s.title.clone()) else {
+        let Some(title) = found.map(|s| self.header_of(s)) else {
             return;
         };
         // Renamed on the row's machine, under its id there, whichever machine's page is shown.
@@ -3057,6 +3058,7 @@ impl Shell {
         let Page::Session {
             id,
             title,
+            header,
             place,
             status,
         } = page
@@ -3078,7 +3080,7 @@ impl Shell {
                 open.update(cx, |open, cx| open.set_leads(led, cx));
             }
             open.update(cx, |open, cx| {
-                open.set_title(title, cx);
+                open.set_title(title, header, cx);
                 open.set_status(status.clone(), cx);
             });
             return Some(open);
@@ -3101,7 +3103,7 @@ impl Shell {
             if kept.read(cx).led() != led.as_slice() {
                 kept.update(cx, |kept, cx| kept.set_leads(led, cx));
             }
-            kept.update(cx, |kept, cx| kept.set_title(title, cx));
+            kept.update(cx, |kept, cx| kept.set_title(title, header, cx));
             self.chose_on(&kept, id, cx);
             self.session_page = Some(kept.clone());
             return Some(kept);
@@ -3149,6 +3151,7 @@ impl Shell {
         let opened = Opened {
             id: agent.clone(),
             title: title.clone(),
+            header: header.clone(),
             project,
             place: place.clone(),
             folder: folder.map(Into::into),
@@ -4267,7 +4270,7 @@ impl Shell {
                         }
                         let dock = page.read(cx).ask_dock().clone();
                         page.update(cx, |page, cx| {
-                            page.set_title(&title, cx);
+                            page.set_title(&title, &title, cx);
                             page.started(&agent, reply, status, cx)
                         });
                         self.docks.insert(row.clone(), dock);
@@ -7760,6 +7763,7 @@ impl Shell {
                     return Page::Session {
                         id: id.clone(),
                         title: row.title.clone(),
+                        header: self.header_of(row),
                         place: None,
                         status,
                     };
@@ -7768,6 +7772,7 @@ impl Shell {
                     (Some(session), Some(row), _) => Page::Session {
                         id: id.clone(),
                         title: session.title.clone(),
+                        header: self.header_of(session),
                         place: session.place.clone(),
                         status: row.read(cx).status(),
                     },
@@ -7776,6 +7781,7 @@ impl Shell {
                     (Some(session), None, Some(page)) => Page::Session {
                         id: id.clone(),
                         title: session.title.clone(),
+                        header: self.header_of(session),
                         place: session.place.clone(),
                         status: page.status().clone(),
                     },
@@ -7784,6 +7790,7 @@ impl Shell {
                     (None, None, Some(page)) if page.is_starting(cx) => Page::Session {
                         id: id.clone(),
                         title: page.title().to_owned(),
+                        header: page.header().to_owned(),
                         place: page.place().clone(),
                         status: page.status().clone(),
                     },
@@ -7794,6 +7801,7 @@ impl Shell {
                         Page::Session {
                             id: id.clone(),
                             title: started.title.clone(),
+                            header: started.title.clone(),
                             place: started.place.clone(),
                             status: started.status.clone(),
                         }
@@ -7802,6 +7810,20 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The words the page header of `session` says: its row's first line by the row's own rule,
+    /// read from the session, not from its row, which can go while its page stays open (#1661).
+    fn header_of(&self, session: &crate::model::Session) -> String {
+        let leads = session.subject.is_some()
+            && !session.renamed
+            && crate::leads::summaries_of(&self.snapshot).contains_key(&session.id);
+        crate::model::header_line(
+            session.subject.as_ref(),
+            session.renamed,
+            leads,
+            &session.title,
+        )
     }
 
     /// The pages that stand in for sessions asked and not started yet, oldest first.
@@ -7880,6 +7902,7 @@ impl Shell {
         let opened = Opened {
             id: id.clone(),
             title: title_of(&starting.message),
+            header: title_of(&starting.message),
             project: starting.project.clone(),
             place: starting.place.clone(),
             folder: folder.map(Into::into),

@@ -31,7 +31,10 @@ pub enum Page {
     },
     Session {
         id: String,
+        /// The session's own title, which names it on its page beside the header.
         title: String,
+        /// What its page header says: its sidebar row's first line (#1661).
+        header: String,
         place: Place,
         /// The model the session's row reads.
         status: Entity<Status>,

@@ -27,6 +27,8 @@ mod window_conversation;
 mod window_conversation_loading;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
+#[path = "../window_header_title.rs"]
+mod window_header_title;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
 #[path = "../window_models.rs"]

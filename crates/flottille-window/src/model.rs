@@ -651,6 +651,24 @@ impl Subject {
     }
 }
 
+/// The words a session's row says on its first line: what it is about, unless the user named it
+/// or it leads others (its second line then sums up what it leads), else its own `title`.
+pub fn first_line(subject: Option<&Subject>, renamed: bool, leads: bool, title: &str) -> String {
+    match subject.filter(|_| !renamed && !leads) {
+        Some(subject) => subject.line(),
+        None => title.to_owned(),
+    }
+}
+
+/// The words a session's page header says: its row's first line by the same rule (#1661), but a
+/// session that holds nothing says its own title rather than the row's faint placeholder.
+pub fn header_line(subject: Option<&Subject>, renamed: bool, leads: bool, title: &str) -> String {
+    match first_line(subject, renamed, leads, title) {
+        line if line == FREE && title != FREE => title.to_owned(),
+        line => line,
+    }
+}
+
 /// A session on another machine, as its row under its pilot shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Elsewhere {
