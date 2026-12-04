@@ -1307,6 +1307,11 @@ impl ProjectNode {
         &self.name
     }
 
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
     /// What its ids are made from: its name, and its machine in a machine's section; a row of a
     /// project with no file is [`GONE`] before.
     fn key(&self) -> String {
@@ -2504,6 +2509,11 @@ impl SessionRow {
     /// The session's root agent.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
     }
 
     pub fn renders(&self) -> usize {

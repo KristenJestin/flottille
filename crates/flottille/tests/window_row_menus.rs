@@ -13,9 +13,11 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::tree::{
     project_hide_id, project_id, project_open_settings_id, project_options_id, projects_menu_id,
-    session_end_id, session_id, session_menu_id,
+    session_end_id, session_id, session_menu_id, session_rename_id,
 };
+use gpui_design_system::Menu;
 use gpui_design_system::omarchy::Environment;
+use gpui_kit::Focusable as _;
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
     Bounds, ElementId, Entity, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
@@ -230,7 +232,42 @@ fn the_menu_holds_the_same_entries_as_before(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     let id = start(&user, "app");
-    let (_, cx) = tree_with(&user, &id, cx);
+    let (shell, cx) = tree_with(&user, &id, cx);
+
+    // The very entries the "⋯" opened, in their order.
+    let (project_menu, session_menu) = shell.read_with(cx, |s, cx| {
+        let project = s
+            .sidebar()
+            .read(cx)
+            .projects()
+            .iter()
+            .find(|p| p.read(cx).name() == "app")
+            .expect("the project's row")
+            .clone();
+        let session = project
+            .read(cx)
+            .sessions(cx)
+            .into_iter()
+            .find(|row| row.read(cx).id() == id)
+            .expect("the session's row");
+        let menu = |m: Option<&Entity<Menu>>| m.expect("a menu").clone();
+        (menu(project.read(cx).menu()), menu(session.read(cx).menu()))
+    });
+    let ids = |menu: &Entity<Menu>, cx: &mut VisualTestContext| -> Vec<ElementId> {
+        menu.read_with(cx, |m, _| {
+            m.entries().into_iter().map(|(id, _, _)| id).collect()
+        })
+    };
+    assert_eq!(
+        ids(&project_menu, cx),
+        [project_open_settings_id("app"), project_hide_id("app")],
+        "Settings…, then Hide on this machine"
+    );
+    assert_eq!(
+        ids(&session_menu, cx),
+        [session_rename_id(&id), session_end_id(&id)],
+        "Rename…, then End session"
+    );
 
     right_click(project_id("app"), point(px(60.), px(12.)), cx);
     assert!(has(project_open_settings_id("app"), cx), "Settings…");
@@ -261,4 +298,64 @@ fn the_projects_header_keeps_its_menu_button(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(projects_menu_id(), cx));
     settle(cx);
     assert!(has(list_of(projects_menu_id()), cx), "it opens its menu");
+}
+
+/// #1536, round 2: a right click does not leave the row holding the focus. Once its menu closed,
+/// the row is not lit and the composer the user was typing in has its focus again.
+#[gpui_kit::test]
+fn a_right_clicked_row_is_not_lit_once_its_menu_closes_and_the_composer_keeps_its_focus(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "app");
+    let id = start(&user, "app");
+    let (shell, cx) = tree_with(&user, &id, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !has(ElementId::Name("reply-field".into()), cx) || !common::rail_menu_offered(cx) {
+        assert!(Instant::now() < deadline, "the session's page never opened");
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        settle(cx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    settle(cx);
+    let composer = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        let field = shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).session_page().cloned().expect("the page");
+            let reply = page.read(cx).reply().cloned().expect("its composer");
+            reply.read(cx).field().clone()
+        });
+        cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window))
+    };
+    cx.update(|window, cx| window.click("reply-field", cx));
+    settle(cx);
+    assert!(composer(&shell, cx), "the user types in the composer");
+    let title = ElementId::Name(format!("{}-title", session_id(&id)).into());
+    let rest = gpui_design_system::seen::colour(title.clone()).expect("the row's title");
+
+    // The sidebar's row.
+    right_click(session_id(&id), point(px(40.), px(10.)), cx);
+    assert!(has(session_end_id(&id), cx), "its menu is open");
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(cx);
+    assert!(composer(&shell, cx), "the composer has its focus again");
+    assert_eq!(
+        gpui_design_system::seen::colour(title.clone()),
+        Some(rest),
+        "the row is not lit"
+    );
+
+    // The Agents panel's row.
+    common::open_rail_menu(cx);
+    settle(cx);
+    assert!(
+        has(ElementId::Name("rail-agent-end".into()), cx),
+        "its menu is open"
+    );
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(cx);
+    assert!(
+        composer(&shell, cx),
+        "the composer has its focus again: the row holds none, it is not lit"
+    );
 }
