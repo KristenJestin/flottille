@@ -147,6 +147,9 @@ pub struct Build {
     pub open: Option<String>,
     /// The window started again from the build that replaced its own: it says the update.
     pub updated: bool,
+    /// A connection to the daemon that only connects, never starting one: what holds the update
+    /// back while a dialog is open (`dialogs`), which must not start a daemon that was stopped.
+    pub hold: Connect,
 }
 
 /// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
@@ -186,6 +189,7 @@ pub fn run(
                     if let Some(page) = &build.open {
                         shell.reopen(page);
                     }
+                    shell.set_hold_connect(build.hold);
                     if build.updated {
                         shell.after_update(cx);
                     }

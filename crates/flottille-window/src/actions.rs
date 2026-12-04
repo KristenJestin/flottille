@@ -2159,12 +2159,26 @@ pub fn hold_update(local: &Connect) -> UpdateHold {
         .spawn(move || {
             let held = || -> std::io::Result<()> {
                 let mut stream = local()?;
+                // Bounded from the start: a daemon that never answers holds no thread for ever.
+                stream.set_read_timeout(Some(Duration::from_millis(250)))?;
                 let asked = json!({"id": "hold", "method": "update.hold", "params": {}});
                 stream.write_all(format!("{asked}\n").as_bytes())?;
                 let mut answer = String::new();
-                std::io::BufReader::new(stream.try_clone()?).read_line(&mut answer)?;
+                let deadline = Instant::now() + BOUNDS.quick;
+                let mut reader = std::io::BufReader::new(stream.try_clone()?);
+                while answer.is_empty() || !answer.ends_with('\n') {
+                    match reader.read_line(&mut answer) {
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) && Instant::now() < deadline => {}
+                        Err(e) => return Err(e),
+                    }
+                }
                 // Until the window lets go (the sender dropped), or the daemon closes it.
-                stream.set_read_timeout(Some(Duration::from_millis(250)))?;
                 let mut byte = [0u8; 256];
                 loop {
                     if let Err(std::sync::mpsc::TryRecvError::Disconnected) = released.try_recv() {

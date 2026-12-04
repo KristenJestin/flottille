@@ -804,6 +804,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
                 serde_json::to_value(signed).map_err(std::io::Error::other)
             }));
+            // The hold on the update connects only: it never starts a daemon that was stopped.
+            let socket = paths.socket();
             let paths = paths.clone();
             flottille_window::run(
                 std::sync::Arc::new(move || {
@@ -819,6 +821,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     program: std::sync::Arc::new(|| program::own(program::Started::Here)),
                     open,
                     updated,
+                    hold: std::sync::Arc::new(move || {
+                        std::os::unix::net::UnixStream::connect(&socket)
+                    }),
                 },
             );
         }
