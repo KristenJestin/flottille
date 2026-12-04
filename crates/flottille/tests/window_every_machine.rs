@@ -1880,19 +1880,10 @@ fn a_connection_request_of_a_removed_machine_closes(cx: &mut TestAppContext) {
     settle(&shell, cx);
     let dialog = shell.read_with(cx, |s, _| s.connection_request().clone());
     assert!(dialog.read_with(cx, |d, _| d.is_open()));
-    // What names the request 7, not an id that holds a 7: the page's own link may still be
-    // reading its session there, its conversation shown from its ghost first.
-    let asked: Vec<String> = relay
-        .take()
-        .into_iter()
-        .filter(|(_, params)| {
-            params
-                .as_object()
-                .is_some_and(|params| params.values().any(|value| *value == json!(7)))
-        })
-        .map(|(method, _)| method)
-        .collect();
-    assert_eq!(asked, vec!["connection.proposed".to_owned()]);
+    assert_eq!(
+        asked_about_request(&relay, 7),
+        vec!["connection.proposed".to_owned()]
+    );
 
     let removed = pc.user.run(&["remote", "remove", "server"]);
     assert!(
@@ -1903,6 +1894,56 @@ fn a_connection_request_of_a_removed_machine_closes(cx: &mut TestAppContext) {
     until(&shell, cx, "the server's request is let go", |cx| {
         !dialog.read_with(cx, |d, _| d.is_open())
     });
+}
+
+/// How long the page of the server's session is kept from reading its commands there.
+const LATE_READS: u64 = 3000;
+
+#[gpui_kit::test]
+fn a_connection_request_is_told_apart_from_the_page_s_late_reads_there(cx: &mut TestAppContext) {
+    let (_hub, pc, _server, _here, there) = two_machines();
+    let relay = Relay::default();
+    // The page's link reads its commands after its exceptions: held, as a loaded machine would,
+    // its `run.list` comes while the request's dialog opens.
+    relay.held.lock().unwrap().push("exception.list");
+    relay.held_for.store(LATE_READS, Ordering::SeqCst);
+    let (shell, cx) = window(&pc, &relay, cx);
+    open_there(&shell, cx, &there);
+    settle(&shell, cx);
+    let reads_commands = |(method, params): &(String, Value)| {
+        method == "run.list" && params["tree"] == there.as_str()
+    };
+    let before = relay.take();
+    assert!(
+        !before.iter().any(reads_commands),
+        "the page read its commands before the dialog opened: {before:?}"
+    );
+
+    // A number the session's id holds, as an id written in hexadecimal holds digits.
+    let number = there
+        .chars()
+        .find_map(|c| c.to_digit(10))
+        .expect("the session's id holds a digit");
+    shell.update(cx, |s, cx| s.open_connection_request(number.into(), cx));
+    until(&shell, cx, "the page reads its commands there", |_| {
+        relay.asked.lock().unwrap().iter().any(reads_commands)
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        asked_about_request(&relay, number.into()),
+        vec!["connection.proposed".to_owned()]
+    );
+}
+
+/// The methods asked of the server since the last call that name the connection request
+/// `number`: not one whose session's id holds its digits, read by the page in front.
+fn asked_about_request(relay: &Relay, number: u64) -> Vec<String> {
+    relay
+        .take()
+        .into_iter()
+        .filter(|(_, params)| params["number"] == number)
+        .map(|(method, _)| method)
+        .collect()
 }
 
 /// The Settings of the server, in front: its page as the window holds it.

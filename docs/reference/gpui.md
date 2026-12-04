@@ -195,10 +195,10 @@ the wrong code first).
 4. **Every control has a visible label.** A text field has its label above it (a placeholder is
    only an example); a switch draws its label beside it. **[test]** `Field` takes a label;
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
-   on or off; a segmented control only for two or three short words that switch a mode or a view
-   at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
-   in a form that each need a line; a select for a list that may grow, more than three options or
-   long labels. **[test]** `Segmented` takes at most three choices and a scan refuses it in a
+   on or off; a segmented control only for two to four short words that switch a mode, a view or
+   a level at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
+   in a form that each need a line; a select for a list that may grow, more than four options or
+   long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
    dialog. A switch's label names what it turns on, with a verb or a name ("Review changes",
    "Claude"), never its state ("On", "Enabled", "Use"): the switch already draws whether it is
    on. A setting that only means something for one choice (a switch on, a radio chosen) unfolds
@@ -280,10 +280,14 @@ the wrong code first).
     whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
     for what is on or off, a segmented choice for two to four values that exclude each other (a
     mode, a level), a select beyond four: never a switch for a choice that is not yes or no
-    (the compaction's selects of four values wait for the kit's `Segmented` to take four, a
-    follow-up of #1145). Every edit is a dialog, never a form typed on the page: a section says
-    the state and holds the buttons (a project's own workspaces folder, still typed in place,
-    waits for the same follow-up). A project's settings have six tabs (Repositories,
+    (the compaction's choices of four values are segmented, #1650). Every edit is a dialog,
+    never a form typed on the page: a section says the state and holds the buttons, a value on
+    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format, pull
+    request template, message checks and commit checks too, #1650). **The one exception is a
+    document edited in place**, the rules editors: Settings' rules, the Auto judge's and a part's
+    guidance, and a project's Instructions, whose Save unfolds once the text changes. **[test]**
+    `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
+    project's settings. A project's settings have six tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault); the project page four at most and room for
     a fifth (Progress, for a project with a tracker). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
@@ -349,7 +353,7 @@ The components that hold them:
 | `Switch::new(id, on, label)` | `.hint(h)`, `.on_click(f)`; the whole row toggles |
 | `Tag::new(id, text)` | the small bordered mono word after a title (a state, a kind): the element `<id>`, cut at 160 px with its whole text as a tooltip, fading in when its text changes. `ListRow::tag` and `Section::tag` draw theirs through it; a tag anywhere else (the Changed / New mark of a block of a review) is a `Tag`, never a styled div |
 | `ChipPicker::new(id, label, &input, options, chosen)` | a list that grows with the data (a service's or a task's needs, a repository's dependencies) is never a switch per item: it is this multi-select of keys. `ChipOption::new(key, label).detail(line)`, `.placeholder(p)`, `.on_change(f)` (given the whole list, in the order added); chips (`RemovableChip`, each its label, a detail and a remove button) unfold in and fold away, a count after the label, a line when none, a field that opens a menu of what is not chosen yet (searched with `fuzzy`, arrows and Enter add, Backspace removes the last); ids `<id>-chip-<key>`, `<id>-chip-<key>-remove`, `<id>-search`, `<id>-menu`, `<id>-item-<key>`, `<id>-count`, `<id>-none` |
-| `Segmented::new(id, label, choices, chosen)` | at most three choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
+| `Segmented::new(id, label, choices, chosen)` | at most four choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
 | `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
 | `ModelPicker::new(id, chosen)` | provider, model and effort in one menu, one label (`Provider · Model · effort`): `.models(entries)`, `.effort(e)`, `.on_choose(f)`; ids `<id>-provider-<key>`, `<id>-model-<provider>-<model>`, `<id>-effort-<level>`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |

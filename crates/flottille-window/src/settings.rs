@@ -178,12 +178,33 @@ impl Compaction {
 pub const THRESHOLDS: [u64; 5] = [50, 60, 70, 80, 90];
 /// The maximum sizes it offers, in tokens, after No ceiling.
 pub const MAXIMUMS: [u64; 4] = [100_000, 150_000, 200_000, 400_000];
+/// A value of the compaction offered as a segment: its key, its words and the value.
+type Choice = (&'static str, &'static str, u64);
 /// The margins before a cache's expiry it offers, in minutes; the daemon takes 1 to 30.
-pub const MARGINS: [u64; 4] = [2, 5, 10, 15];
+pub const MARGINS: [Choice; 4] = [
+    ("2", "2 min", 2),
+    ("5", "5 min", 5),
+    ("10", "10 min", 10),
+    ("15", "15 min", 15),
+];
 /// The minimum sizes of the compaction around the cache's expiry it offers, in tokens.
-pub const MINIMUMS: [u64; 4] = [20_000, 50_000, 100_000, 200_000];
+pub const MINIMUMS: [Choice; 4] = [
+    ("20000", "20,000", 20_000),
+    ("50000", "50,000", 50_000),
+    ("100000", "100,000", 100_000),
+    ("200000", "200,000", 200_000),
+];
+/// The labels of the three segmented choices: their unit, which their words leave out.
+const KEPT_LABEL: &str = "Recent messages kept as they are, in tokens";
+const MARGIN_LABEL: &str = "How long before";
+const MINIMUM_LABEL: &str = "Not below, in tokens";
 /// The sizes kept word for word it offers, in tokens.
-pub const KEPTS: [u64; 4] = [5_000, 10_000, 20_000, 40_000];
+pub const KEPTS: [Choice; 4] = [
+    ("5000", "5,000", 5_000),
+    ("10000", "10,000", 10_000),
+    ("20000", "20,000", 20_000),
+    ("40000", "40,000", 40_000),
+];
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
 /// used, ours when this is not an Omarchy desktop.
@@ -905,6 +926,40 @@ impl SettingsPage {
         }
     }
 
+    /// A setting of the compaction among four values: a segmented choice (rule 13), its highlight
+    /// sliding to the one clicked. A value a file edited by hand holds outside the four is offered
+    /// in a select beside them, as the others are.
+    #[allow(clippy::too_many_arguments)]
+    fn compaction_choice(
+        off: bool,
+        this: WeakEntity<Self>,
+        id: &'static str,
+        label: &'static str,
+        choices: &'static [Choice; 4],
+        now: u64,
+        said: fn(Option<u64>) -> String,
+        key: &'static str,
+    ) -> AnyElement {
+        let Some(at) = choices.iter().position(|(_, _, value)| *value == now) else {
+            let values = choices.iter().map(|(_, _, value)| Some(*value)).collect();
+            return Self::compaction_select(off, this)(id, values, Some(now), said, key)
+                .into_any_element();
+        };
+        Segmented::new(
+            id,
+            label,
+            choices.iter().map(|(key, words, _)| (*key, *words)),
+            at,
+        )
+        .disabled(off)
+        .on_choose(move |index, _, cx| {
+            let value = choices[index].2;
+            this.update(cx, |this, cx| this.set_compaction(json!({key: value}), cx))
+                .ok();
+        })
+        .into_any_element()
+    }
+
     /// "More settings": a header with a turning chevron, and under it, folded, what is rarely
     /// set.
     fn more_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -984,11 +1039,16 @@ impl SettingsPage {
             },
             "maximum",
         );
-        let kept = select(
+        let this = cx.entity().downgrade();
+        let tokens = |v: Option<u64>| format!("{} tokens", grouped(v.unwrap_or(0) as usize));
+        let kept = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-kept",
-            KEPTS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.kept),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            KEPT_LABEL,
+            &KEPTS,
+            shown.kept,
+            tokens,
             "kept",
         );
         let before_expiry = Switch::new(
@@ -1001,10 +1061,13 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.before_expiry);
             this.set_compaction(json!({"before_expiry": !on}), cx)
         }));
-        let margin = select(
+        let margin = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-margin",
-            MARGINS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.margin),
+            MARGIN_LABEL,
+            &MARGINS,
+            shown.margin,
             |v| format!("{} minutes before", v.unwrap_or(0)),
             "margin",
         );
@@ -1018,11 +1081,14 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.after_expiry);
             this.set_compaction(json!({"after_expiry": !on}), cx)
         }));
-        let minimum = select(
+        let minimum = Self::compaction_choice(
+            off,
+            this,
             "compaction-minimum",
-            MINIMUMS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.minimum),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            MINIMUM_LABEL,
+            &MINIMUMS,
+            shown.minimum,
+            tokens,
             "minimum",
         );
         let lifetimes = shown
@@ -1050,18 +1116,14 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(Field::new("compaction-maximum-field", "Or above", maximum))
-                    .child(Field::new(
-                        "compaction-kept-field",
-                        "Recent messages kept as they are",
-                        kept,
-                    ))
+                    .child(Field::new("compaction-kept-field", KEPT_LABEL, kept))
                     .child(before_expiry),
             )
             .child(
                 presence(
                     "compaction-margin-block",
                     shown.before_expiry,
-                    Field::new("compaction-margin-field", "How long before", margin),
+                    Field::new("compaction-margin-field", MARGIN_LABEL, margin),
                 )
                 .space(space::MD),
             )
@@ -1072,7 +1134,11 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(after_expiry)
-                    .child(Field::new("compaction-minimum-field", "Not below", minimum))
+                    .child(Field::new(
+                        "compaction-minimum-field",
+                        MINIMUM_LABEL,
+                        minimum,
+                    ))
                     .child(
                         div()
                             .id("compaction-lifetimes")
