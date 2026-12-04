@@ -7,9 +7,11 @@
 pub struct Led {
     /// It asks something of the user: a question, a vault entry, a call held, a connection.
     pub needs_you: bool,
-    /// Its pull request's checks ended red. A run it follows that ends red is not counted yet:
-    /// the tree's line does not say a followed run's conclusion (#1494).
+    /// Its pull request's checks ended red.
     pub red: bool,
+    /// The last run it followed ended red ([`run_ended_red`] of the `run` of its tree's line): a
+    /// red check as its pull request's, the session counted once with both.
+    pub run_red: bool,
     /// Who it waits on, by name, while it is blocked by someone else; empty otherwise.
     pub blocked_by: Vec<String>,
 }
@@ -45,7 +47,7 @@ pub fn summary(led: &[Led], held: usize) -> Option<Vec<Part>> {
         let verb = if needs == 1 { "needs" } else { "need" };
         parts.push(part(Kind::NeedsYou, format!("{needs} {verb} you")));
     }
-    let red = led.iter().filter(|l| l.red).count();
+    let red = led.iter().filter(|l| l.red || l.run_red).count();
     if red > 0 {
         let checks = if red == 1 { "check" } else { "checks" };
         parts.push(part(Kind::Red, format!("{red} red {checks}")));
@@ -64,6 +66,16 @@ pub fn summary(led: &[Led], held: usize) -> Option<Vec<Part>> {
         ));
     }
     Some(parts)
+}
+
+/// Whether a followed run that ended with `result` (the forge's word as the tree's line says it:
+/// `failure`, `timed out`, `successful`) ended red: anything but a success or a skip, as a pull
+/// request's check that ended so fails. `completed`, said when the forge gave no word, is not red.
+pub fn run_ended_red(result: &str) -> bool {
+    !matches!(
+        result,
+        "success" | "successful" | "skipped" | "neutral" | "completed" | ""
+    )
 }
 
 /// The summary in words, its parts joined: `leads 4 · 1 needs you`.

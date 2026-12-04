@@ -1029,6 +1029,7 @@ fn parts(needs: usize) -> Option<Vec<flottille_core::leads::Part>> {
         .map(|at| flottille_core::leads::Led {
             needs_you: at < needs,
             red: false,
+            run_red: false,
             blocked_by: Vec::new(),
         })
         .collect();

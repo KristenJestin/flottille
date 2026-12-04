@@ -9151,9 +9151,9 @@ fn remote_row(
     let p = palette(cx);
     let id = format!("rail-remote-{}", remote.agent);
     let off = fade(format!("{id}-off"), remote.offline, HOVER, window, cx);
-    let (waits, ink, pull) = match led {
-        Some(led) => (led.waits, led.ink, led.pull),
-        None => (None, None, None),
+    let (waits, ink, pull, run) = match led {
+        Some(led) => (led.waits, led.ink, led.pull, led.run),
+        None => (None, None, None, None),
     };
     // Its words take the ink of the mark of what it waits for, and give it back as it ends.
     let asks = waits.is_some() || remote.mark == AgentState::NeedsYou;
@@ -9243,7 +9243,8 @@ fn remote_row(
                                 .whitespace_nowrap()
                                 .child(SharedString::from(remote.title.clone())),
                         )
-                        .children(pull),
+                        .children(pull)
+                        .children(run),
                 )
                 .child(second_line_column(state)),
         )

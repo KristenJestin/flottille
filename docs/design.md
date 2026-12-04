@@ -1323,11 +1323,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   same: the count of the live sessions it leads; those that ask something of the user (every
   request its pilot hears, #1305: a question, a vault entry, a call held, a connection), its own
   launches of a led session held for the user's approval counted there too; those whose pull
-  request's checks ended red; those blocked by someone else, with who (`blocked` of the tree's
+  request's checks ended red or the last run they followed ended red (`run` of the tree's line,
+  #1494), each counted once; those blocked by someone else, with who (`blocked` of the tree's
   line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
-  check is the pull request its tree's line says, never one a page of this window happened to
-  read. A part with a zero is not said. A pilot that leads nothing has no summary and its
+  check is the pull request or the run its tree's line says, never one a page of this window
+  happened to read. A led session's row among its pilot's Agents says each: `#12` or `Run 900`
+  and a cross, its label `#12, checks failing` or `Run 900 of api, ended failure`. A part with a zero is not said. A pilot that leads nothing has no summary and its
   row says what it is about, as any session's. The summary unfolds and fades in after the place
   when it first leads a session, its words fade as they change, and it folds away once it leads
   none.
@@ -2026,9 +2028,10 @@ nothing built, in [`extensions.md`](extensions.md).
 ## 14. Defaults taken, to confirm
 
 - A pilot's summary and the sessions it leads (#1452, #1610): a red check is a led session's pull
-  request whose checks failed, as its tree's line says it; a run it follows that ends red is not
-  counted yet (the window learns its end only as the following closes; #1494 has the tree's line
-  say a followed run's conclusion). A session it leads in another project sits among that
+  request whose checks failed, or the last run its tree followed when it ended red (anything but
+  a success or a skip, a cancelled run included, as a pull request's cancelled check fails), as
+  its tree's line says them (#1494); the next followed run that ends takes that run's place, so a
+  green one clears it, and nothing else does. A session it leads in another project sits among that
   project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
   only once it leads a session; a launch held for the user before that is said by its card and by
   the row's mark.

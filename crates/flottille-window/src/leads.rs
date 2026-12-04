@@ -1,7 +1,8 @@
 //! What the window says of the sessions a pilot leads (`docs/design.md` §10, "A pilot sums up"):
 //! the summary on its sidebar row, and one short row each among its Agents, in the rail of its
 //! page: the state mark, the session's own title, what it waits for when that is the user or
-//! someone named, and its pull request when its checks failed. A click opens the session. A
+//! someone named, its pull request when its checks failed and the last run it followed when it
+//! ended red. A click opens the session. A
 //! session launched on another machine has its row there already, which takes the last two. A row
 //! sits under its pilot's, indented and joined by the branch line as a child's is, after the
 //! pilot's own children. Rows unfold, fold away and slide; what they say fades as it changes and
@@ -20,7 +21,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-use crate::model::Session;
+use crate::model::{RedRun, Session};
 use crate::session::{
     FIRST_LINE, Launch, Lines, RAIL_ROW, SessionPage, mark_column, second_line_column, tied,
 };
@@ -49,6 +50,12 @@ pub fn led_pull_id(key: &str) -> ElementId {
     ElementId::Name(format!("rail-led-pull-{key}").into())
 }
 
+/// The element id of the last run a led session followed, while it ended red: `Run 900 of api,
+/// ended failure`.
+pub fn led_run_id(key: &str) -> ElementId {
+    ElementId::Name(format!("rail-led-run-{key}").into())
+}
+
 /// What a pilot's page says of one session it leads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LedLine {
@@ -63,6 +70,8 @@ pub struct LedLine {
     pub waits: Option<String>,
     /// The number of its pull request, while its checks failed.
     pub failing: Option<u64>,
+    /// The last run it followed, while it ended red.
+    pub red_run: Option<RedRun>,
 }
 
 /// Whether `session` is one its pilot `pilot` leads, as its summary counts and its Agents list:
@@ -117,6 +126,7 @@ pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session
             title: session.title.clone(),
             waits: waits_on_someone(session),
             failing: failing(session),
+            red_run: session.red_run.clone(),
         })
         .collect()
 }
@@ -146,8 +156,8 @@ pub fn led_lines_of(snapshot: &crate::model::Snapshot, pilot: &str) -> Vec<LedLi
 
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as
 /// every client says it (`flottille_core::leads`): the same sessions its Agents list, wherever
-/// their rows sit, a check red when the pull request its line says has failing checks. A pilot
-/// that leads none has none.
+/// their rows sit, a check red when the pull request its line says has failing checks or the last
+/// run it followed ended red. A pilot that leads none has none.
 pub fn summaries<'a>(
     sessions: impl IntoIterator<Item = &'a Session>,
 ) -> HashMap<String, Vec<flottille_core::leads::Part>> {
@@ -172,6 +182,7 @@ pub fn summaries<'a>(
                 .map(|session| flottille_core::leads::Led {
                     needs_you: session.mark == Some(AgentState::NeedsYou),
                     red: failing(session).is_some(),
+                    run_red: session.red_run.is_some(),
                     blocked_by: session
                         .blocked
                         .as_ref()
@@ -209,6 +220,8 @@ pub struct LedRows {
     inks: HashMap<String, AgentState>,
     /// The last failing pull request each row said.
     failed: HashMap<String, u64>,
+    /// The last red run each row said.
+    ran: HashMap<String, RedRun>,
 }
 
 /// What a led session's row says beyond its title, the same on a row of its own and on the row of
@@ -220,6 +233,8 @@ pub(crate) struct Facts {
     pub ink: Option<AgentState>,
     /// Its failing pull request, drawn while it unfolds and folds away.
     pub pull: Option<AnyElement>,
+    /// The last run it followed that ended red, drawn as the pull request is.
+    pub run: Option<AnyElement>,
 }
 
 impl LedRows {
@@ -249,6 +264,9 @@ impl LedRows {
             }
             if let Some(number) = line.failing {
                 self.failed.insert(line.key.clone(), number);
+            }
+            if let Some(run) = &line.red_run {
+                self.ran.insert(line.key.clone(), run.clone());
             }
         }
         self.lines = Some(lines);
@@ -283,6 +301,7 @@ impl LedRows {
         self.asked.retain(|key, _| kept.contains(key));
         self.inks.retain(|key, _| kept.contains(key));
         self.failed.retain(|key, _| kept.contains(key));
+        self.ran.retain(|key, _| kept.contains(key));
     }
 
     /// The title of the led session `key`, as its pilot was last given it.
@@ -314,28 +333,37 @@ impl LedRows {
             window,
             cx,
         );
-        let p = palette(cx);
         let pull = failing
             .or_else(|| self.failed.get(key).copied().filter(|_| t > 0.0))
             .map(|number| {
-                div()
-                    .id(led_pull_id(key))
-                    .aria_label(SharedString::from(format!("#{number}, checks failing")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::XS)
-                    .max_w(px(80.) * t)
-                    .ml(space::XS * t)
-                    .opacity(t)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .child(SharedString::from(format!("#{number}")))
-                    .child(icon(Icon::Close).size(px(11.)).text_color(p.fail))
-                    .test_support()
-                    .into_any_element()
+                red_mark(
+                    led_pull_id(key),
+                    format!("#{number}, checks failing"),
+                    format!("#{number}"),
+                    t,
+                    cx,
+                )
+            });
+        let red_run = line.and_then(|line| line.red_run.as_ref());
+        let t = fade(
+            ElementId::Name(format!("rail-led-run-fade-{key}").into()),
+            red_run.is_some(),
+            PANEL,
+            window,
+            cx,
+        );
+        let run = red_run
+            .or_else(|| self.ran.get(key).filter(|_| t > 0.0))
+            .map(|run| {
+                // `Run 900` on the row, its repository and how it ended in its label.
+                let short = run.name.split(" of ").next().unwrap_or_default().to_owned();
+                red_mark(
+                    led_run_id(key),
+                    format!("{}, ended {}", run.name, run.result),
+                    short,
+                    t,
+                    cx,
+                )
             });
         Facts {
             waits: line
@@ -343,6 +371,7 @@ impl LedRows {
                 .map(SharedString::from),
             ink: self.inks.get(key).copied(),
             pull,
+            run,
         }
     }
 
@@ -432,7 +461,8 @@ impl LedRows {
                                 .items_center()
                                 .child(mark_column(div().children(self.marks.get(key).cloned())))
                                 .child(heading)
-                                .children(facts.pull),
+                                .children(facts.pull)
+                                .children(facts.run),
                         )
                         .child(second_line_column(below)),
                 )
@@ -489,4 +519,28 @@ impl LedRows {
         }
         drawn
     }
+}
+
+/// What ended red on a led session's row, `words` and a cross, unfolding and fading in as `t`
+/// goes from 0 to 1: its failing pull request, or the last run it followed.
+fn red_mark(id: ElementId, label: String, words: String, t: f32, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    div()
+        .id(id)
+        .aria_label(SharedString::from(label))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::XS)
+        .max_w(px(80.) * t)
+        .ml(space::XS * t)
+        .opacity(t)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .mono(11.)
+        .text_color(p.faint)
+        .child(SharedString::from(words))
+        .child(icon(Icon::Close).size(px(11.)).text_color(p.fail))
+        .test_support()
+        .into_any_element()
 }

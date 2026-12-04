@@ -485,6 +485,8 @@ pub struct Session {
     pub blocked: Option<Blocked>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
+    /// The last run it followed, while it ended red, as its tree's line says it (`run`).
+    pub red_run: Option<RedRun>,
     /// The user named it (Rename…): its title stays on its row's first line.
     pub renamed: bool,
     /// How many launches of led sessions its root asked wait for the user's approval: each needs
@@ -496,6 +498,26 @@ pub struct Session {
     /// For a child an agent of another machine launched here: that agent, whose Agents panel
     /// holds it once its row is known (#1537).
     pub launcher: Option<Launcher>,
+}
+
+/// A run a session followed that ended red.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RedRun {
+    /// `Run 900 of api`.
+    pub name: String,
+    /// How it ended, in the forge's word: `failure`, `timed out`.
+    pub result: String,
+}
+
+impl RedRun {
+    /// The `run` of a tree's line, while it ended red.
+    pub fn of(run: &Value) -> Option<RedRun> {
+        let result = run["result"].as_str()?;
+        flottille_core::leads::run_ended_red(result).then(|| RedRun {
+            name: crate::subscriptions::run_named(run),
+            result: result.to_owned(),
+        })
+    }
 }
 
 /// The agent of another machine that launched a child here.
@@ -1259,6 +1281,7 @@ struct Carried {
     place: Option<String>,
     runs: String,
     subject: Option<Subject>,
+    red_run: Option<RedRun>,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
     /// While it waits between turns for what happens outside (a wake, a pull request, a run, a
@@ -1332,6 +1355,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         place: session.place,
         runs: session.runs,
         subject: session.subject,
+        red_run: session.red_run,
     })
     .unwrap_or_default()
 }
@@ -1611,6 +1635,7 @@ impl Snapshot {
                     child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
                     subject: Subject::of(&agent["subject"]),
+                    red_run: RedRun::of(&agent["run"]),
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
                     own_mark: None,
@@ -1820,6 +1845,7 @@ impl Snapshot {
                 child_of: None,
                 blocked: None,
                 subject: None,
+                red_run: None,
                 ..session.clone()
             })
             .collect()
@@ -1944,6 +1970,7 @@ impl Snapshot {
                 child: launched.kind == "child",
                 blocked,
                 subject: there.subject,
+                red_run: there.red_run,
                 renamed: false,
                 held: 0,
                 own_mark: None,
@@ -2087,6 +2114,7 @@ impl Snapshot {
                     child: false,
                     blocked,
                     subject: there.subject,
+                    red_run: there.red_run,
                     renamed: false,
                     held: 0,
                     own_mark: None,
