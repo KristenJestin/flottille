@@ -372,7 +372,7 @@ pub struct Shell {
     settings: Entity<SettingsPage>,
     /// The services page, one for the window's life.
     services: Entity<crate::services::ServicesPage>,
-    /// What's new, one page for the window's life.
+    /// What's new, one dialog for the window's life: it follows the daemon while closed too.
     whats_new: Entity<crate::whats_new::WhatsNew>,
     /// The editor of the user's rules, on the settings page.
     rules: Entity<RulesEditor>,
@@ -5882,7 +5882,9 @@ impl Shell {
     }
 
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
-    /// `settings:<tab>`, `project-settings:<name>`, `spec:<n>:<project>`, `services`.
+    /// `settings:<tab>`, `project-settings:<name>`, `spec:<n>:<project>`, `services`. What's new
+    /// is a dialog over the page, never the page shown: `whats-new` is a name `reopen` takes (it
+    /// opens the dialog) and this never gives.
     pub fn page_name(&self, cx: &gpui_kit::App) -> Option<String> {
         Some(match self.selected.as_ref()? {
             Selection::Session(id) => format!("session:{id}"),
@@ -5931,8 +5933,8 @@ impl Shell {
         }
     }
 
-    /// What the daemon says is new since the version last run: the page, the top bar's button and
-    /// the Version section follow it. Never opens the page: the user does.
+    /// What the daemon says is new since the version last run: the dialog, the top bar's button
+    /// and the Version section follow it. Never opens the dialog: the user does.
     fn whats_new_shown(&mut self, value: &serde_json::Value, cx: &mut Context<Self>) {
         let notes = crate::whats_new::Notes::of(value);
         let since = notes.since.clone();

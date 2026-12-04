@@ -16,7 +16,7 @@
 use gpui_design_system::color::mix;
 use gpui_design_system::{
     Button, Disclosure, EmptyLine, Icon, ListCard, ListRow, Modal, Section, Skeleton, Type,
-    awaiting, enter, hoverable, palette, presence, presence_of, space,
+    awaiting, changing, enter, hoverable, palette, presence, presence_of, space,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -69,11 +69,11 @@ impl Group {
 /// What `whatsnew.show` says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notes {
-    /// The version that runs: the page is the one of its major and minor.
+    /// The version that runs: What's new is the one of its major and minor.
     pub version: Option<String>,
     /// The version last run, the changes are counted from: none when nothing is new.
     pub since: Option<String>,
-    /// Whether the page was opened since this version runs.
+    /// Whether What's new was opened since this version runs.
     pub seen: bool,
     /// Why the notes could not be read, when they could not.
     pub failed: bool,
@@ -155,7 +155,7 @@ impl Notes {
         Some(format!("{}: since {since}", self.title()))
     }
 
-    /// The page's title: `What's new in 0.4`, the version's major and minor.
+    /// The dialog's title: `What's new in 0.4`, the version's major and minor.
     pub(crate) fn title(&self) -> String {
         let line = self
             .version
@@ -175,9 +175,12 @@ impl Notes {
 /// The id of its modal in the window's host of dialogs.
 pub const DIALOG: &str = "whats-new-dialog";
 
-/// The body's width: the dialog's 640 px (the kit's wide one) less the modal's 24 px padding and
-/// 1 px border on each side.
-const BODY: f32 = 640. - 50.;
+/// What the modal puts around its body: 24 px of padding and 1 px of border on each side.
+const AROUND: f32 = 50.;
+/// The body's width: the dialog's 640 px (the kit's wide one) less what the modal puts around it.
+const BODY: f32 = 640. - AROUND;
+/// The modal's margin to the window, on both sides together.
+const MARGIN: f32 = 48.;
 
 pub struct WhatsNew {
     shell: WeakEntity<Shell>,
@@ -310,7 +313,7 @@ impl WhatsNew {
     }
 
     /// An area: a section with its count, its notes as the rows of one list. `first` is the number
-    /// of its first note on the page.
+    /// of its first note in the dialog.
     fn area(&self, area: &Area, first: usize, cx: &mut Context<Self>) -> Section {
         let rows: Vec<ListRow> = area
             .changes
@@ -447,15 +450,19 @@ impl Render for WhatsNew {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
+        // The build is read after the notes, often once the dialog is open: the line fades
+        // back in when it changes rather than jumping.
         let range = (!said.is_empty()).then(|| {
-            let said = SharedString::from(said);
-            div()
-                .id("whats-new-range")
-                .aria_label(said.clone())
-                .text_size(px(12.5))
-                .text_color(p.mute)
-                .child(said)
-                .test_support()
+            changing("whats-new-range-line", said, move |said| {
+                div()
+                    .id("whats-new-range")
+                    .aria_label(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            })
         });
 
         let key = |part: &str| ElementId::Name(format!("enter-whats-new-{part}").into());
@@ -542,12 +549,14 @@ impl Render for WhatsNew {
             .id("whats-new-body")
             .track_scroll(&self.scroll)
             .w(px(BODY))
-            .max_w(window.viewport_size().width - px(96.))
+            // As wide as the dialog lets it in a narrow window.
+            .max_w(window.viewport_size().width - px(MARGIN + AROUND))
             .flex_shrink(1.)
             .min_h_0()
             .overflow_y_scroll()
             .text_color(p.text)
-            .child(stack(space::MD).child(list).child(failed).child(empty));
+            .child(stack(space::MD).child(list).child(failed).child(empty))
+            .test_support();
         let this = cx.entity().downgrade();
         // Deferred: Escape reaches it from the window's root, inside the shell's own update.
         let close = move |window: &mut Window, cx: &mut gpui_kit::App| {
