@@ -84,7 +84,10 @@ fn recording_timings_writes_one_line_per_request_with_no_content() {
         for (key, value) in line.as_object().unwrap() {
             assert!(fields.contains(&key.as_str()), "{key} in {line}");
             if value.is_string() {
-                assert!(["kind", "method", "client"].contains(&key.as_str()), "{line}");
+                assert!(
+                    ["kind", "method", "client"].contains(&key.as_str()),
+                    "{line}"
+                );
             }
         }
         assert_eq!(line["client"], "cli", "{line}");
@@ -236,7 +239,10 @@ fn the_summary_names_where_the_time_goes() {
     // With no bound, the slow Settings of two hours ago comes first.
     let all = user.run(&["timings", "--json"]);
     let all: Value = serde_json::from_slice(&all.stdout).unwrap();
-    assert_eq!(all["summary"]["actions"][0]["action"], "settings", "{all:#}");
+    assert_eq!(
+        all["summary"]["actions"][0]["action"], "settings",
+        "{all:#}"
+    );
 }
 
 #[test]

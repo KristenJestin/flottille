@@ -263,6 +263,11 @@ impl MainArea {
         project_settings: Option<Entity<ProjectSettingsPage>>,
         cx: &mut Context<Self>,
     ) {
+        crate::timings::opened(match &page {
+            Page::Session { .. } => "session",
+            Page::Settings | Page::ProjectSettings { .. } => "settings",
+            _ => "page",
+        });
         self.project_settings = match &page {
             Page::ProjectSettings { .. } => project_settings,
             _ => None,
@@ -379,6 +384,10 @@ impl Render for MainArea {
             && self.reachable
             && not_answering.is_none()
             && self.machine_silent.is_none();
+        let _frame = crate::timings::frame("main");
+        if !waiting {
+            crate::timings::shown("page");
+        }
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")

@@ -535,6 +535,7 @@ fn follow(
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
     let mark = |event: &Event, stale: &mut Option<Instant>, providers: &mut Option<Instant>| {
+        crate::timings::event_handled(&event.name, event.at);
         note(seen, event);
         if matters(event) {
             stale.get_or_insert_with(Instant::now);
@@ -1273,10 +1274,14 @@ impl Conn {
             }
             other => other,
         };
+        let asked = crate::timings::on().then(Instant::now);
         let answer = match bound {
             None => self.link.ask(method, params),
             Some(bound) => self.link.ask_within(method, params, bound),
         };
+        if let Some(asked) = asked {
+            crate::timings::round_trip(method, asked.elapsed());
+        }
         match answer {
             Ok(answer) => Ok(answer),
             Err(flottille_client::Error::TimedOut) => Err(format!(

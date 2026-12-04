@@ -180,6 +180,39 @@ that answered nothing. `agent` is `null`.
 | `cut` | Whether a search reached `bound`: the work items past it are not read. |
 | `bound` | How many work items a search reads at most, page after page. |
 
+## Timings
+
+When Flottille is slow (seconds to open a session, low CPU and memory), the time is spent waiting:
+on the daemon's lock, the store, another machine, a forge, or the window itself. **Record timings**
+(Settings › General › Developer mode, beside "Log what Flottille decides") says where. While it is
+on, the daemon and the window append one JSON line per measured step to
+`$XDG_STATE_HOME/flottille/timings.jsonl`; past 5 MB it is moved to `timings.jsonl.1`. It is off by
+default (`timings = true` in `developer.toml` while on, `developer.set {timings}`); turned off, the
+next line is not written. Off, each place costs one atomic read; on, a request adds its parts up in
+atomics of its own, and a thread of its own writes the lines, never under a lock of the daemon's.
+
+The file is made to be sent back: **no line holds a text of the user's**, no message, path, title,
+project, ticket, id, command line, argument or secret. Only method and event names, the kind of
+client, counts, sizes and durations (milliseconds, to the tenth).
+
+| `kind` | Written by | Fields |
+|---|---|---|
+| `request` | the daemon, per request answered | `method`; `client` (`window`, `cli`, `mcp`, `remote` for another machine's, read from the client's program); `hop`, the start of a request's nonce when it crossed machines, the same on both (else `null`); `lock_wait_ms` and `lock_held_ms` (the store's lock); `store_ms` and `store_queries`; `machine_ms` (waiting on another machine); `forge_ms` (`gh`, `bkt`); `bytes` (the answer's); `total_ms`; `failed`. A request carried to another machine is all `machine_ms`, its `bytes` 0: that machine writes its own line under the same `hop`. |
+| `event` | the daemon, per event sent to a client | `name`, `bytes`. |
+| `sample` | the daemon, every 10 s | `connections`, `subscriptions`, `agents` (with a process), `store_bytes`, `said` (what sessions said not written yet), `bus` (events not read yet by the slowest subscriber). |
+| `action` | the window, per action that opens something | `id`, `action` (`session`, `page`, `settings`, `dialog`), `first_frame_ms` (to the first frame with its content: a session's history read, a page's skeleton gone), `requests`. |
+| `round_trip` | the window, per request | `action` (the id of the action opening then, or `null`), `method`, `ms`. |
+| `slow_frame` | the window | `view` (`shell`, `main`, `conversation`, `settings`), `ms`: a view that took longer than 50 ms to build its frame. |
+| `event_wait` | the window | `name`, `ms`: from the event's storing to the window's link handling it. |
+
+The window records for this machine's daemon (it asks it, whichever machine it shows) into the same
+file. **`flottille timings [--since 10m] [--json]`** (`developer.timings`) reads it and says the
+slowest actions and methods (count, p50, p95, max), the lock waits and the store time, and where the
+time goes: for the slowest action, the method whose round trips weigh most in it and the part of
+that method's time that weighs most ("72 % of the wait to open a session is `agent.tree` waiting for
+the lock"). The same summary is under the switch, with **Copy summary** to paste it in a message,
+and the file's path. It only measures: what it finds gets its own issue.
+
 ## Reading it
 
 ```

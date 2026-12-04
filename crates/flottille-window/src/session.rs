@@ -5181,6 +5181,10 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        let _frame = crate::timings::frame("conversation");
+        if crate::timings::on() && self.is_read(cx) {
+            crate::timings::shown("session");
+        }
         let p = palette(cx);
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));

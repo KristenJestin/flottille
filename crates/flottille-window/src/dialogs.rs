@@ -40,6 +40,9 @@ fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
     });
     match (open, at) {
         (true, None) => {
+            // Its first frame is the one being drawn: done once this update is.
+            crate::timings::opened("dialog");
+            cx.defer(|_| crate::timings::shown("dialog"));
             let weak = AnyWeakEntity::from(cx.weak_entity());
             cx.default_global::<Dialogs>()
                 .open

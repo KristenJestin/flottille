@@ -2291,6 +2291,10 @@ impl Remote {
     /// have been served (its link cut once it was written, by a machine of before) is not sent
     /// again, and its failure is said as any other.
     pub(crate) async fn send(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+        crate::timings::waiting(crate::timings::Part::Machine, self.sent(link, message)).await
+    }
+
+    async fn sent(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
         let failed = match link.send(message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
             sent => return sent,

@@ -264,6 +264,27 @@ $ flottille developer reports
 Marks a finding filed, with the address of its issue: it leaves the findings agents search, and the
 list says where it went.
 
+### `flottille timings [--since <duration>] [--json]`
+
+Where the time goes, from the timings Developer mode records (`docs/developer.md`, "Timings"): the
+slowest actions of the window to their first frame and the slowest methods of the daemon (count,
+p50, p95, max), the waits for the store's lock and the time in the store, and the sentence that
+says where the time goes. `--since` keeps what was recorded in the last while (`90s`, `10m`, `2h`,
+`1d`). `--json` prints `developer.timings`' answer. The same summary is under the switch in
+Settings, with **Copy summary**. Nothing of it is a text of the user's: it is made to be sent back.
+
+```
+$ flottille timings --since 10m
+41 lines of timings.
+72 % of the wait to open a session is `agent.tree` waiting for the lock.
+Slowest actions, to their first frame:
+  session: 2 × p50 1000.0 ms · p95 1000.0 ms · max 1000.0 ms
+Slowest methods, by their time in all:
+  agent.tree: 2 × p50 800.0 ms · p95 800.0 ms · max 800.0 ms · lock 1440.0 ms · store 30.0 ms · machines 0.0 ms · forges 0.0 ms
+The lock: waited 1440.0 ms, held 100.0 ms. The store: 90.0 ms over 12 queries.
+The file: ~/.local/state/flottille/timings.jsonl
+```
+
 ### `flottille update`
 
 Replaces Flottille with the latest build of a channel (`docs/releases.md`): the one published
