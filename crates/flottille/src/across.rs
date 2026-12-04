@@ -4502,7 +4502,7 @@ mod tests {
                 device,
                 nonce: flottille_link::Nonce([0; 16]),
                 at: now_ms(),
-                method: "agent.close".into(),
+                method: "agent.stop".into(),
                 params: json!({"agent": agent}).to_string(),
             },
             sig: flottille_link::Signature([0; 64]),
