@@ -417,8 +417,7 @@ impl WorkspacesFolder {
             },
         )
         .space(space::MD);
-        Modal::new(MODAL, "Workspaces folder")
-            .open(self.editing)
+        crate::dialogs::modal(MODAL, "Workspaces folder", self.editing, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })

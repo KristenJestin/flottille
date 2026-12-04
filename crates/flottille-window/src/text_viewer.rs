@@ -4,7 +4,7 @@
 //! One viewer is held by the session's page and drawn once, at the end of it: the modal takes no
 //! room where it is drawn. A chip's click calls [`TextViewer::show`].
 
-use gpui_design_system::{Modal, Type, palette, space};
+use gpui_design_system::{Type, palette, space};
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
@@ -121,14 +121,18 @@ impl Render for TextViewer {
         let p = palette(cx);
         let viewer = cx.entity().downgrade();
         let sentence = self.sentence();
-        let modal = Modal::new("pasted-text-modal", SharedString::from(self.name.clone()))
-            .sentence(sentence)
-            .large()
-            .takes_focus()
-            .open(self.open)
-            .on_close(move |_, cx| {
-                viewer.update(cx, |viewer, cx| viewer.close(cx)).ok();
-            });
+        let modal = crate::dialogs::modal(
+            "pasted-text-modal",
+            SharedString::from(self.name.clone()),
+            self.open,
+            cx,
+        )
+        .sentence(sentence)
+        .large()
+        .takes_focus()
+        .on_close(move |_, cx| {
+            viewer.update(cx, |viewer, cx| viewer.close(cx)).ok();
+        });
         if self.lines.is_empty() {
             return modal;
         }

@@ -36,8 +36,8 @@ use std::collections::HashMap;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Chip, Field, Icon, Modal, PageHeader, Tabs, Toast, Type, changing, enter, fade,
-    follow_theme, icon, palette, presence, selectable, space, toast,
+    Button, Chip, Field, Icon, PageHeader, Tabs, Toast, Type, changing, enter, fade, follow_theme,
+    icon, palette, presence, selectable, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1366,9 +1366,8 @@ impl Render for NewWorkspace {
                 .children(rows)
         };
         let preview = self.preview_line(cx).map(IntoElement::into_any_element);
-        let modal = Modal::new("new-workspace-modal", "New workspace")
+        let modal = crate::dialogs::modal("new-workspace-modal", "New workspace", self.open, cx)
             .sentence("A branch of its own in each repository it takes.")
-            .open(self.open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })

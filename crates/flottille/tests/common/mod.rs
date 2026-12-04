@@ -1459,3 +1459,32 @@ pub fn open_here(
     let id = id.to_owned();
     shell.update_in(cx, |shell, window, cx| shell.open_here(id, window, cx));
 }
+
+/// The menu of the root's row in an open session's Agents panel, which that row offers while
+/// the session can end: it draws no button, its row opens it with a right click (#1536).
+fn rail_menu_root() -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(std::sync::Arc::new("rail-agent-menu".into()), "root".into())
+}
+
+/// Whether the root's row of the open session's Agents panel offers its menu.
+pub fn rail_menu_offered(cx: &mut gpui_kit::VisualTestContext) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, _| window.try_find(rail_menu_root()).is_some())
+}
+
+/// Opens the menu of the root's row of the open session's Agents panel, with a right click on
+/// the row.
+pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let row = cx.update(|window, _| {
+        window
+            .find(rail_menu_root())
+            .path()
+            .iter()
+            .rev()
+            .find(|id| id.to_string().starts_with("rail-row-"))
+            .cloned()
+            .expect("the menu sits in its row")
+    });
+    cx.update(|window, cx| window.right_click(row, cx));
+}

@@ -14,9 +14,7 @@ use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{
-    session_end_id, session_id, session_menu_id, session_summary_id, session_waits_id,
-};
+use flottille_window::tree::{session_end_id, session_id, session_summary_id, session_waits_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -194,10 +192,10 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
     assert!(note.contains("straight to this session"), "{note}");
 
     until(&shell, cx, "its rail's menu", |cx| {
-        label(cx, "rail-agent-menu".into()).is_some()
+        common::rail_menu_offered(cx)
     });
     settle(cx);
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-detach", cx));
 
@@ -666,7 +664,7 @@ fn the_end_confirmation_lists_the_led_sessions_and_their_unsaved_work(cx: &mut T
     // The pilot's end asks once and lists what ends with it.
     cx.update(|window, cx| window.hover(session_id(&lead), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&lead), cx));
+    cx.update(|window, cx| window.right_click(session_id(&lead), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_end_id(&lead), cx));
     until(&shell, cx, "the led session is listed", |cx| {
@@ -693,7 +691,7 @@ fn the_end_confirmation_lists_the_led_sessions_and_their_unsaved_work(cx: &mut T
     // Confirmed once, both end and leave the project's level.
     cx.update(|window, cx| window.hover(session_id(&lead), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&lead), cx));
+    cx.update(|window, cx| window.right_click(session_id(&lead), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_end_id(&lead), cx));
     settle(cx);
@@ -720,7 +718,7 @@ fn a_session_with_no_led_session_lists_none_in_its_end_confirmation(cx: &mut Tes
 
     cx.update(|window, cx| window.hover(session_id(&lone), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&lone), cx));
+    cx.update(|window, cx| window.right_click(session_id(&lone), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_end_id(&lone), cx));
     settle(cx);
@@ -748,11 +746,11 @@ fn the_session_page_s_end_confirmation_lists_the_led_sessions_too(cx: &mut TestA
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&lead), cx));
     until(&shell, cx, "the pilot's page", |cx| {
-        label(cx, "rail-agent-menu".into()).is_some()
+        common::rail_menu_offered(cx)
     });
     settle(cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     until(&shell, cx, "the led session is listed", |cx| {

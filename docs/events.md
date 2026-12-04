@@ -176,7 +176,7 @@ marked filed (`docs/developer.md`, "The findings").
 ### `update.changed`
 
 What the daemon knows of an update of Flottille changed: a check began or ended, a download
-progressed, ended or failed, the check was switched, or a restart was asked once no agent runs
+progressed, ended or failed, the check was switched, or a restart was asked once Flottille is idle
 (`docs/releases.md`, "Updating"). Its fields are what `update.show` answers (`docs/protocol.md`,
 "The update methods").
 

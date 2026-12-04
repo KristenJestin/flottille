@@ -66,6 +66,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
             "update.download",
             "update.cancel",
             "update.restart",
+            "update.set",
         ]),
     ),
     ("changes", Window(&["whatsnew.show"])),

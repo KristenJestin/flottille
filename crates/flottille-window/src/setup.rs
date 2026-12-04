@@ -680,21 +680,25 @@ impl SetupSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let number = self.asked;
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("setup-removal", format!("Remove setup step {number}?"))
-            .sentence("New workspaces skip it from now on; the ones made already keep what it did.")
-            .action("Remove step")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.remove(number, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "setup-removal",
+            format!("Remove setup step {number}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence("New workspaces skip it from now on; the ones made already keep what it did.")
+        .action("Remove step")
+        .on_confirm(move |_, cx| {
+            this.update(cx, |this, cx| this.remove(number, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, cx: &mut Context<Self>) -> Modal {
@@ -704,9 +708,8 @@ impl SetupSection {
             Some(number) => format!("Setup step {number}"),
             None => "New setup step".to_owned(),
         };
-        let modal = Modal::new("setup-modal", title)
+        let modal = crate::dialogs::modal("setup-modal", title, self.form.is_some(), cx)
             .sentence("Done for each new workspace, after the ones before it.")
-            .open(self.form.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });

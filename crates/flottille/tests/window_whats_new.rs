@@ -940,3 +940,20 @@ fn closing_what_is_new_after_its_opener_folded_away_gives_the_focus_to_the_windo
     settle(cx);
     assert!(!visible(cx, DIALOG), "Escape still closes it");
 }
+
+#[gpui_kit::test]
+fn what_is_new_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+
+    open(&shell, cx, Selection::WhatsNew);
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
+
+    // It holds no input, and it is opened from the update's button: it would hold back the
+    // install it describes. A hold is taken on a thread of its own: time for one to arrive.
+    std::thread::sleep(Duration::from_millis(500));
+    settle(cx);
+    let holds = user.call("update.show", serde_json::json!({})).unwrap()["holds"].clone();
+    assert_eq!(holds, 0);
+}

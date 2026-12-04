@@ -787,11 +787,12 @@ impl VaultSection {
     /// choosing one shares the entry with it.
     pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
-        let modal = Modal::new(
+        let modal = crate::dialogs::modal(
             SHARE_MODAL,
             format!("Share the entry {} with…", self.shared_name),
+            self.sharing.is_some(),
+            cx,
         )
-        .open(self.sharing.is_some())
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| this.close_share(cx)).ok();
         })
@@ -922,22 +923,26 @@ impl VaultSection {
                      longer."
                 .to_owned(),
         };
-        Confirm::new("vault-removal", format!("Remove the entry {name}?"))
-            .sentence(sentence)
-            .action("Remove entry")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "vault-removal",
+            format!("Remove the entry {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(sentence)
+        .action("Remove entry")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn project_select(&self, cx: &mut Context<Self>) -> Select {
@@ -1053,11 +1058,9 @@ impl VaultSection {
         let this = cx.entity().downgrade();
         let open = self.form != Form::Closed;
         let title = self.form_title().unwrap_or_else(|| "New entry".to_owned());
-        let modal = Modal::new(MODAL, title)
-            .open(open)
-            .on_close(move |window, cx| {
-                this.update(cx, |this, cx| this.close(window, cx)).ok();
-            });
+        let modal = crate::dialogs::modal(MODAL, title, open, cx).on_close(move |window, cx| {
+            this.update(cx, |this, cx| this.close(window, cx)).ok();
+        });
         let Form::Editing(original) = self.form.clone() else {
             return modal;
         };

@@ -17,7 +17,7 @@ use flottille_window::conversation::Block;
 use flottille_window::device::Device;
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
-use flottille_window::tree::{session_end_id, session_id, session_machine_id, session_menu_id};
+use flottille_window::tree::{session_end_id, session_id, session_machine_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -440,7 +440,7 @@ fn closing_a_session_of_a_machine_that_is_off_is_sent_when_it_comes_back(cx: &mu
 
     cx.update(|window, cx| window.hover(session_id(&row), cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(session_menu_id(&row), cx));
+    cx.update(|window, cx| window.right_click(session_id(&row), cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_end_id(&row), cx));
     settle(&shell, cx);

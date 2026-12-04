@@ -8019,7 +8019,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         std::slice::from_ref(&lead)
     );
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -8037,7 +8037,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
     );
 
     // Confirmed: the root and its children end.
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -8063,11 +8063,11 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         assert!(window.try_find("session-ended").is_some());
         assert!(window.try_find("session-resume").is_some());
         assert!(window.try_find("reply-field").is_none(), "no composer");
-        assert!(
-            window.try_find("rail-agent-menu").is_none(),
-            "an ended session has nothing to end"
-        );
     });
+    assert!(
+        !common::rail_menu_offered(cx),
+        "an ended session has nothing to end"
+    );
 
     // It left its place's list for its project's "Ended" group, folded, and opens from there.
     until(&shell, cx, "the session moved to Ended", |cx| {
@@ -14220,4 +14220,87 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
     folded.store(true, Ordering::SeqCst);
     settle(cx);
     assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
+}
+
+// ── A dialog open holds the update back, Settings left open does not (#1572) ─────────────────
+
+/// How many connections hold this machine's update back, as the daemon says it.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_new_task_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    assert_eq!(update_holds(&user), 0);
+
+    // A dialog its page draws, not the window's host of dialogs.
+    cx.update(|window, cx| window.click("add-task", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("task-modal-cancel", cx));
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
+}
+
+#[gpui_kit::test]
+fn an_edit_dialog_of_settings_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the default is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    settle(cx);
+
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    until(&shell, cx, "the hold let go, Settings still open", |_| {
+        update_holds(&user) == 0
+    });
+}
+
+#[gpui_kit::test]
+fn settings_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    settle(cx);
+    settle(cx);
+
+    // Every edit in Settings is a dialog, which holds: Settings itself does not. A hold is taken
+    // on a thread of its own: time for one to reach the daemon.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    settle(cx);
+    assert_eq!(update_holds(&user), 0);
+}
+
+#[gpui_kit::test]
+fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+
+    // The project's settings go with their dialog open, as when the project is removed or its
+    // machine leaves: nothing is left to close the dialog.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("atlas".into()), window, cx)
+    });
+    // Their modal folds out, then they are let go.
+    settle(cx);
+
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }

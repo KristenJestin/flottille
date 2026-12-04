@@ -272,8 +272,7 @@ impl TravelledFolder {
             },
         )
         .space(space::MD);
-        Modal::new(MODAL, "Projects from other machines")
-            .open(self.editing)
+        crate::dialogs::modal(MODAL, "Projects from other machines", self.editing, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })

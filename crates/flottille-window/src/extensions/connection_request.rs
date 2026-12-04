@@ -8,8 +8,8 @@
 //! whose Save answers it. The results are toasts.
 
 use gpui_design_system::{
-    Button, Confirm, Field, Icon, Modal, Skeleton, Tag, Toast, awaiting, palette, presence_of,
-    space, toast,
+    Button, Confirm, Field, Icon, Skeleton, Tag, Toast, awaiting, palette, presence_of, space,
+    toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -719,7 +719,7 @@ impl ConnectionRequest {
 
     /// The one confirmation of a Share or a Bind: the question names the entry, the sentence what
     /// it gives and to where.
-    fn confirmation(&self, cx: &Context<Self>) -> Confirm {
+    fn confirmation(&self, cx: &mut Context<Self>) -> Confirm {
         let connection = self
             .proposal
             .as_ref()
@@ -757,21 +757,25 @@ impl ConnectionRequest {
             None => (String::new(), String::new(), String::new()),
         };
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("connection-request-widen", question)
-            .sentence(sentence)
-            .action(action)
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.widen(cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "connection-request-widen",
+            question,
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(sentence)
+        .action(action)
+        .on_confirm(move |_, cx| {
+            this.update(cx, |this, cx| this.widen(cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────────────────────
@@ -1120,9 +1124,8 @@ impl Render for ConnectionRequest {
         let ready = proposal.as_ref().and_then(|p| p.as_ref().ok());
         let title = ready.map_or_else(|| "An agent's request".to_owned(), Proposal::title);
         let this = cx.entity().downgrade();
-        let mut modal = Modal::new(MODAL, title)
+        let mut modal = crate::dialogs::modal(MODAL, title, self.open, cx)
             .wide()
-            .open(self.open)
             .sentence(Self::sentence(ready))
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
