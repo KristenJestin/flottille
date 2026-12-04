@@ -2632,8 +2632,9 @@ fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red
     let (pilot, mcp) = root(&pc, "auto");
     let agent = led_on_server(&mcp);
     let (_workspace, branch) = workspace_there(&server, &agent);
+    // Its project there takes its GitHub remote and settings from `red_pull_on`; the script
+    // `run_900_on` writes then has no pull request, so only its run can be red.
     red_pull_on(&server, &branch);
-    // No pull request of its: only its run can be red.
     run_900_on(&server, &branch, "in_progress", "");
     std::fs::write(server.user.path("fake/release"), "").unwrap();
     eventually("it follows its run on server", || {
@@ -2662,8 +2663,27 @@ fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red
     run_900_on(&server, &branch, "completed", "failure");
     let run = led_run_id(&row);
     until(&shell, cx, "its red run on its row", |cx| {
-        label(cx, run.clone()).as_deref() == Some("Run 900 of app, ended failure")
+        present(cx, run.clone())
     });
+    // It unfolds into place from nothing, frame after frame, as a failing pull request's does.
+    let mut widths = Vec::new();
+    for _ in 0..30 {
+        widths.push(cx.update(|window, _| {
+            window
+                .try_find(run.clone())
+                .map_or(0.0, |found| f32::from(found.bounds().size.width))
+        }));
+        step(&shell, Duration::from_millis(16), cx);
+    }
+    let full = *widths.last().unwrap();
+    assert!(
+        full > 0.0 && widths.iter().any(|&w| w > 0.0 && w < full),
+        "the red run unfolds: {widths:?}"
+    );
+    assert_eq!(
+        label(cx, run.clone()).as_deref(),
+        Some("Run 900 of app, ended failure")
+    );
     until(&shell, cx, "the summary counts it", |cx| {
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
             == Some("leads 1 · 1 red check")

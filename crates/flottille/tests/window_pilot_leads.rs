@@ -994,7 +994,7 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
         Some("1 red check")
     );
     // Its row among the Agents is its pilot's tree's, which says its state, not its red check,
-    // as for a red pull request (#1536): a row of another machine's says it
+    // as for a red pull request (#1630, #1537): a row of another machine's says it
     // (`window_remote_tree`).
 }
 
