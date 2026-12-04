@@ -960,6 +960,8 @@ fn a_group_is_renamed_from_its_menu(cx: &mut TestAppContext) {
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
     drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    // The dropped row slides into place over the heading: the right click waits for it (#1536).
+    settle(&shell, cx);
 
     from_menu(&id, group_rename_id(&id), &shell, cx);
     settle(&shell, cx);
