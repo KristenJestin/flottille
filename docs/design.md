@@ -1334,12 +1334,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
   check is the pull request or the run its tree's line says, never one a page of this window
-  happened to read. The row of a led session that is no row of its pilot's tree (one of
-  another machine) says each among the Agents: `#12` or `Run 900` and a cross, its label `#12,
-  checks failing` or `Run 900 of api, ended failure`. A part with a zero is not said. A pilot that leads nothing has no summary and its
-  row says what it is about, as any session's. The summary unfolds and fades in after the place
-  when it first leads a session, its words fade as they change, and it folds away once it leads
-  none.
+  happened to read. The row of a led session that is no row of its pilot's tree (one of another
+  machine) says each among the Agents: `#12` or `Run 900` and a cross, its label `#12, checks
+  failing` or `Run 900 of api, ended failure`. A part with a zero is not said. A pilot that
+  leads nothing has no summary and its row says what it is about, as any session's. The summary
+  unfolds and fades in after the place when it first leads a session, its words fade as they
+  change, and it folds away once it leads none.
   **The Agents panel of a session** (#1537) is one list of everything it launched: one-shot
   children, reviews and lasting launched sessions, of this machine and of others, in one tree
   (`agent.tree` holds the sessions an agent of the tree leads as that agent's children). **One row
