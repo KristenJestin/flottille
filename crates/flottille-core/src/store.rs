@@ -4245,20 +4245,7 @@ impl Store {
     /// Keeps a message for another machine, after those kept before it; one of an id kept already
     /// is not kept again.
     pub fn keep_outgoing(&mut self, outgoing: &Outgoing) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO outbox (id, machine, name, launch, message, back, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                outgoing.id,
-                outgoing.machine,
-                outgoing.name,
-                outgoing.launch,
-                outgoing.message.to_string(),
-                outgoing.back,
-                outgoing.at as i64,
-            ],
-        )?;
-        Ok(())
+        insert_outgoing(&self.connection, outgoing)
     }
 
     /// The messages kept for `machine` (any, when `None`), in the order they are sent.
@@ -4303,6 +4290,18 @@ impl Store {
     pub fn forget_outgoing(&mut self, id: &str) -> Result<()> {
         self.connection
             .execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Keeps `outgoing` in the place of the messages kept as `forgotten`, in one transaction: a
+    /// keep the store refuses forgets none of them.
+    pub fn replace_outgoing(&mut self, forgotten: &[String], outgoing: &Outgoing) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for id in forgotten {
+            transaction.execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        }
+        insert_outgoing(&transaction, outgoing)?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -5950,6 +5949,24 @@ impl Space<'_> {
         checked?;
         Ok(transaction.commit()?)
     }
+}
+
+/// Keeps `outgoing` after the messages kept before it; one of an id kept already is not kept again.
+fn insert_outgoing(connection: &Connection, outgoing: &Outgoing) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO outbox (id, machine, name, launch, message, back, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            outgoing.id,
+            outgoing.machine,
+            outgoing.name,
+            outgoing.launch,
+            outgoing.message.to_string(),
+            outgoing.back,
+            outgoing.at as i64,
+        ],
+    )?;
+    Ok(())
 }
 
 /// Records a launch, in place of the one of the same name with the same machine: a launch `in`
@@ -10620,6 +10637,27 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].id, "a");
         assert_eq!(ids(&store, None), ["c"]);
+    }
+
+    #[test]
+    fn a_keep_that_the_store_refuses_after_the_forget_leaves_the_waiting_message_in_place() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_outgoing(&kept("close-a1", "m1", 1)).unwrap();
+        // The store refuses every new message, as a full disk or a busy database would.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER outbox_refused BEFORE INSERT ON outbox \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+
+        let replaced = store.replace_outgoing(&["close-a1".into()], &kept("close-a1", "m1", 2));
+
+        assert!(replaced.is_err());
+        let waiting = store.outgoing(Some("m1")).unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!((waiting[0].id.as_str(), waiting[0].at), ("close-a1", 1));
     }
 
     #[test]
