@@ -363,7 +363,7 @@ impl VersionSection {
         }
     }
 
-    /// The page of what is new since the version last run.
+    /// The dialog of what is new since the version last run, over Settings.
     fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shell
             .update(cx, |shell, cx| {

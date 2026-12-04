@@ -154,7 +154,8 @@ pub enum Selection {
     },
     /// The services of the machine.
     Services,
-    /// What is new since the version last run.
+    /// What is new since the version last run: a dialog over the page, never a page of its own
+    /// nor a place of the history (#1575).
     WhatsNew,
 }
 
@@ -372,7 +373,7 @@ pub struct Shell {
     /// The services page, one for the window's life.
     services: Entity<crate::services::ServicesPage>,
     /// What's new, one page for the window's life.
-    whats_new: Entity<crate::whats_new::WhatsNewPage>,
+    whats_new: Entity<crate::whats_new::WhatsNew>,
     /// The editor of the user's rules, on the settings page.
     rules: Entity<RulesEditor>,
     /// The notice of the Auto judge Flottille picked was dismissed here, before the daemon says
@@ -896,18 +897,24 @@ impl Shell {
         };
         let whats_new = {
             let this = this.clone();
-            cx.new(|_| crate::whats_new::WhatsNewPage::new(this))
+            cx.new(|_| crate::whats_new::WhatsNew::new(this))
         };
         let update = cx.new(|cx| UpdateBar::new(version.clone(), whats_new.clone(), cx));
         let top = cx.new(|_| TopBar::new(this.clone(), update));
         let restart_ask = cx.new(|cx| RestartAsk::new(version.clone(), cx));
         modals.update(cx, |modals, cx| {
-            modals.add_view(RESTART_DIALOG, &restart_ask, RestartAsk::is_open, cx)
+            modals.add_view(RESTART_DIALOG, &restart_ask, RestartAsk::is_open, cx);
+            modals.add_view_back(
+                crate::whats_new::DIALOG,
+                &whats_new,
+                crate::whats_new::WhatsNew::is_open,
+                crate::whats_new::WhatsNew::before,
+                cx,
+            );
         });
         let main = {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
-            let whats_new = whats_new.clone();
-            cx.new(|cx| MainArea::new(this, settings, services, whats_new, cx))
+            cx.new(|cx| MainArea::new(this, settings, services, cx))
         };
         let left = cx.new(|_| Drawer::new("tree-drawer", Side::Left, px(SIDEBAR), sidebar.clone()));
         let bell = cx.new(|_| BellList::new(this.clone()));
@@ -4005,7 +4012,7 @@ impl Shell {
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
                 if let Some((page, tab)) = self.reopen.take()
-                    && self.page_of(&page, cx) != Page::Empty
+                    && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
                 {
                     self.open(page, window, cx);
                     if let Some(tab) = tab {
@@ -5892,8 +5899,8 @@ impl Shell {
         &self.version
     }
 
-    /// The page of what is new, whose notes the top bar's button says too.
-    pub fn whats_new(&self) -> &Entity<crate::whats_new::WhatsNewPage> {
+    /// The dialog of what is new, whose notes the top bar's button says too.
+    pub fn whats_new(&self) -> &Entity<crate::whats_new::WhatsNew> {
         &self.whats_new
     }
 
@@ -7277,6 +7284,12 @@ impl Shell {
 
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        if selection == Selection::WhatsNew {
+            self.open_whats_new(window, cx);
+            self.left.update(cx, |drawer, cx| drawer.close(cx));
+            self.set_bell(false, cx);
+            return;
+        }
         // A machine still reading its key gives way: this page is the one asked last.
         self.choosing = None;
         // A project no machine of its row can start is said so, and nothing opens (#1439).
@@ -7302,6 +7315,25 @@ impl Shell {
         }
         self.left.update(cx, |drawer, cx| drawer.close(cx));
         self.set_bell(false, cx);
+    }
+
+    /// What's new, a dialog of the host over the page shown, which stays as it is: opened, it is
+    /// seen for good (the daemon keeps it, and the mark goes). The window's root holds the keys
+    /// while it is open, so that Escape closes it; what had them gets them back.
+    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.whats_new.read(cx).is_open() {
+            return;
+        }
+        let before = window.focused(cx);
+        self.whats_new
+            .update(cx, |dialog, cx| dialog.open(before, cx));
+        self.modals
+            .update(cx, |modals, cx| modals.open(crate::whats_new::DIALOG, cx));
+        window.focus(&self.focus, cx);
+        self.perform(Command::Update {
+            method: "whatsnew.seen",
+            params: serde_json::json!({}),
+        });
     }
 
     /// Says that none of the machines of the row `row` can start its project: each with its
@@ -7566,14 +7598,6 @@ impl Shell {
         {
             self.services.update(cx, |page, cx| page.close_output(cx));
         }
-        // Opened, what is new is seen for good: the daemon keeps it, and the mark goes.
-        if selection == Selection::WhatsNew && self.selected != Some(Selection::WhatsNew) {
-            self.whats_new.update(cx, |page, cx| page.opened(cx));
-            self.perform(Command::Update {
-                method: "whatsnew.seen",
-                params: serde_json::json!({}),
-            });
-        }
         // Opened, the services are read again: what runs changes outside the window too.
         if selection == Selection::Services && self.selected != Some(Selection::Services) {
             self.services.update(cx, |page, cx| page.opened(cx));
@@ -7644,7 +7668,8 @@ impl Shell {
         match selection {
             Selection::Settings => Page::Settings,
             Selection::Services => Page::Services,
-            Selection::WhatsNew => Page::WhatsNew,
+            // A dialog over the page, never a page.
+            Selection::WhatsNew => Page::Empty,
             // A project just added is not in the daemon's last read yet: its page, open, stays.
             Selection::ProjectSettings(name) => {
                 let open = self

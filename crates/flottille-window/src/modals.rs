@@ -33,6 +33,8 @@ struct Slot {
     open: Rc<dyn Fn(&App) -> bool>,
     /// What takes the focus when it is the top one again, if it has a field to give it to.
     focus: Focus,
+    /// What gets the focus back when it closes, if it kept what had it when it opened.
+    back: Focus,
     /// Whether it was open when the host was last drawn: one that closed gives the focus back.
     was_open: bool,
 }
@@ -101,6 +103,7 @@ impl Modals {
             view: view.into(),
             open: Rc::new(move |cx| open(opened.read(cx))),
             focus: Rc::new(move |cx| focus(focused.read(cx), cx)),
+            back: Rc::new(|_| None),
             was_open: false,
         });
         self._watching
@@ -115,13 +118,27 @@ impl Modals {
         open: fn(&V) -> bool,
         cx: &mut Context<Self>,
     ) {
-        let opened = view.clone();
+        self.add_view_back(id, view, open, |_| None, cx);
+    }
+
+    /// A view that draws its own modal and keeps what had the focus when it opened: `back` gives
+    /// it, and it gets the focus again when the modal closes, if the window still draws it.
+    pub fn add_view_back<V: Render>(
+        &mut self,
+        id: &'static str,
+        view: &Entity<V>,
+        open: fn(&V) -> bool,
+        back: fn(&V) -> Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        let (opened, kept) = (view.clone(), view.clone());
         self.slots.push(Slot {
             id,
             owner: view.entity_id(),
             view: view.clone().into(),
             open: Rc::new(move |cx| open(opened.read(cx))),
             focus: Rc::new(|_| None),
+            back: Rc::new(move |cx| back(kept.read(cx))),
             was_open: false,
         });
         self._watching
@@ -183,8 +200,12 @@ impl Render for Modals {
         // where they were, and Escape goes on closing the one in front.
         let mut closed = false;
         let mut changed = false;
+        let mut back = None;
         for slot in &mut self.slots {
             let open = (slot.open)(cx);
+            if slot.was_open && !open {
+                back = Some(slot.back.clone());
+            }
             closed |= slot.was_open && !open;
             changed |= slot.was_open != open;
             slot.was_open = open;
@@ -203,7 +224,17 @@ impl Render for Modals {
                 .map(|slot| slot.focus.clone());
             let fallback = self.fallback.clone();
             window.defer(cx, move |window, cx| {
-                if let Some(handle) = focus.and_then(|focus| focus(cx)).or(fallback) {
+                // What had the focus before it opened, unless it left the window meanwhile: a
+                // handle nothing draws would take the keys from the window.
+                let back = back.and_then(|back| back(cx)).filter(|back| {
+                    fallback
+                        .as_ref()
+                        .is_some_and(|fallback| fallback.contains(back, window))
+                });
+                if let Some(handle) = back
+                    .or_else(|| focus.and_then(|focus| focus(cx)))
+                    .or(fallback)
+                {
                     window.focus(&handle, cx);
                 }
             });

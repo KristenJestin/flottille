@@ -1,24 +1,26 @@
-//! What's new in a version (`docs/releases.md`, "What's new"): the page that says, in the user's
-//! words, what they can do now, as the daemon gathered it from the release notes
+//! What's new in a version (`docs/releases.md`, "What's new"): the dialog that says, in the
+//! user's words, what they can do now, as the daemon gathered it from the release notes
 //! (`whatsnew.show`): the highlights when the release has some, then one section per area (Remote,
 //! Window, Agents, Tools, Projects, Other, the fixes last), each note a row of the list with its
 //! pull request a quiet link at the end, and the raw list of subjects in a fold closed at the
-//! foot. It is a page of the window, opened by the top bar's button or from
-//! Settings, General, Version, never by itself.
+//! foot. It is a dialog of the window's host (`modals.rs`), over the page it is asked from (#1575),
+//! opened by the top bar's popover, Settings, General, Version, the quick switcher or the link
+//! `whats-new`, never by itself; closed, the user is where they were.
 //!
-//! What moves: the page's blocks enter one after another, the fold of the raw list opens and
-//! closes (`Disclosure`), a link's ink fades on hover, a row fades on hover (`ListRow`), the
-//! skeleton of a read that waits crossfades into the notes (`awaiting`), and the line of a read
-//! that failed unfolds and folds away (`presence_of`).
+//! What moves: the kit's modal (the scrim fades, the dialog fades and rises, the other way when it
+//! closes), its blocks enter one after another, the fold of the raw list opens and closes
+//! (`Disclosure`), a link's ink fades on hover, a row fades on hover (`ListRow`), the skeleton of
+//! a read that waits crossfades into the notes (`awaiting`), and the line of a read that failed
+//! unfolds and folds away (`presence_of`).
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Button, Disclosure, EmptyLine, Icon, ListCard, ListRow, PageHeader, Section, Skeleton, Type,
+    Button, Disclosure, EmptyLine, Icon, ListCard, ListRow, Modal, Section, Skeleton, Type,
     awaiting, enter, hoverable, palette, presence, presence_of, space,
 };
 use gpui_kit::{
-    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
     WeakEntity, Window, div, px,
 };
 use serde_json::{Value, json};
@@ -170,7 +172,14 @@ impl Notes {
     }
 }
 
-pub struct WhatsNewPage {
+/// The id of its modal in the window's host of dialogs.
+pub const DIALOG: &str = "whats-new-dialog";
+
+/// The body's width: the dialog's 640 px (the kit's wide one) less the modal's 24 px padding and
+/// 1 px border on each side.
+const BODY: f32 = 640. - 50.;
+
+pub struct WhatsNew {
     shell: WeakEntity<Shell>,
     notes: Option<Notes>,
     /// This build's version, channel and commit, as the Version section says them.
@@ -178,10 +187,12 @@ pub struct WhatsNewPage {
     /// Whether the fold of the raw list is open: it starts closed.
     all_open: bool,
     scroll: ScrollHandle,
-    narrow: bool,
+    open: bool,
+    /// What had the focus when it opened, which gets it back when it closes.
+    before: Option<FocusHandle>,
 }
 
-impl WhatsNewPage {
+impl WhatsNew {
     pub fn new(shell: WeakEntity<Shell>) -> Self {
         Self {
             shell,
@@ -189,8 +200,18 @@ impl WhatsNewPage {
             build: None,
             all_open: false,
             scroll: ScrollHandle::new(),
-            narrow: false,
+            open: false,
+            before: None,
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// What gets the focus back when it closes.
+    pub fn before(&self) -> Option<FocusHandle> {
+        self.before.clone()
     }
 
     pub fn notes(&self) -> Option<&Notes> {
@@ -212,17 +233,22 @@ impl WhatsNewPage {
         }
     }
 
-    pub fn set_narrow(&mut self, narrow: bool, cx: &mut Context<Self>) {
-        if self.narrow != narrow {
-            self.narrow = narrow;
-            cx.notify();
-        }
+    /// Opened afresh, `before` having the focus: the fold of the raw list is closed, the notes
+    /// are at their top, and the blocks enter again.
+    pub fn open(&mut self, before: Option<FocusHandle>, cx: &mut Context<Self>) {
+        self.open = true;
+        self.before = before;
+        self.all_open = false;
+        self.scroll.set_offset(Default::default());
+        cx.notify();
     }
 
-    /// Opened afresh: the fold of the raw list is closed, and the blocks enter again.
-    pub fn opened(&mut self, cx: &mut Context<Self>) {
-        self.all_open = false;
-        cx.notify();
+    /// Escape, a click outside or its close button: the host gives the focus back.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            cx.notify();
+        }
     }
 
     /// Check again: the daemon reads the notes once more.
@@ -406,12 +432,23 @@ impl WhatsNewPage {
     }
 }
 
-impl Render for WhatsNewPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for WhatsNew {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let notes = self.notes.clone().unwrap_or_default();
-        let range = notes.since.clone().map(|since| {
-            let said = SharedString::from(format!("since {since}"));
+        // Under the title, one line: since when, then this build's version, channel and commit.
+        let said = [
+            notes.since.as_ref().map(|since| format!("since {since}")),
+            self.build
+                .as_ref()
+                .map(|build| format!("this build {build}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let range = (!said.is_empty()).then(|| {
+            let said = SharedString::from(said);
             div()
                 .id("whats-new-range")
                 .aria_label(said.clone())
@@ -420,27 +457,6 @@ impl Render for WhatsNewPage {
                 .child(said)
                 .test_support()
         });
-        let header = PageHeader::new("whats-new-header", notes.title()).below(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .children(range)
-                .child(presence_of(
-                    "whats-new-build-line",
-                    self.build.clone(),
-                    move |build| {
-                        div()
-                            .id("whats-new-build")
-                            .aria_label(build.clone())
-                            .text_size(px(12.5))
-                            .text_color(p.mute)
-                            .child(build)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )),
-        );
 
         let key = |part: &str| ElementId::Name(format!("enter-whats-new-{part}").into());
         // The blocks of the list enter one after another: the highlights, each area, the fold.
@@ -520,28 +536,31 @@ impl Render for WhatsNewPage {
             ),
         )
         .space(space::MD);
-        let pad = if self.narrow { space::LG } else { space::XXL };
-        let column = div()
-            .w_full()
-            .max_w(space::COLUMN)
-            .flex()
-            .flex_col()
-            .gap(space::XXL)
-            .child(enter(key("header"), 0, header))
-            .child(stack(space::MD).child(list).child(failed).child(empty));
-        div()
-            .id("whats-new-page")
+        // Its body scrolls between the title and the dialog's foot: the kit's modal holds it
+        // within the window, and the body gives way to it.
+        let body = div()
+            .id("whats-new-body")
             .track_scroll(&self.scroll)
-            .size_full()
+            .w(px(BODY))
+            .max_w(window.viewport_size().width - px(96.))
+            .flex_shrink(1.)
+            .min_h_0()
             .overflow_y_scroll()
             .text_color(p.text)
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(pad)
-            .pt(space::XXL)
-            .pb(space::XXXL)
-            .child(column)
-            .test_support()
+            .child(stack(space::MD).child(list).child(failed).child(empty));
+        let this = cx.entity().downgrade();
+        // Deferred: Escape reaches it from the window's root, inside the shell's own update.
+        let close = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let this = this.clone();
+            window.defer(cx, move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            });
+        };
+        Modal::new(DIALOG, notes.title())
+            .fitting()
+            .open(self.open)
+            .on_close(close)
+            .under_title(range)
+            .child(body)
     }
 }
