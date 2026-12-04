@@ -13,7 +13,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::LED_NOTE;
-use flottille_window::tree::{session_id, session_menu_id, session_rename_id};
+use flottille_window::tree::{session_id, session_rename_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::space;
 use gpui_kit::test::TestWindowExt;
@@ -218,7 +218,7 @@ fn the_window_renames_a_session_from_its_rows_menu(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     assert!(
         cx.update(|window, _| window.try_find(session_rename_id(&id)).is_some()),
@@ -256,7 +256,7 @@ fn an_empty_title_is_refused_in_a_line_under_the_field(cx: &mut TestAppContext) 
     settle(cx);
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_rename_id(&id), cx));
     settle(cx);
@@ -384,10 +384,10 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
 
     // A toast says the whole title and draws it on its one line, cut to the room it has.
     until(&shell, cx, "its rail's menu", |cx| {
-        label(cx, "rail-agent-menu").is_some()
+        common::rail_menu_offered(cx)
     });
     settle(cx);
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-detach", cx));
     until(&shell, cx, "the detached toast", |cx| {

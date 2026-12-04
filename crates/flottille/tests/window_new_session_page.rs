@@ -659,7 +659,7 @@ fn hiding_every_project_ends_on_the_empty_page_not_a_loading_one(cx: &mut TestAp
 
     cx.update(|window, cx| window.hover(flottille_window::tree::project_id("atlas"), cx));
     frames(&shell, cx, 20);
-    cx.update(|window, cx| window.click(flottille_window::tree::project_options_id("atlas"), cx));
+    cx.update(|window, cx| window.right_click(flottille_window::tree::project_id("atlas"), cx));
     frames(&shell, cx, 20);
     cx.update(|window, cx| window.click("project-hide-atlas", cx));
     until_any(&shell, cx, "no project is shown", |cx| {

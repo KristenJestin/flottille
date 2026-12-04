@@ -12,7 +12,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{session_detach_id, session_id, session_menu_id};
+use flottille_window::tree::{session_detach_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -171,7 +171,7 @@ fn open_session<'a>(
     }
     until(&shell, cx, "the agent's menu in the rail", |cx| {
         let _ = session_page(&shell, cx);
-        present(cx, "rail-agent-menu")
+        common::rail_menu_offered(cx)
     });
     settle(cx);
     (shell, cx)
@@ -208,7 +208,7 @@ fn the_rail_menu_of_a_led_session_offers_detach(cx: &mut TestAppContext) {
     let (lead, led) = lead_and_led(&user);
     let (shell, cx) = open_session(&user, &led, cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     assert!(present(cx, "rail-agent-detach"), "Detach is in the menu");
     for row in [
@@ -226,11 +226,11 @@ fn the_rail_menu_of_a_led_session_offers_detach(cx: &mut TestAppContext) {
     });
     until(&shell, cx, "the menu forgets Detach", |cx| {
         settle(cx);
-        cx.update(|window, cx| window.click("rail-agent-menu", cx));
+        common::open_rail_menu(cx);
         settle(cx);
         let offered = present(cx, "rail-agent-detach");
         let open = present(cx, "rail-agent-end");
-        cx.update(|window, cx| window.click("rail-agent-menu", cx));
+        cx.update(|window, cx| window.press("escape", cx));
         open && !offered
     });
 }
@@ -241,7 +241,7 @@ fn a_session_nobody_leads_has_no_detach_in_its_rail_menu(cx: &mut TestAppContext
     let (lead, _) = lead_and_led(&user);
     let (_, cx) = open_session(&user, &lead, cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     assert!(present(cx, "rail-agent-end"), "the menu is open");
     assert!(!present(cx, "rail-agent-detach"));
@@ -308,7 +308,7 @@ fn detach_in_the_sidebar_menu_of_a_handed_session_is_one_line_whatever_its_launc
 
     cx.update(|window, cx| window.hover(session_id(&handed), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&handed), cx));
+    cx.update(|window, cx| window.right_click(session_id(&handed), cx));
     settle(cx);
     let detach = session_detach_id(&handed).to_string();
     let row = cx.update(|window, _| window.find(detach.clone()).bounds());
