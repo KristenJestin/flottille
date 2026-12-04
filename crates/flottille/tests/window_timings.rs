@@ -1,10 +1,8 @@
 //! The window's timings (`docs/developer.md`, "Timings"): with Record timings on, opening a
 //! session writes its requests and the time to its first frame with content, a slow frame says
-//! its view, and Settings' Developer mode holds the switch, the summary and Copy summary. On GPUI's
-//! test platform in front of a real daemon in temporary folders. No window opens on a screen.
-//!
-//! The window records for its process: each test turns it off again for its own file when it
-//! ends (`Recording`), and a window of another test's daemon never turns this one's off.
+//! its view, Settings' Developer mode holds the switch, the summary and Copy summary, and two
+//! windows of one process each record their own. On GPUI's test platform in front of real
+//! daemons in temporary folders. No window opens on a screen.
 
 use crate::common;
 
@@ -14,38 +12,20 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::timings::Timings;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
-/// The window records for its process, to one file: the tests of this file, each with a daemon
-/// and a file of its own, take turns.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// This test's turn, and the window's recording turned off for `file` when it ends, however it
-/// ends.
-struct Recording(
-    PathBuf,
-    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
-);
-
-impl Recording {
-    fn of(file: PathBuf) -> Recording {
-        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        Recording(file, turn)
-    }
-}
-
-impl Drop for Recording {
-    fn drop(&mut self) {
-        flottille_window::timings::follow(false, &self.0);
-    }
-}
-
 fn timings_file(user: &User) -> PathBuf {
     user.path("state/flottille/timings.jsonl")
+}
+
+/// What the window wrote, beside the daemon's file.
+fn window_file(user: &User) -> PathBuf {
+    user.path("state/flottille/timings-window.jsonl")
 }
 
 fn lines_of(file: &Path) -> Vec<Value> {
@@ -53,6 +33,13 @@ fn lines_of(file: &Path) -> Vec<Value> {
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn actions_of(file: &Path, action: &str) -> Vec<Value> {
+    lines_of(file)
+        .into_iter()
+        .filter(|line| line["kind"] == "action" && line["action"] == action)
         .collect()
 }
 
@@ -110,9 +97,12 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
-#[gpui_kit::test]
-fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
+fn recording(cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| flottille_window::timings::on(cx))
+}
+
+/// A project and a session of it, every name of it invented and distinctive: its agent's id.
+fn session(user: &User) -> String {
     let folder = user.path("work/zebra-orchard-7731");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "quokka\n").unwrap();
@@ -135,31 +125,41 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
         json!({"agent": agent, "title": "Velvet tangerine expedition"}),
     )
     .unwrap();
-    user.call("developer.set", json!({"timings": true}))
-        .unwrap();
-    let file = timings_file(&user);
-    let _recording = Recording::of(file.clone());
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the window follows the daemon", |_| {
-        flottille_window::timings::on()
-    });
-    until(&shell, cx, "the session is in the tree", |cx| {
-        present(cx, session_id(&agent))
+    agent
+}
+
+fn open_session(shell: &Entity<Shell>, cx: &mut VisualTestContext, agent: &str) {
+    until(shell, cx, "the window follows the daemon", recording);
+    until(shell, cx, "the session is in the tree", |cx| {
+        present(cx, session_id(agent))
     });
     settle(cx);
+    cx.update(|window, cx| window.click(session_id(agent), cx));
+}
 
-    cx.update(|window, cx| window.click(session_id(&agent), cx));
+fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click("settings", cx));
+    until(shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+}
 
+#[gpui_kit::test]
+fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let agent = session(&user);
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+
+    open_session(&shell, cx, &agent);
+
+    let file = window_file(&user);
     until(&shell, cx, "the session's opening is written", |_| {
-        lines_of(&file)
-            .iter()
-            .any(|line| line["kind"] == "action" && line["action"] == "session")
+        !actions_of(&file, "session").is_empty()
     });
     let lines = lines_of(&file);
-    let action = lines
-        .iter()
-        .find(|line| line["kind"] == "action" && line["action"] == "session")
-        .unwrap();
+    let action = &actions_of(&file, "session")[0];
     assert!(action["first_frame_ms"].as_f64().unwrap() > 0.0, "{action}");
     let id = action["id"].as_u64().unwrap();
     let trips: Vec<&Value> = lines
@@ -172,15 +172,16 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
         trips.iter().all(|trip| trip["ms"].as_f64().is_some()),
         "{trips:?}"
     );
-    // The daemon answered them, and said so in the same file.
+    // The daemon answered them, and said so in its own file.
     assert!(
-        lines
+        lines_of(&timings_file(&user))
             .iter()
             .any(|line| line["kind"] == "request" && line["method"] == trips[0]["method"]),
         "{lines:#?}"
     );
-    // Nothing the user wrote, named or chose.
-    let text = std::fs::read_to_string(&file).unwrap();
+    // Nothing the user wrote, named or chose, in either file.
+    let text = std::fs::read_to_string(&file).unwrap()
+        + &std::fs::read_to_string(timings_file(&user)).unwrap();
     for content in [
         "zebra-orchard-7731",
         "marmalade-heron",
@@ -196,15 +197,16 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
 #[test]
 fn a_slow_frame_is_recorded_with_its_view() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("timings.jsonl");
-    let _recording = Recording::of(file.clone());
-    flottille_window::timings::follow(true, &file);
+    let daemon_file = dir.path().join("timings.jsonl");
+    let file = dir.path().join("timings-window.jsonl");
+    let timings = Arc::new(Timings::default());
+    timings.follow(true, &daemon_file);
 
     {
-        let _frame = flottille_window::timings::frame("conversation");
+        let _frame = timings.frame("conversation");
         std::thread::sleep(flottille_window::timings::SLOW_FRAME + Duration::from_millis(20));
     }
-    drop(flottille_window::timings::frame("a-quick-view"));
+    drop(timings.frame("a-quick-view"));
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while !lines_of(&file)
@@ -224,17 +226,15 @@ fn a_slow_frame_is_recorded_with_its_view() {
         !lines.iter().any(|line| line["view"] == "a-quick-view"),
         "{lines:#?}"
     );
+    // Written beside the daemon's file, never into it.
+    assert!(!daemon_file.exists());
 }
 
 #[gpui_kit::test]
 fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) {
     let user = User::new();
-    let _recording = Recording::of(timings_file(&user));
     let (shell, cx) = window(&user, cx);
-    cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "the settings page is shown", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
-    });
+    open_settings(&shell, cx);
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
         .unwrap();
@@ -259,9 +259,7 @@ fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) 
         user.call("developer.show", json!({})).unwrap()["timings"],
         true
     );
-    until(&shell, cx, "the window records too", |_| {
-        flottille_window::timings::on()
-    });
+    until(&shell, cx, "the window records too", recording);
 
     click(cx, "timings-copy");
     until(&shell, cx, "the summary is copied", |cx| {
@@ -282,8 +280,52 @@ fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) 
     until(&shell, cx, "the summary folds away", |cx| {
         !present(cx, "timings-summary")
     });
+    until(&shell, cx, "the window stops recording", |cx| {
+        !recording(cx)
+    });
     assert_eq!(
         user.call("developer.show", json!({})).unwrap()["timings"],
         false
     );
+}
+
+#[gpui_kit::test]
+fn two_windows_of_one_process_record_apart(a: &mut TestAppContext, b: &mut TestAppContext) {
+    let (first, second) = (User::with_fake_agent(), User::new());
+    let agent = session(&first);
+    first
+        .call("developer.set", json!({"timings": true}))
+        .unwrap();
+    second
+        .call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let (first_shell, a) = window(&first, a);
+    let (second_shell, b) = window(&second, b);
+    until(&second_shell, b, "the second window records", recording);
+
+    open_session(&first_shell, a, &agent);
+    open_settings(&second_shell, b);
+
+    until(
+        &first_shell,
+        a,
+        "the first window's session is written",
+        |_| !actions_of(&window_file(&first), "session").is_empty(),
+    );
+    until(
+        &second_shell,
+        b,
+        "the second window's Settings are written",
+        |_| !actions_of(&window_file(&second), "settings").is_empty(),
+    );
+    // Each its own: neither file holds the other window's action or requests.
+    assert!(actions_of(&window_file(&first), "settings").is_empty());
+    assert!(actions_of(&window_file(&second), "session").is_empty());
+    let asked_of = |user: &User, method: &str| {
+        lines_of(&window_file(user))
+            .iter()
+            .any(|line| line["kind"] == "round_trip" && line["method"] == method)
+    };
+    assert!(asked_of(&first, "agent.show") || asked_of(&first, "agent.tree"));
+    assert!(!asked_of(&second, "agent.show") && !asked_of(&second, "agent.tree"));
 }

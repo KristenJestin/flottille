@@ -73,7 +73,7 @@ fn recording_timings_writes_one_line_per_request_with_no_content() {
         "lock_wait_ms",
         "lock_held_ms",
         "store_ms",
-        "store_queries",
+        "store_accesses",
         "machine_ms",
         "forge_ms",
         "bytes",
@@ -122,7 +122,7 @@ fn a_request_records_its_lock_wait_and_store_time() {
     let line = requests_of(&lines, "agent.list")[0];
     assert!(line["lock_wait_ms"].as_f64().unwrap() >= 300.0, "{line}");
     assert!(line["lock_held_ms"].as_f64().is_some(), "{line}");
-    assert!(line["store_queries"].as_u64().unwrap() >= 1, "{line}");
+    assert!(line["store_accesses"].as_u64().unwrap() >= 1, "{line}");
     assert!(line["store_ms"].as_f64().is_some(), "{line}");
     assert!(
         line["total_ms"].as_f64().unwrap() >= line["lock_wait_ms"].as_f64().unwrap(),
@@ -201,17 +201,25 @@ fn the_summary_names_where_the_time_goes() {
             1,
             json!({"kind": "request", "method": "agent.tree", "client": "window",
                 "lock_wait_ms": 720.0, "lock_held_ms": 20.0, "store_ms": 15.0,
-                "store_queries": 4, "machine_ms": 0.0, "forge_ms": 0.0, "bytes": 2048,
+                "store_accesses": 4, "machine_ms": 0.0, "forge_ms": 0.0, "bytes": 2048,
                 "total_ms": 800.0, "failed": false}),
         ));
         written.push(line(
             1,
             json!({"kind": "request", "method": "agent.show", "client": "window",
                 "lock_wait_ms": 0.0, "lock_held_ms": 30.0, "store_ms": 30.0,
-                "store_queries": 2, "machine_ms": 0.0, "forge_ms": 0.0, "bytes": 90000,
+                "store_accesses": 2, "machine_ms": 0.0, "forge_ms": 0.0, "bytes": 90000,
                 "total_ms": 100.0, "failed": false}),
         ));
     }
+    // One request carried to another machine: all its time there.
+    written.push(line(
+        1,
+        json!({"kind": "request", "method": "agent.list", "client": "window",
+            "hop": "0a1b2c3d4e5f6a7b", "lock_wait_ms": 0.0, "lock_held_ms": 0.0,
+            "store_ms": 0.0, "store_accesses": 0, "machine_ms": 300.0, "forge_ms": 0.0,
+            "bytes": 0, "total_ms": 300.0, "failed": false}),
+    ));
     std::fs::create_dir_all(user.path("state/flottille")).unwrap();
     std::fs::write(timings_file(&user), written.join("\n") + "\n").unwrap();
 
@@ -232,7 +240,7 @@ fn the_summary_names_where_the_time_goes() {
     assert_eq!(methods[0]["method"], "agent.tree", "{summary:#}");
     assert_eq!(methods[0]["count"], 2);
     assert_eq!(methods[0]["lock_wait_ms"], 1440.0);
-    assert_eq!(summary["summary"]["store_queries"], 12);
+    assert_eq!(summary["summary"]["store_accesses"], 12);
     assert_eq!(summary["summary"]["lock_wait_ms"], 1440.0);
 
     let text = user.run(&["timings", "--since", "10m"]);
@@ -243,6 +251,13 @@ fn the_summary_names_where_the_time_goes() {
         "{text}"
     );
     assert!(text.contains("agent.tree"), "{text}");
+    assert!(
+        text.contains(
+            "1 requests went to another machine, 300.0 ms there in all: that machine's own \
+             lines are in its timings file, under the same hop."
+        ),
+        "{text}"
+    );
     assert!(!text.contains("settings"), "{text}");
 
     // With no bound, the slow Settings of two hours ago comes first.
@@ -303,4 +318,29 @@ fn no_title_path_or_message_reaches_the_timings_file() {
     ] {
         assert!(!text.contains(content), "{content} in {text}");
     }
+}
+
+#[test]
+fn the_switch_repairs_a_developer_file_that_cannot_be_read() {
+    let user = User::new();
+    user.status();
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(
+        user.path("config/flottille/developer.toml"),
+        "timings = \"maybe\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        user.call("developer.show", json!({})).unwrap_err().0,
+        "invalid-config"
+    );
+
+    let said = record(&user, true);
+
+    assert_eq!(said["timings"], true, "{said}");
+    assert_eq!(said["log"], false, "{said}");
+    assert_eq!(
+        user.call("developer.show", json!({})).unwrap()["timings"],
+        true
+    );
 }
