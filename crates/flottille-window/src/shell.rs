@@ -243,6 +243,9 @@ pub struct Shell {
     /// This machine's update held back while a dialog is open (`dialogs`), and when it was last
     /// taken: one whose connection was lost is taken again, at most every `HOLD_AGAIN`.
     update_hold: Option<(crate::actions::UpdateHold, std::time::Instant)>,
+    /// How that hold reaches the daemon: connecting only, never starting one (`Build::hold`);
+    /// `local` when the binary gave none (a test's connection connects only).
+    hold_connect: Option<Connect>,
     /// The page to open once the daemon's first read is in: the one shown before a re-exec.
     reopen: Option<(Selection, Option<usize>)>,
     /// The Version section of Settings, General.
@@ -1030,6 +1033,7 @@ impl Shell {
             build: None,
             reexecuted: false,
             update_hold: None,
+            hold_connect: None,
             reopen: None,
             version,
             snapshot: Snapshot::default(),
@@ -5885,6 +5889,11 @@ impl Shell {
 
     /// This window's build (its `--version`) and how it starts again from its binary, given the
     /// page it shows: what the binary gives; a window given none never starts again.
+    /// How the hold on the update reaches the daemon: connecting only (`Build::hold`).
+    pub fn set_hold_connect(&mut self, connect: Connect) {
+        self.hold_connect = Some(connect);
+    }
+
     pub fn set_build(&mut self, full: String, reexec: Reexec) {
         self.build = Some((full, reexec));
     }
@@ -8050,7 +8059,7 @@ impl Shell {
             .is_some_and(|(hold, taken)| !hold.is_held() && taken.elapsed() >= HOLD_AGAIN);
         if self.update_hold.is_none() || lost {
             self.update_hold = Some((
-                crate::actions::hold_update(&self.local),
+                crate::actions::hold_update(self.hold_connect.as_ref().unwrap_or(&self.local)),
                 std::time::Instant::now(),
             ));
         }
@@ -8059,10 +8068,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A hold whose connection was lost while its dialog stays open is taken again.
-        if self.update_hold.is_some() {
-            self.hold_update(true);
-        }
+        // A hold whose connection was lost while its dialog stays open is taken again; one whose
+        // dialog went with its page (a project removed, a machine gone) is let go.
+        self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
         for (at, text) in [&judge_notice, &compaction_notice].into_iter().enumerate() {
