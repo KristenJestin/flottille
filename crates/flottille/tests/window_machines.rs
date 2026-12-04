@@ -1152,7 +1152,8 @@ fn machines_is_a_tab_of_settings(cx: &mut TestAppContext) {
         .collect();
     let vault = keys.iter().position(|k| *k == "vault").unwrap();
     assert_eq!(keys[vault + 1], "machines", "after Vault: {keys:?}");
-    assert_eq!(keys[vault + 2], "general", "before General: {keys:?}");
+    assert_eq!(keys[vault + 2], "usage", "then Usage: {keys:?}");
+    assert_eq!(keys[vault + 3], "general", "General last: {keys:?}");
 
     let hub = TestHub::new();
     let pc = Machine::new();

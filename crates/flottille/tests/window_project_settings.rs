@@ -198,6 +198,175 @@ fn listed(user: &User, name: &str) -> Value {
         .unwrap()
 }
 
+/// Whether a project's settings modal is drawn open.
+fn project_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("project-settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+/// The project page shown, if one is.
+fn project_page_id(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui_kit::EntityId> {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .map(|page| page.entity_id())
+    })
+}
+
+#[gpui_kit::test]
+fn a_project_s_settings_open_as_a_modal(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        project_page_id(&shell, cx).is_some()
+    });
+    settle(cx);
+    let page = project_page_id(&shell, cx);
+
+    // The page's Settings: a modal over the project's page, which stays behind it.
+    click(cx, "project-settings");
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().is_some()
+        })
+    });
+    settle(cx);
+    assert!(project_modal_open(cx), "a modal");
+    assert_eq!(
+        label(cx, "project-settings-dialog-title").as_deref(),
+        Some("app")
+    );
+    assert!(visible(cx, "project-settings-tabs-repositories"));
+    assert_eq!(
+        project_page_id(&shell, cx),
+        page,
+        "the project's page stays behind"
+    );
+
+    // Escape closes it, and the page is where it was.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!project_modal_open(cx));
+    assert!(shell.read_with(cx, |s, cx| {
+        s.main().read(cx).project_settings_page().is_none()
+    }));
+    assert_eq!(project_page_id(&shell, cx), page);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Project("app".into()))
+    );
+
+    // A click outside it closes it too.
+    click(cx, "project-settings");
+    settle(cx);
+    assert!(project_modal_open(cx));
+    cx.update(|window, cx| {
+        window.click_at(
+            "project-settings-dialog-scrim",
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        )
+    });
+    settle(cx);
+    assert!(!project_modal_open(cx), "a click outside closes it");
+}
+
+#[gpui_kit::test]
+fn a_modal_replacing_another_lets_it_leave_with_its_motion(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        project_page_id(&shell, cx).is_some()
+    });
+    settle(cx);
+    let page = project_page_id(&shell, cx);
+    click(cx, "project-settings");
+    settle(cx);
+    assert!(project_modal_open(cx));
+
+    // A link of the project's settings opens Settings (a feature off there): the project's modal
+    // folds out with the kit's motion while Settings comes in, never gone in one frame.
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_at(
+            flottille_window::settings::Reveal::Feature("review".into()),
+            window,
+            cx,
+        )
+    });
+    run_for(Duration::from_millis(48), cx);
+    assert!(
+        present(cx, "project-settings-dialog"),
+        "the project's modal is still leaving"
+    );
+    assert!(present(cx, "settings-dialog"), "Settings is coming");
+    settle(cx);
+    assert!(!present(cx, "project-settings-dialog"), "it left");
+    assert!(visible(cx, "settings-dialog-title"));
+
+    // Escape closes Settings, back to the page under both: the project's page, as it was.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "settings-dialog-title"));
+    assert!(!project_modal_open(cx));
+    assert_eq!(project_page_id(&shell, cx), page);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Project("app".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's row is listed", |cx| {
+        present(cx, "project-app")
+    });
+    settle(cx);
+    cx.update(|window, cx| window.hover("project-app", cx));
+    settle(cx);
+    click(cx, "project-options-app");
+    // Settings… comes first, before Hide on this machine.
+    let (settings, hide) = cx.update(|window, _| {
+        (
+            window.find("project-open-settings-app").bounds(),
+            window.find("project-hide-app").bounds(),
+        )
+    });
+    assert!(settings.top() < hide.top(), "Settings… first");
+    assert_eq!(
+        label(cx, "project-open-settings-app-label").as_deref(),
+        Some("Settings…")
+    );
+    click(cx, "project-open-settings-app");
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_settings_page()
+                .is_some_and(|page| page.read(cx).name() == "app")
+        })
+    });
+    settle(cx);
+    assert!(project_modal_open(cx), "as a modal");
+}
+
 #[gpui_kit::test]
 fn project_settings_have_five_tabs_and_open_on_repositories(cx: &mut TestAppContext) {
     let user = user();

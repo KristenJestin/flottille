@@ -100,7 +100,14 @@ fn choose(shell: &Entity<Shell>, key: &str, cx: &mut VisualTestContext) {
     settle(shell, cx);
 }
 
-fn type_name(editor: &Entity<AboutEditor>, text: &str, cx: &mut VisualTestContext) {
+/// Opens About you's dialog and types `text` as the name: nothing is typed on the page.
+fn type_name(
+    shell: &Entity<Shell>,
+    editor: &Entity<AboutEditor>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
+    click(shell, "about-edit", cx);
     let field = editor.read_with(cx, |e, _| e.name_field().cloned().unwrap());
     cx.update(|window, cx| field.update(cx, |state, cx| state.set_value(text, window, cx)));
 }
@@ -185,7 +192,7 @@ fn a_value_saved_on_all_machines_reaches_every_machine(cx: &mut TestAppContext) 
         editor.read_with(cx, |e, _| e.shown().is_some_and(|s| s.all.is_some()))
     });
 
-    type_name(&editor, SAM, cx);
+    type_name(&shell, &editor, SAM, cx);
     settle(&shell, cx);
     click(&shell, "about-save", cx);
 
@@ -212,7 +219,7 @@ fn a_value_saved_with_the_hub_out_of_reach_says_it_waits_for_it(cx: &mut TestApp
         remote["hub"]["state"] == "unreachable"
     });
 
-    type_name(&editor, SAM, cx);
+    type_name(&shell, &editor, SAM, cx);
     settle(&shell, cx);
     click(&shell, "about-save", cx);
 
@@ -300,7 +307,7 @@ fn a_field_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
     };
     let at_rest = tops(cx);
 
-    type_name(&editor, "Samuel", cx);
+    type_name(&shell, &editor, "Samuel", cx);
     settle(&shell, cx);
     // Not `click`: it settles 40 frames, and the way back may unfold inside them, before a frame
     // is sampled. The tag's right edge is followed from the click on, every frame: it is what the
@@ -400,7 +407,7 @@ fn on_the_windows_own_page_the_mark_of_a_changed_field_says_this_machine(cx: &mu
     settle(&shell, cx);
     assert_eq!(label(cx, "about-name-mark-tag").as_deref(), Some(ALL));
 
-    type_name(&editor, "Samuel", cx);
+    type_name(&shell, &editor, "Samuel", cx);
     settle(&shell, cx);
     click(&shell, "about-save", cx);
     until(&shell, cx, "the mark says it is this machine's", |cx| {
@@ -448,7 +455,7 @@ fn a_long_label_and_the_mark_never_overlap_in_a_narrow_window(cx: &mut TestAppCo
     };
     apart(cx, "at rest");
 
-    type_name(&editor, "Samuel", cx);
+    type_name(&shell, &editor, "Samuel", cx);
     settle(&shell, cx);
     click(&shell, "about-save", cx);
     until(&shell, cx, "the name is the server's own", |cx| {

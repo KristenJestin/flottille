@@ -193,6 +193,14 @@ impl Sharing {
 /// (`Shell::page_name`): false when there is no other file to start from.
 pub type Reexec = Arc<dyn Fn(Option<String>) -> bool + Send + Sync>;
 
+/// Whether `selection` is shown as a modal over the page: Settings and a project's settings.
+fn is_modal(selection: &Selection) -> bool {
+    matches!(
+        selection,
+        Selection::Settings | Selection::ProjectSettings(_)
+    )
+}
+
 /// The page a name of [`Shell::page_name`] is, and the tab of Settings it names.
 fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
     let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
@@ -453,6 +461,9 @@ pub struct Shell {
     nothing: Snapshot,
     /// The machine in front when the page was last shown, and the tab of its Settings then.
     selected_on: Option<(Option<String>, usize)>,
+    /// While Settings or a project's settings are open as a modal, the page under it and its
+    /// machine: closing the modal goes back to it as it was (#1145).
+    behind: Option<(Option<String>, Option<Selection>)>,
     /// The pages in the shell's fields are not those of the page shown: a machine's that is not
     /// in front, taking what it was answered ([`Shell::on_pages`]).
     aside: bool,
@@ -626,11 +637,13 @@ fn settings_of(
     // it does (a dialog left open, a toast's action, a timer).
     let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
     let rules = cx.new(|_| RulesEditor::new(asks.clone(), None));
-    let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone()));
+    let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone(), modals.clone()));
     let judge_guidance = cx.new(|_| RulesEditor::judge(asks.clone()));
     let compaction_guidance = cx.new(|_| RulesEditor::compaction(asks.clone()));
-    let workspaces = cx.new(|_| WorkspacesFolder::new(asks.clone(), None));
-    let travelled = cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone()));
+    let workspaces =
+        cx.new(|_| WorkspacesFolder::new(asks.clone(), None).with_dialog(modals.clone()));
+    let travelled =
+        cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone(), modals.clone()));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
     let sign_in = cx.new(|_| crate::sign_in::SignInSection::new(asks.clone(), modals.clone()));
     let hidden = cx.new(|_| crate::hidden_projects::HiddenProjects::new(asks.clone()));
@@ -667,6 +680,30 @@ fn settings_of(
         .of_machine(machine.map(str::to_owned))
     });
     modals.update(cx, |modals, cx| {
+        modals.add(
+            crate::about::MODAL,
+            &about,
+            |about, window, cx| about.dialog(window, cx),
+            crate::about::AboutEditor::is_open,
+            crate::about::AboutEditor::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::travelled_folder::MODAL,
+            &travelled,
+            |section, window, cx| section.dialog(window, cx),
+            crate::travelled_folder::TravelledFolder::is_open,
+            crate::travelled_folder::TravelledFolder::focus_handle,
+            cx,
+        );
+        modals.add(
+            crate::workspaces_folder::MODAL,
+            &workspaces,
+            |section, window, cx| section.dialog(window, cx),
+            WorkspacesFolder::is_open,
+            WorkspacesFolder::focus_handle,
+            cx,
+        );
         modals.add(
             crate::vault::MODAL,
             &vault,
@@ -930,6 +967,12 @@ impl Shell {
         };
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| modals.fallback(focus.clone()));
+        // A dialog opened or closed draws the shell again: the overlays open are said as it is
+        // drawn, and Escape must never reach one that closed from its own field (#1145).
+        cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
+            cx.notify()
+        })
+        .detach();
         let switcher = {
             let (this, focus) = (this.clone(), focus.clone());
             cx.new(|cx| Switcher::new(this, focus, window, cx))
@@ -1073,6 +1116,7 @@ impl Shell {
             pages_read: true,
             nothing: Snapshot::default(),
             selected_on: None,
+            behind: None,
             aside: false,
             closing: HashSet::new(),
             read: None,
@@ -1217,6 +1261,9 @@ impl Shell {
                     settings.vault().entity_id(),
                     settings.sign_in().entity_id(),
                     settings.connections().entity_id(),
+                    settings.about().entity_id(),
+                    settings.travelled_folder().entity_id(),
+                    settings.workspaces_folder().entity_id(),
                 ];
                 self.shared
                     .modals
@@ -1926,6 +1973,11 @@ impl Shell {
         // are one"): its page says the machine is off, and what is sent waits for it.
         let off_too = matches!(selection, Selection::Session(_));
         self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
+            // A modal of another machine: the page under it is the one shown now, of the machine
+            // in front now. A reach refused never gets here, and records nothing.
+            if is_modal(&selection) && !shell.selected.as_ref().is_some_and(is_modal) {
+                shell.behind = Some((shell.front.clone(), shell.selected.clone()));
+            }
             shell.bring(to, window, cx);
             shell.select(selection, window, cx);
         });
@@ -3608,6 +3660,7 @@ impl Shell {
             }
             None => {
                 self.selected = None;
+                self.behind = None;
                 self.project_settings = None;
                 self.spec_page = None;
                 self.main.update(cx, |main, cx| {
@@ -7272,14 +7325,71 @@ impl Shell {
     }
 
     fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.open(selection.clone(), self.front.clone());
+        // A modal is no place of the history: Back goes to the pages under it.
+        if !is_modal(&selection) {
+            self.history.open(selection.clone(), self.front.clone());
+        }
         self.show_selection(selection, window, cx);
+    }
+
+    /// Closes Settings or a project's settings: the page under the modal, of the machine it was
+    /// of, is in front again as it was, never drawn anew.
+    pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selected.as_ref().is_some_and(is_modal) {
+            return;
+        }
+        let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
+        self.bring(machine, window, cx);
+        // A copy read for the modal (another machine's project's settings) ends with it, as when
+        // another page is shown: only a project's page of the machine in front keeps its own.
+        let of_a_project = matches!(
+            selection,
+            Some(Selection::Project(_) | Selection::Spec { .. })
+        );
+        let front = self.front.clone();
+        self.copies
+            .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        self.selected = selection;
+        let tab = self.settings.read(cx).tab();
+        self.selected_on = Some((self.front.clone(), tab));
+        self.main.update(cx, |main, cx| main.close_modal(cx));
+        self.highlight(cx);
+        self.say_reading(cx);
+        self.refresh_project(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Opens the settings of the project of a row of the sidebar, on the machine its row opens
+    /// the project on: a project of another machine has that machine's (Machines are one).
+    pub fn open_project_settings_of_row(
+        &mut self,
+        row: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = self.machine_of(&Selection::Project(row.to_owned()), cx);
+        let name = self
+            .name_on(row, machine.as_deref())
+            .unwrap_or_else(|| row.to_owned());
+        let selection = Selection::ProjectSettings(name);
+        if machine == self.front {
+            self.select(selection, window, cx);
+        } else {
+            self.reach(machine, selection, window, cx);
+        }
+        self.left.update(cx, |drawer, cx| drawer.close(cx));
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
     /// which still exists. A session's page shows the agent that was shown there.
     pub fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = None;
+        // A modal is no place of the history: Back or Forward closes it, as a click outside.
+        if self.selected.as_ref().is_some_and(is_modal) {
+            self.close_modal(window, cx);
+            return;
+        }
         let exists = |visit: &crate::history::Visit| self.visit_exists(visit, cx);
         let Some(at) = self.history.find(way, exists) else {
             return;
@@ -7353,7 +7463,15 @@ impl Shell {
     /// The row of the sidebar that shows the page open: the session's own, or the launcher's of a
     /// launch, which has no row of its own (#1635).
     fn highlighted(&self) -> Option<String> {
-        let Some(Selection::Session(id)) = &self.selected else {
+        // Under a modal, the row of the page under it keeps its state.
+        let selected = match &self.selected {
+            Some(selection) if is_modal(selection) => self
+                .behind
+                .as_ref()
+                .and_then(|(_, selection)| selection.as_ref()),
+            selected => selected.as_ref(),
+        };
+        let Some(Selection::Session(id)) = selected else {
             return None;
         };
         let launcher = self
@@ -7382,6 +7500,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A modal over the page: the page, its row and what it reads stay as they are.
+        let modal = is_modal(&selection);
+        let from_a_modal = self.selected.as_ref().is_some_and(is_modal);
+        // Recorded when the modal is asked (`reach` brings another machine's pages first).
+        if modal && !from_a_modal && self.behind.is_none() {
+            self.behind = Some((self.front.clone(), self.selected.clone()));
+        } else if !modal {
+            self.behind = None;
+        }
+        // The window's root holds the keys under a modal: Escape closes the topmost dialog
+        // first, then the modal.
+        if modal && !from_a_modal {
+            window.focus(&self.focus, cx);
+        }
         // Opened, the session's changes are seen: its mark goes, and its notifications are read.
         if let Selection::Session(id) = &selection {
             self.read_session(id);
@@ -7425,10 +7557,13 @@ impl Shell {
             Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. }
         );
         let front = self.front.clone();
-        self.copies
-            .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        if !modal {
+            self.copies
+                .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        }
         // Left, the services page stops reading the output it shows: nothing is in sight.
-        if self.selected == Some(Selection::Services) && selection != Selection::Services {
+        if self.selected == Some(Selection::Services) && selection != Selection::Services && !modal
+        {
             self.services.update(cx, |page, cx| page.close_output(cx));
         }
         // Opened, what is new is seen for good: the daemon keeps it, and the mark goes.
@@ -7964,6 +8099,16 @@ impl Render for Shell {
                     && dismiss_top_overlay(window, cx)
                 {
                     cx.stop_propagation();
+                    return;
+                }
+                // Settings, or a project's settings, open with nothing over them: Escape closes
+                // them, wherever the focus is.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && this.selected.as_ref().is_some_and(is_modal)
+                {
+                    cx.stop_propagation();
+                    this.close_modal(window, cx);
                     return;
                 }
                 let way = match event.keystroke.key.as_str() {

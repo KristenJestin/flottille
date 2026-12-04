@@ -3966,8 +3966,8 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             ("features", "Features"),
             ("vault", "Vault"),
             ("machines", "Machines"),
-            ("general", "General"),
             ("usage", "Usage"),
+            ("general", "General"),
         ]
     );
     let user = providers_user();
@@ -3989,6 +3989,248 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             "the guidance has no tab of its own"
         );
     });
+}
+
+/// Whether Settings' modal is drawn open.
+fn settings_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+#[gpui_kit::test]
+fn settings_open_as_a_modal_over_the_session_that_stays_behind(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let lead = start(&user, "atlas", None, "Hello");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    settle(cx);
+    let before = session_page(&shell, cx);
+
+    // The top bar's Settings: a modal over the session, which is still drawn behind it.
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "Settings is open", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx), "Settings is a modal");
+    assert!(
+        cx.update(|window, _| window.find("settings-dialog-scrim").visible()),
+        "over a scrim"
+    );
+    assert_eq!(
+        session_page(&shell, cx).entity_id(),
+        before.entity_id(),
+        "the session stays behind it"
+    );
+    cx.update(|window, _| {
+        assert!(window.find("settings-tabs-agents").visible());
+        assert!(window.find(session_id(&lead)).visible(), "the sidebar too");
+    });
+
+    // Escape closes it: the session is where it was, the same page.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx), "Escape closes it");
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead.clone())),
+        "the session is the page again"
+    );
+
+    // Its close button closes it too.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    cx.update(|window, cx| window.click("settings-dialog-close", cx));
+    settle(cx);
+    assert!(!settings_modal_open(cx), "the close button closes it");
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+}
+
+#[gpui_kit::test]
+fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
+    cx: &mut TestAppContext,
+) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let editor = page.read_with(cx, |p, _| p.about().clone());
+    until(&shell, cx, "About you is read", |cx| {
+        editor.read_with(cx, |e, _| e.shown().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let (dialog, settings) = cx.update(|window, _| {
+        (
+            window.find("about-dialog").bounds(),
+            window.find("settings-dialog").bounds(),
+        )
+    });
+    assert!(settings_modal_open(cx));
+    assert!(
+        dialog.size.width < settings.size.width,
+        "the dialog is over Settings"
+    );
+    let about_open = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("about-dialog-title")
+                .is_some_and(|title| title.visible())
+        })
+    };
+    assert!(about_open(cx), "About you's dialog is open");
+
+    // Escape closes the dialog on top, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!about_open(cx), "the dialog closed");
+    assert!(settings_modal_open(cx), "Settings is still open");
+    // Then Settings.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let (about, travelled, workspaces) = page.read_with(cx, |p, _| {
+        (
+            p.about().clone(),
+            p.travelled_folder().clone(),
+            p.workspaces_folder().clone(),
+        )
+    });
+    until(&shell, cx, "General is read", |cx| {
+        about.read_with(cx, |e, _| e.shown().is_some())
+            && travelled.read_with(cx, |s, _| s.shown().is_some())
+            && workspaces.read_with(cx, |s, _| s.shown().is_some())
+    });
+    settle(cx);
+    let focused = |field: gpui_kit::FocusHandle, cx: &mut VisualTestContext| {
+        cx.update(|window, _| field.is_focused(window))
+    };
+
+    // About you: its name.
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let name = about.read_with(cx, |e, cx| {
+        e.name_field().unwrap().read(cx).focus_handle(cx)
+    });
+    assert!(focused(name, cx), "About you's name has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // Projects from other machines: its folder.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    let folder = travelled.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(folder, cx), "the folder has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // A workspaces folder of one's own: its folder.
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+    settle(cx);
+    let own = workspaces.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(own, cx), "the workspaces folder has the focus");
+    // Escape closes the dialog, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
+    use flottille_window::settings::Reveal as At;
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let tab_of = |key: &str| settings_keys().iter().position(|k| *k == key).unwrap();
+    let close = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!settings_modal_open(cx));
+    };
+    let shown_tab = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).tab())
+        })
+    };
+    // A link to a section: Machines, the version (General), the judge (Approvals).
+    for (at, key) in [
+        (At::Machines, "machines"),
+        (At::Version, "general"),
+        (At::Judge, "approvals"),
+    ] {
+        shell.update_in(cx, |s, window, cx| s.open_settings_at(at, window, cx));
+        settle(cx);
+        assert!(settings_modal_open(cx), "{key}");
+        assert_eq!(shown_tab(cx), Some(tab_of(key)), "{key}");
+        close(cx);
+    }
+    // A tab asked by its place (Usage).
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_tab(tab_of("usage"), window, cx)
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(tab_of("usage")));
+    close(cx);
+    // The top bar's button opens it on its first tab.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(0));
+}
+
+#[gpui_kit::test]
+fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    // Tall enough for every section of General to be laid out in view.
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    until(
+        &shell,
+        cx,
+        "the developer mode and the version are read",
+        |cx| {
+            page.read_with(cx, |p, _| p.developer().is_some())
+                && cx.update(|window, _| window.try_find("version-title").is_some())
+        },
+    );
+    settle(cx);
+    let tops: Vec<_> = cx.update(|window, _| {
+        [
+            "about-title",
+            "appearance-title",
+            "workspaces-title",
+            "check-flottille-title",
+            "version-title",
+            "developer-title",
+        ]
+        .map(|id| (id, window.find(id).bounds().top()))
+        .to_vec()
+    });
+    assert!(
+        tops.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "About you first, the version and the update, then Developer mode last: {tops:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -4250,14 +4492,16 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
         page.read_with(cx, |p, _| p.providers().known)
     });
     choose_settings_tab("general", cx);
-    // The page read again (the daemon's events, the settings button again): the tab stays.
-    cx.update(|window, cx| window.click("settings", cx));
+    // Asked again while open (the daemon's events, a link, the switcher): the tab stays.
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     assert_eq!(
         settings_shown(cx),
         ["appearance", "workspaces", "developer"]
     );
-    // Gone elsewhere and back, it opens afresh.
+    // Closed and opened again, it opens afresh.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_project(&shell, "atlas", cx);
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
@@ -7170,19 +7414,25 @@ fn going_back_to_a_session_shows_the_agent_that_was_shown_there(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn back_from_the_settings_returns_to_where_the_user_was(cx: &mut TestAppContext) {
+fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx, ids) = atlas_with_sessions(&user, &["Tidy the aliases"], cx);
     open_row(&shell, &ids[0], cx);
     open_settings(&shell, cx);
 
+    // Settings is a modal over the session, no place of the history: Back closes it.
     back(cx);
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
     forward(cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Session(ids[0].clone())),
+        "nothing ahead"
+    );
 }
 
 #[gpui_kit::test]
@@ -12957,9 +13207,7 @@ fn type_folder(
 }
 
 #[gpui_kit::test]
-fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
-    cx: &mut TestAppContext,
-) {
+fn the_folder_for_projects_from_other_machines_is_typed_in_a_dialog(cx: &mut TestAppContext) {
     let user = user();
     let atlas = project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -12970,16 +13218,21 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
         section.read_with(cx, |section, _| section.shown().is_some())
     });
     settle(cx);
-    // The data folder, its field filled, nothing to save nor to undo.
+    // The page says the data folder and holds Change: no field on it, nothing to undo.
     let shown = section.read_with(cx, |s, _| s.shown().cloned()).unwrap();
-    assert_eq!(
-        shown.folder,
-        user.path("data/flottille/projects").to_str().unwrap()
-    );
+    let data = user.path("data/flottille/projects");
+    assert_eq!(shown.folder, data.to_str().unwrap());
     assert!(shown.own.is_none());
+    assert_eq!(
+        text_of("travelled-folder-value", cx).as_deref(),
+        data.to_str()
+    );
     cx.update(|window, _| {
-        assert!(window.find("travelled-folder-path").visible());
-        assert!(window.try_find("travelled-folder-save").is_none());
+        assert!(window.find("travelled-folder-change").visible());
+        assert!(
+            window.try_find("travelled-folder-path").is_none(),
+            "no field on the page"
+        );
         assert!(window.try_find("travelled-folder-default").is_none());
         let made = window
             .find("travelled-folder-made")
@@ -12991,12 +13244,24 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     let typed = |text: &str, cx: &mut VisualTestContext| {
         let field = section
             .read_with(cx, |section, _| section.field().cloned())
-            .expect("the field is made once the section is drawn");
+            .expect("the field is made once the dialog is drawn");
         field.update_in(cx, |field, window, cx| field.set_value(text, window, cx));
         settle(cx);
     };
 
-    // A folder inside a project's is refused, under the field.
+    // Change opens the dialog, its field filled with the folder kept.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-dialog-title").visible());
+        assert!(window.find("travelled-folder-path").visible());
+    });
+    assert_eq!(
+        section.read_with(cx, |s, cx| s.typed(cx)).as_deref(),
+        data.to_str()
+    );
+
+    // A folder inside a project's is refused, under the field, and the dialog stays open.
     typed(atlas.join("others").to_str().unwrap(), cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the refusal", |cx| {
@@ -13005,20 +13270,28 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     settle(cx);
     let said = section.read_with(cx, |s, _| s.problem().unwrap().to_owned());
     assert!(said.contains("the project atlas"), "{said}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-problem").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-problem").visible());
+        assert!(window.find("travelled-folder-dialog-title").visible());
+    });
 
-    // A folder of the user's: kept in its file, and the data folder offered back.
+    // A folder of the user's: kept in its file, the dialog closed, the data folder offered back.
     typed("~/from-others", cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the folder kept", |cx| {
         section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_some()))
     });
     settle(cx);
-    // The refusal folded away with the save that went through.
-    cx.update(|window, _| assert!(window.try_find("travelled-folder-problem").is_none()));
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("travelled-folder-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("travelled-folder-problem").is_none());
+        assert!(window.find("travelled-folder-default").visible());
+    });
     let text = std::fs::read_to_string(user.path("config/flottille/travelled.toml")).unwrap();
     assert!(text.contains("from-others"), "{text}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-default").visible()));
 
     cx.update(|window, cx| window.click("travelled-folder-default", cx));
     until(&shell, cx, "the data folder again", |cx| {
@@ -13070,10 +13343,14 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         user.path("work/atlas-work").to_str().unwrap()
     );
 
-    // A folder of my own: its field unfolds, and Save keeps what was typed, not what it expands to.
+    // A folder of my own: its dialog opens, and Save keeps what was typed, not what it expands
+    // to. Nothing is typed on the page.
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
-    cx.update(|window, _| assert!(window.find("workspaces-path-default").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("workspaces-dialog-title").visible());
+        assert!(window.find("workspaces-path-default").visible());
+    });
     assert!(
         !section.read_with(cx, |s, cx| s.savable(cx)),
         "nothing typed"
@@ -13092,8 +13369,27 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("path = \"~/Worktrees/<project>\""), "{text}");
     settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("workspaces-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("workspaces-path-default").is_none());
+        assert!(window.find("workspaces-change-default").visible());
+    });
+    assert_eq!(
+        text_of("workspaces-own-default", cx).as_deref(),
+        Some("~/Worktrees/<project>")
+    );
+    cx.update(|window, cx| window.click("workspaces-change-default", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("workspaces-dialog-title").visible()));
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find("workspaces-dialog-title").is_none()));
 
-    // Another kind folds the field away.
+    // Another kind folds the folder away.
     cx.update(|window, cx| window.click("workspaces-choice-default-data", cx));
     until(&shell, cx, "the daemon keeps the data folder", |cx| {
         section.read_with(cx, |s, _| {
@@ -13101,7 +13397,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         })
     });
     settle(cx);
-    cx.update(|window, _| assert!(window.try_find("workspaces-path-default").is_none()));
+    cx.update(|window, _| assert!(window.try_find("workspaces-own-default").is_none()));
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
     type_folder(&section, "~/Worktrees/<project>", cx);
