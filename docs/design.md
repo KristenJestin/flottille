@@ -1256,7 +1256,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   are dragged among themselves by their heading; a folded group says nothing of its rows but its
   count and, before its name, the strongest mark of its projects (the one a folded project shows),
   which fades in as the group folds and fades out as it opens or as the mark goes. Each heading has
-  a "⋯" menu of its own, at its right (a press on it neither drags nor folds the group): **Rename…**,
+  a menu of its own, opened with a right click on it (#1536): **Rename…**,
   the New group dialog holding the group's name (its own name, in another case, is its to take;
   another group's is refused as when making one), and **Remove**, which sends its projects back to
   the list, at the end, none removed: no dialog asks, since nothing is lost but the group, which the
@@ -1266,7 +1266,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   stored arrangement reaches a window after its first rows they slide into their groups rather
   than jump. A project that is new, or newly seen on a machine, is at the end of the list, outside
   any group, and unfolds there. **A project can be hidden on one machine** (#1526): each project
-  row has a "⋯" menu of its own, at its right, with **Hide on this machine**; the row folds away
+  row has a menu of its own (a right click), with **Hide on this machine**; the row folds away
   with its sessions and its gap, and unfolds again when it is shown. It is the user's view of
   this machine alone, kept by this machine's daemon (`project.hide`, `project.hidden`,
   `docs/protocol.md`), so it hides nothing on another machine's window, sends nothing to the
@@ -1360,10 +1360,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
-  ellipsis, in emphasis, never wrapped into the sentence). The row's "⋯" menu of a
+  ellipsis, in emphasis, never wrapped into the sentence). The row's menu of a
   session an agent started offers "Detach from its lead" (`agent.detach`, a toast says the
   result; the lead's title is a second, fainter line of the entry, cut to one line, never wrapped; the
-  agent's "⋯" menu in the session's rail offers the same action while the session is led): the row slides back among the project's sessions, its indent and mark fade, and the
+  agent's menu in the session's rail offers the same action while the session is led): the row slides back among the project's sessions, its indent and mark fade, and the
   header's line and the note fold away. A led session's row says what it runs on, its model and its effort by name (`Sonnet 5.5 · medium`), after its place on its second line, its words fading in as they change (a model or an effort the user or its pilot changed). A question a led session asks its pilot shows in its
   conversation as a card, "<session> asks its pilot <pilot>", with no answer box and, under it in
   small text, "Its pilot answers at the end of its turn; you can answer here too." (the user's
@@ -1438,7 +1438,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   (never on a row and on its project together); a session whose agent ended shows no mark. A
   session that becomes the latest active slides up to the top; the one that is open stays open,
   whatever moves around it. A click on a project's name opens its page and leaves its sessions as
-  they were, only its chevron folds and unfolds them; a session's row offers a "⋯" menu with End
+  they were, only its chevron folds and unfolds them; a session's row offers a menu with End
   session (the confirmation of the session page, counting the agents that end) and, on an ended
   session whose agent can resume, Resume, with no need to open the session first. A session is
   started in a place from the project page (each place's "New session here");
@@ -1818,7 +1818,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its marks a moment and folds away, the request's line, where the page still shows it, recording
   `Allowed · 2 files shared`;
   an answered card leaves). The
-  root's row menu ("⋯") holds End session, the only way the window ends an agent: it ends the root
+  root's row menu (a right click on it) holds End session, the only way the window ends an agent: it ends the root
   and its tree, after a confirmation that counts the agents that end. When the session is a pilot,
   the same confirmation lists the led sessions that end with it, in its project and in others,
   by title and project, each saying what its workspace holds that is not saved (`uncommitted
