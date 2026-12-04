@@ -19,9 +19,8 @@ use flottille_core::project::{branch_matches, cycle_sentence};
 use gpui_design_system::motion::{ENTER, MAX_STAGGER, STAGGER};
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu,
-    Modal, PageHeader, Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type,
-    awaiting, changing, enter, follow_theme, hoverable, icon, palette, presence, presence_of,
-    space, toast,
+    Modal, Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
+    changing, enter, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -2615,7 +2614,11 @@ impl ProjectSettingsPage {
                     cx.background_executor().now() + STAGGER * MAX_STAGGER as u32 + ENTER,
                 ));
             }
-            _ => self.scroll.set_offset(Point::default()),
+            // A scroll to the tracker still under way is dropped: this tab starts at its top.
+            _ => {
+                self.scroll_to = None;
+                self.scroll.set_offset(Point::default());
+            }
         }
         self.revealed = Some(at);
         cx.notify();
@@ -2988,48 +2991,44 @@ impl ProjectSettingsPage {
     }
 }
 
+impl ProjectSettingsPage {
+    /// What the modal's header holds beside the project's name: its folder under it, and its
+    /// menu and the machine's picker on its right.
+    pub fn modal_header(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
+        let p = palette(cx);
+        let folder = SharedString::from(shown_folder(&self.folder));
+        let path = div()
+            .id("project-settings-header-path")
+            .aria_label(folder.clone())
+            .mono(12.)
+            .text_color(p.mute)
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(folder)
+            .test_support()
+            .into_any_element();
+        let actions = self
+            .machine_chooser(window, cx)
+            .into_iter()
+            .chain(std::iter::once(self.more.clone().into_any_element()))
+            .collect();
+        (path, actions)
+    }
+}
+
 impl Render for ProjectSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let pad = if self.narrow { space::LG } else { space::XXL };
-        let crumb = {
-            let shell = self.shell.clone();
-            let back_to = self.name.clone();
-            hoverable(
-                div()
-                    .id("settings-crumb")
-                    .aria_label(SharedString::from(format!("{} /", self.name)))
-                    .cursor_pointer()
-                    .child(SharedString::from(format!("{} /", self.name)))
-                    .on_click(move |_, window, cx| {
-                        let selection = crate::shell::Selection::Project(back_to.clone());
-                        shell
-                            .update(cx, |shell, cx| shell.open(selection, window, cx))
-                            .ok();
-                    }),
-                move |d, t| d.text_color(gpui_design_system::color::mix(p.faint, p.text, t)),
-            )
-        };
-        // The switch of the machines that have it sits on the title's line, at the header's
-        // right, as Settings' own does.
-        let title = div()
-            .id("project-settings-header-line")
-            .flex()
-            .items_end()
-            .child(
-                div().flex_1().min_w_0().child(
-                    PageHeader::new("project-settings-header", "Settings")
-                        .crumb(crumb)
-                        .path(SharedString::from(shown_folder(&self.folder)))
-                        .more(self.more.clone()),
-                ),
-            )
-            .children(self.machine_chooser(window, cx))
-            .test_support();
+        // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
+        // are the modal's header; what the page says of its read stays above the tabs.
         let header = div()
             .flex()
             .flex_col()
-            .child(title)
             .child(
                 presence_of(
                     "project-settings-unread-block",
@@ -3158,8 +3157,6 @@ impl Render for ProjectSettingsPage {
                 .flex_none()
                 .child(element)
         };
-        let modal = self.dialog_modal(cx).into_any_element();
-        let confirm = self.removal.clone();
         // The header and the tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
@@ -3167,7 +3164,6 @@ impl Render for ProjectSettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XXL)
             .child(column(
                 enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
@@ -3187,7 +3183,6 @@ impl Render for ProjectSettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XL)
             .pb(space::XXXL)
             .children(blocks.into_iter().enumerate().map(|(n, (part, section))| {
@@ -3203,9 +3198,18 @@ impl Render for ProjectSettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
-            .child(modal)
-            .child(self.repositories.clone())
-            .child(confirm)
+    }
+}
+
+impl ProjectSettingsPage {
+    /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
+    /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
+    pub fn dialogs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.dialog_modal(cx).into_any_element(),
+            self.repositories.clone().into_any_element(),
+            self.removal.clone().into_any_element(),
+        ]
     }
 }
 

@@ -37,13 +37,15 @@ struct Slot {
     was_open: bool,
 }
 
+/// The dialogs open changed: one opened or closed. The window's root, which says which overlays
+/// are open as it is drawn, is drawn again.
+pub struct StackChanged;
+
+impl gpui_kit::EventEmitter<StackChanged> for Modals {}
+
 /// The dialogs, the first opened first and the one on top last.
 pub struct Modals {
     slots: Vec<Slot>,
-    /// What holds this machine's update back while a dialog is open: a restart would lose what
-    /// the user is filling (`docs/releases.md`, "Install when idle").
-    hold: Option<Box<dyn Fn() -> crate::actions::UpdateHold>>,
-    held: Option<crate::actions::UpdateHold>,
     /// The window's own focus: where the keys go when the dialog on top has no field to take them.
     fallback: Option<FocusHandle>,
     _watching: Vec<Subscription>,
@@ -68,8 +70,6 @@ impl Modals {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
-            hold: None,
-            held: None,
             fallback: None,
             _watching: Vec::new(),
         }
@@ -128,11 +128,6 @@ impl Modals {
             .push(cx.observe(view, |_, _, cx| cx.notify()));
     }
 
-    /// How a dialog open holds the update back: taken while one is, let go when none is.
-    pub fn hold_update_with(&mut self, hold: Box<dyn Fn() -> crate::actions::UpdateHold>) {
-        self.hold = Some(hold);
-    }
-
     /// The focus a closed dialog gives to the one below when that one has no field of its own.
     pub fn fallback(&mut self, focus: FocusHandle) {
         self.fallback = Some(focus);
@@ -187,28 +182,28 @@ impl Render for Modals {
         // A dialog that closed gives the focus back to the one that is on top now: the user is
         // where they were, and Escape goes on closing the one in front.
         let mut closed = false;
+        let mut changed = false;
         for slot in &mut self.slots {
             let open = (slot.open)(cx);
             closed |= slot.was_open && !open;
+            changed |= slot.was_open != open;
             slot.was_open = open;
         }
-        let any_open = self.slots.iter().any(|slot| slot.was_open);
-        if any_open && self.held.is_none() {
-            self.held = self.hold.as_ref().map(|hold| hold());
-        } else if !any_open {
-            self.held = None;
+        if changed {
+            cx.emit(StackChanged);
         }
-        if closed
-            && let Some(focus) = self
+        // With none open below, the window's own focus takes it: never a field of a dialog
+        // that closed, which no key would reach through (#1145).
+        if closed {
+            let focus = self
                 .slots
                 .iter()
                 .rev()
                 .find(|slot| slot.was_open)
-                .map(|slot| slot.focus.clone())
-        {
+                .map(|slot| slot.focus.clone());
             let fallback = self.fallback.clone();
             window.defer(cx, move |window, cx| {
-                if let Some(handle) = focus(cx).or(fallback) {
+                if let Some(handle) = focus.and_then(|focus| focus(cx)).or(fallback) {
                     window.focus(&handle, cx);
                 }
             });
