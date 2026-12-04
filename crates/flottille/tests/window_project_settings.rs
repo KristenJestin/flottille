@@ -1215,3 +1215,137 @@ fn the_window_says_why_a_push_is_not_lifted_without_landlock(cx: &mut TestAppCon
     assert!(said.contains("terminal of your own"), "what to do: {said}");
     assert!(said.contains("flottille doctor"), "{said}");
 }
+
+#[gpui_kit::test]
+fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    tab(cx, "workspaces");
+    let folder = page.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the folder is read", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder().is_some())
+    });
+    settle(cx);
+
+    // A folder for this project is typed in a dialog over the project's settings, never on the
+    // page.
+    click(cx, "workspaces-choice-app-own");
+    assert!(
+        visible(cx, "workspaces-dialog-app-title"),
+        "the dialog opened"
+    );
+    assert!(
+        visible(cx, "workspaces-path-app"),
+        "its field is in the dialog"
+    );
+    assert!(
+        project_modal_open(cx),
+        "the project's settings stay behind it"
+    );
+    let trees = user.path("trees");
+    let typed = format!("{}/<project>", trees.display());
+    let made = format!("{}/app", trees.display());
+    let field = folder
+        .read_with(cx, |folder, _| folder.field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value(&typed, window, cx));
+    settle(cx);
+    click(cx, "workspaces-save-app");
+    until(&shell, cx, "the project's own folder is kept", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder() == Some(made.as_str()))
+    });
+    settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    assert!(!present(cx, "workspaces-dialog-app-title"), "closed");
+    assert!(!present(cx, "workspaces-path-app"), "no field on the page");
+    assert_eq!(label(cx, "workspaces-own-app"), Some(typed.clone()));
+    click(cx, "workspaces-change-app");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
+    // Escape closes the dialog first, and the project's settings stay open.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-dialog-app-title"));
+    assert!(project_modal_open(cx));
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        text.contains(&format!("workspaces_root = \"{typed}\"")),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    // The fields that were typed on the page: none is drawn on any tab.
+    let typed_in_place = [
+        "workspaces-path-app",
+        "branch-prefix-input-app",
+        "branch-format-input-app",
+        "pull-request-template-text-app",
+    ];
+    for key in TABS.into_iter().chain(["vault"]) {
+        tab(cx, key);
+        for id in typed_in_place {
+            assert!(!present(cx, id), "{id} is typed in place on {key}");
+        }
+    }
+
+    // Each value shows on its row with Edit, which opens its dialog.
+    for (key, value, edit, dialog, field) in [
+        (
+            "workspaces",
+            "branch-prefix-value-app",
+            "branch-prefix-edit-app",
+            "branch-prefix-dialog-app-title",
+            "branch-prefix-input-app",
+        ),
+        (
+            "workspaces",
+            "branch-format-value-app",
+            "branch-format-edit-app",
+            "branch-format-dialog-app-title",
+            "branch-format-input-app",
+        ),
+        (
+            "instructions",
+            "pull-request-template-value-app",
+            "pull-request-template-edit-app",
+            "pull-request-template-dialog-app-title",
+            "pull-request-template-text-app",
+        ),
+    ] {
+        tab(cx, key);
+        assert!(visible(cx, value), "{value}");
+        click(cx, edit);
+        assert!(visible(cx, dialog), "{dialog}");
+        assert!(visible(cx, field), "{field}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!present(cx, dialog), "{dialog} closed");
+        assert!(project_modal_open(cx));
+    }
+
+    // The prefix is saved from its dialog, which closes, and the row says the new value.
+    tab(cx, "workspaces");
+    click(cx, "branch-prefix-edit-app");
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value("team", window, cx));
+    settle(cx);
+    click(cx, "branch-prefix-save-app");
+    until(&shell, cx, "the daemon keeps the prefix", |cx| {
+        page.read_with(cx, |page, _| page.branch_prefix() == Some("team"))
+    });
+    settle(cx);
+    assert!(!present(cx, "branch-prefix-dialog-app-title"), "closed");
+    assert_eq!(
+        label(cx, "branch-prefix-value-app").as_deref(),
+        Some("team")
+    );
+}
