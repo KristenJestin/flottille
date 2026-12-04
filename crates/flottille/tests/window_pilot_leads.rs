@@ -861,6 +861,11 @@ fn a_launch_arriving_unfolds_its_row_into_the_panel(cx: &mut TestAppContext) {
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
+    // The panel's first read of the tree shows what it holds as it is: the launch comes after it,
+    // or it is in that read and never unfolds (#1655).
+    until(&shell, cx, "the panel's first read", |cx| {
+        rail_mark(&shell, &lead, cx).is_some()
+    });
     settle(cx);
 
     // It launches a session: its row unfolds among the Agents, from nothing.
