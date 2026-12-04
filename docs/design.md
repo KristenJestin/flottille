@@ -1414,7 +1414,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   when it ended. A session that never held anything has no subject and shows
   its title. The row's first line says its title across the row's width (the ticket's title, else `#12` and
   the pull request's title, else `Free · nothing in hand`); the session's own title stays in the
-  line's tooltip and the page's header. The ticket's key is never on the first line, where it
+  line's tooltip. The page's header says the row's first line, by the same rule, at once when the
+  row is clicked: the ticket's or the pull request's title, unless the user renamed it or it leads
+  others; a free session's header says its own title rather than `Free · nothing in hand`. Rename…
+  opens holding those words, and saving them unchanged names nothing. The ticket's key is never on the first line, where it
   would push the title: it is the mono word of the second line, before the place, in place of the
   model a led session runs on (a session about no ticket keeps its model there). A title the user
   gave (Rename…) wins the first line the same way. The session's page says it in the **Workspace** section of
