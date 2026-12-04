@@ -495,9 +495,16 @@ fn the_composer_s_toggles_are_never_filled_with_the_accent() {
 /// one action of a view, and a tab of the project's settings holds several sections that each
 /// save apart, so they are secondary (rule 1). The rules editor is both the global one, whose
 /// Save may be primary, and a project's, drawn by the `Some(_)` arm of its match: only that arm
-/// is held.
+/// is held. A dialog's Save is the one action of its dialog, primary: a Save given to a modal's
+/// `.action(`, on its line or the one above, is not held (#1650).
 fn primary_saves(source: &str) -> Vec<(usize, String)> {
     let lines: Vec<(usize, &str)> = code(source).collect();
+    // Whether each line is a modal's action: `.action(` on it or ending the line above.
+    let in_dialog: Vec<bool> = (0..lines.len())
+        .map(|at| {
+            lines[at].1.contains(".action(") || at > 0 && lines[at - 1].1.ends_with(".action(")
+        })
+        .collect();
     // The `Some(_)` arm that follows each `match self.project {`: eight lines of it.
     let project_arms: Vec<usize> = lines
         .iter()
@@ -512,6 +519,7 @@ fn primary_saves(source: &str) -> Vec<(usize, String)> {
         .enumerate()
         .filter(|(at, (_, line))| {
             line.contains("Button::primary(id(\"save\")")
+                && !in_dialog[*at]
                 && (!source.contains("fn save_shown")
                     || project_arms.iter().any(|arm| (*arm..arm + 8).contains(at)))
         })
@@ -526,6 +534,17 @@ fn a_primary_save_beside_a_field_is_found() {
         1
     );
     assert!(primary_saves("Button::secondary(id(\"save\"), \"Save\")").is_empty());
+}
+
+#[test]
+fn a_dialog_s_primary_save_is_not_held_and_one_beside_its_field_is() {
+    let source = "fn dialog(&mut self) -> Modal {\n    crate::dialogs::modal(id(\"dialog\"), \"Prefix\", open, cx)\n\
+                  .child(Button::primary(id(\"save\"), \"Save\"))\n\
+                  .action(Button::primary(id(\"save\"), \"Save\"))\n\
+                  .action(\n    Button::primary(id(\"save\"), \"Save\"),\n)\n}";
+    let found = primary_saves(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, 3);
 }
 
 #[test]

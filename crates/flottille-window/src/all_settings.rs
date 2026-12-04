@@ -1178,7 +1178,8 @@ impl AllSettings {
                     UPDATES.iter().position(|v| *v == value).unwrap_or(0)
                 });
                 let this = cx.entity().downgrade();
-                // Four choices: a select, as the kit's segmented control takes three at most.
+                // Four choices of a form saved as one, their words long: a select (rule 4), never a
+                // segmented choice, which acts at once.
                 let check = Field::new(
                     "all-update-check-field",
                     "Updates",

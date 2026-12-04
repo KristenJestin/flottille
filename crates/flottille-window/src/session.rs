@@ -9162,9 +9162,9 @@ fn remote_row(
     let p = palette(cx);
     let id = format!("rail-remote-{}", remote.agent);
     let off = fade(format!("{id}-off"), remote.offline, HOVER, window, cx);
-    let (waits, ink, pull) = match led {
-        Some(led) => (led.waits, led.ink, led.pull),
-        None => (None, None, None),
+    let (waits, ink) = match led {
+        Some(led) => (led.waits, led.ink),
+        None => (None, None),
     };
     // Its words take the ink of the mark of what it waits for, and give it back as it ends.
     let asks = waits.is_some() || remote.mark == AgentState::NeedsYou;
@@ -9253,8 +9253,7 @@ fn remote_row(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .child(SharedString::from(remote.title.clone())),
-                        )
-                        .children(pull),
+                        ),
                 )
                 .child(second_line_column(state)),
         )
@@ -10042,7 +10041,7 @@ impl Render for SessionRail {
         for found in seen {
             let here =
                 live.iter().any(|now| now.key == found.key) && !arriving.contains(&found.key);
-            let led = self.led.facts(&found.key, window, cx);
+            let led = self.led.facts(&found.key);
             let tie = (found.kind == "led").then(|| (lines_of(&found.key), 1));
             rows.push(remote_row(
                 &found,

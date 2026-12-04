@@ -485,6 +485,8 @@ pub struct Session {
     pub blocked: Option<Blocked>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
+    /// The last run it followed ended red, as its tree's line says it (`run`).
+    pub run_red: bool,
     /// The user named it (Rename…): its title stays on its row's first line.
     pub renamed: bool,
     /// How many launches of led sessions its root asked wait for the user's approval: each needs
@@ -1277,6 +1279,7 @@ struct Carried {
     place: Option<String>,
     runs: String,
     subject: Option<Subject>,
+    run_red: bool,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
     /// While it waits between turns for what happens outside (a wake, a pull request, a run, a
@@ -1350,6 +1353,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         place: session.place,
         runs: session.runs,
         subject: session.subject,
+        run_red: session.run_red,
     })
     .unwrap_or_default()
 }
@@ -1629,6 +1633,9 @@ impl Snapshot {
                     child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
                     subject: Subject::of(&agent["subject"]),
+                    run_red: agent["run"]["result"]
+                        .as_str()
+                        .is_some_and(flottille_core::leads::run_ended_red),
                     renamed: agent["titled_by"] == "user",
                     held: held.remove(id.as_str()).unwrap_or_default(),
                     own_mark: None,
@@ -1838,6 +1845,7 @@ impl Snapshot {
                 child_of: None,
                 blocked: None,
                 subject: None,
+                run_red: false,
                 ..session.clone()
             })
             .collect()
@@ -1962,6 +1970,7 @@ impl Snapshot {
                 child: launched.kind == "child",
                 blocked,
                 subject: there.subject,
+                run_red: there.run_red,
                 renamed: false,
                 held: 0,
                 own_mark: None,
@@ -2105,6 +2114,7 @@ impl Snapshot {
                     child: false,
                     blocked,
                     subject: there.subject,
+                    run_red: there.run_red,
                     renamed: false,
                     held: 0,
                     own_mark: None,
@@ -4446,7 +4456,13 @@ mod tests {
         // Before its ghost: nothing is known of a pull request.
         let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)]);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].failing, None);
+        let pull_mark = |row: &Session| {
+            row.subject
+                .as_ref()
+                .and_then(|subject| subject.pull.as_ref())
+                .and_then(|pull| pull.mark.clone())
+        };
+        assert_eq!(pull_mark(&the_led_row(&machines)), None);
         // Nothing says here what it needs: its mark says it, and no words say it again.
         assert_eq!(lines[0].mark, Some(AgentState::NeedsYou));
         assert_eq!(lines[0].waits, None);
@@ -4461,8 +4477,11 @@ mod tests {
                 "from": "the workspace's branch",
                 "pull_request": {"key": "#12", "state": "open", "checks": "failing",
                     "url": "https://git.example/acme/app/pull/12"}}});
-        let lines = crate::leads::led_lines("r1", [&the_led_row(&machines)]);
-        assert_eq!(lines[0].failing, Some(12));
+        // Its pull request's checks, which its pilot's summary counts (no row says them).
+        assert_eq!(
+            pull_mark(&the_led_row(&machines)).as_deref(),
+            Some("failing")
+        );
     }
 
     #[test]

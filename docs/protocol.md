@@ -1690,9 +1690,10 @@ was removed on 2026-11-21).
   other than it, and the window puts the row under that agent's only when that machine lists it,
   never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
   `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
-  what its line says of its place, what it runs on, what it is about and whom it waits on (`id`,
-  `workspace`, `runs_on`, `subject`, `blocked`, as that machine's `agent.list` gives them, `on`
-  included; a machine of before leaves `blocked` out), what its tree follows (the
+  what its line says of its place, what it runs on, what it is about, whom it waits on and the
+  last run it followed that ended (`id`, `workspace`, `runs_on`, `subject`, `blocked`, `run`, as
+  that machine's `agent.list` gives them, `on` included; a machine of before leaves `blocked` and
+  `run` out), what its tree follows (the
   first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
   `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
   the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
@@ -2408,7 +2409,14 @@ the pull request it opened or its branch's, from the items the daemon keeps (`de
 `{"key", "repository", "title", "state", "url", "checks"}`, `checks` one mark (`passing`,
 `failing`, `pending`) or `null`, never read from the forge for this; `null` when there is none.
 A change of it is an `agent.updated` event (`docs/events.md`). An ended session keeps the subject
-it had when it ended.
+it had when it ended. `run` (in `agent.list` and the tree) is the last run its tree followed
+(`forge` `run` or `follow_run`, `docs/forges.md`, "Following a run") that ended, as the round that
+ended the following read it, or `follow_run` when it found it over already, never read from the
+forge for this: `null` while none ended, else
+`{"run", "forge", "project", "repository", "result", "link"}`, `result` how it ended in the
+forge's word lowercased (`failure`, `timed out`, `successful`); kept on the session's root, the
+next one that ends taking its place, and told as an `agent.updated`. A pilot counts it as a red
+check when it ended red (`flottille_core::leads::run_ended_red`: neither a success, a skip nor a stop).
 
 Each method answers `not-found` when the agent does not exist.
 
