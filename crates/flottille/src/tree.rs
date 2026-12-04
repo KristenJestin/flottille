@@ -3081,6 +3081,10 @@ pub fn resume_refusal(daemon: &Daemon, agent: &Agent) -> Option<&'static str> {
 /// An agent as a list shows it: without its instructions and its brief.
 pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
     let runs = providers::agent_named(daemon, agent);
+    // What it holds and the subject last said of it, read once for both.
+    let (held, said) = daemon
+        .read(|store| store.agent_subject(&agent.id))
+        .unwrap_or((Value::Null, Value::Null));
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -3137,10 +3141,10 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "quota": crate::quota::shown(daemon, agent),
         // What it is about, derived from what it took in hand and kept as last said
         // (`subject::said`): `null` while it held nothing.
-        "subject": crate::subject::said(daemon, agent),
+        "subject": crate::subject::said(daemon, agent, said),
         // The last run its tree followed that ended, a session's root alone keeping one
-        // (`forge::followed::ended_of`): `null` while none ended.
-        "run": crate::forge::followed::ended_of(daemon, &agent.id),
+        // (`forge::followed`): `null` while none ended.
+        "run": held["run"],
     })
 }
 
