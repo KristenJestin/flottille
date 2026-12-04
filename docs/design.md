@@ -1256,13 +1256,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   user's to arrange** (#1229): a project row is dragged to its place (the row lifts and follows
   the pointer over a dashed slot, the rows around slide aside, the dropped row settles; Escape, or
   a drop beside the list, puts everything back). The Projects header's "⋯" (always there) holds
-  **New group…**, a dialog with one field: a group is a foldable heading with its name and its
-  count, made at the end of the groups and unfolded, which comes before the projects outside any
-  group. Projects are dragged into it (onto its heading: first place) and out of it, and groups
-  are dragged among themselves by their heading; a folded group says nothing of its rows but its
-  count and, before its name, the strongest mark of its projects (the one a folded project shows),
-  which fades in as the group folds and fades out as it opens or as the mark goes. Each heading has
-  a menu of its own, opened with a right click on it (#1536): **Rename…**,
+  **New group…**, a dialog with one field: a group is a foldable heading, a light divider (#1535):
+  its chevron, its name as typed, a rule that fills the row, and its count at the right end; its
+  ink goes to the text colour under the pointer. It is made at the end of the groups and
+  unfolded, which comes before the projects outside any group. Projects are dragged into it (onto
+  its heading: first place) and out of it, and groups are dragged among themselves by their
+  heading; its projects sit at the indent of the others, the divider saying where the group
+  starts. A folded group says nothing of its rows but its count and, in a slot of its own before
+  the count, the strongest mark of its projects (the one a folded project shows), which fades in
+  as the group folds and fades out as it opens or as the mark goes, never moving the name. Each
+  heading has a menu of its own, opened with a right click on it (#1536): **Rename…**,
   the New group dialog holding the group's name (its own name, in another case, is its to take;
   another group's is refused as when making one), and **Remove**, which sends its projects back to
   the list, at the end, none removed: no dialog asks, since nothing is lost but the group, which the
