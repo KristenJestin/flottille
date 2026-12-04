@@ -142,4 +142,51 @@ mod tests {
         }];
         assert_eq!(said(&asking, 2).as_deref(), Some("leads 1 · 3 need you"));
     }
+
+    #[test]
+    fn a_followed_run_that_ended_red_counts_as_a_red_check() {
+        let run = Led {
+            run_red: true,
+            ..Led::default()
+        };
+        assert_eq!(
+            said(&[run.clone()], 0).as_deref(),
+            Some("leads 1 · 1 red check")
+        );
+        // A session whose pull request and followed run both ended red is one red session.
+        let both = Led {
+            red: true,
+            run_red: true,
+            ..Led::default()
+        };
+        assert_eq!(
+            said(&[run, both, Led::default()], 0).as_deref(),
+            Some("leads 3 · 2 red checks")
+        );
+    }
+
+    #[test]
+    fn a_run_ended_red_unless_it_succeeded_or_was_skipped() {
+        for red in [
+            "failure",
+            "timed out",
+            "cancelled",
+            "startup failure",
+            "failed",
+            "error",
+            "stopped",
+        ] {
+            assert!(run_ended_red(red), "{red}");
+        }
+        for green in [
+            "success",
+            "successful",
+            "skipped",
+            "neutral",
+            "completed",
+            "",
+        ] {
+            assert!(!run_ended_red(green), "{green}");
+        }
+    }
 }

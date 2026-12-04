@@ -1046,3 +1046,69 @@ fn a_follow_tells_once_that_nothing_started_after_a_change() {
     // The follow goes on: a check that starts later still wakes it.
     assert_eq!(subscriptions(&user).len(), 1);
 }
+
+/// What the session's line of `agent.list` says of the last run it followed that ended.
+fn run_said(user: &User, agent: &str) -> Value {
+    user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["id"] == agent)
+        .map(|line| line["run"].clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_followed_run_that_ended_is_said_on_its_session_s_line() {
+    let (user, id, mcp) = setup();
+    assert_eq!(run_said(&user, &id), Value::Null, "no run followed yet");
+    let gh_with = |status: &str, conclusion: &str| {
+        let mut script = gh_script();
+        script["run_views"]["acme/web"]["91"] = json!({
+            "databaseId": 91, "workflowName": "Nightly", "status": status,
+            "conclusion": conclusion, "headBranch": "app/login",
+            "url": "https://github.com/acme/web/actions/runs/91",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "jobs": [{"databaseId": 901, "name": "e2e", "status": status,
+                "conclusion": conclusion}]
+        });
+        user.gh_script(script);
+    };
+    gh_with("in_progress", "");
+    let answer = follow_run(&user, &id, &mcp, "web", 91);
+    assert!(answer.contains("Followed until it ends"), "{answer}");
+    a_round(&user);
+    assert_eq!(run_said(&user, &id), Value::Null, "a run still running");
+
+    // It ends red: the session's line says so, with what names it.
+    gh_with("completed", "failure");
+    a_round(&user);
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 91, "{said}");
+    assert_eq!(said["forge"], "github", "{said}");
+    assert_eq!(said["project"], "app", "{said}");
+    assert_eq!(said["repository"], "web", "{said}");
+    assert_eq!(said["result"], "failure", "{said}");
+    assert_eq!(
+        said["link"], "https://github.com/acme/web/actions/runs/91",
+        "{said}"
+    );
+
+    // The next run it follows that ends takes its place: a green one clears the red.
+    bkt_with_run(
+        &user,
+        running(),
+        json!([step("{step-e2e}", "e2e", "IN_PROGRESS", "")]),
+    );
+    follow_run(&user, &id, &mcp, "api", 43);
+    bkt_with_run(
+        &user,
+        completed("SUCCESSFUL"),
+        json!([step("{step-e2e}", "e2e", "COMPLETED", "SUCCESSFUL")]),
+    );
+    a_round(&user);
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 43, "{said}");
+    assert_eq!(said["repository"], "api", "{said}");
+    assert_eq!(said["result"], "successful", "{said}");
+}

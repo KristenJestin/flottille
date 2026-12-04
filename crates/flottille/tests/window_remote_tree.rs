@@ -16,7 +16,7 @@ use flottille_core::protocol::Event;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
-use flottille_window::leads::{led_pull_id, led_row_id, led_waits_id};
+use flottille_window::leads::{led_pull_id, led_row_id, led_run_id, led_waits_id};
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
 use flottille_window::project::{SessionLine, session_end_id, session_menu_id, session_row_id};
@@ -2593,6 +2593,81 @@ fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agen
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref(),
         Some("leads 1 · 1 red check")
     );
+}
+
+/// `server`'s fake `gh` with no pull request, and its run 900 `status`, ended `conclusion`.
+fn run_900_on(server: &Machine, branch: &str, status: &str, conclusion: &str) {
+    server.user.gh_script(json!({
+        "issues": {"acme/app": {}},
+        "pulls": {"acme/app": {}},
+        "runs": {"acme/app": []},
+        "run_views": {"acme/app": {"900": {
+            "databaseId": 900, "workflowName": "CI", "status": status, "conclusion": conclusion,
+            "url": "https://github.com/acme/app/actions/runs/900",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "headBranch": branch,
+            "jobs": [{"databaseId": 901, "name": "build", "status": status,
+                "conclusion": conclusion}]
+        }}}
+    }));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red_check(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
+    // On server, the led session follows its run.
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
+            {"say": "Following the run."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let (_workspace, branch) = workspace_there(&server, &agent);
+    red_pull_on(&server, &branch);
+    // No pull request of its: only its run can be red.
+    run_900_on(&server, &branch, "in_progress", "");
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    eventually("it follows its run on server", || {
+        server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .is_some_and(|subscriptions| {
+                subscriptions
+                    .iter()
+                    .any(|s| s["agent"] == agent.as_str() && s["source"] == "run")
+            })
+    });
+
+    let (shell, cx) = window(&pc, cx);
+    let row = elsewhere_id("server", &agent);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&pilot))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref() == Some("leads 1")
+    });
+
+    // The run ends red on server: its row here says it, and its pilot counts it, as one of this
+    // machine's.
+    run_900_on(&server, &branch, "completed", "failure");
+    let run = led_run_id(&row);
+    until(&shell, cx, "its red run on its row", |cx| {
+        label(cx, run.clone()).as_deref() == Some("Run 900 of app, ended failure")
+    });
+    until(&shell, cx, "the summary counts it", |cx| {
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
+            == Some("leads 1 · 1 red check")
+    });
 }
 
 #[gpui_kit::test]
