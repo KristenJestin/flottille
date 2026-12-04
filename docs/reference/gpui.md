@@ -282,8 +282,12 @@ the wrong code first).
     mode, a level), a select beyond four: never a switch for a choice that is not yes or no
     (the compaction's choices of four values are segmented, #1650). Every edit is a dialog,
     never a form typed on the page: a section says the state and holds the buttons, a value on
-    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format and
-    pull request template too, #1650). A project's settings have six tabs (Repositories,
+    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format, pull
+    request template, message checks and commit checks too, #1650). **The one exception is a
+    document edited in place**, the rules editors: Settings' rules, the Auto judge's and a part's
+    guidance, and a project's Instructions, whose Save unfolds once the text changes. **[test]**
+    `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
+    project's settings. A project's settings have six tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault); the project page four at most and room for
     a fifth (Progress, for a project with a tracker). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
