@@ -72,6 +72,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("update.download", Local),
     ("update.cancel", Local),
     ("update.restart", Local),
+    ("update.hold", Local),
+    ("update.release", Local),
     ("whatsnew.show", Read),
     ("whatsnew.seen", Drive),
     ("whatsnew.fetch", Drive),

@@ -307,9 +307,11 @@ impl ProjectRepositories {
         let path = self.asked.clone();
         let label = repository_label(&self.project, &path);
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new(
+        crate::dialogs::confirm(
             "repository-removal",
             format!("Remove {label} from the project?"),
+            self.confirming.is_some(),
+            cx,
         )
         .sentence(
             "New workspaces no longer take it. The repository itself is not touched, nor the \
@@ -317,7 +319,6 @@ impl ProjectRepositories {
              Add puts it back.",
         )
         .action("Remove repository")
-        .open(self.confirming.is_some())
         .on_confirm(move |_, cx| {
             let path = path.clone();
             this.update(cx, |this, cx| this.remove(&path, cx)).ok();

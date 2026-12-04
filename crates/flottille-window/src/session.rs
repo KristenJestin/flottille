@@ -29,11 +29,11 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::typography::BODY;
 use gpui_design_system::{
-    Badge, Button, Card, Confirm, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
-    Piece, PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText,
-    Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon,
-    palette, path_line, presence, presence_of, section_label, selectable, space, text_region, tint,
-    tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
+    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette, Piece,
+    PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText, Type,
+    awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon, palette,
+    path_line, presence, presence_of, section_label, selectable, space, text_region, tint, tipped,
+    tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
 };
 use gpui_kit::base::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
@@ -3357,8 +3357,7 @@ impl SessionPage {
         let p = palette(cx);
         let count = self.end_count();
         let this = cx.entity().downgrade();
-        Modal::new("session-end-modal", "End the session?")
-            .open(self.ending)
+        crate::dialogs::modal("session-end-modal", "End the session?", self.ending, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.cancel_end(cx)).ok();
             })
@@ -10883,12 +10882,12 @@ impl Render for SessionRail {
             .test_support();
         // Removed, the whole section folds away; the page and the rest of the rail stay.
         let workspace = presence("rail-workspace-block", !self.removed, workspace);
-        let confirm = self.workspace.clone().map(|name| {
-            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-            Confirm::new(
+        let confirm =
+            self.workspace.clone().map(|name| {
+                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::dialogs::confirm(
                 "rail-workspace-removal",
-                format!("Remove the workspace {name}?"),
-            )
+                format!("Remove the workspace {name}?"), self.confirming, cx)
             .sentence(
                 "Its folder goes, and each repository's branch that holds no commit of its own. \
                  Flottille removes it only once all its work is committed and pushed.",
@@ -10902,7 +10901,6 @@ impl Render for SessionRail {
                 let statuses = self.place.as_ref().map(|place| &place.statuses[..]);
                 removal_refused(&self.project, statuses.unwrap_or_default(), &living)
             })
-            .open(self.confirming)
             .on_confirm(move |_, cx| {
                 this.update(cx, |rail, cx| rail.remove_workspace(cx)).ok();
             })
@@ -10914,7 +10912,7 @@ impl Render for SessionRail {
                     })
                     .ok();
             })
-        });
+            });
         div()
             .id("rail")
             .size_full()

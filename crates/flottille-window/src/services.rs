@@ -12,8 +12,8 @@ use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, Confirm, Drawer, EmptyLine, Field, Icon, LabelledLine, ListCard, ListRow, Listing,
-    Menu, Modal, PageHeader, Palette, Placement, Section, Switch, Toast, Type, enter, fade, icon,
-    palette, presence, presence_of, space, toast,
+    Menu, PageHeader, Palette, Placement, Section, Switch, Toast, Type, enter, fade, icon, palette,
+    presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -406,12 +406,11 @@ impl Render for ServiceForm {
             Some(Some(name)) => format!("Service {name}"),
             _ => "New service".to_owned(),
         };
-        let modal = Modal::new("service-modal", title)
+        let modal = crate::dialogs::modal("service-modal", title, self.editing.is_some(), cx)
             .sentence(
                 "A program of the machine every project shares: run once, started by the tasks \
                  that need it. Never through a shell.",
             )
-            .open(self.editing.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -1392,35 +1391,39 @@ impl ServicesPage {
                 .child(what)
                 .test_support()
         });
-        Confirm::new("service-stopping", format!("Stop {name}?"))
-            .sentence(SharedString::from(said.clone()))
-            .action("Stop")
-            .child(
-                div()
-                    .id("service-stopping-needed")
-                    .aria_label(SharedString::from(said))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .text_size(px(12.5))
-                    .text_color(p.mute)
-                    .children(lines)
-                    .test_support(),
-            )
-            .open(self.stopping.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.stop_confirmed(&name, cx))
-                    .ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.stopping = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "service-stopping",
+            format!("Stop {name}?"),
+            self.stopping.is_some(),
+            cx,
+        )
+        .sentence(SharedString::from(said.clone()))
+        .action("Stop")
+        .child(
+            div()
+                .id("service-stopping-needed")
+                .aria_label(SharedString::from(said))
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .children(lines)
+                .test_support(),
+        )
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.stop_confirmed(&name, cx))
+                .ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.stopping = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     /// The confirmation of a removal: one that tasks or services need cannot be done, and says
@@ -1429,23 +1432,27 @@ impl ServicesPage {
         let name = self.asked.clone();
         let refused = self.removal_refused().map(SharedString::from);
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("service-removal", format!("Remove the service {name}?"))
-            .sentence("No task can need it any more, and it leaves services.toml.")
-            .action("Remove service")
-            .refused(refused)
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "service-removal",
+            format!("Remove the service {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence("No task can need it any more, and it leaves services.toml.")
+        .action("Remove service")
+        .refused(refused)
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 }
 

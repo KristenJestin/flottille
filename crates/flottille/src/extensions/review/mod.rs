@@ -605,6 +605,19 @@ fn delivered(finding: &Finding) -> bool {
 /// delivery, as a child's report does.
 const TEXT_CHARS: usize = 20_000;
 
+/// Whether a review is starting or running, between its passes included: a restart would fail it
+/// (`fail_orphans`).
+pub(crate) fn in_progress(daemon: &Daemon) -> bool {
+    !STARTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+        || read(daemon, |tables| {
+            reviews_where(tables, "state = ?1", &"running")
+        })
+        .is_ok_and(|running| !running.is_empty())
+}
+
 // Starting a review.
 
 /// The sessions whose review is starting: two asked at once for one session start one.

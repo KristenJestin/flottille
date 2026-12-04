@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
-    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Modal, ReorderGroup,
-    Reorderable, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence,
-    presence_of, section_label, space, tipped, tipped_when_cut, tree_children,
+    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, ReorderGroup, Reorderable,
+    TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence, presence_of,
+    section_label, space, tipped, tipped_when_cut, tree_children,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1063,24 +1063,28 @@ impl Render for Sidebar {
         });
         let count = self.ending.as_ref().map_or(self.said, |(_, count)| *count);
         let this = cx.entity().downgrade();
-        let modal = Modal::new("sidebar-end-modal", "End the session?")
-            .open(self.ending.is_some())
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.cancel_end(cx)).ok();
-            })
-            .child(
-                div()
-                    .id("sidebar-end-question")
-                    .text_size(px(12.5))
-                    .text_color(p.mute)
-                    .child(SharedString::from(end_sentence(count)))
-                    .test_support(),
-            )
-            .child(end_led::block("sidebar-end", &self.led, cx))
-            .action(
-                Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
-            );
+        let modal = crate::dialogs::modal(
+            "sidebar-end-modal",
+            "End the session?",
+            self.ending.is_some(),
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.cancel_end(cx)).ok();
+        })
+        .child(
+            div()
+                .id("sidebar-end-question")
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child(SharedString::from(end_sentence(count)))
+                .test_support(),
+        )
+        .child(end_led::block("sidebar-end", &self.led, cx))
+        .action(
+            Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
+        );
         div()
             .id("sidebar")
             .size_full()

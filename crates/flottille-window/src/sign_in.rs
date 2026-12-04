@@ -648,24 +648,28 @@ impl SignInSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let program = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("sign-out", format!("Sign {program} out?"))
-            .sentence(format!(
-                "{program} runs its own sign-out on this machine: what uses it stops working until \
+        crate::dialogs::confirm(
+            "sign-out",
+            format!("Sign {program} out?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(format!(
+            "{program} runs its own sign-out on this machine: what uses it stops working until \
                  it is signed in again."
-            ))
-            .action("Sign out")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.confirmed(cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        ))
+        .action("Sign out")
+        .on_confirm(move |_, cx| {
+            this.update(cx, |this, cx| this.confirmed(cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     /// The dialog of a sign-in, drawn by the window's host: open while a sign-in is shown.
@@ -674,12 +678,16 @@ impl SignInSection {
         let this = cx.entity().downgrade();
         let flow = self.flow.clone().unwrap_or_else(|| self.shown.clone());
         let field = self.field(window, cx);
-        let modal = Modal::new(MODAL, format!("Sign {} in", flow.title))
-            .open(self.flow.is_some())
-            .on_close(move |window, cx| {
-                this.update(cx, |this, cx| this.close(window, cx)).ok();
-            })
-            .sentence(DIALOG_SENTENCE);
+        let modal = crate::dialogs::modal(
+            MODAL,
+            format!("Sign {} in", flow.title),
+            self.flow.is_some(),
+            cx,
+        )
+        .on_close(move |window, cx| {
+            this.update(cx, |this, cx| this.close(window, cx)).ok();
+        })
+        .sentence(DIALOG_SENTENCE);
         let shell = self.shell.clone();
         let address = flow.address.clone().map(SharedString::from);
         let link = presence_of("sign-in-address-block", address, move |address| {

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use gpui_design_system::fuzzy::{self, Match};
 use gpui_design_system::motion::MODAL;
 use gpui_design_system::{
-    EmptyLine, Field, Icon, Item, ListRow, Listing, Modal, Type, icon, meta, palette, presence,
+    EmptyLine, Field, Icon, Item, ListRow, Listing, Type, icon, meta, palette, presence,
     section_label, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -902,50 +902,54 @@ impl Render for Switcher {
         let nothing = self.open && self.entries.is_empty();
         let close_with = this.clone();
         let key_with = this.clone();
-        Modal::new(SWITCHER, "Go to a session, a project or an action")
-            .search()
-            .open(self.open)
-            .on_close(move |window, cx| {
-                close_with
-                    .update(cx, |this, cx| this.close(window, cx))
-                    .ok();
-            })
-            .on_key(move |event: &KeyDownEvent, _, cx| {
-                let by = match event.keystroke.key.as_str() {
-                    "down" => 1,
-                    "up" => -1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                key_with.update(cx, |this, cx| this.step(by, cx)).ok();
-            })
-            .scroll(&self.scroll)
-            .above(Field::new(
-                SWITCHER_FIELD,
-                "Go to a session, a project or an action",
-                field_frame("switcher-input", &self.field, cx),
-            ))
-            .children(rows)
-            .child(presence(
-                "switcher-nothing",
-                nothing,
-                EmptyLine::new(
-                    "switcher-none",
-                    Icon::Search,
-                    "Nothing matches what is typed.",
-                ),
-            ))
-            .kept(
-                div()
-                    .id("switcher-keys")
-                    .flex_none()
-                    .px(space::MD)
-                    .py(space::SM)
-                    .border_t_1()
-                    .border_color(p.line)
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .child("↑↓ move · Enter choose · Esc close"),
-            )
+        crate::dialogs::modal(
+            SWITCHER,
+            "Go to a session, a project or an action",
+            self.open,
+            cx,
+        )
+        .search()
+        .on_close(move |window, cx| {
+            close_with
+                .update(cx, |this, cx| this.close(window, cx))
+                .ok();
+        })
+        .on_key(move |event: &KeyDownEvent, _, cx| {
+            let by = match event.keystroke.key.as_str() {
+                "down" => 1,
+                "up" => -1,
+                _ => return,
+            };
+            cx.stop_propagation();
+            key_with.update(cx, |this, cx| this.step(by, cx)).ok();
+        })
+        .scroll(&self.scroll)
+        .above(Field::new(
+            SWITCHER_FIELD,
+            "Go to a session, a project or an action",
+            field_frame("switcher-input", &self.field, cx),
+        ))
+        .children(rows)
+        .child(presence(
+            "switcher-nothing",
+            nothing,
+            EmptyLine::new(
+                "switcher-none",
+                Icon::Search,
+                "Nothing matches what is typed.",
+            ),
+        ))
+        .kept(
+            div()
+                .id("switcher-keys")
+                .flex_none()
+                .px(space::MD)
+                .py(space::SM)
+                .border_t_1()
+                .border_color(p.line)
+                .mono(11.)
+                .text_color(p.faint)
+                .child("↑↓ move · Enter choose · Esc close"),
+        )
     }
 }

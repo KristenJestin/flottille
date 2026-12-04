@@ -35,6 +35,11 @@ use crate::providers::{self, Provider};
 pub use automatic::pull_sentence;
 pub use command::run;
 
+/// Whether a review is starting or running (`review::in_progress`).
+pub(crate) fn a_review_goes_on(daemon: &Daemon) -> bool {
+    review::in_progress(daemon)
+}
+
 /// The events a pull request a session opens (`forge create`) subscribes it to, as Settings and
 /// the project set them (`docs/extensions.md`, "Automatic subscriptions"): none while that is off.
 pub fn subscribed_on_create(daemon: &Daemon, project: &str) -> Vec<String> {

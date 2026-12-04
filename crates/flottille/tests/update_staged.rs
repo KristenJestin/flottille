@@ -15,22 +15,22 @@ use common::User;
 use serde_json::{Value, json};
 
 /// The version every newer build here is published at: above any version this build can have.
-const NEWER: &str = "99.0.0";
+pub(crate) const NEWER: &str = "99.0.0";
 
 /// A user whose daemon reads the releases from `releases`, and checks them as everyone's does.
-fn checking(releases: &Releases) -> User {
+pub(crate) fn checking(releases: &Releases) -> User {
     User::new()
         .with_update_check()
         .with_env("FLOTTILLE_RELEASES", &releases.api())
 }
 
 /// The folder a build is staged in, beside the binary.
-fn staging(binary: &Path) -> PathBuf {
+pub(crate) fn staging(binary: &Path) -> PathBuf {
     binary.with_file_name("flottille.next")
 }
 
 /// The daemon started through `binary`, as the window or a command does: it then runs from it.
-fn start_through(user: &User, binary: &Path) -> Value {
+pub(crate) fn start_through(user: &User, binary: &Path) -> Value {
     let output = user
         .command_through(binary, &["status", "--json"])
         .output()
@@ -41,7 +41,7 @@ fn start_through(user: &User, binary: &Path) -> Value {
 
 /// The daemon whose status is `status` runs from `binary`, the copy in a folder of its own: a
 /// daemon of the shared test binary would download or restart beside it.
-fn runs_from(status: &Value, binary: &Path) {
+pub(crate) fn runs_from(status: &Value, binary: &Path) {
     let pid = status["pid"].as_u64().unwrap_or_else(|| panic!("{status}"));
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
     assert_eq!(
@@ -52,7 +52,7 @@ fn runs_from(status: &Value, binary: &Path) {
 }
 
 /// `update.show` until `check` holds of it, 20 s at most.
-fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+pub(crate) fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let shown = user.call("update.show", json!({})).unwrap();
@@ -66,7 +66,7 @@ fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value
 
 /// A program standing for a newer build that runs the daemon: it notes each of its starts in
 /// `marker`, then is the real binary, so that a daemon started from it serves.
-fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
+pub(crate) fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
     let path = dir.join("flottille-newer");
     std::fs::write(
         &path,
@@ -82,7 +82,7 @@ fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
 }
 
 /// A stable release at `NEWER` whose binary is `program`, listed with its notes too.
-fn newer_stable(releases: &Releases, program: &Path) -> Value {
+pub(crate) fn newer_stable(releases: &Releases, program: &Path) -> Value {
     let stable = releases.release(&format!("v{NEWER}"), NEWER, program, None);
     releases.put(
         "/repos/o/r/releases/latest",
@@ -93,13 +93,13 @@ fn newer_stable(releases: &Releases, program: &Path) -> Value {
 }
 
 /// `flottille update --stage` through `binary`.
-fn stage(user: &User, binary: &Path) -> std::process::Output {
+pub(crate) fn stage(user: &User, binary: &Path) -> std::process::Output {
     user.command_through(binary, &["update", "--stage"])
         .output()
         .unwrap()
 }
 
-fn requests(releases: &Releases) -> Vec<String> {
+pub(crate) fn requests(releases: &Releases) -> Vec<String> {
     releases.asked.lock().unwrap().clone()
 }
 
@@ -639,7 +639,7 @@ fn a_plain_update_installs_the_latest_and_removes_the_staged_build() {
 }
 
 /// A user whose fake agent works long on "work long", with a project to start it in.
-fn with_a_long_turn(releases: &Releases) -> User {
+pub(crate) fn with_a_long_turn(releases: &Releases) -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_RELEASES", &releases.api());
     user.fake_script(
         json!({"turns": [{"when": "work long", "do": [{"wait": 4000}, {"say": "done"}]}]}),

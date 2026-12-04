@@ -1154,7 +1154,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   hollow when the restart waits for no agent to run, amber when the check failed; while a build
   downloads, a ring around the icon fills with the share received. Its tooltip says it in words
   (`0.4.5-beta.6 is available`, `Downloading 0.4.5-beta.6 · 41 %`, `Ready: restart to update`,
-  `Updates once no agent runs`, `Could not check for an update`, `What's new in 0.4: since
+  `Updates once Flottille is idle`, `Could not check for an update`, `What's new in 0.4: since
   0.4.5-beta.3`, and `Flottille 0.4.5-beta.5 · up to date` for a button its open panel keeps). A
   click opens a **popover** under it (the kit's `Popover`; Escape, a click outside or the button
   again close it): `Flottille <version>` and `beta · <commit>`, the state's line, the action of

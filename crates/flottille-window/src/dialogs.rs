@@ -1,0 +1,109 @@
+//! Every dialog of the window is made here (#1572): the kit's `Modal` or `Confirm`, which says, as
+//! its view draws it, whether it is open. While one is, the window holds this machine's update
+//! back (`docs/releases.md`, "Install when idle"): a restart would lose what the user is filling.
+//! One way to make a dialog, so that none forgets it: `Modal::new` and `Confirm::new` are refused
+//! anywhere else (`tests/window_rules.rs`), but for the two Settings modals of `page.rs`, which
+//! hold no input of their own (every edit in them is a dialog, which holds), and What's new
+//! (`whats_new.rs`), which holds no input and is opened from the update's own button: left open,
+//! it would hold back the install it describes.
+//!
+//! A dialog is known by its id and the view that draws it (each machine's Settings has its own
+//! sections, so one id may be drawn by several views), and only its changes are said: nothing is
+//! read or drawn again for it at every frame.
+
+use std::rc::Rc;
+
+use gpui_design_system::{Confirm, Modal};
+use gpui_kit::{AnyWeakEntity, App, Context, ElementId, EntityId, Global, SharedString};
+
+/// What is told when the window goes from no dialog open to one, or back.
+pub type OnChange = Rc<dyn Fn(bool, &mut App)>;
+
+/// The dialogs open, by id and the view that draws them, and who is told.
+#[derive(Default)]
+struct Dialogs {
+    open: Vec<(ElementId, EntityId, AnyWeakEntity)>,
+    on_change: Option<OnChange>,
+}
+
+impl Global for Dialogs {}
+
+fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
+    let owner = cx.entity_id();
+    // Read first, written only on a change: writing a global tells its observers, and every
+    // draw of every dialog would have the window drawn again.
+    let at = cx.try_global::<Dialogs>().and_then(|dialogs| {
+        dialogs
+            .open
+            .iter()
+            .position(|(known, by, _)| known == id && *by == owner)
+    });
+    match (open, at) {
+        (true, None) => {
+            let weak = AnyWeakEntity::from(cx.weak_entity());
+            cx.default_global::<Dialogs>()
+                .open
+                .push((id.clone(), owner, weak));
+        }
+        (false, Some(at)) => {
+            cx.default_global::<Dialogs>().open.remove(at);
+        }
+        _ => return,
+    }
+    // Told once the view is drawn: the one told may update entities of its own.
+    cx.defer(|cx| {
+        let open = any_open(cx);
+        if let Some(on_change) = cx
+            .try_global::<Dialogs>()
+            .and_then(|dialogs| dialogs.on_change.clone())
+        {
+            on_change(open, cx);
+        }
+    });
+}
+
+/// The kit's `Modal`, open as `open` says.
+pub fn modal<T: 'static>(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    open: bool,
+    cx: &mut Context<T>,
+) -> Modal {
+    let id = id.into();
+    said(&id, open, cx);
+    Modal::new(id, title).open(open)
+}
+
+/// The kit's `Confirm`, open as `open` says.
+pub fn confirm<T: 'static>(
+    id: impl Into<ElementId>,
+    question: impl Into<SharedString>,
+    open: bool,
+    cx: &mut Context<T>,
+) -> Confirm {
+    let id = id.into();
+    said(&id, open, cx);
+    Confirm::new(id, question).open(open)
+}
+
+/// Whether a dialog is open; one whose view is gone is forgotten.
+pub fn any_open(cx: &mut App) -> bool {
+    let gone = cx.try_global::<Dialogs>().is_some_and(|dialogs| {
+        dialogs
+            .open
+            .iter()
+            .any(|(_, _, view)| view.upgrade().is_none())
+    });
+    if gone {
+        cx.default_global::<Dialogs>()
+            .open
+            .retain(|(_, _, view)| view.upgrade().is_some());
+    }
+    cx.try_global::<Dialogs>()
+        .is_some_and(|dialogs| !dialogs.open.is_empty())
+}
+
+/// `on_change` is told each time a dialog opens or closes, with whether one is open.
+pub fn on_change(on_change: OnChange, cx: &mut App) {
+    cx.default_global::<Dialogs>().on_change = Some(on_change);
+}

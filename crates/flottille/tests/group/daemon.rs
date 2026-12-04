@@ -55,6 +55,8 @@ mod subscriptions;
 mod tool_list_cost;
 #[path = "../update_staged.rs"]
 mod update_staged;
+#[path = "../update_when_idle.rs"]
+mod update_when_idle;
 #[path = "../whats_new.rs"]
 mod whats_new;
 #[path = "../window_parity.rs"]

@@ -19,7 +19,7 @@ use flottille_core::project::{branch_matches, cycle_sentence};
 use gpui_design_system::motion::{ENTER, MAX_STAGGER, STAGGER};
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu,
-    Modal, Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
+    Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
     changing, enter, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
@@ -2248,9 +2248,8 @@ impl ProjectSettingsPage {
                 "Where the project's tickets are.".to_owned(),
             ),
         };
-        let modal = Modal::new("settings-modal", title)
+        let modal = crate::dialogs::modal("settings-modal", title, self.dialog.is_some(), cx)
             .sentence(sentence)
-            .open(self.dialog.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close_dialog(cx)).ok();
             });

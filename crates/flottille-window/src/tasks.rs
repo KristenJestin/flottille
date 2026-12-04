@@ -883,37 +883,45 @@ impl TasksSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("task-removal", format!("Remove the task {name}?"))
-            .sentence("Agents can no longer run it, and it leaves the project's page.")
-            .action("Remove task")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "task-removal",
+            format!("Remove the task {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence("Agents can no longer run it, and it leaves the project's page.")
+        .action("Remove task")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     /// The dialog that picks the project a task is copied to: the others, a click on one copies.
     fn copy_modal(&self, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
-        let modal = Modal::new("task-copy-modal", format!("Copy the task {}", self.copy_of))
-            .sentence("Pick the project that gets it, with the same line and flags.")
-            .open(self.copying.is_some())
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.copying = None;
-                    cx.notify();
-                })
-                .ok();
-            });
+        let modal = crate::dialogs::modal(
+            "task-copy-modal",
+            format!("Copy the task {}", self.copy_of),
+            self.copying.is_some(),
+            cx,
+        )
+        .sentence("Pick the project that gets it, with the same line and flags.")
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.copying = None;
+                cx.notify();
+            })
+            .ok();
+        });
         let others: Vec<(String, String)> = self
             .shell
             .upgrade()
@@ -964,9 +972,8 @@ impl TasksSection {
             Some(Some(name)) => format!("Task {name}"),
             _ => "New task".to_owned(),
         };
-        let modal = Modal::new("task-modal", title)
+        let modal = crate::dialogs::modal("task-modal", title, self.editing.is_some(), cx)
             .sentence("A command line the project runs, by name. Never through a shell.")
-            .open(self.editing.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });

@@ -650,9 +650,8 @@ impl MachinesSection {
             true => ("Pair again", PAIR_AGAIN_SAID, "Pair again"),
             false => ("Connect to your hub", CONNECT_SAID, "Connect"),
         };
-        Modal::new(CONNECT_MODAL, title)
+        crate::dialogs::modal(CONNECT_MODAL, title, self.connect_open, cx)
             .sentence(said)
-            .open(self.connect_open)
             .takes_focus()
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| {
@@ -697,22 +696,26 @@ impl MachinesSection {
                 boxed("member-rename-name", Input::new(&field), cx),
             )
         });
-        Modal::new(RENAME_MODAL, format!("Rename {said}"))
-            .open(self.renaming.is_some())
-            .takes_focus()
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.renaming = None;
-                    cx.notify();
-                })
-                .ok();
+        crate::dialogs::modal(
+            RENAME_MODAL,
+            format!("Rename {said}"),
+            self.renaming.is_some(),
+            cx,
+        )
+        .takes_focus()
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.renaming = None;
+                cx.notify();
             })
-            .children(field)
-            .action(
-                Button::primary("member-rename-save", "Rename")
-                    .disabled(self.changing)
-                    .on_click(cx.listener(|this, _, _, cx| this.rename(cx))),
-            )
+            .ok();
+        })
+        .children(field)
+        .action(
+            Button::primary("member-rename-save", "Rename")
+                .disabled(self.changing)
+                .on_click(cx.listener(|this, _, _, cx| this.rename(cx))),
+        )
     }
 
     /// Change look: the five icons as a select, the eight colours as swatches, and the row as it
@@ -771,37 +774,41 @@ impl MachinesSection {
                 .into_any_element()
         });
         let _ = window;
-        Modal::new(LOOK_MODAL, format!("Change the look of {said}"))
-            .sentence("How this device is drawn here and on your other machines.")
-            .open(self.looking.is_some())
-            .takes_focus()
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.looking = None;
-                    cx.notify();
-                })
-                .ok();
+        crate::dialogs::modal(
+            LOOK_MODAL,
+            format!("Change the look of {said}"),
+            self.looking.is_some(),
+            cx,
+        )
+        .sentence("How this device is drawn here and on your other machines.")
+        .takes_focus()
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.looking = None;
+                cx.notify();
             })
-            .child(
-                stack(space::LG)
-                    .child(spaced(
-                        space::LG,
-                        Field::new("look-icon-field", "Icon", icons),
-                    ))
-                    .child(spaced(
-                        space::LG,
-                        Field::new("look-colour-field", "Colour", colours),
-                    ))
-                    .child(spaced(
-                        space::LG,
-                        Field::new("look-preview-field", "Preview", preview),
-                    )),
-            )
-            .action(
-                Button::primary("member-look-save", "Save")
-                    .disabled(self.changing)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_look(cx))),
-            )
+            .ok();
+        })
+        .child(
+            stack(space::LG)
+                .child(spaced(
+                    space::LG,
+                    Field::new("look-icon-field", "Icon", icons),
+                ))
+                .child(spaced(
+                    space::LG,
+                    Field::new("look-colour-field", "Colour", colours),
+                ))
+                .child(spaced(
+                    space::LG,
+                    Field::new("look-preview-field", "Preview", preview),
+                )),
+        )
+        .action(
+            Button::primary("member-look-save", "Save")
+                .disabled(self.changing)
+                .on_click(cx.listener(|this, _, _, cx| this.save_look(cx))),
+        )
     }
 
     // ── The page ──────────────────────────────────────────────────────────────────────────
@@ -1199,10 +1206,9 @@ impl MachinesSection {
             ),
         };
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("member-removal", question)
+        crate::dialogs::confirm("member-removal", question, self.removal.is_some(), cx)
             .sentence(sentence)
             .action(action)
-            .open(self.removal.is_some())
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.confirm_removal(cx)).ok();
             })

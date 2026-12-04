@@ -14,8 +14,8 @@ use gpui_design_system::fuzzy;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Block, Button, Card, EmptyLine, Field, FlatRow, Icon, LINE_GAP, LabelledLine, ListCard,
-    ListRow, Listing, Modal, Segmented, Select, SelectOption, Switch, Type, changing, fade, icon,
-    palette, presence, presence_of, space, tipped,
+    ListRow, Listing, Segmented, Select, SelectOption, Switch, Type, changing, fade, icon, palette,
+    presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1172,18 +1172,22 @@ impl ProjectItems {
                 repository_label(&self.project, &row.repository)
             );
         }
-        let mut modal = Modal::new("item-detail", format!("{} {}", row.label(), row.title))
-            .sentence(format!("{sentence}, {}.", row.state_said()))
-            .wide()
-            .takes_focus()
-            .cancel_label("Close")
-            .open(self.detail_open)
-            .on_close({
-                let this = this.clone();
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.close_detail(cx)).ok();
-                }
-            });
+        let mut modal = crate::dialogs::modal(
+            "item-detail",
+            format!("{} {}", row.label(), row.title),
+            self.detail_open,
+            cx,
+        )
+        .sentence(format!("{sentence}, {}.", row.state_said()))
+        .wide()
+        .takes_focus()
+        .cancel_label("Close")
+        .on_close({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.close_detail(cx)).ok();
+            }
+        });
         if let Some(url) = row.url.clone() {
             let this = this.clone();
             modal = modal.action(
