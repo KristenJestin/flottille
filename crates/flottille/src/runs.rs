@@ -3123,9 +3123,10 @@ pub(crate) fn is_going(daemon: &Daemon, id: &str) -> bool {
 
 /// Whether a run goes on that a restart to update would cut (#1548): an agent's or one the user
 /// started, a task that keeps running included (a stop marks it interrupted; nothing starts it
-/// again). A service of the machine, of no project (`start_service`), is not one: it stops with
-/// the daemon at any stop and is started again on demand.
+/// again). A service of the machine (its run is the service's, `services::Live::runs`) is not
+/// one: it stops with the daemon at any stop and is started again on demand.
 pub(crate) fn a_run_goes_on(daemon: &Daemon) -> bool {
+    let services = daemon.services.runs();
     daemon
         .mcp
         .runs
@@ -3133,7 +3134,7 @@ pub(crate) fn a_run_goes_on(daemon: &Daemon) -> bool {
         .lock()
         .unwrap()
         .values()
-        .any(|going| !going.run.project.is_empty() && going.end.borrow().is_none())
+        .any(|going| !services.contains(&going.run.id) && going.end.borrow().is_none())
 }
 
 /// Waits until the run is ready, or has ended: whether it is ready. A run that says no ready is

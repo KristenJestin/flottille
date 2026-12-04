@@ -92,6 +92,8 @@ struct State {
     /// That restart is Install when idle's, which choosing another setting cancels; the user's
     /// own Restart when idle stays.
     by_install: bool,
+    /// The wait for idle that runs: one at a time, an older one ends when it sees another.
+    waiting: u64,
 }
 
 /// What the daemon does of the updates on its own (`updates.toml`'s `check`).
@@ -367,14 +369,17 @@ fn start_download(daemon: &Arc<Daemon>) {
 /// Asks the restart once idle, once: `by_install` when Install when idle asks it. The user's ask
 /// wins over Install's, which a change of the setting would cancel.
 fn restart_when_idle(daemon: &Arc<Daemon>, by_install: bool) {
-    let already = {
+    let waiting = {
         let mut state = daemon.updates.state.lock().unwrap();
         let already = std::mem::replace(&mut state.when_idle, true);
         state.by_install = by_install && (!already || state.by_install);
-        already
+        (!already).then(|| {
+            state.waiting += 1;
+            state.waiting
+        })
     };
-    if !already {
-        tokio::spawn(when_idle(daemon.clone(), daemon.stopping()));
+    if let Some(waiting) = waiting {
+        tokio::spawn(when_idle(daemon.clone(), waiting, daemon.stopping()));
     }
     changed(daemon);
 }
@@ -443,11 +448,15 @@ fn restart(daemon: &Daemon) {
 }
 
 /// Restarts once idle (`busy`), unless the daemon stops first.
-async fn when_idle(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
+async fn when_idle(daemon: Arc<Daemon>, waiting: u64, mut stopping: watch::Receiver<bool>) {
     loop {
-        // Cancelled: another setting was chosen while Install's restart waited.
-        if !daemon.updates.state.lock().unwrap().when_idle {
-            return;
+        // Cancelled (another setting was chosen while Install's restart waited), or asked again
+        // since: the newer wait goes on alone.
+        {
+            let state = daemon.updates.state.lock().unwrap();
+            if !state.when_idle || state.waiting != waiting {
+                return;
+            }
         }
         if busy(&daemon).is_ok_and(|busy| !busy) {
             restart(&daemon);

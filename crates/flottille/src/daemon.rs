@@ -1035,8 +1035,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             continue;
         }
         match request.method.as_str() {
-            // The user's door alone, as `update.restart`: never a request carried from another
-            // machine.
+            // A `local` method, which a request carried from another machine is refused: such a
+            // request takes no hold.
             "update.hold" if update_hold.is_none() && asked_by.is_none() => {
                 update_hold = Some(crate::updates::Hold::take(&daemon));
             }
