@@ -1486,14 +1486,7 @@ impl SettingsPage {
             self.timings_pending = None;
         }
         match shown {
-            Ok(developer) => {
-                // The summary is read with the switch, and again each time it is said on.
-                if developer.timings {
-                    self.shell
-                        .perform(Command::TimingsSummary { copy: false }, cx);
-                }
-                self.developer = Some(developer);
-            }
+            Ok(developer) => self.developer = Some(developer),
             Err(why) if written => toast(
                 Toast::failure("Developer mode was not switched").detail(why),
                 cx,
@@ -1856,6 +1849,7 @@ impl SettingsPage {
                     )
                     .test_support(),
             )
+            .test_support()
     }
 
     /// Whether the daemon said the limit of tool results.

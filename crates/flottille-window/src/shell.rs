@@ -4973,6 +4973,10 @@ impl Shell {
                 if written {
                     self.actions.send(Command::TimingsFollow);
                 }
+                // The summary is read with the switch, and again each time it is said on.
+                if shown.as_ref().is_ok_and(|developer| developer.timings) {
+                    self.actions.send(Command::TimingsSummary { copy: false });
+                }
                 self.settings
                     .update(cx, |page, cx| page.developer_answered(shown, written, cx));
             }
