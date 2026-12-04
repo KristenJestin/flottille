@@ -493,10 +493,10 @@ fn a_session_page_says_its_ticket_in_workspace_not_in_its_header(cx: &mut TestAp
     });
     settle(cx);
     assert!(label(cx, "rail-about-ticket").is_none(), "said once");
-    // The header keeps the session's own title, and no line of what it is about.
+    // The header says what its row says (#1661), and no line of what it is about.
     assert_eq!(
         label(cx, "session-title").as_deref(),
-        Some("fix the login form")
+        Some("The login fails")
     );
     assert!(label(cx, "session-about-ticket").is_none());
     assert!(label(cx, "session-about-from-words").is_none());
