@@ -929,6 +929,74 @@ fn the_summary_counts_the_red_check_its_led_row_shows(cx: &mut TestAppContext) {
     );
 }
 
+/// The fake `gh` with no pull request, and the run 900 of `acme/api` `status`, ended `conclusion`.
+fn run_900(user: &User, status: &str, conclusion: &str) {
+    let branch = branch(user);
+    user.gh_script(json!({
+        "issues": {"acme/api": {}},
+        "pulls": {"acme/api": {}},
+        "runs": {"acme/api": []},
+        "run_views": {"acme/api": {"900": {
+            "databaseId": 900, "workflowName": "CI", "status": status, "conclusion": conclusion,
+            "url": "https://github.com/acme/api/actions/runs/900",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "headBranch": branch,
+            "jobs": [{"databaseId": 901, "name": "build", "status": status,
+                "conclusion": conclusion}]
+        }}}
+    }));
+}
+
+#[gpui_kit::test]
+fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut TestAppContext) {
+    let user = user(json!([
+        {"when": "lead the login work", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Login", "brief": "Fix the login form", "kind": "led",
+                "workspace": "login"}}}]},
+        {"when": "Fix the login form", "do": [
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
+            {"say": "Following the run."}
+        ]}
+    ]));
+    app(&user);
+    run_900(&user, "in_progress", "");
+    let (lead, number) = pilot(&user, "app", "lead the login work");
+    let led = allow(&user, &lead, number);
+    eventually("the led session follows its run", || {
+        user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| s["agent"] == led.as_str()))
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+    });
+    open(&shell, &lead, cx);
+    until(&shell, cx, "the led session's row", |cx| {
+        present(cx, format!("rail-row-{led}"))
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, session_summary_id(&lead)).as_deref(),
+        Some("leads 1"),
+        "a run still running is no red check"
+    );
+
+    // The run ends red: a round of the items reads it, and the following ends.
+    run_900(&user, "completed", "failure");
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    until(&shell, cx, "the summary counts the red run", |cx| {
+        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 red check")
+    });
+    assert_eq!(
+        label(cx, session_summary_part_id(&lead, "red")).as_deref(),
+        Some("1 red check")
+    );
+    // The summary alone says a red check: no led row says one, on this machine or another
+    // (`window_remote_tree`).
+}
+
 /// Whether the opacities of a fade went partway and ended whole.
 fn faded(fading: &[f32]) -> bool {
     fading.iter().any(|&o| o > 0.0 && o < 1.0) && fading.last() == Some(&1.0)
@@ -961,6 +1029,7 @@ fn parts(needs: usize) -> Option<Vec<flottille_core::leads::Part>> {
         .map(|at| flottille_core::leads::Led {
             needs_you: at < needs,
             red: false,
+            run_red: false,
             blocked_by: Vec::new(),
         })
         .collect();

@@ -19,7 +19,7 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::state::{AgentState, icon_id};
 use flottille_window::tree::{
-    by_machine_id, group_count_id, group_header_id, group_mark_id, group_remove_id,
+    by_machine_id, group_count_id, group_header_id, group_mark_id, group_menu_id, group_remove_id,
     group_rename_id, new_group_id, project_id, project_slot_id, projects_menu_id, session_id,
 };
 use gpui_design_system::motion::PANEL;
@@ -524,7 +524,8 @@ fn a_new_groups_heading_unfolds_and_no_row_jumps(cx: &mut TestAppContext) {
         ys.push(y(cx));
     }
     let id = group_id(&shell, "Work", cx);
-    let heading = f32::from(bounds(cx, group_header_id(&id)).size.height);
+    // The heading and the space above it.
+    let heading = f32::from(bounds(cx, part(&id, "head")).size.height);
     let end = *ys.last().unwrap();
     assert_eq!(end - before, heading, "the rows made room for the heading");
     assert!(
@@ -1093,8 +1094,82 @@ fn removing_a_group_from_its_menu_keeps_its_projects_and_folds_it_away(cx: &mut 
     });
 }
 
+/// The id of a part of the heading of the group `id`: its `title`, `rule` or `mark-slot`.
+fn part(id: &str, name: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("projects-list-group-{id}-{name}").into())
+}
+
 #[gpui_kit::test]
-fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
+fn a_group_heading_is_a_divider_with_its_name_and_count(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha", "bravo"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    settle(&shell, cx);
+
+    let header = bounds(cx, group_header_id(&id));
+    assert_eq!(header.size.height, px(26.), "a light heading");
+    assert_eq!(
+        label(cx, part(&id, "title")).as_deref(),
+        Some("Work"),
+        "its name as typed"
+    );
+    assert_eq!(label(cx, group_count_id(&id)).as_deref(), Some("1"));
+    let (title, rule, count) = (
+        bounds(cx, part(&id, "title")),
+        bounds(cx, part(&id, "rule")),
+        bounds(cx, group_count_id(&id)),
+    );
+    assert!(
+        title.right() < rule.left() && rule.right() < count.left(),
+        "the name, a rule, the count: {title:?} {rule:?} {count:?}"
+    );
+    assert_eq!(rule.size.height, px(1.), "the rule is a line");
+    assert!(
+        header.right() - count.right() <= px(8.),
+        "the count at the right end: {count:?} in {header:?}"
+    );
+    // The divider says where the group starts: its projects sit where the others do.
+    assert_eq!(
+        bounds(cx, project_id("alpha")).left(),
+        bounds(cx, project_id("bravo")).left(),
+        "a project of a group at the indent of a project outside any"
+    );
+}
+
+#[gpui_kit::test]
+fn a_group_heading_has_no_menu_button(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    cx.update(|window, cx| window.hover(group_header_id(&id), cx));
+    settle(&shell, cx);
+    // A button on the heading is the kit's trailing element of the group: the "⋯" was one. The
+    // menu itself, a context menu, draws nothing until it opens.
+    assert!(
+        !present(cx, part(&id, "trailing")),
+        "no button on the hovered heading"
+    );
+    assert!(!present(cx, group_menu_id(&id)), "and no menu shown");
+}
+
+#[gpui_kit::test]
+fn a_group_s_menu_opens_with_a_right_click(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    cx.update(|window, cx| window.right_click(group_header_id(&id), cx));
+    settle(&shell, cx);
+    assert!(present(cx, group_rename_id(&id)), "Rename… is offered");
+    assert!(present(cx, group_remove_id(&id)), "and Remove");
+    assert!(is_open(&shell, &id, cx), "a right click does not fold it");
+}
+
+#[gpui_kit::test]
+fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut TestAppContext) {
     let user = user();
     // The agent works until it is stopped.
     user.fake_script(json!({"turns": [{"when": "HANG", "do": [{"hang": true}]}]}));
@@ -1142,6 +1217,7 @@ fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
                 .any(|icon| header.contains(&icon.bounds().center()))
         })
     };
+    let name = bounds(cx, part(&id, "title"));
     cx.update(|window, cx| window.click(group_header_id(&id), cx));
     settle(&shell, cx);
     assert!(!is_open(&shell, &id, cx));
@@ -1149,6 +1225,20 @@ fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
     assert!(
         in_heading(cx),
         "the strongest mark of its projects: running"
+    );
+    let (slot, mark) = (
+        bounds(cx, part(&id, "mark-slot")),
+        bounds(cx, group_mark_id(&id)),
+    );
+    assert_eq!(slot.size.width, px(14.), "in a slot of its own");
+    assert!(
+        slot.contains(&mark.center()) && slot.right() <= bounds(cx, group_count_id(&id)).left(),
+        "before the count: {mark:?} in {slot:?}"
+    );
+    assert_eq!(
+        bounds(cx, part(&id, "title")),
+        name,
+        "the name never moves for it"
     );
 
     cx.update(|window, cx| window.click(group_header_id(&id), cx));

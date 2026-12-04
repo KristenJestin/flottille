@@ -597,8 +597,11 @@ impl Daemon {
         self.in_store(|| read(&events.store))
     }
 
-    /// Writes the store, the change and its event (when it has one) in one transaction of
-    /// `write`'s own, then hands the event to the subscribers, under the same lock as `emit`.
+    /// Writes the store, the change and its event (when it has one), then hands the event to the
+    /// subscribers, under the same lock as `emit`: no other read or write of the daemon comes
+    /// between what `write` reads and what it writes. The lock is not an SQL transaction: each
+    /// statement is committed as it runs, and several are whole only in a store method that opens
+    /// a transaction of its own.
     #[track_caller]
     pub fn write<T, E: Into<Option<Event>>>(
         &self,

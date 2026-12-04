@@ -16,7 +16,7 @@ use flottille_core::protocol::Event;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
-use flottille_window::leads::{led_pull_id, led_row_id, led_waits_id};
+use flottille_window::leads::{led_row_id, led_waits_id};
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
 use flottille_window::project::{SessionLine, session_end_id, session_menu_id, session_row_id};
@@ -25,7 +25,7 @@ use flottille_window::shell::Selection;
 use flottille_window::state::{Mark, mark_id};
 use flottille_window::tree::{session_id, session_mark_id};
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
@@ -2531,7 +2531,7 @@ fn red_pull_on(server: &Machine, branch: &str) {
 }
 
 #[gpui_kit::test]
-fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agents(
+fn a_led_session_on_another_machine_with_a_failing_pull_request_has_no_red_mark_on_its_row(
     cx: &mut TestAppContext,
 ) {
     let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
@@ -2583,16 +2583,111 @@ fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agen
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
 
-    // Its row among the Agents says the failing pull request, as one of this machine's does.
-    let pull = led_pull_id(&row);
-    until(&shell, cx, "its failing pull request on its row", |cx| {
-        label(cx, pull.clone()).as_deref() == Some("#12, checks failing")
+    // Its pilot's summary counts its red check, as one of this machine's; its row among the
+    // Agents says none, as one of this machine's does not (#1494).
+    until(&shell, cx, "the summary counts its red check", |cx| {
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
+            == Some("leads 1 · 1 red check")
     });
-    // Its pilot's summary counts its red check, as one of this machine's.
-    assert_eq!(
-        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref(),
-        Some("leads 1 · 1 red check")
-    );
+    until(&shell, cx, "its row among the Agents", |cx| {
+        led_row_drawn(cx, &row, &agent)
+    });
+    settle(&shell, cx);
+    assert!(no_red_mark(cx, &["#12, checks failing", "#12"]));
+}
+
+/// Whether the row of the led session `row` (`agent` on its machine) is among its pilot's
+/// Agents: a row of its own, or its launch's.
+fn led_row_drawn(cx: &mut VisualTestContext, row: &str, agent: &str) -> bool {
+    present(cx, led_row_id(row)) || present(cx, launch_id(agent))
+}
+
+/// Whether no element of the window is labelled with one of `labels`: a red mark of a led row,
+/// as it was labelled before the summary alone said red checks.
+fn no_red_mark(cx: &mut VisualTestContext, labels: &[&str]) -> bool {
+    cx.update(|window, _| {
+        labels
+            .iter()
+            .all(|label| window.find_all_by_label(label).is_empty())
+    })
+}
+
+/// `server`'s fake `gh` with no pull request, and its run 900 `status`, ended `conclusion`.
+fn run_900_on(server: &Machine, branch: &str, status: &str, conclusion: &str) {
+    server.user.gh_script(json!({
+        "issues": {"acme/app": {}},
+        "pulls": {"acme/app": {}},
+        "runs": {"acme/app": []},
+        "run_views": {"acme/app": {"900": {
+            "databaseId": 900, "workflowName": "CI", "status": status, "conclusion": conclusion,
+            "url": "https://github.com/acme/app/actions/runs/900",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "headBranch": branch,
+            "jobs": [{"databaseId": 901, "name": "build", "status": status,
+                "conclusion": conclusion}]
+        }}}
+    }));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red_check_off_its_row(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server_as(runner().with_fake_gh());
+    // On server, the led session follows its run.
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "forge", "arguments": {"action": "follow_run", "run": 900}}},
+            {"say": "Following the run."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let (_workspace, branch) = workspace_there(&server, &agent);
+    // Its project there takes its GitHub remote and settings from `red_pull_on`; the script
+    // `run_900_on` writes then has no pull request, so only its run can be red.
+    red_pull_on(&server, &branch);
+    run_900_on(&server, &branch, "in_progress", "");
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    eventually("it follows its run on server", || {
+        server.user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .is_some_and(|subscriptions| {
+                subscriptions
+                    .iter()
+                    .any(|s| s["agent"] == agent.as_str() && s["source"] == "run")
+            })
+    });
+
+    let (shell, cx) = window(&pc, cx);
+    let row = elsewhere_id("server", &agent);
+    until(&shell, cx, "the pilot's row", |cx| {
+        present(cx, session_id(&pilot))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+    until(&shell, cx, "the pilot's summary", |cx| {
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref() == Some("leads 1")
+    });
+
+    // The run ends red on server: its pilot counts it, as one of this machine's, and its row
+    // here says no red mark, as one of this machine's does not.
+    run_900_on(&server, &branch, "completed", "failure");
+    until(&shell, cx, "the summary counts it", |cx| {
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
+            == Some("leads 1 · 1 red check")
+    });
+    assert!(led_row_drawn(cx, &row, &agent), "its row is still there");
+    settle(&shell, cx);
+    assert!(no_red_mark(
+        cx,
+        &["Run 900 of app, ended failure", "Run 900"]
+    ));
 }
 
 #[gpui_kit::test]

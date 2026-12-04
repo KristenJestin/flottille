@@ -1142,6 +1142,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN purpose TEXT;
     ALTER TABLE turn_usage ADD COLUMN review TEXT;
 ",
+    "
+    -- The log is read by name (the marks read back, the workspaces' branches): an index finds
+    -- them without walking every event, however many there are. A store may have it already,
+    -- made by hand before this migration.
+    CREATE INDEX IF NOT EXISTS events_by_name ON events (name, seq);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4245,20 +4251,7 @@ impl Store {
     /// Keeps a message for another machine, after those kept before it; one of an id kept already
     /// is not kept again.
     pub fn keep_outgoing(&mut self, outgoing: &Outgoing) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO outbox (id, machine, name, launch, message, back, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                outgoing.id,
-                outgoing.machine,
-                outgoing.name,
-                outgoing.launch,
-                outgoing.message.to_string(),
-                outgoing.back,
-                outgoing.at as i64,
-            ],
-        )?;
-        Ok(())
+        insert_outgoing(&self.connection, outgoing)
     }
 
     /// The messages kept for `machine` (any, when `None`), in the order they are sent.
@@ -4303,6 +4296,18 @@ impl Store {
     pub fn forget_outgoing(&mut self, id: &str) -> Result<()> {
         self.connection
             .execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Keeps `outgoing` in the place of the messages kept as `forgotten`, in one transaction: a
+    /// keep the store refuses forgets none of them.
+    pub fn replace_outgoing(&mut self, forgotten: &[String], outgoing: &Outgoing) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for id in forgotten {
+            transaction.execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        }
+        insert_outgoing(&transaction, outgoing)?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -4561,6 +4566,26 @@ impl Store {
             params![agent, held.to_string()],
         )?;
         Ok(())
+    }
+
+    /// Keeps what the session holds now, with the event `name` of `data` that tells it, in one
+    /// transaction.
+    pub fn set_agent_held_told(
+        &mut self,
+        agent: &str,
+        held: &Value,
+        name: &str,
+        data: Value,
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO agent_subjects (agent, held) VALUES (?1, ?2) \
+             ON CONFLICT (agent) DO UPDATE SET held = excluded.held",
+            params![agent, held.to_string()],
+        )?;
+        let event = append_agent_event(&transaction, agent, name, data)?;
+        transaction.commit()?;
+        Ok(event)
     }
 
     /// Keeps the subject said now, with its `agent.updated` event, in one transaction.
@@ -5001,7 +5026,7 @@ impl Store {
         let mut branches = HashMap::new();
         let mut statement = self.connection.prepare_cached(
             "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
-             json_extract(data, '$.branch') FROM events \
+             json_extract(data, '$.branch') FROM events INDEXED BY events_by_name \
              WHERE name IN ('workspace.created', 'workspace.changed') \
              AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
         )?;
@@ -5322,8 +5347,8 @@ impl Store {
     pub fn events_named(&self, names: &[&str], after: u64) -> Result<Vec<Event>> {
         let marks = vec!["?"; names.len()].join(", ");
         let mut statement = self.connection.prepare(&format!(
-            "SELECT seq, at, name, data FROM events WHERE seq > ?1 AND name IN ({marks}) \
-             ORDER BY seq"
+            "SELECT seq, at, name, data FROM events INDEXED BY events_by_name \
+             WHERE seq > ?1 AND name IN ({marks}) ORDER BY seq"
         ))?;
         let values = std::iter::once(rusqlite::types::Value::from(after as i64)).chain(
             names
@@ -5952,6 +5977,24 @@ impl Space<'_> {
     }
 }
 
+/// Keeps `outgoing` after the messages kept before it; one of an id kept already is not kept again.
+fn insert_outgoing(connection: &Connection, outgoing: &Outgoing) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO outbox (id, machine, name, launch, message, back, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            outgoing.id,
+            outgoing.machine,
+            outgoing.name,
+            outgoing.launch,
+            outgoing.message.to_string(),
+            outgoing.back,
+            outgoing.at as i64,
+        ],
+    )?;
+    Ok(())
+}
+
 /// Records a launch, in place of the one of the same name with the same machine: a launch `in`
 /// already recorded keeps its workspace, its name and its id, as `place_launch` alone writes them.
 /// A launch `out` the user's answer settled (`decide_launch`) is never made held again by the
@@ -6546,6 +6589,87 @@ mod tests {
         store.set_notification_cursor(9).unwrap();
         store.set_notification_cursor(7).unwrap();
         assert_eq!(store.notification_cursor().unwrap(), Some(9));
+    }
+
+    /// The plan of each statement `read` runs, as `EXPLAIN QUERY PLAN` says it.
+    fn plans_of(store: &mut Store, read: impl FnOnce(&Store) -> Result<()>) -> Vec<String> {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&ran);
+        store
+            .connection
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(statement, _) = event {
+                        let sql = statement
+                            .expanded_sql()
+                            .unwrap_or_else(|| statement.sql().into_owned());
+                        into.lock().unwrap().push(sql);
+                    }
+                }),
+            )
+            .unwrap();
+        read(store).unwrap();
+        store
+            .connection
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let ran = std::mem::take(&mut *ran.lock().unwrap());
+        ran.iter()
+            .map(|sql| {
+                let mut plan = store
+                    .connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let lines = plan
+                    .query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|line| line.unwrap())
+                    .collect::<Vec<_>>();
+                format!("{sql}\n{}", lines.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_reads_of_events_by_name_use_an_index() {
+        let mut store = Store::open_in_memory().unwrap();
+        let plans = plans_of(&mut store, |store| {
+            store.events_named(&["vault.asked", "vault.ask_joined"], 0)?;
+            store.events_named(&["agent.reported"], 1_000)?;
+            store.last_event_named("provider.judge_changed")?;
+            store.workspace_branches(None)?;
+            store.workspace_branches(Some("app"))?;
+            Ok(())
+        });
+        let of_the_log: Vec<_> = plans
+            .iter()
+            .filter(|plan| plan.contains("FROM events"))
+            .collect();
+        assert_eq!(of_the_log.len(), 5, "{plans:#?}");
+        for plan in of_the_log {
+            assert!(plan.contains("USING INDEX events_by_name"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction.commit().unwrap();
+        connection
+            .execute_batch("CREATE INDEX events_by_name ON events (name, seq);")
+            .unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     }
 
     #[test]
@@ -10620,6 +10744,27 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].id, "a");
         assert_eq!(ids(&store, None), ["c"]);
+    }
+
+    #[test]
+    fn a_keep_that_the_store_refuses_after_the_forget_leaves_the_waiting_message_in_place() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_outgoing(&kept("close-a1", "m1", 1)).unwrap();
+        // The store refuses every new message, as a full disk or a busy database would.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER outbox_refused BEFORE INSERT ON outbox \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+
+        let replaced = store.replace_outgoing(&["close-a1".into()], &kept("close-a1", "m1", 2));
+
+        assert!(replaced.is_err());
+        let waiting = store.outgoing(Some("m1")).unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!((waiting[0].id.as_str(), waiting[0].at), ("close-a1", 1));
     }
 
     #[test]

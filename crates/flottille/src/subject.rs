@@ -34,13 +34,10 @@ const TAKES: &[&str] = &[
     "subscribe",
 ];
 
-/// The session's subject as last said, which `agent.list` and the tree carry: `null` while it
-/// never held anything. Kept by `refresh`, so that a list derives nothing.
-pub fn said(daemon: &Daemon, agent: &Agent) -> Value {
-    let mut said = daemon
-        .read(|store| store.agent_subject(&agent.id))
-        .map(|(_, said)| said)
-        .unwrap_or(Value::Null);
+/// The session's subject as last said, which `agent.list` and the tree carry, from `said` as
+/// `agent_subjects` keeps it: `null` while it never held anything. Kept by `refresh`, so that a
+/// list derives nothing.
+pub fn said(daemon: &Daemon, agent: &Agent, mut said: Value) -> Value {
     // A subject kept before `url` was said has none: its ticket's page, as the items last read
     // it, is given when it is read, so that a window always has what its Open button opens.
     if said["kind"] == "ticket"
