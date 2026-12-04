@@ -186,7 +186,6 @@ mod tests {
             "startup failure",
             "failed",
             "error",
-            "stopped",
         ] {
             assert!(run_ended_red(red), "{red}");
         }
@@ -200,5 +199,8 @@ mod tests {
         ] {
             assert!(!run_ended_red(green), "{green}");
         }
+        // A Bitbucket run someone stopped is not red, as a stopped check of a pull request is
+        // neither failing nor running.
+        assert!(!run_ended_red("stopped"));
     }
 }

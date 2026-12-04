@@ -1112,3 +1112,40 @@ fn a_followed_run_that_ended_is_said_on_its_session_s_line() {
     assert_eq!(said["repository"], "api", "{said}");
     assert_eq!(said["result"], "successful", "{said}");
 }
+
+#[test]
+fn a_run_over_before_it_is_followed_takes_the_place_of_a_red_one() {
+    let (user, id, mcp) = setup();
+    // The run 91 is followed to its end, red.
+    let mut script = gh_script();
+    script["run_views"]["acme/web"]["91"] = json!({
+        "databaseId": 91, "workflowName": "Nightly", "status": "in_progress",
+        "conclusion": "", "headBranch": "app/login",
+        "url": "https://github.com/acme/web/actions/runs/91",
+        "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z", "jobs": []
+    });
+    user.gh_script(script.clone());
+    follow_run(&user, &id, &mcp, "web", 91);
+    script["run_views"]["acme/web"]["91"]["status"] = json!("completed");
+    script["run_views"]["acme/web"]["91"]["conclusion"] = json!("failure");
+    user.gh_script(script);
+    a_round(&user);
+    assert_eq!(run_said(&user, &id)["result"], "failure");
+
+    // The run 43 is green before the agent follows it: it is answered at once, and it is the last
+    // run of the session that ended, read once, no other call.
+    bkt_with_run(
+        &user,
+        completed("SUCCESSFUL"),
+        json!([step("{step-e2e}", "e2e", "COMPLETED", "SUCCESSFUL")]),
+    );
+    let answer = follow_run(&user, &id, &mcp, "api", 43);
+    assert!(
+        answer.contains("Nothing is followed: it has ended."),
+        "{answer}"
+    );
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 43, "{said}");
+    assert_eq!(said["repository"], "api", "{said}");
+    assert_eq!(said["result"], "successful", "{said}");
+}
