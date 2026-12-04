@@ -156,10 +156,16 @@ pub(super) async fn follow_run(
             result,
             seconds,
             failed,
-        } => Outcome::Done(super::masked(&format!(
-            "{said}: {}\nNothing is followed: it has ended.",
-            ended(&result, seconds, &failed)
-        ))),
+        } => {
+            // Over before it was followed, it is still the last run of the session that ended,
+            // as one followed to its end is: a green one takes a red one's place.
+            let target = target(place, repository, forge, &started);
+            kept_ended(daemon, agent, &target, &result);
+            Outcome::Done(super::masked(&format!(
+                "{said}: {}\nNothing is followed: it has ended.",
+                ended(&result, seconds, &failed)
+            )))
+        }
         _ => {
             let said = super::masked(&format!("{said}, has not ended."));
             Outcome::Done(said + &follow(daemon, agent, place, repository, forge, Some(started)))
@@ -371,7 +377,9 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                 "{head}{}\nYour following of it is over.",
                 ended(&result, seconds, &failed)
             );
-            subscriptions::delivered(daemon, subscription, &body);
+            if subscriptions::delivered(daemon, subscription, &body) {
+                kept_ended(daemon, &subscription.agent, &subscription.target, &result);
+            }
         }
         Seen::Waiting(why) => {
             if seen_now["waiting"] != why.as_str() {
@@ -398,6 +406,36 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                 keep(daemon, subscription, seen_now);
             }
         }
+    }
+}
+
+/// The run `target` that `agent` followed ended with `result`: its session (the root of its
+/// tree) keeps it as the last followed run that ended, in place of the one before, which its
+/// tree's line says (`run`, `tree::summary`) and a pilot counts as a red check when it ended red
+/// (`flottille_core::leads::run_ended_red`). Told as `agent.updated` with what it keeps, in the
+/// same write, so that every client, and another machine's ghost of the session, reads its line
+/// again.
+fn kept_ended(daemon: &Daemon, agent: &str, target: &Value, result: &str) {
+    let run = json!({"run": target["run"], "forge": target["forge"],
+        "project": target["project"], "repository": target["repository"],
+        "result": result, "link": target["link"]});
+    let root = crate::tree::root_of(daemon, agent);
+    let kept = daemon.write(|store| {
+        let (mut held, _) = store.agent_subject(&root)?;
+        if !held.is_object() {
+            held = json!({});
+        }
+        held["run"] = run.clone();
+        let event = store.set_agent_held_told(
+            &root,
+            &held,
+            "agent.updated",
+            json!({"agent": root, "run": run}),
+        )?;
+        Ok(((), Some(event)))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: agent {root}: the end of its run was not kept: {error}");
     }
 }
 

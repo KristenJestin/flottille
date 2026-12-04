@@ -1197,9 +1197,10 @@ fn queue(daemon: &Daemon, subscription: &Subscription, body: &str) -> bool {
     .is_some()
 }
 
-/// Delivers `body` to the agent and ends the subscription.
-pub fn delivered(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
-    deliver(daemon, subscription, body, "delivered");
+/// Delivers `body` to the agent and ends the subscription; false when it had ended meanwhile,
+/// which wakes nobody.
+pub fn delivered(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) -> bool {
+    deliver(daemon, subscription, body, "delivered")
 }
 
 /// Delivers `body` to the agent, the subscription going on: a run that waits on a manual step,
@@ -1219,10 +1220,10 @@ pub fn tell(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
     );
 }
 
-fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &str) {
+fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &str) -> bool {
     // A subscription the user cancelled while the source was reading wakes nobody.
     if !end(daemon, subscription, why) {
-        return;
+        return false;
     }
     deliveries::deliver(
         daemon,
@@ -1232,6 +1233,7 @@ fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &
         body,
         approval::BETWEEN_TURNS,
     );
+    true
 }
 
 /// What the agent asked to be woken for.

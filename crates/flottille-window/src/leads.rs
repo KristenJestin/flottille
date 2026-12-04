@@ -1,8 +1,9 @@
 //! What the window says of the sessions a pilot leads (`docs/design.md` §10, "A pilot sums up"):
 //! the summary on its sidebar row, and one short row each among its Agents, in the rail of its
-//! page: the state mark, the session's own title, what it waits for when that is the user or
-//! someone named, and its pull request when its checks failed. A click opens the session. A
-//! session launched on another machine has its row there already, which takes the last two. A row
+//! page: the state mark, the session's own title and what it waits for when that is the user or
+//! someone named; a red check is the summary's alone, on no row (#1494). A click opens the
+//! session. A session launched on another machine has its row there already, which takes the
+//! last of them. A row
 //! sits under its pilot's, indented and joined by the branch line as a child's is, after the
 //! pilot's own children. Rows unfold, fold away and slide; what they say fades as it changes and
 //! folds away as it leaves.
@@ -11,8 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Icon, Item, Listing, Type as _, changed, fade, hoverable, icon, palette, presence, space,
-    tipped_when_cut,
+    Item, Listing, Type as _, changed, fade, hoverable, palette, presence, space, tipped_when_cut,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
@@ -29,7 +29,7 @@ use crate::state::{AgentState, StateIcon, Status};
 
 /// The element id of a led session's row among its pilot's Agents, labelled with its title; `key`
 /// is the led session's row id. A session of another machine launched from here keeps the row of
-/// its launch, which takes only what [`led_waits_id`] and [`led_pull_id`] name.
+/// its launch, which takes only what [`led_waits_id`] names.
 pub fn led_row_id(key: &str) -> ElementId {
     ElementId::Name(format!("rail-led-{key}").into())
 }
@@ -44,11 +44,6 @@ pub fn led_waits_id(key: &str) -> ElementId {
     ElementId::Name(format!("rail-led-waits-{key}").into())
 }
 
-/// The element id of a led session's pull request whose checks failed: `#12, checks failing`.
-pub fn led_pull_id(key: &str) -> ElementId {
-    ElementId::Name(format!("rail-led-pull-{key}").into())
-}
-
 /// What a pilot's page says of one session it leads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LedLine {
@@ -61,8 +56,6 @@ pub struct LedLine {
     /// What it waits for, when that is the user or someone named: `needs you: a permission`,
     /// `waits for Maya · review of #12`.
     pub waits: Option<String>,
-    /// The number of its pull request, while its checks failed.
-    pub failing: Option<u64>,
 }
 
 /// Whether `session` is one its pilot `pilot` leads, as its summary counts and its Agents list:
@@ -116,7 +109,6 @@ pub fn led_lines<'a>(pilot: &str, sessions: impl IntoIterator<Item = &'a Session
             mark: session.mark,
             title: session.title.clone(),
             waits: waits_on_someone(session),
-            failing: failing(session),
         })
         .collect()
 }
@@ -146,8 +138,8 @@ pub fn led_lines_of(snapshot: &crate::model::Snapshot, pilot: &str) -> Vec<LedLi
 
 /// What each pilot says of the sessions it leads, by its row id, from the tree's lines alone, as
 /// every client says it (`flottille_core::leads`): the same sessions its Agents list, wherever
-/// their rows sit, a check red when the pull request its line says has failing checks. A pilot
-/// that leads none has none.
+/// their rows sit, a check red when the pull request its line says has failing checks or the last
+/// run it followed ended red. A pilot that leads none has none.
 pub fn summaries<'a>(
     sessions: impl IntoIterator<Item = &'a Session>,
 ) -> HashMap<String, Vec<flottille_core::leads::Part>> {
@@ -172,6 +164,7 @@ pub fn summaries<'a>(
                 .map(|session| flottille_core::leads::Led {
                     needs_you: session.mark == Some(AgentState::NeedsYou),
                     red: failing(session).is_some(),
+                    run_red: session.run_red,
                     blocked_by: session
                         .blocked
                         .as_ref()
@@ -207,8 +200,6 @@ pub struct LedRows {
     /// The state whose ink the words of each session took last: the one it waits for, and a need
     /// of the user nothing here names, which its mark says.
     inks: HashMap<String, AgentState>,
-    /// The last failing pull request each row said.
-    failed: HashMap<String, u64>,
 }
 
 /// What a led session's row says beyond its title, the same on a row of its own and on the row of
@@ -218,8 +209,6 @@ pub(crate) struct Facts {
     pub waits: Option<SharedString>,
     /// The state whose ink the last words take, which they keep as they leave.
     pub ink: Option<AgentState>,
-    /// Its failing pull request, drawn while it unfolds and folds away.
-    pub pull: Option<AnyElement>,
 }
 
 impl LedRows {
@@ -246,9 +235,6 @@ impl LedRows {
             }
             if line.waits.is_some() || state == AgentState::NeedsYou {
                 self.inks.insert(line.key.clone(), state);
-            }
-            if let Some(number) = line.failing {
-                self.failed.insert(line.key.clone(), number);
             }
         }
         self.lines = Some(lines);
@@ -282,7 +268,6 @@ impl LedRows {
         self.statuses.retain(|key, _| kept.contains(key));
         self.asked.retain(|key, _| kept.contains(key));
         self.inks.retain(|key, _| kept.contains(key));
-        self.failed.retain(|key, _| kept.contains(key));
     }
 
     /// The title of the led session `key`, as its pilot was last given it.
@@ -300,49 +285,17 @@ impl LedRows {
     }
 
     /// What the session `key` says beyond its title, while it is one the pilot leads.
-    pub(crate) fn facts(&self, key: &str, window: &mut Window, cx: &mut App) -> Facts {
+    pub(crate) fn facts(&self, key: &str) -> Facts {
         let line = self.lines.iter().flatten().find(|line| line.key == key);
-        self.said(key, line, window, cx)
+        self.said(key, line)
     }
 
-    fn said(&self, key: &str, line: Option<&LedLine>, window: &mut Window, cx: &mut App) -> Facts {
-        let failing = line.and_then(|line| line.failing);
-        let t = fade(
-            ElementId::Name(format!("rail-led-pull-fade-{key}").into()),
-            failing.is_some(),
-            PANEL,
-            window,
-            cx,
-        );
-        let p = palette(cx);
-        let pull = failing
-            .or_else(|| self.failed.get(key).copied().filter(|_| t > 0.0))
-            .map(|number| {
-                div()
-                    .id(led_pull_id(key))
-                    .aria_label(SharedString::from(format!("#{number}, checks failing")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::XS)
-                    .max_w(px(80.) * t)
-                    .ml(space::XS * t)
-                    .opacity(t)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .child(SharedString::from(format!("#{number}")))
-                    .child(icon(Icon::Close).size(px(11.)).text_color(p.fail))
-                    .test_support()
-                    .into_any_element()
-            });
+    fn said(&self, key: &str, line: Option<&LedLine>) -> Facts {
         Facts {
             waits: line
                 .and_then(|line| line.waits.clone())
                 .map(SharedString::from),
             ink: self.inks.get(key).copied(),
-            pull,
         }
     }
 
@@ -360,7 +313,7 @@ impl LedRows {
         let mut drawn = Vec::new();
         for slot in self.rows.rows() {
             let (key, line) = (slot.key, slot.value);
-            let facts = self.said(key, Some(line), window, cx);
+            let facts = self.said(key, Some(line));
             let title = SharedString::from(line.title.clone());
             let title_id = ElementId::Name(format!("rail-led-title-{key}").into());
             // A new title fades in over the old one.
@@ -431,8 +384,7 @@ impl LedRows {
                                 .flex()
                                 .items_center()
                                 .child(mark_column(div().children(self.marks.get(key).cloned())))
-                                .child(heading)
-                                .children(facts.pull),
+                                .child(heading),
                         )
                         .child(second_line_column(below)),
                 )

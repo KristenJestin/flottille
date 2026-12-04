@@ -1215,12 +1215,15 @@ another ticket in hand, opened a pull request, or what it held was closed or mer
 only the title of its ticket or pull request changed, or the checks of its pull request. Told once
 per change, against what was last said; a session's first subject is one too. A burst of
 events of the items is one change: each session it concerns is told at most once for it. An
-ended session is told no more: it keeps the subject it had when it ended.
+ended session is told no more: it keeps the subject it had when it ended. It is told too, with
+`run` instead of `subject`, when a run its tree followed ended (`docs/forges.md`, "Following a
+run"): its root is the agent.
 
 | Field | |
 |---|---|
 | `agent` | |
 | `subject` | As `agent.list` gives it (`docs/protocol.md`): `null` when it holds nothing and never did, and when the ticket linked to its workspace, all it had, is unlinked. |
+| `run` | Instead of `subject`: the run that ended, as `agent.list` gives it (`run`). |
 
 #### `agent.detached`
 

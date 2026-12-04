@@ -1332,14 +1332,17 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   same: the count of the live sessions it leads; those that ask something of the user (every
   request its pilot hears, #1305: a question, a vault entry, a call held, a connection), its own
   launches of a led session held for the user's approval counted there too; those whose pull
-  request's checks ended red; those blocked by someone else, with who (`blocked` of the tree's
+  request's checks ended red or the last run they followed ended red (`run` of the tree's line,
+  #1494), each counted once; those blocked by someone else, with who (`blocked` of the tree's
   line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
-  check is the pull request its tree's line says, never one a page of this window happened to
-  read. A part with a zero is not said. A pilot that leads nothing has no summary and its
-  row says what it is about, as any session's. The summary unfolds and fades in after the place
-  when it first leads a session, its words fade as they change, and it folds away once it leads
-  none.
+  check is the pull request or the run its tree's line says, never one a page of this window
+  happened to read. The summary alone says a red check: no led row among the Agents says one,
+  of this machine or another, its mark and line 2 saying its state (the maintainer's choice,
+  #1494, confirming #1630). A part with a zero is not said. A pilot that
+  leads nothing has no summary and its row says what it is about, as any session's. The summary
+  unfolds and fades in after the place when it first leads a session, its words fade as they
+  change, and it folds away once it leads none.
   **The Agents panel of a session** (#1537) is one list of everything it launched: one-shot
   children, reviews and lasting launched sessions, of this machine and of others, in one tree
   (`agent.tree` holds the sessions an agent of the tree leads as that agent's children). **One row
@@ -2035,19 +2038,20 @@ nothing built, in [`extensions.md`](extensions.md).
 ## 14. Defaults taken, to confirm
 
 - A pilot's summary and the sessions it leads (#1452, #1610): a red check is a led session's pull
-  request whose checks failed, as its tree's line says it; a run it follows that ends red is not
-  counted yet (the window learns its end only as the following closes; #1494 has the tree's line
-  say a followed run's conclusion). A session it leads in another project sits among that
+  request whose checks failed, or the last run its tree followed when it ended red (anything but
+  a success, a skip or a stop, as a pull request's check: a cancelled GitHub run is red, a
+  stopped Bitbucket one is not), as its tree's line says them (#1494); the next run it follows
+  that ends, or that `follow_run` finds over already, takes that run's place, so a green one
+  clears it, and nothing else does. A session it leads in another project sits among that
   project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
   only once it leads a session; a launch held for the user before that is said by its card and by
   the row's mark.
 - Ending a launch of another machine from this window (closed through this
   machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
   opened in its launcher's page, Stop stops it on its machine. The "Detach from its lead" of a
-  led session is in its page's rail menu until that row menu comes (#1536); a lasting launch's row
-  no longer shows its red check, its mark and line 2 say its state. A child an agent of another
-  machine launched here leaves the sidebar once its launcher's session is a row of the window
-  (`launched_from.session`), and is a row of its launcher's panel, under that agent
+  led session is in its page's rail menu until that row menu comes (#1536). A child an agent of
+  another machine launched here leaves the sidebar once its launcher's session is a row of the
+  window (`launched_from.session`), and is a row of its launcher's panel, under that agent
   (`launched_from.agent`), as on its launcher's machine.
 - What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
   led session among the roots of `agent.list` and of the light list another machine reads
