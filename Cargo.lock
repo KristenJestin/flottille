@@ -3099,7 +3099,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.26#de15cbb2e35d1734334e2cb0f2238cfad51aaa92"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.27#c23097f77d90da58246e31dc37745066a0ef2c1d"
 dependencies = [
  "gpui-kit",
  "qrcodegen",

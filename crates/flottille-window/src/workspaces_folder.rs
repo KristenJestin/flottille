@@ -5,13 +5,14 @@
 //!
 //! Only the workspaces made after a change follow it: the section says so.
 //!
-//! In Settings, a folder of one's own is typed in a dialog of the window's host, never on the
-//! page (#1145): choosing "A folder you choose" opens it, and the page then says the folder and
-//! holds Change. A project's own Settings still type it in place.
+//! A folder of one's own is typed in a dialog, never on the page (#1145, #1650): choosing "A
+//! folder you choose" (in a project's settings, "A folder for this project") opens it, and the
+//! page then says the folder and holds Change. Settings' dialog is drawn by the window's host, a
+//! project's beside its settings' modal, as its other dialogs are.
 
 use gpui_design_system::{
     Button, Field, Modal, RadioChoices, Section, Skeleton, Toast, Type as _, awaiting, changing,
-    follow_theme, palette, presence, presence_of, space, toast,
+    follow_theme, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -25,7 +26,8 @@ use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
 
-/// The id of the dialog Settings' folder of one's own is typed in.
+/// The id of the dialog Settings' folder of one's own is typed in; a project's is
+/// `workspaces-dialog-<project>`.
 pub const MODAL: &str = "workspaces-dialog";
 
 /// What the section says of which workspaces a change reaches.
@@ -116,7 +118,8 @@ pub struct WorkspacesFolder {
     writing: Option<Place>,
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
-    /// The window's host, when the folder is typed in a dialog (Settings).
+    /// The window's host, when it draws the dialog (Settings); a project's settings draw their
+    /// own.
     modals: Option<Entity<Modals>>,
     /// The dialog is open.
     editing: bool,
@@ -140,7 +143,7 @@ impl WorkspacesFolder {
         }
     }
 
-    /// The folder of one's own is typed in a dialog of `modals`, not in place.
+    /// Its dialog is drawn by the window's host, `modals`.
     pub fn with_dialog(mut self, modals: Entity<Modals>) -> Self {
         self.modals = Some(modals);
         self
@@ -148,9 +151,6 @@ impl WorkspacesFolder {
 
     /// Opens the dialog, its field holding the folder kept.
     pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modals) = self.modals.clone() else {
-            return;
-        };
         let field = match self.field.clone() {
             Some(field) => field,
             None => self.make_field(window, cx),
@@ -166,7 +166,9 @@ impl WorkspacesFolder {
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.editing = true;
-        modals.update(cx, |modals, cx| modals.open(MODAL, cx));
+        if let Some(modals) = self.modals.clone() {
+            modals.update(cx, |modals, cx| modals.open(MODAL, cx));
+        }
         cx.notify();
     }
 
@@ -387,8 +389,8 @@ impl WorkspacesFolder {
 }
 
 impl WorkspacesFolder {
-    /// The dialog Settings' folder of one's own is typed in, drawn by the window's host: open
-    /// while editing. A refusal is said under its field, and the dialog stays.
+    /// The dialog a folder of one's own is typed in: open while editing. A refusal is said
+    /// under its field, and the dialog stays.
     pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let field = match self.field.clone() {
@@ -396,35 +398,38 @@ impl WorkspacesFolder {
             None => self.make_field(window, cx),
         };
         let this = cx.entity().downgrade();
+        let scope = self.project.clone().unwrap_or_else(|| "default".to_owned());
+        let id = |part: &str| ElementId::Name(format!("workspaces-{part}-{scope}").into());
         let path = Field::new(
-            "workspaces-path-field-default",
+            id("path-field"),
             "Folder",
-            boxed("workspaces-path-default", Input::new(&field), cx),
+            boxed(id("path"), Input::new(&field), cx),
         )
         .hint("A path where <project> is replaced by the project's name and ~ is your home.");
-        let problem = presence_of(
-            "workspaces-problem-block-default",
-            self.problem.clone(),
-            move |problem| {
-                div()
-                    .id("workspaces-problem-default")
-                    .aria_label(problem.clone())
-                    .text_size(px(12.5))
-                    .text_color(p.fail)
-                    .child(problem)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
+        let problem_id = id("problem");
+        let problem = presence_of(id("problem-block"), self.problem.clone(), move |problem| {
+            div()
+                .id(problem_id.clone())
+                .aria_label(problem.clone())
+                .text_size(px(12.5))
+                .text_color(p.fail)
+                .child(problem)
+                .test_support()
+                .into_any_element()
+        })
         .space(space::MD);
-        crate::dialogs::modal(MODAL, "Workspaces folder", self.editing, cx)
+        let modal: SharedString = match &self.project {
+            Some(project) => format!("{MODAL}-{project}").into(),
+            None => MODAL.into(),
+        };
+        crate::dialogs::modal(modal, "Workspaces folder", self.editing, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })
             .sentence(REACH)
             .child(div().flex().flex_col().child(path).child(problem))
             .action(
-                Button::primary("workspaces-save-default", "Save")
+                Button::primary(id("save"), "Save")
                     .disabled(!self.savable(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
@@ -434,10 +439,10 @@ impl WorkspacesFolder {
 impl Render for WorkspacesFolder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let field = match self.field.clone() {
-            Some(field) => field,
-            None => self.make_field(window, cx),
-        };
+        // Made with the page: the dialog fills it as it opens.
+        if self.field.is_none() {
+            self.make_field(window, cx);
+        }
         let scope = self.project.clone().unwrap_or_else(|| "default".to_owned());
         let id = |part: &str| ElementId::Name(format!("workspaces-{part}-{scope}").into());
         let named = |part: &'static str| {
@@ -503,38 +508,15 @@ impl Render for WorkspacesFolder {
                 .ok();
         });
 
-        let frame = div()
-            .id(id("path"))
-            .h(px(32.))
-            .px(space::MD)
-            .rounded(px(8.))
-            .bg(p.field)
-            .border_1()
-            .border_color(p.line2)
-            .flex()
-            .items_center()
-            .mono(12.5)
-            .child(Input::new(&field))
-            .test_support();
-        let save = Button::secondary(id("save"), "Save")
-            .disabled(!self.savable(cx))
-            .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
-        // Save shows once what is typed differs from what is kept (rule 4). A presence is as
-        // wide as its parent: the button keeps its own width.
-        let save = div()
-            .flex_none()
-            .child(presence(id("save-block"), self.savable(cx), save));
-        // In place, the field unfolds and fades in when "a folder of my own" is chosen, and folds
-        // away when another is. In a dialog, the page says the folder kept and holds Change.
-        let dialog = self.modals.is_some();
+        // The page says the folder kept and holds Change; the folder is typed in a dialog.
         let kept_own = self
             .shown
             .as_ref()
             .filter(|shown| shown.place == Place::Own)
             .and_then(|shown| shown.path.clone())
             .map(SharedString::from);
-        let own_id = named("own");
-        let own_line = presence_of(id("own-block"), kept_own.filter(|_| dialog), {
+        let (own_id, own_change_id) = (named("own"), named("own-change"));
+        let own_line = presence_of(id("own-block"), kept_own, {
             let change = Button::secondary(id("change"), "Change")
                 .disabled(self.waiting)
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
@@ -554,37 +536,27 @@ impl Render for WorkspacesFolder {
                             .border_color(p.line2)
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .id(own_id())
-                                    .aria_label(folder.clone())
-                                    .mono(12.5)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(folder)
-                                    .test_support(),
-                            ),
+                            // Another folder fades in where the last one was.
+                            .child(changing(own_change_id(), folder, {
+                                let own_id = own_id.clone();
+                                move |folder| {
+                                    div()
+                                        .id(own_id())
+                                        .aria_label(folder.clone())
+                                        .mono(12.5)
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(folder)
+                                        .test_support()
+                                        .into_any_element()
+                                }
+                            })),
                     )
                     .child(div().flex_none().child(change))
                     .into_any_element()
             }
         })
-        .space(space::MD);
-        let path = presence(
-            id("path-block"),
-            place == Place::Own && !dialog,
-            Field::new(
-                id("path-field"),
-                "Folder",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(div().flex_1().min_w_0().child(frame))
-                    .child(save),
-            ),
-        )
         .space(space::MD);
 
         let (problem_id, error_id) = (named("problem"), named("error"));
@@ -680,9 +652,8 @@ impl Render for WorkspacesFolder {
                     Skeleton::new(id("skeleton")).h(px(96.)),
                     Field::new(id("choice-field"), "Where", kinds),
                 ))
-                .child(path)
                 .child(own_line)
-                .children((!dialog || !known).then_some(problem))
+                .children((!known).then_some(problem))
                 .child(unread)
                 .children(project.then_some(resulting)),
         );

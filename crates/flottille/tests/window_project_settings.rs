@@ -14,8 +14,9 @@ use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
+use gpui_kit::base::input::Backspace;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The tabs, in order.
@@ -475,17 +476,19 @@ fn the_folder_offers_as_in_settings_with_the_folder_it_gives(cx: &mut TestAppCon
         Some("A folder for this project")
     );
 
-    // The field unfolds under the second choice only.
+    // The second choice opens its dialog: no field on the page.
     assert!(!visible(cx, "workspaces-path-app"));
     click(cx, "workspaces-choice-app-own");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
     assert!(visible(cx, "workspaces-path-app"));
-    // No Save at rest: it unfolds once what is typed differs.
-    assert!(
-        !present(cx, "workspaces-save-app"),
-        "Save only once changed"
+    // Closed with nothing saved, the choice goes back to what is kept.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-path-app"), "closed again");
+    assert_eq!(
+        folder.read_with(cx, |folder, _| folder.place()),
+        flottille_window::workspaces_folder::Place::Data
     );
-    click(cx, "workspaces-choice-app-data");
-    assert!(!visible(cx, "workspaces-path-app"), "folded away again");
 }
 
 #[gpui_kit::test]
@@ -1214,4 +1217,176 @@ fn the_window_says_why_a_push_is_not_lifted_without_landlock(cx: &mut TestAppCon
     assert!(said.contains("no Landlock"), "the reason: {said}");
     assert!(said.contains("terminal of your own"), "what to do: {said}");
     assert!(said.contains("flottille doctor"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    tab(cx, "workspaces");
+    let folder = page.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the folder is read", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder().is_some())
+    });
+    settle(cx);
+
+    // A folder for this project is typed in a dialog over the project's settings, never on the
+    // page.
+    click(cx, "workspaces-choice-app-own");
+    assert!(
+        visible(cx, "workspaces-dialog-app-title"),
+        "the dialog opened"
+    );
+    assert!(
+        visible(cx, "workspaces-path-app"),
+        "its field is in the dialog"
+    );
+    assert!(
+        project_modal_open(cx),
+        "the project's settings stay behind it"
+    );
+    let trees = user.path("trees");
+    let typed = format!("{}/<project>", trees.display());
+    let made = format!("{}/app", trees.display());
+    let field = folder
+        .read_with(cx, |folder, _| folder.field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value(&typed, window, cx));
+    settle(cx);
+    click(cx, "workspaces-save-app");
+    until(&shell, cx, "the project's own folder is kept", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder() == Some(made.as_str()))
+    });
+    settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    assert!(!present(cx, "workspaces-dialog-app-title"), "closed");
+    assert!(!present(cx, "workspaces-path-app"), "no field on the page");
+    assert_eq!(label(cx, "workspaces-own-app"), Some(typed.clone()));
+    click(cx, "workspaces-change-app");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
+    // Escape closes the dialog first, and the project's settings stay open.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-dialog-app-title"));
+    assert!(project_modal_open(cx));
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        text.contains(&format!("workspaces_root = \"{typed}\"")),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    // No text field is on the page of any tab: each is in a dialog. The rules editor is the one
+    // exception, a document edited in place (rule 13). Every text field is a tab stop that takes
+    // the input's actions: the focus goes round every stop of the window, and those within the
+    // settings' modal, which takes the focus as it opens, are counted.
+    let modal = cx
+        .update(|window, cx| window.focused(cx))
+        .expect("the settings' modal takes the focus");
+    for key in TABS.into_iter().chain(["vault"]) {
+        tab(cx, key);
+        let rules = page.read_with(cx, |page, cx| {
+            page.rules()
+                .read(cx)
+                .field()
+                .map(|field| field.read(cx).focus_handle(cx))
+        });
+        cx.update(|window, cx| window.focus(&modal, cx));
+        let mut seen = Vec::new();
+        let mut typed = 0;
+        for _ in 0..400 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let Some(focused) = cx.update(|window, cx| window.focused(cx)) else {
+                break;
+            };
+            if seen.contains(&focused) {
+                break;
+            }
+            seen.push(focused.clone());
+            let field = cx.update(|window, cx| {
+                modal.contains(&focused, window) && window.is_action_available(&Backspace, cx)
+            });
+            if field && rules.as_ref() != Some(&focused) {
+                typed += 1;
+            }
+        }
+        assert_eq!(typed, 0, "text fields typed in place on {key}");
+    }
+
+    // Each value shows on its row with Edit, which opens its dialog.
+    for (key, value, edit, dialog, field) in [
+        (
+            "workspaces",
+            "branch-prefix-value-app",
+            "branch-prefix-edit-app",
+            "branch-prefix-dialog-app-title",
+            "branch-prefix-input-app",
+        ),
+        (
+            "workspaces",
+            "branch-format-value-app",
+            "branch-format-edit-app",
+            "branch-format-dialog-app-title",
+            "branch-format-input-app",
+        ),
+        (
+            "instructions",
+            "message-checks-value-app",
+            "message-checks-edit-app",
+            "message-checks-dialog-app-title",
+            "message-checks-text-app",
+        ),
+        (
+            "instructions",
+            "commit-checks-pre-commit-value-app-.",
+            "commit-checks-pre-commit-edit-app-.",
+            "commit-checks-dialog-app-title",
+            "commit-checks-pre-commit-text-app-.",
+        ),
+        (
+            "instructions",
+            "pull-request-template-value-app",
+            "pull-request-template-edit-app",
+            "pull-request-template-dialog-app-title",
+            "pull-request-template-text-app",
+        ),
+    ] {
+        tab(cx, key);
+        assert!(visible(cx, value), "{value}");
+        click(cx, edit);
+        assert!(visible(cx, dialog), "{dialog}");
+        assert!(visible(cx, field), "{field}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!present(cx, dialog), "{dialog} closed");
+        assert!(project_modal_open(cx));
+    }
+
+    // The prefix is saved from its dialog, which closes, and the row says the new value.
+    tab(cx, "workspaces");
+    click(cx, "branch-prefix-edit-app");
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value("team", window, cx));
+    settle(cx);
+    click(cx, "branch-prefix-save-app");
+    until(&shell, cx, "the daemon keeps the prefix", |cx| {
+        page.read_with(cx, |page, _| page.branch_prefix() == Some("team"))
+    });
+    settle(cx);
+    assert!(!present(cx, "branch-prefix-dialog-app-title"), "closed");
+    assert_eq!(
+        label(cx, "branch-prefix-value-app").as_deref(),
+        Some("team")
+    );
 }
