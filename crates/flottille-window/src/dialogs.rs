@@ -9,15 +9,32 @@
 use gpui_design_system::{Confirm, Modal};
 use gpui_kit::{App, ElementId, Global, SharedString};
 
-/// The dialogs drawn open since the window's root last read them.
+/// The dialogs drawn open in the frame the window's root last read, and since.
 #[derive(Default)]
-struct Drawn(Vec<ElementId>);
+struct Drawn {
+    read: Vec<ElementId>,
+    since: Vec<ElementId>,
+}
 
 impl Global for Drawn {}
 
+/// A dialog drawn open or closed. One that changed since the frame the root read (opened, or
+/// closed) has the window drawn once more, so that the root reads it: a still window draws no
+/// frame of its own. Compared once the frame is drawn whole: one id may be drawn closed in one
+/// place and open in another (each machine's Settings has its own sections).
 fn said(id: &ElementId, open: bool, cx: &mut App) {
+    let drawn = cx.default_global::<Drawn>();
     if open {
-        cx.default_global::<Drawn>().0.push(id.clone());
+        drawn.since.push(id.clone());
+    }
+    if drawn.read.contains(id) != open {
+        let id = id.clone();
+        cx.defer(move |cx| {
+            let drawn = cx.default_global::<Drawn>();
+            if drawn.read.contains(&id) != drawn.since.contains(&id) {
+                cx.refresh_windows();
+            }
+        });
     }
 }
 
@@ -45,7 +62,10 @@ pub fn confirm(
     Confirm::new(id, question).open(open)
 }
 
-/// The dialogs the last frame drew open, forgotten: the root asks before it draws the next one.
+/// The dialogs the last frame drew open: the root asks before it draws the next one, which says
+/// them again.
 pub fn drawn_open(cx: &mut App) -> Vec<ElementId> {
-    std::mem::take(&mut cx.default_global::<Drawn>().0)
+    let drawn = cx.default_global::<Drawn>();
+    drawn.read = std::mem::take(&mut drawn.since);
+    drawn.read.clone()
 }
