@@ -904,15 +904,17 @@ configuration folder.
   the timings are recorded (`timings = true`, `docs/developer.md`, "Timings"), and their file's
   path. `invalid-config` when the file cannot be read, or its `log` or `timings` is not `true` or
   `false`.
-- `developer.set {log?, timings?}` writes the file, each switch not given as it was, and answers
-  as `developer.show`.
-- `developer.timings {since?}` answers `{"file", "summary", "text"}`: the summary of the timings
-  file (of its last `since` milliseconds when given): `summary` is `{"lines", "where", "actions",
-  "methods", "lock_wait_ms", "lock_held_ms", "store_ms", "store_queries", "slow_frames",
-  "event_waits"}`, `text` the same in lines, as `flottille timings` prints them.
+- `developer.set {log?, timings?}` writes the file, each switch not given as it was (off when the
+  file could not be read: the switch repairs it), and answers as `developer.show`.
+- `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
+  the daemon's and the window's timings files (of their last `since` milliseconds when given):
+  `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
+  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
+  `flottille timings` prints them.
 
-`developer.set` emits `developer.changed` (`{"log", "timings"}`). The user's door alone reaches them: no tool of an agent
-does.
+`developer.set` emits `developer.changed` (`{"log", "timings"}`). The user's door alone reaches
+them: no tool of an agent does.
 
 The findings agents filed about Flottille itself (`docs/developer.md`, "The findings") are read and
 marked by four more, whether or not the mode is on:

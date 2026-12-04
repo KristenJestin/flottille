@@ -75,7 +75,7 @@ impl Timings {
                 "lock_wait_ms": part(&measure.lock_wait),
                 "lock_held_ms": part(&measure.lock_held),
                 "store_ms": part(&measure.store),
-                "store_queries": measure.store_queries.load(Ordering::Relaxed),
+                "store_accesses": measure.store_accesses.load(Ordering::Relaxed),
                 "machine_ms": part(&measure.machine),
                 "forge_ms": part(&measure.forge),
                 "bytes": bytes.0,
@@ -115,7 +115,7 @@ pub struct Measure {
     lock_wait: AtomicU64,
     lock_held: AtomicU64,
     store: AtomicU64,
-    store_queries: AtomicU64,
+    store_accesses: AtomicU64,
     machine: AtomicU64,
     forge: AtomicU64,
 }
@@ -143,7 +143,7 @@ pub fn add(part: Part, spent: Duration) {
             Part::LockWait => &measure.lock_wait,
             Part::LockHeld => &measure.lock_held,
             Part::Store => {
-                measure.store_queries.fetch_add(1, Ordering::Relaxed);
+                measure.store_accesses.fetch_add(1, Ordering::Relaxed);
                 &measure.store
             }
             Part::Machine => &measure.machine,
@@ -222,11 +222,25 @@ pub fn client_of(pid: Option<u32>, remote: bool) -> &'static str {
     let arguments = pid
         .and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
         .unwrap_or_default();
-    match arguments.split(|byte| *byte == 0).nth(1) {
+    match subcommand(&arguments) {
         Some(b"window") => "window",
         Some(b"mcp") => "mcp",
         _ => "cli",
     }
+}
+
+/// The subcommand of a command line as `/proc` holds it: the first word after the program that
+/// is not a global option (`--machine <name>`, `--machine=<name>`).
+fn subcommand(arguments: &[u8]) -> Option<&[u8]> {
+    let mut words = arguments.split(|byte| *byte == 0).skip(1);
+    while let Some(word) = words.next() {
+        if word == b"--machine" {
+            words.next();
+        } else if !word.starts_with(b"-") {
+            return Some(word);
+        }
+    }
+    None
 }
 
 /// The id a request signed for another machine has on both machines: the start of its nonce,
@@ -271,7 +285,34 @@ pub async fn sample(daemon: Arc<Daemon>) {
 pub fn summary(daemon: &Daemon, since: Option<u64>) -> Value {
     let since = since.map(|since| flottille_core::store::now_ms().saturating_sub(since));
     let file = file(&daemon.paths);
-    let summary = flottille_core::timings::summary(&flottille_core::timings::read(&file), since);
+    // The window writes beside the daemon, a file of its own.
+    let window = flottille_core::timings::window_file(&file);
+    let mut lines = flottille_core::timings::read(&file);
+    lines.extend(flottille_core::timings::read(&window));
+    let summary = flottille_core::timings::summary(&lines, since);
     let text = flottille_core::timings::said(&summary);
-    json!({"file": file, "summary": summary, "text": text})
+    json!({"file": file, "window_file": window, "summary": summary, "text": text})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_subcommand_is_found_after_the_global_options() {
+        let line = |words: &[&str]| words.join("\0").into_bytes();
+        assert_eq!(
+            subcommand(&line(&["flottille", "window"])),
+            Some(&b"window"[..])
+        );
+        assert_eq!(
+            subcommand(&line(&["flottille", "--machine", "window", "mcp"])),
+            Some(&b"mcp"[..])
+        );
+        assert_eq!(
+            subcommand(&line(&["flottille", "--machine=desk", "window"])),
+            Some(&b"window"[..])
+        );
+        assert_eq!(subcommand(&line(&["flottille"])), None);
+    }
 }

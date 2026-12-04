@@ -281,7 +281,7 @@ Slowest actions, to their first frame:
   session: 2 × p50 1000.0 ms · p95 1000.0 ms · max 1000.0 ms
 Slowest methods, by their time in all:
   agent.tree: 2 × p50 800.0 ms · p95 800.0 ms · max 800.0 ms · lock 1440.0 ms · store 30.0 ms · machines 0.0 ms · forges 0.0 ms
-The lock: waited 1440.0 ms, held 100.0 ms. The store: 90.0 ms over 12 queries.
+The lock: waited 1440.0 ms, held 100.0 ms. The store: 90.0 ms over 12 accesses.
 The file: ~/.local/state/flottille/timings.jsonl
 ```
 

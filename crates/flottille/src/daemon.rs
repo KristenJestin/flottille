@@ -770,7 +770,7 @@ impl Daemon {
     }
 
     /// `hold_store`, saying on `holding` once the lock is held.
-    pub fn hold_store_then(&self, held: Duration, holding: std::sync::mpsc::Sender<()>) {
+    pub fn hold_store_then(&self, held: Duration, holding: tokio::sync::oneshot::Sender<()>) {
         let _store = self.events.lock().unwrap();
         let _ = holding.send(());
         std::thread::sleep(held);

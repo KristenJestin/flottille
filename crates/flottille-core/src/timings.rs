@@ -24,6 +24,11 @@ pub fn file(state: &Path) -> PathBuf {
     state.join("timings.jsonl")
 }
 
+/// The window's own file beside the daemon's `file`: each writer moves only its own file aside.
+pub fn window_file(file: &Path) -> PathBuf {
+    file.with_file_name("timings-window.jsonl")
+}
+
 fn previous(file: &Path) -> PathBuf {
     file.with_extension("jsonl.1")
 }
@@ -218,6 +223,13 @@ pub fn summary(lines: &[Value], since: Option<u64>) -> Value {
         .collect();
     let waits: Vec<f64> = of("event_wait").map(|line| f(line, "ms")).collect();
 
+    // A request carried to another machine is all machine time here; that machine's own lines,
+    // under the same `hop`, are in its file.
+    let carried: Vec<&Value> = requests
+        .iter()
+        .filter(|line| !line["hop"].is_null() && line["client"] != "remote")
+        .copied()
+        .collect();
     let place = where_it_goes(&lines, &actions, &methods);
     json!({
         "lines": lines.len(),
@@ -227,9 +239,10 @@ pub fn summary(lines: &[Value], since: Option<u64>) -> Value {
         "lock_wait_ms": sum(&requests, "lock_wait_ms"),
         "lock_held_ms": sum(&requests, "lock_held_ms"),
         "store_ms": sum(&requests, "store_ms"),
-        "store_queries": requests.iter().map(|l| l["store_queries"].as_u64().unwrap_or(0)).sum::<u64>(),
+        "store_accesses": requests.iter().map(|l| l["store_accesses"].as_u64().unwrap_or(0)).sum::<u64>(),
         "slow_frames": frames,
         "event_waits": (!waits.is_empty()).then(|| Value::Object(spread(waits))),
+        "carried": {"count": carried.len(), "machine_ms": sum(&carried, "machine_ms")},
     })
 }
 
@@ -361,12 +374,20 @@ pub fn said(summary: &Value) -> Vec<String> {
         }
     }
     lines.push(format!(
-        "The lock: waited {} ms, held {} ms. The store: {} ms over {} queries.",
+        "The lock: waited {} ms, held {} ms. The store: {} ms over {} accesses.",
         summary["lock_wait_ms"],
         summary["lock_held_ms"],
         summary["store_ms"],
-        summary["store_queries"]
+        summary["store_accesses"]
     ));
+    let carried = summary["carried"]["count"].as_u64().unwrap_or(0);
+    if carried > 0 {
+        lines.push(format!(
+            "{carried} requests went to another machine, {} ms there in all: that machine's own \
+             lines are in its timings file, under the same hop.",
+            summary["carried"]["machine_ms"]
+        ));
+    }
     for row in rows("slow_frames") {
         lines.push(format!(
             "Slow frames of {}: {}",

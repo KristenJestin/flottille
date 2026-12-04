@@ -244,7 +244,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         }
         "developer.set" => {
             let set: Set = serde_json::from_value(params)?;
-            let was = setting(paths).map_err(|e| Failure::new("invalid-config", e))?;
+            // A file that cannot be read is written anew: the switch is what repairs it.
+            let was = setting(paths).unwrap_or_default();
             let on = Setting {
                 log: set.log.unwrap_or(was.log),
                 timings: set.timings.unwrap_or(was.timings),

@@ -231,11 +231,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     {
         let asked: Advance = serde_json::from_value(params)?;
         if asked.aside {
-            let (held, holding) = std::sync::mpsc::channel();
+            let (held, holding) = tokio::sync::oneshot::channel();
             std::thread::spawn(move || {
                 daemon.hold_store_then(Duration::from_millis(asked.ms), held)
             });
-            let _ = holding.recv();
+            let _ = holding.await;
             return Ok(json!({}));
         }
         // Said before it holds, with no await between: once a test reads it, the runtime runs
