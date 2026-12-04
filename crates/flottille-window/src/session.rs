@@ -11092,8 +11092,9 @@ fn fact_line(
         .test_support()
 }
 
-/// The menu of the root's row in the rail, opened with a right click or from the keyboard: each action has its own icon, and Detach is
-/// there while an agent that started the session (`detach`) still has it, as in the sidebar.
+/// The menu of the root's row in the rail, opened with a right click or from the keyboard: each
+/// action has its own icon, and Detach is there while an agent that started the session
+/// (`detach`) still has it, as in the sidebar.
 fn agent_menu(
     page: &WeakEntity<SessionPage>,
     detach: Option<&str>,
