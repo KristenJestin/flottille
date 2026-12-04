@@ -972,7 +972,9 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
 - `update.hold` holds the update back for as long as the connection it is asked on stays open, or
   until `update.release` on it: a window takes one, on a connection of its own, while any of its
   dialogs is open (Settings and a project's settings, open as modals, excepted: each edit in them
-  is a dialog, which holds), and takes it again when that connection is lost. `update.show` says
+  is a dialog, which holds; What's new excepted: it holds no input and would hold back the install
+  it describes), and takes it again when that connection is lost, on a connection that never starts
+  a daemon. `update.show` says
   `holds`, how many connections hold it.
 
 Each change emits `update.changed` with what `update.show` answers. `update.download`,

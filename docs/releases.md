@@ -665,15 +665,20 @@ is the old one or the new one, never half of one.
   dialog closes or the window is gone), as the window starts again with that machine's new build,
   whichever machine it shows. Settings and a project's settings, open as modals, do not hold it
   themselves: every edit in them is a dialog of its own, which holds, and Settings left open would
-  hold the update for ever. A service of the machine (`docs/projects.md`, "Services") does not hold
-  it back: it stops with the daemon, as at any stop, and is started again on demand. A session
-  waiting for its user with its process kept does not hold it back either: it is resumed after the
-  restart as after any restart, its conversation kept. Choosing Check only or Never while the
-  restart waits cancels it (the user's own **Restart when idle** stays). While it waits, the top
-  bar's button has the hollow dot and says `0.4.5-beta.7 will be installed when idle`, as its
-  popover's state line and the Update row do; after the restart the window says `Updated to
-  0.4.5-beta.7` in a toast, and What's new is where it always is. A download that fails waits for
-  the next check.
+  hold the update for ever. What's new does not hold it either: it holds no input, and it is opened
+  from the update's own button, so that left open it would hold back the install it describes. A
+  dialog whose page goes while it is open (a project removed, its machine gone) lets go of the hold
+  with its page. An edit dialog left open in Settings when Settings closes by another way than its
+  own (a page opened from a notification) still holds until Settings opens again and the dialog is
+  closed: Settings keeps what it holds while it is closed. A service of the machine
+  (`docs/projects.md`, "Services") does not hold it back: it stops with the daemon, as at any stop,
+  and is started again on demand. A session waiting for its user with its process kept does not hold
+  it back either: it is resumed after the restart as after any restart, its conversation kept.
+  Choosing Check only or Never while the restart waits cancels it (the user's own **Restart when
+  idle** stays). While it waits, the top bar's button has the hollow dot and says `0.4.5-beta.7 will
+  be installed when idle`, as its popover's state line and the Update row do; after the restart the
+  window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where it always is. A download
+  that fails waits for the next check.
 - **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
