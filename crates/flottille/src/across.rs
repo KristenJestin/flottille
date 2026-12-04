@@ -1006,11 +1006,12 @@ fn keep_replacing(
                     ));
                 }
             }
-            for old in &old {
-                store.forget_outgoing(&old.id)?;
-            }
+            let forgotten: Vec<String> = old.iter().map(|old| old.id.clone()).collect();
             store
-                .keep_outgoing(&outgoing(machine, launch, name, id, &message, back))
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, launch, name, id, &message, back),
+                )
                 .map(|()| (Ok(()), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))?;
@@ -1069,8 +1070,9 @@ pub(crate) fn keep_close(
     };
     daemon
         .write(|store| {
-            store.forget_outgoing(&outgoing.id)?;
-            store.keep_outgoing(&outgoing).map(|()| ((), None))
+            store
+                .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
+                .map(|()| ((), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))?;
     send_kept(daemon, machine);

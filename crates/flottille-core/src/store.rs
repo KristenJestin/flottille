@@ -4306,6 +4306,14 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps `outgoing` in the place of the messages kept as `forgotten`.
+    pub fn replace_outgoing(&mut self, forgotten: &[String], outgoing: &Outgoing) -> Result<()> {
+        for id in forgotten {
+            self.forget_outgoing(id)?;
+        }
+        self.keep_outgoing(outgoing)
+    }
+
     /// Forgets the messages kept since before `before`, and gives them.
     pub fn drop_outgoing_before(&mut self, before: u64) -> Result<Vec<Outgoing>> {
         let old: Vec<Outgoing> = self
