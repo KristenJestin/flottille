@@ -866,6 +866,15 @@ impl Shell {
         ));
         let sidebar = cx.new(|_| Sidebar::new(this.clone()));
         let modals = cx.new(|_| Modals::new());
+        {
+            let this = this.clone();
+            crate::dialogs::on_change(
+                std::rc::Rc::new(move |open, cx| {
+                    this.update(cx, |shell, _| shell.hold_update(open)).ok();
+                }),
+                cx,
+            );
+        }
         let version = cx.new(|_| crate::version::VersionSection::new(this.clone()));
         let machines = {
             let (modals, remote) = (modals.clone(), remote.clone());
@@ -8001,10 +8010,9 @@ impl Shell {
 const HOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Shell {
-    /// Holds this machine's update back while the last frame drew a dialog open, lets go once none
-    /// is; a hold whose daemon went away (restarted, or out of reach) is taken again.
-    fn hold_update_while_a_dialog_is_open(&mut self, cx: &mut Context<Self>) {
-        let open = !crate::dialogs::drawn_open(cx).is_empty();
+    /// Holds this machine's update back while a dialog is open (`dialogs`), lets go once none is;
+    /// a hold whose daemon went away (restarted, or out of reach) is taken again.
+    fn hold_update(&mut self, open: bool) {
         if !open {
             self.update_hold = None;
             return;
@@ -8024,8 +8032,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Read before anything is drawn: what the last frame drew open, then drawn again.
-        self.hold_update_while_a_dialog_is_open(cx);
+        // A hold whose connection was lost while its dialog stays open is taken again.
+        if self.update_hold.is_some() {
+            self.hold_update(true);
+        }
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
         for (at, text) in [&judge_notice, &compaction_notice].into_iter().enumerate() {
