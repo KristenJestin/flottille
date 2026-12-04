@@ -475,17 +475,19 @@ fn the_folder_offers_as_in_settings_with_the_folder_it_gives(cx: &mut TestAppCon
         Some("A folder for this project")
     );
 
-    // The field unfolds under the second choice only.
+    // The second choice opens its dialog: no field on the page.
     assert!(!visible(cx, "workspaces-path-app"));
     click(cx, "workspaces-choice-app-own");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
     assert!(visible(cx, "workspaces-path-app"));
-    // No Save at rest: it unfolds once what is typed differs.
-    assert!(
-        !present(cx, "workspaces-save-app"),
-        "Save only once changed"
+    // Closed with nothing saved, the choice goes back to what is kept.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-path-app"), "closed again");
+    assert_eq!(
+        folder.read_with(cx, |folder, _| folder.place()),
+        flottille_window::workspaces_folder::Place::Data
     );
-    click(cx, "workspaces-choice-app-data");
-    assert!(!visible(cx, "workspaces-path-app"), "folded away again");
 }
 
 #[gpui_kit::test]

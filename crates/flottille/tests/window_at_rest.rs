@@ -609,7 +609,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_branch_format(cx: &mut TestA
     });
     cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
     until(&shell, cx, "the branch format is shown", |cx| {
-        cx.update(|window, _| window.try_find("branch-format-input-app").is_some())
+        cx.update(|window, _| window.try_find("branch-format-value-app").is_some())
     });
     settle(&shell, cx);
 

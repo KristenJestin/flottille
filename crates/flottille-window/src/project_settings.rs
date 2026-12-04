@@ -25,8 +25,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
     px, relative,
 };
@@ -59,6 +59,61 @@ pub fn styled_input(
     let mut field = InputState::new(window, cx).placeholder(placeholder.to_owned());
     follow_theme(&mut field, cx);
     field
+}
+
+/// A value of a project's settings as its row says it, with Edit beside it (#1650): every edit
+/// is a dialog, never a field typed on the page. Its words fade in where the former ones were
+/// when they change; `empty` stands, faint, for a value that is not set.
+pub(crate) fn value_row(
+    id: impl Fn(&str) -> ElementId,
+    value: &str,
+    empty: &'static str,
+    edit: Button,
+    cx: &App,
+) -> AnyElement {
+    let p = palette(cx);
+    let set = !value.trim().is_empty();
+    let said = SharedString::from(if set {
+        value.to_owned()
+    } else {
+        empty.to_owned()
+    });
+    let ink = if set { p.text } else { p.faint };
+    let value_id = id("value");
+    let words = changing(id("value-change"), said, move |said| {
+        div()
+            .id(value_id)
+            .aria_label(said.clone())
+            .mono(12.5)
+            .line_height(px(20.))
+            .text_color(ink)
+            .line_clamp(4)
+            .text_ellipsis()
+            .child(said)
+            .test_support()
+            .into_any_element()
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .child(
+            div()
+                .id(id("box"))
+                .flex_1()
+                .min_w_0()
+                .min_h(px(32.))
+                .px(space::MD)
+                .py(space::XS)
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line2)
+                .flex()
+                .items_center()
+                .child(words),
+        )
+        .child(div().flex_none().child(edit))
+        .into_any_element()
 }
 
 /// A field's frame, `id` for the tests and the captures.
@@ -489,8 +544,10 @@ pub struct ProjectSettingsPage {
     workspaces: Entity<WorkspacesFolder>,
     /// The branch prefix as the file has it, empty for none; none until read.
     branch_prefix: Option<String>,
-    /// Made when first drawn, since a text field needs a window.
+    /// Made when its dialog first opens, since a text field needs a window.
     prefix_field: Option<Entity<InputState>>,
+    /// The branch prefix's dialog is open.
+    prefix_editing: bool,
     /// Its agents' runs may open windows on the user's screen: what the file says, or what the
     /// switch asks while it is saved.
     windows: bool,
@@ -624,6 +681,7 @@ impl ProjectSettingsPage {
             workspaces,
             branch_prefix: None,
             prefix_field: None,
+            prefix_editing: false,
             windows: false,
             _subscriptions: [observed, checked, focused]
                 .into_iter()
@@ -694,6 +752,52 @@ impl ProjectSettingsPage {
                 .branch_prefix
                 .as_deref()
                 .is_some_and(|kept| kept != self.branch_prefix_typed(cx).trim())
+    }
+
+    /// Opens the branch prefix's dialog, its field holding the prefix kept.
+    pub fn edit_branch_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.prefix_field(window, cx);
+        let kept = self.branch_prefix.clone().unwrap_or_default();
+        field.update(cx, |field, cx| field.set_value(kept, window, cx));
+        // Its field takes the focus, as every form's dialog gives it.
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.prefix_editing = true;
+        cx.notify();
+    }
+
+    /// The branch prefix's dialog closed by Cancel, Escape or its scrim: what was typed is
+    /// dropped as it opens again.
+    pub fn close_branch_prefix(&mut self, cx: &mut Context<Self>) {
+        if self.prefix_editing {
+            self.prefix_editing = false;
+            cx.notify();
+        }
+    }
+
+    /// Whether the branch prefix's dialog is open.
+    pub fn is_editing_branch_prefix(&self) -> bool {
+        self.prefix_editing
+    }
+
+    fn prefix_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(field) = self.prefix_field.clone() {
+            return field;
+        }
+        let field =
+            cx.new(|cx| styled_input("none: the branch is the workspace's name", window, cx));
+        if let Some(kept) = self.branch_prefix.clone() {
+            field.update(cx, |field, cx| field.set_value(kept, window, cx));
+        }
+        self._subscriptions
+            .push(cx.subscribe(&field, |this, _, event, cx| match event {
+                // Save follows what is typed.
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save_branch_prefix(cx),
+                _ => {}
+            }));
+        self.prefix_field = Some(field.clone());
+        field
     }
 
     pub fn save_branch_prefix(&mut self, cx: &mut Context<Self>) {
@@ -872,6 +976,10 @@ impl ProjectSettingsPage {
                 Err(why) => toast(Toast::failure("Not saved").detail(why.clone()), cx),
             }
             if let Ok(settings) = &read {
+                // A prefix saved closes its dialog; a refusal leaves it open, said in a toast.
+                if wrote_prefix {
+                    self.prefix_editing = false;
+                }
                 self.toast_saved(saving, settings, cx);
             }
         }
@@ -1853,80 +1961,82 @@ impl ProjectSettingsPage {
 
     /// The branches of the project's workspaces: the prefix, a field with its Save, empty
     /// allowed, then the format every branch must match.
-    fn branches_section(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let field = match self.prefix_field.clone() {
-            Some(field) => field,
-            None => {
-                let field = cx
-                    .new(|cx| styled_input("none: the branch is the workspace's name", window, cx));
-                if let Some(kept) = self.branch_prefix.clone() {
-                    field.update(cx, |field, cx| field.set_value(kept, window, cx));
-                }
-                self._subscriptions
-                    .push(cx.subscribe(&field, |this, _, event, cx| match event {
-                        // Save follows what is typed.
-                        InputEvent::Change => cx.notify(),
-                        InputEvent::PressEnter { .. } => this.save_branch_prefix(cx),
-                        _ => {}
-                    }));
-                self.prefix_field = Some(field.clone());
-                field
-            }
-        };
+    fn branches_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
-        // Save unfolds beside the field once the prefix differs from the kept one (rule 4).
-        let save = div().flex_none().child(presence(
-            id("save-block"),
-            self.branch_prefix_savable(cx),
-            Button::secondary(id("save"), "Save")
-                .on_click(cx.listener(|this, _, _, cx| this.save_branch_prefix(cx))),
-        ));
-        let said = match self.branch_prefix_typed(cx).trim() {
-            "" => "New workspaces get <name>.".to_owned(),
-            prefix => format!("New workspaces get {prefix}/<name>."),
-        };
-        let warning = self.prefix_refused(cx).map(|prefix| {
-            SharedString::from(format!(
-                "New workspaces get {prefix}/…, which the branch format refuses."
-            ))
-        });
+        let kept = self.branch_prefix.clone().unwrap_or_default();
+        let warning = Self::refused_by_format(kept.trim(), &self.branch_format, cx);
+        let edit = Button::secondary(id("edit"), "Edit")
+            .disabled(self.branch_prefix.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.edit_branch_prefix(window, cx)));
         Section::new(format!("branches-section-{}", self.name), "Branches")
             .sentence("How new workspaces name their branch.")
             .child(
                 Field::new(
                     id("field"),
                     "Prefix",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(field_frame(id("input"), &field, cx)),
-                        )
-                        .child(save),
+                    value_row(id, &kept, "None", edit, cx),
                 )
-                .hint(said)
+                .hint(Self::prefix_said(&kept))
                 .warning(warning),
             )
             .child(self.branch_format.clone())
     }
 
-    /// The prefix typed when the branch a new workspace gets by default, `<prefix>/` and a ticket's
-    /// name, is one the saved branch format refuses.
-    fn prefix_refused(&self, cx: &App) -> Option<String> {
-        let prefix = self.branch_prefix_typed(cx).trim().to_owned();
-        let format = self.branch_format.read(cx).saved().unwrap_or_default();
+    /// What a prefix gives a new workspace's branch.
+    fn prefix_said(prefix: &str) -> String {
+        match prefix.trim() {
+            "" => "New workspaces get <name>.".to_owned(),
+            prefix => format!("New workspaces get {prefix}/<name>."),
+        }
+    }
+
+    /// The branch prefix's dialog, drawn beside the settings' modal: open while editing.
+    fn branch_prefix_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let field = self.prefix_field(window, cx);
+        let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
+        let typed = self.branch_prefix_typed(cx);
+        let warning = Self::refused_by_format(typed.trim(), &self.branch_format, cx);
+        let this = cx.entity().downgrade();
+        crate::dialogs::modal(id("dialog"), "Branch prefix", self.prefix_editing, cx)
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close_branch_prefix(cx))
+                    .ok();
+            })
+            .sentence("How new workspaces name their branch.")
+            .child(
+                Field::new(
+                    id("input-field"),
+                    "Prefix",
+                    field_frame(id("input"), &field, cx),
+                )
+                .optional()
+                .hint(Self::prefix_said(&typed))
+                .warning(warning),
+            )
+            .action(
+                Button::primary(id("save"), "Save")
+                    .disabled(!self.branch_prefix_savable(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_branch_prefix(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The warning of a prefix the saved branch format refuses: the branch a new workspace gets
+    /// by default, `<prefix>/` and a ticket's name, does not match it.
+    fn refused_by_format(
+        prefix: &str,
+        format: &Entity<Convention>,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let format = format.read(cx).saved().unwrap_or_default();
         (!prefix.is_empty()
             && !format.is_empty()
             && !branch_matches(format, &format!("{prefix}/ABC-1-example")))
-        .then_some(prefix)
+        .then(|| {
+            SharedString::from(format!(
+                "New workspaces get {prefix}/…, which the branch format refuses."
+            ))
+        })
     }
 
     fn tracker_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3109,10 +3219,7 @@ impl Render for ProjectSettingsPage {
             ],
             "workspaces" => vec![
                 ("workspaces", self.workspaces.clone().into_any_element()),
-                (
-                    "branches",
-                    self.branches_section(window, cx).into_any_element(),
-                ),
+                ("branches", self.branches_section(cx).into_any_element()),
                 ("setup", self.setup.clone().into_any_element()),
             ],
             "tasks" => vec![
@@ -3203,12 +3310,30 @@ impl Render for ProjectSettingsPage {
 impl ProjectSettingsPage {
     /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
     /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
-    pub fn dialogs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let workspaces = self
+            .workspaces
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
+        let conventions = [
+            self.branch_format.clone(),
+            self.pull_request_template.clone(),
+        ]
+        .map(|convention| {
+            convention
+                .update(cx, |section, cx| section.dialog(window, cx))
+                .into_any_element()
+        });
         vec![
             self.dialog_modal(cx).into_any_element(),
+            workspaces,
+            self.branch_prefix_dialog(window, cx),
             self.repositories.clone().into_any_element(),
             self.removal.clone().into_any_element(),
         ]
+        .into_iter()
+        .chain(conventions)
+        .collect()
     }
 }
 

@@ -13479,7 +13479,9 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     );
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
 
-    // Emptied: Save keeps `branch_prefix = ""`, and the daemon says so.
+    // Emptied in its dialog: Save keeps `branch_prefix = ""`, and the daemon says so.
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
         .expect("the field is made once the page is drawn");
@@ -13494,6 +13496,10 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     assert!(text.contains("branch_prefix = \"\"\n"), "{text}");
     toast_said(&shell, "Branch prefix saved", cx);
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
+    assert!(
+        !page.read_with(cx, |page, _| page.is_editing_branch_prefix()),
+        "the dialog closed"
+    );
 }
 
 #[gpui_kit::test]
@@ -13541,11 +13547,13 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.simulate_resize(size(px(1280.), px(1600.)));
     let page = open_project_settings(&shell, "atlas", cx);
     choose_tab("setup", cx);
-    let warning = "branch-prefix-field-atlas-warning";
+    let warning = "branch-prefix-input-field-atlas-warning";
 
     // The prefix alone, or a prefix the format accepts, says nothing.
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
     let format = page.read_with(cx, |page, _| page.convention("branch_format").clone());
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| {
         s.type_text("^(feat|fix|chore)/[A-Z]+-[0-9]+-[a-z0-9-]+$", window, cx)
     });
@@ -13554,14 +13562,17 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     until(&shell, cx, "the daemon keeps the format", |cx| {
         format.read_with(cx, |s, _| s.saved().is_some_and(|saved| !saved.is_empty()))
     });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
-        .expect("the field is made once the page is drawn");
+        .expect("the field is made once the dialog is drawn");
     field.update_in(cx, |field, window, cx| field.set_value("feat", window, cx));
     settle(cx);
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
 
-    // A prefix the format refuses is warned about under the prefix, and still savable.
+    // A prefix the format refuses is warned about under the prefix's field, and still savable.
     field.update_in(cx, |field, window, cx| {
         field.set_value("feature", window, cx)
     });
@@ -13574,7 +13585,6 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.update(|window, _| {
         let y = |id| window.find(id).bounds().origin.y;
         assert!(y("branch-prefix-input-atlas") < y(warning));
-        assert!(y(warning) < y("branch-format-field-atlas-label"));
     });
 
     // A prefix the format accepts again takes the warning away.
@@ -13602,7 +13612,10 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     );
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
 
-    // A pattern that is no regular expression: refused under its field, nothing written.
+    // A pattern that is no regular expression, typed in its dialog: refused under its field,
+    // nothing written.
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| s.type_text("^(feat", window, cx));
     settle(cx);
     assert!(format.read_with(cx, |s, cx| s.savable(cx)));
@@ -13614,7 +13627,7 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     assert!(problem.contains("unclosed group"), "{problem}");
     settle(cx);
     assert_eq!(
-        text_of("branch-format-field-atlas-error", cx),
+        text_of("branch-format-input-field-atlas-error", cx),
         Some(problem.clone())
     );
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
@@ -13641,6 +13654,15 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(text.contains("branch_format = "), "{text}");
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
+    assert!(
+        !format.read_with(cx, |s, _| s.is_open()),
+        "the dialog closed"
+    );
+    settle(cx);
+    assert_eq!(
+        text_of("branch-format-value-atlas", cx).as_deref(),
+        Some(pattern)
+    );
 
     // The template, under the message checks: the Instructions tab is tall.
     cx.simulate_resize(size(px(1280.), px(3200.)));
@@ -13649,6 +13671,8 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
         page.convention("pull_request_template").clone()
     });
     let written = "## Why\n\n## How to verify\n";
+    cx.update(|window, cx| window.click("pull-request-template-edit-atlas", cx));
+    settle(cx);
     template.update_in(cx, |s, window, cx| s.type_text(written, window, cx));
     settle(cx);
     cx.update(|window, cx| window.click("pull-request-template-save-atlas", cx));
