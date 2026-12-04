@@ -278,7 +278,15 @@ fn the_page_header_says_the_selected_row_s_title_while_its_session_loads(cx: &mu
     let asked = late.asked();
     cx.update(|window, cx| window.click(session_id(&login), cx));
     turn(&shell, cx);
-    assert!(late.asked() > asked, "its conversation is being read");
+    assert_eq!(
+        header(cx).as_deref(),
+        Some("The login fails"),
+        "the header says the row clicked, at once, never the page before's"
+    );
+    until(&shell, cx, "its conversation is asked", |_| {
+        late.asked() > asked
+    });
+    settle(cx);
     assert!(
         present(cx, &format!("conversation-skeleton-{login}")),
         "the page loads"
@@ -286,7 +294,7 @@ fn the_page_header_says_the_selected_row_s_title_while_its_session_loads(cx: &mu
     assert_eq!(
         header(cx).as_deref(),
         Some("The login fails"),
-        "the header says the row clicked, at once, never the page before's"
+        "and keeps saying it while it loads"
     );
     late.hold(false);
 }
