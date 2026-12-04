@@ -6548,6 +6548,68 @@ mod tests {
         assert_eq!(store.notification_cursor().unwrap(), Some(9));
     }
 
+    /// The plan of each statement `read` runs, as `EXPLAIN QUERY PLAN` says it.
+    fn plans_of(store: &mut Store, read: impl FnOnce(&Store) -> Result<()>) -> Vec<String> {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&ran);
+        store
+            .connection
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(statement, _) = event {
+                        let sql = statement
+                            .expanded_sql()
+                            .unwrap_or_else(|| statement.sql().into_owned());
+                        into.lock().unwrap().push(sql);
+                    }
+                }),
+            )
+            .unwrap();
+        read(store).unwrap();
+        store
+            .connection
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let ran = std::mem::take(&mut *ran.lock().unwrap());
+        ran.iter()
+            .map(|sql| {
+                let mut plan = store
+                    .connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let lines = plan
+                    .query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|line| line.unwrap())
+                    .collect::<Vec<_>>();
+                format!("{sql}\n{}", lines.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_reads_of_events_by_name_use_an_index() {
+        let mut store = Store::open_in_memory().unwrap();
+        let plans = plans_of(&mut store, |store| {
+            store.events_named(&["vault.asked", "vault.ask_joined"], 0)?;
+            store.events_named(&["agent.reported"], 1_000)?;
+            store.last_event_named("provider.judge_changed")?;
+            store.workspace_branches(None)?;
+            store.workspace_branches(Some("app"))?;
+            Ok(())
+        });
+        let of_the_log: Vec<_> = plans
+            .iter()
+            .filter(|plan| plan.contains("FROM events"))
+            .collect();
+        assert_eq!(of_the_log.len(), 5, "{plans:#?}");
+        for plan in of_the_log {
+            assert!(plan.contains("USING INDEX events_by_name"), "{plan}");
+        }
+    }
+
     #[test]
     fn a_new_store_is_brought_to_the_last_schema() {
         let store = Store::open_in_memory().unwrap();
