@@ -247,6 +247,45 @@ fn a_session_nobody_leads_has_no_detach_in_its_rail_menu(cx: &mut TestAppContext
     assert!(!present(cx, "rail-agent-detach"));
 }
 
+/// #1536: the Agents panel's row draws no "⋯"; a right click opens its menu at the pointer, with
+/// the entries the button opened.
+#[gpui_kit::test]
+fn a_right_click_on_the_agents_panel_s_row_opens_its_menu_at_the_pointer(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, _) = lead_and_led(&user);
+    let (_, cx) = open_session(&user, &lead, cx);
+
+    let row = format!("rail-row-{lead}");
+    cx.update(|window, cx| window.hover(row.clone(), cx));
+    settle(cx);
+    assert!(!present(cx, "rail-agent-menu"), "no button on the row");
+    let at = gpui_kit::point(px(30.), px(10.));
+    let origin = cx.update(|window, _| window.find(row.clone()).bounds().origin);
+    cx.update(|window, cx| {
+        window.click_with_options(
+            row.clone(),
+            gpui_kit::test::ClickOptions::new()
+                .with_button(gpui_kit::MouseButton::Right)
+                .with_offset(at),
+            cx,
+        )
+    });
+    settle(cx);
+    let list = cx.update(|window, _| window.find("rail-agent-menu-menu").bounds());
+    let pointer = origin + at;
+    assert!(
+        (list.left() - pointer.x).abs() <= px(1.) && (list.top() - pointer.y).abs() <= px(1.),
+        "{list:?} hangs from the pointer {pointer:?}"
+    );
+    for entry in [
+        "rail-agent-reload-tools",
+        "rail-agent-compact",
+        "rail-agent-end",
+    ] {
+        assert!(present(cx, entry), "{entry} in the menu");
+    }
+}
+
 fn said(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     cx.update(|window, _| {
         window
