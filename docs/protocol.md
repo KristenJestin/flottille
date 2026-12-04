@@ -970,8 +970,10 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   build is staged. A restart Install when idle asked is cancelled by `update.set` of another
   `check`; one the user asked stays.
 - `update.hold` holds the update back for as long as the connection it is asked on stays open, or
-  until `update.release` on it: a window takes one, on a connection of its own, while one of its
-  dialogs is open. `update.show` says `holds`, how many connections hold it.
+  until `update.release` on it: a window takes one, on a connection of its own, while any of its
+  dialogs is open (Settings and a project's settings, open as modals, excepted: each edit in them
+  is a dialog, which holds), and takes it again when that connection is lost. `update.show` says
+  `holds`, how many connections hold it.
 
 Each change emits `update.changed` with what `update.show` answers. `update.download`,
 `update.cancel` and `update.restart` are `local`: they replace this machine's binary. The user's door alone reaches
