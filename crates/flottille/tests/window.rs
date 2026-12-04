@@ -13977,10 +13977,11 @@ fn the_line_stops_at_the_last_child(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds(
+fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds_and_folds(
     cx: &mut TestAppContext,
 ) {
-    let user = team_user();
+    // The clock is the test's, so that the wake can come due.
+    let user = team_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
     let (lead, mcp, _) = lead_in_w(&user);
     let (first, _a) = worker(&user, &mcp, "build the form");
     let (_second, _b) = worker(&user, &mcp, "write the tests");
@@ -14014,6 +14015,17 @@ fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds(
         waits.top() < alone.top(),
         "it moved up: {alone:?} {waits:?}"
     );
+
+    // It folds away as the wake comes due, over the panel's duration, which passes only as the
+    // clock moves: the icon comes back down, and the line with it.
+    user.call("test.advance", json!({"ms": 21 * 60_000}))
+        .unwrap();
+    until_time_passes(&shell, cx, "the waiting line folded away", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_none())
+    });
+    settle(cx);
+    let back = meets(cx);
+    assert!(near(back.top(), alone.top()), "{alone:?} {back:?}");
 }
 
 #[gpui_kit::test]
