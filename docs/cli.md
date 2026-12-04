@@ -315,7 +315,7 @@ Flottille installs its updates by itself once no agent works.
 
 ### `flottille changes [--since <version>] [--json]`
 
-What changed since the version you last ran, the list the window's **What's new** page shows
+What changed since the version you last ran, the list the window's **What's new** dialog shows
 (`docs/releases.md`, "What's new"): what you can do now, in a sentence each, as the release notes
 say it, grouped by area (the **Highlights** of a release when it has some, then Remote, Window,
 Agents, Tools, Projects, Other, the fixes under **Fixed**), each note once and with its pull
