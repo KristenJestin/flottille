@@ -4432,6 +4432,72 @@ mod tests {
     }
 
     #[test]
+    fn two_closes_kept_at_once_for_a_machine_one_short_of_its_budget_keep_one_and_refuse_the_other()
+    {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let key = flottille_link::DeviceKey::make().unwrap();
+        // The race is a matter of timing: rounds enough that a check outside the write is caught.
+        for round in 0..40 {
+            let machine = format!("{round:02}{}", "c1".repeat(31));
+            daemon
+                .write(|store| {
+                    for n in 0..MOST_KEPT - 1 {
+                        store.keep_outgoing(&outgoing(
+                            &machine,
+                            "l1",
+                            "laptop",
+                            format!("waiting-{round}-{n}"),
+                            &MachineMessage::Close(Box::new(close_request(&key, "a0"))),
+                            false,
+                        ))?;
+                    }
+                    Ok(((), None))
+                })
+                .unwrap();
+            let at_once = Arc::new(std::sync::Barrier::new(2));
+
+            let kept: Vec<bool> = ["a1", "a2"]
+                .into_iter()
+                .map(|agent| {
+                    let (daemon, at_once, machine) =
+                        (daemon.clone(), at_once.clone(), machine.clone());
+                    let (handle, request) = (runtime.handle().clone(), close_request(&key, agent));
+                    std::thread::spawn(move || {
+                        let _runtime = handle.enter();
+                        at_once.wait();
+                        keep_close(&daemon, &machine, "laptop", agent, request).is_ok()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect();
+
+            assert_eq!(
+                kept.iter().filter(|kept| **kept).count(),
+                1,
+                "round {round}: {kept:?}"
+            );
+            let waiting = daemon.read(|store| store.outgoing(Some(&machine))).unwrap();
+            assert_eq!(waiting.len(), MOST_KEPT, "round {round}");
+        }
+    }
+
+    fn close_request(key: &flottille_link::DeviceKey, agent: &str) -> flottille_link::Request {
+        flottille_link::Request::sign(
+            key,
+            "r1",
+            "laptop",
+            "agent.close",
+            &json!({"agent": agent}),
+            std::time::SystemTime::now(),
+        )
+        .unwrap()
+    }
+
+    #[test]
     fn a_close_dropped_names_the_session_and_that_it_was_a_close() {
         let named = json!({"machine": "pc", "kind": "close", "agent": "a1", "title": "Ship it",
             "refused": "the close is older than thirty days"});
