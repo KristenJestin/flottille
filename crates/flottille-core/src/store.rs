@@ -6407,6 +6407,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
 }
 
 #[cfg(test)]
+mod large;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::approval;
