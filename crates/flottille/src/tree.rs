@@ -3138,6 +3138,9 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         // What it is about, derived from what it took in hand and kept as last said
         // (`subject::said`): `null` while it held nothing.
         "subject": crate::subject::said(daemon, agent),
+        // The last run its tree followed that ended, a session's root alone keeping one
+        // (`forge::followed::ended_of`): `null` while none ended.
+        "run": crate::forge::followed::ended_of(daemon, &agent.id),
     })
 }
 
