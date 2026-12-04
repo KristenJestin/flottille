@@ -10631,6 +10631,27 @@ mod tests {
     }
 
     #[test]
+    fn a_keep_that_the_store_refuses_after_the_forget_leaves_the_waiting_message_in_place() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_outgoing(&kept("close-a1", "m1", 1)).unwrap();
+        // The store refuses every new message, as a full disk or a busy database would.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER outbox_refused BEFORE INSERT ON outbox \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+
+        let replaced = store.replace_outgoing(&["close-a1".into()], &kept("close-a1", "m1", 2));
+
+        assert!(replaced.is_err());
+        let waiting = store.outgoing(Some("m1")).unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!((waiting[0].id.as_str(), waiting[0].at), ("close-a1", 1));
+    }
+
+    #[test]
     fn a_launch_records_a_workspace_only_while_it_exists() {
         let mut store = Store::open_in_memory().unwrap();
         let (id, _) = store
