@@ -1334,9 +1334,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
   group included), a child its tree launched on another machine not being one it leads; a red
   check is the pull request or the run its tree's line says, never one a page of this window
-  happened to read. The row of a led session that is no row of its pilot's tree (one of another
-  machine) says each among the Agents: `#12` or `Run 900` and a cross, its label `#12, checks
-  failing` or `Run 900 of api, ended failure`. A part with a zero is not said. A pilot that
+  happened to read. The summary alone says a red check: no led row among the Agents says one,
+  of this machine or another, its mark and line 2 saying its state (the maintainer's choice,
+  #1494, confirming #1630). A part with a zero is not said. A pilot that
   leads nothing has no summary and its row says what it is about, as any session's. The summary
   unfolds and fades in after the place when it first leads a session, its words fade as they
   change, and it folds away once it leads none.
@@ -2046,10 +2046,9 @@ nothing built, in [`extensions.md`](extensions.md).
 - Ending a launch of another machine from this window (closed through this
   machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
   opened in its launcher's page, Stop stops it on its machine. The "Detach from its lead" of a
-  led session is in its page's rail menu until that row menu comes (#1536); a lasting launch's row
-  no longer shows its red check, its mark and line 2 say its state. A child an agent of another
-  machine launched here leaves the sidebar once its launcher's session is a row of the window
-  (`launched_from.session`), and is a row of its launcher's panel, under that agent
+  led session is in its page's rail menu until that row menu comes (#1536). A child an agent of
+  another machine launched here leaves the sidebar once its launcher's session is a row of the
+  window (`launched_from.session`), and is a row of its launcher's panel, under that agent
   (`launched_from.agent`), as on its launcher's machine.
 - What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
   led session among the roots of `agent.list` and of the light list another machine reads

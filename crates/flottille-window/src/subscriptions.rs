@@ -52,20 +52,6 @@ pub struct SubscriptionRow {
     pub until: Option<&'static str>,
 }
 
-/// A run in a few words, from what names it (a run's subscription's `target`, or the `run` of a
-/// tree's line): `Run 43 of api` on GitHub, `Run #43 of api` elsewhere.
-pub fn run_named(run: &Value) -> String {
-    format!(
-        "Run {}{} of {}",
-        if run["forge"] == "github" { "" } else { "#" },
-        run["run"].as_u64().unwrap_or_default(),
-        repository_label(
-            run["project"].as_str().unwrap_or_default(),
-            run["repository"].as_str().unwrap_or_default()
-        )
-    )
-}
-
 impl SubscriptionRow {
     pub fn of(value: &Value) -> SubscriptionRow {
         let target = &value["target"];
@@ -84,7 +70,15 @@ impl SubscriptionRow {
             agent: text(&value["agent"]),
             pull: match (wake, value["source"] == "tickets") {
                 (true, _) => format!("Wake: {}", text(&target["why"])),
-                _ if run => run_named(target),
+                _ if run => format!(
+                    "Run {}{} of {}",
+                    if target["forge"] == "github" { "" } else { "#" },
+                    target["run"].as_u64().unwrap_or_default(),
+                    repository_label(
+                        target["project"].as_str().unwrap_or_default(),
+                        target["repository"].as_str().unwrap_or_default()
+                    )
+                ),
                 _ if following => format!("Following {}", text(&target["title"])),
                 (false, true) => match text(&target["repository"]).as_str() {
                     "" => format!("Ticket {}", text(&target["key"])),
