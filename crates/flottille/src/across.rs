@@ -4438,7 +4438,13 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
-        let key = flottille_link::DeviceKey::make().unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        std::fs::set_permissions(&keys, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let device = flottille_link::MachineKey::load_or_make(&keys)
+            .unwrap()
+            .public();
         // The race is a matter of timing: rounds enough that a check outside the write is caught.
         for round in 0..40 {
             let machine = format!("{round:02}{}", "c1".repeat(31));
@@ -4450,7 +4456,7 @@ mod tests {
                             "l1",
                             "laptop",
                             format!("waiting-{round}-{n}"),
-                            &MachineMessage::Close(Box::new(close_request(&key, "a0"))),
+                            &MachineMessage::Close(Box::new(close_request(device, "a0"))),
                             false,
                         ))?;
                     }
@@ -4464,7 +4470,8 @@ mod tests {
                 .map(|agent| {
                     let (daemon, at_once, machine) =
                         (daemon.clone(), at_once.clone(), machine.clone());
-                    let (handle, request) = (runtime.handle().clone(), close_request(&key, agent));
+                    let (handle, request) =
+                        (runtime.handle().clone(), close_request(device, agent));
                     std::thread::spawn(move || {
                         let _runtime = handle.enter();
                         at_once.wait();
@@ -4486,16 +4493,20 @@ mod tests {
         }
     }
 
-    fn close_request(key: &flottille_link::DeviceKey, agent: &str) -> flottille_link::Request {
-        flottille_link::Request::sign(
-            key,
-            "r1",
-            "laptop",
-            "agent.close",
-            &json!({"agent": agent}),
-            std::time::SystemTime::now(),
-        )
-        .unwrap()
+    /// A close as a device sends it, unsigned: what is kept is never checked here.
+    fn close_request(device: flottille_link::PublicKey, agent: &str) -> flottille_link::Request {
+        flottille_link::Request {
+            id: "r1".into(),
+            machine: "laptop".into(),
+            signed: flottille_link::Signed {
+                device,
+                nonce: flottille_link::Nonce([0; 16]),
+                at: now_ms(),
+                method: "agent.close".into(),
+                params: json!({"agent": agent}).to_string(),
+            },
+            sig: flottille_link::Signature([0; 64]),
+        }
     }
 
     #[test]
