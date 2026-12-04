@@ -2519,10 +2519,11 @@ impl Shell {
         &self.rename
     }
 
-    /// "Rename…" in a session's row or header: the dialog, its field holding the title it has.
+    /// "Rename…" in a session's row or header: the dialog, its field holding the words its header
+    /// and row show (#1661).
     pub fn rename_of(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.snapshot.session(row).or(self.snapshot.elsewhere(row));
-        let Some(title) = found.map(|s| s.title.clone()) else {
+        let Some(title) = found.map(|s| self.header_of(s)) else {
             return;
         };
         // Renamed on the row's machine, under its id there, whichever machine's page is shown.
