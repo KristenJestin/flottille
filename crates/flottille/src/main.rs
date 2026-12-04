@@ -115,6 +115,7 @@ mod sweep;
 mod tasks;
 mod test_time;
 mod tickets;
+mod timings;
 mod titles;
 mod travel;
 mod travelled;
@@ -266,6 +267,14 @@ enum Command {
     Developer {
         #[command(subcommand)]
         action: DeveloperAction,
+    },
+    /// Where the time goes: the summary of the timings Developer mode records
+    Timings {
+        /// Only what was recorded in this last while: `90s`, `10m`, `2h`, `1d`
+        #[arg(long, value_parser = timings_since)]
+        since: Option<u64>,
+        #[arg(long)]
+        json: bool,
     },
     /// Enable or disable a provider in providers.toml
     Provider {
@@ -430,6 +439,22 @@ enum ProviderAction {
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
     },
+}
+
+/// `10m` and the like, in milliseconds.
+fn timings_since(text: &str) -> Result<u64, String> {
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number: u64 = text[..text.len() - unit.len()]
+        .parse()
+        .map_err(|_| format!("{text}: a number then s, m, h or d, as 10m"))?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(format!("{text}: a number then s, m, h or d, as 10m")),
+    };
+    Ok(number * seconds * 1000)
 }
 
 #[derive(Subcommand)]
@@ -720,6 +745,18 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     if answer["log"] == true { "on" } else { "off" },
                     answer["file"].as_str().unwrap_or_default()
                 );
+            }
+        }
+        Command::Timings { since, json } => {
+            let mut client = Client::connect_or_start(&paths)?;
+            let answer = client.request("developer.timings", json!({"since": since}))?;
+            if json {
+                println!("{answer}");
+            } else {
+                for line in answer["text"].as_array().into_iter().flatten() {
+                    println!("{}", line.as_str().unwrap_or_default());
+                }
+                println!("The file: {}", answer["file"].as_str().unwrap_or_default());
             }
         }
         Command::Runs { action } => runs_command::run(&paths, action)?,

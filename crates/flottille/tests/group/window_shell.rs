@@ -115,6 +115,8 @@ mod window_sign_in;
 mod window_switcher;
 #[path = "../window_this_machine_behind.rs"]
 mod window_this_machine_behind;
+#[path = "../window_timings.rs"]
+mod window_timings;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]

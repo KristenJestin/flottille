@@ -1678,7 +1678,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   update and its actions. Last, under the version and the update, **Developer mode**, with no
   sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
   one JSON line each, secrets masked. For working on Flottille."), off by default
-  (`developer.md`), and the path of its log unfolding under it.
+  (`developer.md`), and the path of its log unfolding under it; below it a second switch, "Record
+  timings" ("Where the time goes when Flottille is slow: methods, counts, sizes and durations,
+  never a text of yours. To send back."), off by default, under which unfold the summary
+  `flottille timings` prints, the file's path and **Copy summary** (`developer.md`, "Timings").
   **Machines** is Remote (`remote.md`), and nothing of it is typed on the page: a section says the
   state and holds the buttons, and what is typed, or what a request shows, is a dialog of the
   window's host. First whether remote is on: off, a notice ("Remote is off. This machine can join

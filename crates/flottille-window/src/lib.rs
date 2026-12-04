@@ -73,6 +73,7 @@ pub mod steps;
 pub mod subscriptions;
 pub mod tasks;
 pub mod text_viewer;
+pub mod timings;
 pub mod to_end;
 pub mod tokens;
 pub mod travelled_folder;
@@ -116,6 +117,8 @@ pub fn init(cx: &mut gpui_kit::App) {
 /// [`init`] with the desktop described by `env` rather than read from the machine.
 pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_kit::App) {
     gpui_design_system::init(identity(env), cx);
+    // The window's own timings, which its views and its connections record to.
+    timings::window(cx);
 }
 
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.

@@ -59,6 +59,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "developer reports filed",
         Window(&["developer.report_filed"]),
     ),
+    // The summary under Record timings, in Settings' Developer mode.
+    ("timings", Window(&["developer.timings"])),
     (
         "update",
         Window(&[

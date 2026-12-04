@@ -221,7 +221,11 @@ fn the_mode_is_switched_from_the_command_line_and_says_where_its_log_is() {
     );
     developer(&user, &["on"]);
     let shown: Value = serde_json::from_str(&developer(&user, &["show", "--json"])).unwrap();
-    assert_eq!(shown, json!({"log": true, "file": file}));
+    assert_eq!(
+        shown,
+        json!({"log": true, "file": file, "timings": false,
+            "timings_file": user.path("state/flottille/timings.jsonl")})
+    );
     let config = std::fs::read_to_string(user.path("config/flottille/developer.toml")).unwrap();
     assert!(config.contains("log = true"), "{config}");
     assert_eq!(

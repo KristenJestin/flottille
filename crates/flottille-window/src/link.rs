@@ -534,7 +534,11 @@ fn follow(
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
+    let timings = conn.timings.clone();
     let mark = |event: &Event, stale: &mut Option<Instant>, providers: &mut Option<Instant>| {
+        if let Some(timings) = &timings {
+            timings.event_handled(&event.name, event.at);
+        }
         note(seen, event);
         if matters(event) {
             stale.get_or_insert_with(Instant::now);
@@ -1184,6 +1188,8 @@ pub(crate) struct Conn {
     link: Connection<UnixStream>,
     /// Where the link's own connection says when it asked what it waits for (`Seen::asking`).
     asking: Option<Arc<AtomicU64>>,
+    /// The recording of the window it serves, as its dial said (`timings::dialling`).
+    pub(crate) timings: Option<Arc<crate::timings::Timings>>,
 }
 
 impl Conn {
@@ -1192,6 +1198,7 @@ impl Conn {
         Ok(Conn {
             link: Connection::new(stream),
             asking: None,
+            timings: crate::timings::dialled(),
         })
     }
 
@@ -1273,10 +1280,18 @@ impl Conn {
             }
             other => other,
         };
+        let asked = self
+            .timings
+            .as_ref()
+            .filter(|timings| timings.on())
+            .map(|_| Instant::now());
         let answer = match bound {
             None => self.link.ask(method, params),
             Some(bound) => self.link.ask_within(method, params, bound),
         };
+        if let (Some(asked), Some(timings)) = (asked, &self.timings) {
+            timings.round_trip(method, asked.elapsed());
+        }
         match answer {
             Ok(answer) => Ok(answer),
             Err(flottille_client::Error::TimedOut) => Err(format!(
