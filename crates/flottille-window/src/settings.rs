@@ -2977,8 +2977,12 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _frame = crate::timings::frame("settings");
-        crate::timings::shown("settings");
+        let _frame = crate::timings::frame("settings", cx);
+        // Its content is what the daemon was asked: drawn once Developer mode, the last section
+        // it reads, answered.
+        if self.developer.is_some() {
+            crate::timings::shown_once_drawn("settings", window, cx);
+        }
         let p = palette(cx);
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);

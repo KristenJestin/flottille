@@ -3089,10 +3089,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }),
         },
         Command::TimingsFollow => {
+            // Dialled for the window: the thread now says whose recording it is.
             if let Ok(Ok(shown)) = ask_alone(connect, "developer.show", json!({}), bounds.quick)
                 && let Some(file) = shown["timings_file"].as_str()
+                && let Some(timings) = crate::timings::dialled()
             {
-                crate::timings::follow(shown["timings"] == true, std::path::Path::new(file));
+                timings.follow(shown["timings"] == true, std::path::Path::new(file));
             }
             Outcome::TimingsFollowed
         }

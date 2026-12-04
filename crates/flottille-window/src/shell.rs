@@ -850,6 +850,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let (sender, updates) = unbounded();
+        // Every connection the window dials says it is this window's (`timings::dialling`).
+        let connect = crate::timings::dialling(connect, crate::timings::window(cx));
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.
         let remote = crate::machines::Remote::spawn(connect.clone(), device, sender.clone());
@@ -8084,7 +8086,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _frame = crate::timings::frame("shell");
+        let _frame = crate::timings::frame("shell", cx);
         // A hold whose connection was lost while its dialog stays open is taken again; one whose
         // dialog went with its page (a project removed, a machine gone) is let go.
         self.hold_update(crate::dialogs::any_open(cx));

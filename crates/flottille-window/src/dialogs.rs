@@ -41,8 +41,26 @@ fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
     match (open, at) {
         (true, None) => {
             // Its first frame is the one being drawn: done once this update is.
-            crate::timings::opened("dialog");
-            cx.defer(|_| crate::timings::shown("dialog"));
+            // Its first frame is the one being built: written once that frame is drawn.
+            crate::timings::opened("dialog", cx);
+            if let Some(timings) = crate::timings::of(cx)
+                && timings.on()
+            {
+                cx.defer(move |cx| {
+                    let drawn = timings.clone();
+                    let window = cx.active_window();
+                    let asked = window.is_some_and(|window| {
+                        window
+                            .update(cx, |_, window, _| {
+                                window.on_next_frame(move |_, _| drawn.shown("dialog"))
+                            })
+                            .is_ok()
+                    });
+                    if !asked {
+                        timings.shown("dialog");
+                    }
+                });
+            }
             let weak = AnyWeakEntity::from(cx.weak_entity());
             cx.default_global::<Dialogs>()
                 .open
