@@ -524,7 +524,9 @@ fn a_new_groups_heading_unfolds_and_no_row_jumps(cx: &mut TestAppContext) {
         ys.push(y(cx));
     }
     let id = group_id(&shell, "Work", cx);
-    let heading = f32::from(bounds(cx, group_header_id(&id)).size.height);
+    // The heading and the space above it (the kit's light divider, #1654).
+    let head = gpui_kit::ElementId::Name(format!("projects-list-group-{id}-head").into());
+    let heading = f32::from(bounds(cx, head).size.height);
     let end = *ys.last().unwrap();
     assert_eq!(end - before, heading, "the rows made room for the heading");
     assert!(
