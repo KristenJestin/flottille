@@ -560,8 +560,7 @@ impl AboutEditor {
         )
         .optional()
         .hint(format!("At most {limit} characters."));
-        Modal::new(MODAL, title)
-            .open(self.editing)
+        crate::dialogs::modal(MODAL, title, self.editing, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })

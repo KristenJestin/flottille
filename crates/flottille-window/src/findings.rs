@@ -4,7 +4,7 @@
 //! them to a file for the lead agent.
 
 use gpui_design_system::{
-    Button, Field, Icon, ListRow, Menu, Modal, Toast, icon, palette, presence_of, space, toast,
+    Button, Field, Icon, ListRow, Menu, Toast, icon, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -302,10 +302,15 @@ impl Render for Filing {
             field_frame("finding-filed-address", &self.address, cx),
         )
         .hint("It leaves the findings the agents search, and the list says where it went.");
+        let modal = crate::dialogs::modal(
+            "finding-filed-modal",
+            format!("Mark finding #{id} filed"),
+            self.open,
+            cx,
+        );
         let error = problem_line("finding-filed-error", self.error.clone(), px(0.), cx);
-        Modal::new("finding-filed-modal", format!("Mark finding #{id} filed"))
+        modal
             .sentence("Say where its issue is: it is not offered to agents again.")
-            .open(self.open)
             .on_close({
                 let this = this.clone();
                 move |_, cx| {

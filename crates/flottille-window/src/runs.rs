@@ -20,9 +20,9 @@ use flottille_core::ansi;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{MODAL, Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, Modal, Palette, Skeleton, Toast, Type, awaiting, changing,
-    fade, fold_frame, hoverable, icon, palette, presence, section_label, space, tipped,
-    tipped_when_cut, toast, turning,
+    Button, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing, fade,
+    fold_frame, hoverable, icon, palette, presence, section_label, space, tipped, tipped_when_cut,
+    toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -2081,15 +2081,19 @@ impl Render for CommandPanel {
                 .is_some_and(|at_close| at.saturating_duration_since(at_close) < MODAL * 2);
         let modal = {
             let panel = cx.entity().downgrade();
-            let mut modal = Modal::new("run-modal", SharedString::from(row.line.clone()))
-                .sentence(sub)
-                .under_title(Some(modal_link))
-                .large()
-                .takes_focus()
-                .open(self.expanded)
-                .on_close(move |_, cx| {
-                    panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
-                });
+            let mut modal = crate::dialogs::modal(
+                "run-modal",
+                SharedString::from(row.line.clone()),
+                self.expanded,
+                cx,
+            )
+            .sentence(sub)
+            .under_title(Some(modal_link))
+            .large()
+            .takes_focus()
+            .on_close(move |_, cx| {
+                panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
+            });
             if showing {
                 let (restart, stop) = actions("run-modal");
                 let output = self.output_box(true, at, reduce, &p, copy("run-modal-copy"));

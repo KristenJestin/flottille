@@ -69,6 +69,16 @@ struct Known {
 }
 
 impl Live {
+    /// The runs of the services Flottille started, going on or ended.
+    pub(crate) fn runs(&self) -> HashSet<String> {
+        self.known
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|known| known.run.clone())
+            .collect()
+    }
+
     fn lock_of(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.starting
             .lock()

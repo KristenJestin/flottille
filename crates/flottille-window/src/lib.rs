@@ -18,6 +18,7 @@ pub mod connection_review;
 pub mod conventions;
 pub mod conversation;
 pub mod device;
+pub mod dialogs;
 pub mod end_led;
 pub mod exceptions;
 pub mod extensions;
@@ -144,6 +145,11 @@ pub struct Build {
     pub reexec: shell::Reexec,
     pub program: Program,
     pub open: Option<String>,
+    /// The window started again from the build that replaced its own: it says the update.
+    pub updated: bool,
+    /// A connection to the daemon that only connects, never starting one: what holds the update
+    /// back while a dialog is open (`dialogs`), which must not start a daemon that was stopped.
+    pub hold: Connect,
 }
 
 /// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
@@ -182,6 +188,10 @@ pub fn run(
                     shell.set_program(build.program);
                     if let Some(page) = &build.open {
                         shell.reopen(page);
+                    }
+                    shell.set_hold_connect(build.hold);
+                    if build.updated {
+                        shell.after_update(cx);
                     }
                     shell
                 });

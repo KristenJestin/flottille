@@ -240,6 +240,12 @@ pub struct Shell {
     build: Option<(String, Reexec)>,
     /// Set once the window asked to start again: it asks once.
     reexecuted: bool,
+    /// This machine's update held back while a dialog is open (`dialogs`), and when it was last
+    /// taken: one whose connection was lost is taken again, at most every `HOLD_AGAIN`.
+    update_hold: Option<(crate::actions::UpdateHold, std::time::Instant)>,
+    /// How that hold reaches the daemon: connecting only, never starting one (`Build::hold`);
+    /// `local` when the binary gave none (a test's connection connects only).
+    hold_connect: Option<Connect>,
     /// The page to open once the daemon's first read is in: the one shown before a re-exec.
     reopen: Option<(Selection, Option<usize>)>,
     /// The Version section of Settings, General.
@@ -864,6 +870,15 @@ impl Shell {
         ));
         let sidebar = cx.new(|_| Sidebar::new(this.clone()));
         let modals = cx.new(|_| Modals::new());
+        {
+            let this = this.clone();
+            crate::dialogs::on_change(
+                std::rc::Rc::new(move |open, cx| {
+                    this.update(cx, |shell, _| shell.hold_update(open)).ok();
+                }),
+                cx,
+            );
+        }
         let version = cx.new(|_| crate::version::VersionSection::new(this.clone()));
         let machines = {
             let (modals, remote) = (modals.clone(), remote.clone());
@@ -1017,6 +1032,8 @@ impl Shell {
             }),
             build: None,
             reexecuted: false,
+            update_hold: None,
+            hold_connect: None,
             reopen: None,
             version,
             snapshot: Snapshot::default(),
@@ -5872,6 +5889,11 @@ impl Shell {
 
     /// This window's build (its `--version`) and how it starts again from its binary, given the
     /// page it shows: what the binary gives; a window given none never starts again.
+    /// How the hold on the update reaches the daemon: connecting only (`Build::hold`).
+    pub fn set_hold_connect(&mut self, connect: Connect) {
+        self.hold_connect = Some(connect);
+    }
+
     pub fn set_build(&mut self, full: String, reexec: Reexec) {
         self.build = Some((full, reexec));
     }
@@ -5895,6 +5917,12 @@ impl Shell {
             Selection::Services => "services".to_owned(),
             Selection::WhatsNew => "whats-new".to_owned(),
         })
+    }
+
+    /// This window started again from the build that replaced its own: it says the update once
+    /// the daemon says its version.
+    pub fn after_update(&mut self, cx: &mut Context<Self>) {
+        self.version.update(cx, |section, _| section.after_update());
     }
 
     pub fn version(&self) -> &Entity<crate::version::VersionSection> {
@@ -8014,8 +8042,35 @@ impl Shell {
     }
 }
 
+/// How long a hold whose connection was lost waits before it is taken again.
+const HOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Shell {
+    /// Holds this machine's update back while a dialog is open (`dialogs`), lets go once none is;
+    /// a hold whose daemon went away (restarted, or out of reach) is taken again.
+    fn hold_update(&mut self, open: bool) {
+        if !open {
+            self.update_hold = None;
+            return;
+        }
+        let lost = self
+            .update_hold
+            .as_ref()
+            .is_some_and(|(hold, taken)| !hold.is_held() && taken.elapsed() >= HOLD_AGAIN);
+        if self.update_hold.is_none() || lost {
+            self.update_hold = Some((
+                crate::actions::hold_update(self.hold_connect.as_ref().unwrap_or(&self.local)),
+                std::time::Instant::now(),
+            ));
+        }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A hold whose connection was lost while its dialog stays open is taken again; one whose
+        // dialog went with its page (a project removed, a machine gone) is let go.
+        self.hold_update(crate::dialogs::any_open(cx));
         // A notice keeps its last text while it folds away.
         let (judge_notice, compaction_notice) = (self.judge_notice(), self.compaction_notice());
         for (at, text) in [&judge_notice, &compaction_notice].into_iter().enumerate() {

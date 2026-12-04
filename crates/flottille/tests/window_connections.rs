@@ -4364,3 +4364,32 @@ fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
         Value::Null
     );
 }
+
+/// What `update.show` says of the holds on this machine's update.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    assert_eq!(update_holds(&user), 0, "nothing is being filled");
+
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+
+    // An update installed once idle would lose what the user is typing: the window holds it.
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    click(cx, "connection-modal-cancel");
+    until(&shell, cx, "the form closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
+}

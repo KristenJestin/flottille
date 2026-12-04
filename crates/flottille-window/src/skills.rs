@@ -625,27 +625,31 @@ impl SkillsSection {
             .find(|skill| skill.name == name)
             .and_then(|skill| skill.path.clone());
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("skill-removal", format!("Remove the skill {name}?"))
-            .sentence(match file {
-                Some(file) => {
-                    format!("Agents created from now on no longer see it. The file {file} stays.")
-                }
-                None => "Agents created from now on no longer see it, and its text is lost.".into(),
-            })
-            .action("Remove skill")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "skill-removal",
+            format!("Remove the skill {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(match file {
+            Some(file) => {
+                format!("Agents created from now on no longer see it. The file {file} stays.")
+            }
+            None => "Agents created from now on no longer see it, and its text is lost.".into(),
+        })
+        .action("Remove skill")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, cx: &mut Context<Self>) -> Modal {
@@ -655,12 +659,11 @@ impl SkillsSection {
             Some(name) => format!("Skill {name}"),
             None => "New skill".to_owned(),
         };
-        let modal = Modal::new("skill-modal", title)
+        let modal = crate::dialogs::modal("skill-modal", title, self.open, cx)
             .sentence(
                 "A text an agent reads when its task needs it. It sees the name and the line; it \
                  opens the skill with a tool.",
             )
-            .open(self.open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });

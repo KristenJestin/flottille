@@ -2,7 +2,7 @@
 //! page's header, a dialog with one labelled field. The daemon names it (`agent.rename`), its
 //! agent can no longer change it, and the result is a toast.
 
-use gpui_design_system::{Button, Field, Modal, space};
+use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -103,8 +103,7 @@ impl RenameSession {
 impl Render for RenameSession {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        Modal::new(RENAME, "Rename the session")
-            .open(self.session.is_some())
+        crate::dialogs::modal(RENAME, "Rename the session", self.session.is_some(), cx)
             .sentence("Your title stays: the session's agent no longer changes it.")
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();

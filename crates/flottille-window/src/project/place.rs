@@ -17,7 +17,7 @@ use flottille_core::workspace::StepState;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Chip, Confirm, Disclosure, Field, FlatRow, Icon, Item, Listing, Menu, Modal, Placement,
+    Button, Chip, Disclosure, Field, FlatRow, Icon, Item, Listing, Menu, Modal, Placement,
     Skeleton, Toast, Type, awaiting, caption, enter, fade, hoverable, icon, palette, presence,
     presence_of, space, toast,
 };
@@ -850,14 +850,15 @@ impl PlaceBlock {
             self.ticket_field = Some(field);
         }
         let this = cx.entity().downgrade();
-        let mut modal = Modal::new(
+        let mut modal = crate::dialogs::modal(
             ElementId::Name(format!("link-ticket-modal-{name}").into()),
             format!("Link {name} to a ticket"),
+            self.linking,
+            cx,
         )
         .sentence(
             "Its place and its sessions show the ticket; agents read it with the tickets tool.",
         )
-        .open(self.linking)
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| {
                 this.linking = false;
@@ -1490,19 +1491,18 @@ impl Render for PlaceBlock {
         let sessions = self.sessions(now, cx);
         let runs = self.run_rows(now, window, cx);
 
-        let confirm = {
-            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-            Confirm::new(
+        let confirm =
+            {
+                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::dialogs::confirm(
                 id("workspace-removal"),
-                format!("Remove the workspace {name}?"),
-            )
+                format!("Remove the workspace {name}?"), self.confirming, cx)
             .sentence(
                 "Its folder goes, and each repository's branch that holds no commit of its own. \
                  Flottille removes it only once all its work is committed and pushed.",
             )
             .action("Remove workspace")
             .refused(self.removal_refused())
-            .open(self.confirming)
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.perform(Busy::Removing, cx))
                     .ok();
@@ -1515,7 +1515,7 @@ impl Render for PlaceBlock {
                     })
                     .ok();
             })
-        };
+            };
         let link = place.is_some().then(|| self.link_modal(&name, window, cx));
         let bounds = self.bounds.clone();
         div()
