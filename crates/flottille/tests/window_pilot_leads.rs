@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
-use flottille_window::leads::{led_row_id, led_run_id};
+use flottille_window::leads::led_row_id;
 use flottille_window::link::Connect;
 use flottille_window::machines::{Launched, Machines};
 use flottille_window::model::{RemoteAgent, RemoteAgents, remote_agents};
@@ -973,10 +973,12 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
     });
     open(&shell, &lead, cx);
     until(&shell, cx, "the led session's row", |cx| {
-        present(cx, led_row_id(&led))
+        present(cx, format!("rail-row-{led}"))
     });
-    assert!(
-        !present(cx, led_run_id(&led)),
+    settle(cx);
+    assert_eq!(
+        label(cx, session_summary_id(&lead)).as_deref(),
+        Some("leads 1"),
         "a run still running is no red check"
     );
 
@@ -991,10 +993,9 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
         label(cx, session_summary_part_id(&lead, "red")).as_deref(),
         Some("1 red check")
     );
-    // Its row among the Agents says it, as a failing pull request's.
-    until(&shell, cx, "its row says the red run", |cx| {
-        label(cx, led_run_id(&led)).as_deref() == Some("Run 900 of api, ended failure")
-    });
+    // Its row among the Agents is its pilot's tree's, which says its state, not its red check,
+    // as for a red pull request (#1536): a row of another machine's says it
+    // (`window_remote_tree`).
 }
 
 /// Whether the opacities of a fade went partway and ended whole.
