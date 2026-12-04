@@ -1146,11 +1146,13 @@ fn a_group_heading_has_no_menu_button(cx: &mut TestAppContext) {
     let id = group_id(&shell, "Work", cx);
     cx.update(|window, cx| window.hover(group_header_id(&id), cx));
     settle(&shell, cx);
+    // A button on the heading is the kit's trailing element of the group: the "⋯" was one. The
+    // menu itself, a context menu, draws nothing until it opens.
     assert!(
-        !present(cx, group_menu_id(&id)),
+        !present(cx, part(&id, "trailing")),
         "no button on the hovered heading"
     );
-    assert!(!present(cx, part(&id, "trailing")), "nor any of its own");
+    assert!(!present(cx, group_menu_id(&id)), "and no menu shown");
 }
 
 #[gpui_kit::test]
