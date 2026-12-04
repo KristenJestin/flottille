@@ -10124,7 +10124,7 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
                 "repositories" => &["repository-list", "tracker-row"],
                 "workspaces" => &["add-setup"],
                 "tasks" => &["add-task"],
-                "instructions" => &["add-skill", "add-command", "message-checks-text-atlas"],
+                "instructions" => &["add-skill", "add-command", "message-checks-edit-atlas"],
                 "features" => &["project-features-list"],
                 "vault" => &["project-vault-add"],
                 other => panic!("no editor known for {other}"),

@@ -398,7 +398,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_rules_and_message_checks(
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the message checks are shown", |cx| {
-        cx.update(|window, _| window.try_find("message-checks-text-app").is_some())
+        cx.update(|window, _| window.try_find("message-checks-value-app").is_some())
     });
     settle(&shell, cx);
 
@@ -435,7 +435,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_commit_checks_and_their_prop
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the proposals are shown", |cx| {
-        cx.update(|window, _| window.try_find("commit-checks-proposals-app-.").is_some())
+        cx.update(|window, _| window.try_find("commit-checks-proposed-app-.").is_some())
     });
     settle(&shell, cx);
 

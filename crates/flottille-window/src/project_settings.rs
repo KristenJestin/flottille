@@ -3315,6 +3315,14 @@ impl ProjectSettingsPage {
             .workspaces
             .update(cx, |section, cx| section.dialog(window, cx))
             .into_any_element();
+        let message_checks = self
+            .message_checks
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
+        let commit_checks = self
+            .commit_checks
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
         let conventions = [
             self.branch_format.clone(),
             self.pull_request_template.clone(),
@@ -3328,6 +3336,8 @@ impl ProjectSettingsPage {
             self.dialog_modal(cx).into_any_element(),
             workspaces,
             self.branch_prefix_dialog(window, cx),
+            message_checks,
+            commit_checks,
             self.repositories.clone().into_any_element(),
             self.removal.clone().into_any_element(),
         ]
