@@ -1512,14 +1512,34 @@ pub fn hold(
     hold_when(page, holding, window, cx)
 }
 
+/// Whether Settings or a project's settings are open as a modal over the page (#1145).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnderModal(pub bool);
+
+impl gpui_kit::Global for UnderModal {}
+
+/// As [`hold`], for a page that a modal may cover: under one, the modal's own page is held, and
+/// what is under it, out of reach behind the scrim, is not held a second time.
+pub fn hold_unless_covered(
+    page: gpui_kit::Stateful<gpui_kit::Div>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some() && !covered;
+    hold_when(page, holding, window, cx)
+}
+
 /// As [`hold`], but only for a machine that takes no change from this device (a viewer): one that
-/// is off leaves the page free, for what picks another machine to be reached.
+/// is off leaves the page free, for what picks another machine to be reached. Under a modal, as
+/// [`hold_unless_covered`], it is not held a second time.
 pub fn hold_unless_off(
     page: gpui_kit::Stateful<gpui_kit::Div>,
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let holding = held(cx).is_some_and(|holding| !holding.offline);
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some_and(|holding| !holding.offline) && !covered;
     hold_when(page, holding, window, cx)
 }
 

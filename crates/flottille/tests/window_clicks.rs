@@ -233,12 +233,11 @@ enum Kind {
 const PROJECTS: [&str; 2] = ["app", "web"];
 
 /// Elements that navigate, by exact id: the top bar, the headers.
-const NAVIGATES: [&str; 6] = [
+const NAVIGATES: [&str; 5] = [
     "settings",
     "services",
     "new-session",
     "project-settings",
-    "settings-crumb",
     "spec-crumb",
 ];
 
@@ -265,12 +264,14 @@ const LEFT: [&str; 16] = [
 /// Elements that are not navigation, by the start of their id.
 // A program's sign-in row (#1185) is clicked by its buttons alone, as a provider's row is.
 // The place a project's row has in the user's list wraps the row: its click is the row's.
-const LEFT_PREFIXES: [&str; 5] = [
+// The tracker's row of a project's settings opens its dialog.
+const LEFT_PREFIXES: [&str; 6] = [
     "tree-row-",
     "projects-list-row-",
     "project-items-state-",
     "provider-",
     "sign-in-row-",
+    "tracker-row",
 ];
 
 fn is_hex12(id: &str) -> bool {
@@ -519,7 +520,7 @@ fn an_element_that_looks_navigable_and_has_no_class_is_named_by_the_sweep() {
     // skipped; one with a class is clicked or left on purpose.
     assert!(looks_navigable("milestone-row-3"));
     assert_eq!(classify("milestone-row-3", None), None);
-    assert_eq!(classify("settings-crumb", None), Some(Kind::Navigates));
+    assert_eq!(classify("spec-crumb", None), Some(Kind::Navigates));
     assert_eq!(classify("progress-open", None), Some(Kind::Left));
     assert!(!looks_navigable("rail-runs-skeleton-row"));
     assert!(!looks_navigable("provider-switch-opencode"));
