@@ -95,6 +95,8 @@ mod window_remote_blocked;
 mod window_remote_tree;
 #[path = "../window_repositories.rs"]
 mod window_repositories;
+#[path = "../window_row_menus.rs"]
+mod window_row_menus;
 #[path = "../window_runners.rs"]
 mod window_runners;
 #[path = "../window_selection.rs"]

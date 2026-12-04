@@ -19,7 +19,7 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::state::{AgentState, icon_id};
 use flottille_window::tree::{
-    by_machine_id, group_count_id, group_header_id, group_mark_id, group_menu_id, group_remove_id,
+    by_machine_id, group_count_id, group_header_id, group_mark_id, group_remove_id,
     group_rename_id, new_group_id, project_id, project_slot_id, projects_menu_id, session_id,
 };
 use gpui_design_system::motion::PANEL;
@@ -930,14 +930,14 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, Opt
     })
 }
 
-/// A group's "⋯" menu opened and `entry` picked, nothing settled after it.
+/// A group's menu opened with a right click on its heading and `entry` picked, nothing settled after it.
 fn from_menu(
     group: &str,
     entry: gpui_kit::ElementId,
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
 ) {
-    cx.update(|window, cx| window.click(group_menu_id(group), cx));
+    cx.update(|window, cx| window.right_click(group_header_id(group), cx));
     settle(shell, cx);
     cx.update(|window, cx| window.click(entry, cx));
 }
@@ -960,6 +960,8 @@ fn a_group_is_renamed_from_its_menu(cx: &mut TestAppContext) {
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
     drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    // The dropped row slides into place over the heading: the right click waits for it (#1536).
+    settle(&shell, cx);
 
     from_menu(&id, group_rename_id(&id), &shell, cx);
     settle(&shell, cx);
@@ -1175,9 +1177,9 @@ fn the_window_draws_no_frame_at_rest_with_a_group_menu_opened_and_closed(cx: &mu
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
     drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
-    cx.update(|window, cx| window.click(group_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(group_header_id(&id), cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(group_menu_id(&id), cx));
+    cx.update(|window, cx| window.press("escape", cx));
     quiet(&shell, cx);
     assert_eq!(
         frames_at_rest(&shell, cx),

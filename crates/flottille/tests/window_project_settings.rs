@@ -339,9 +339,8 @@ fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
         present(cx, "project-app")
     });
     settle(cx);
-    cx.update(|window, cx| window.hover("project-app", cx));
+    cx.update(|window, cx| window.right_click("project-app", cx));
     settle(cx);
-    click(cx, "project-options-app");
     // Settings… comes first, before Hide on this machine.
     let (settings, hide) = cx.update(|window, _| {
         (

@@ -33,7 +33,7 @@ use gpui_design_system::{
     Piece, PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText,
     Type, awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon,
     palette, path_line, presence, presence_of, section_label, selectable, space, text_region, tint,
-    tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning,
+    tipped, tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
 };
 use gpui_kit::base::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
@@ -9878,14 +9878,18 @@ impl Render for SessionRail {
                                 .test_support(),
                         )
                     }
-                    (None, true) => d.child(agent_menu.clone()),
-                    (None, false) => d.child(div().w(px(28.)).flex_none()),
+                    // Its menu opens with a right click or from the keyboard: no button.
+                    (None, _) => d.child(div().w(px(28.)).flex_none()),
                 })
                 .on_click(move |_, _, cx| {
                     if let Some(page) = page.upgrade() {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
+            let (row, lit) = match fold.is_none() && !kid && endable {
+                true => with_menu(row, &agent_menu, window, cx),
+                false => (row, 0.),
+            };
             let drawn = tied(
                 &agent.id,
                 agent.depth,
@@ -9897,7 +9901,7 @@ impl Render for SessionRail {
                 tie,
                 p,
                 selectable(row, agent.id == self.selected, move |d, hover, chosen| {
-                    d.bg(mix(p.hover.opacity(hover), p.card2, chosen))
+                    d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
                 }),
                 cx,
             )
@@ -11088,8 +11092,9 @@ fn fact_line(
         .test_support()
 }
 
-/// The "⋯" menu of the root's row in the rail: each action has its own icon, and Detach is
-/// there while an agent that started the session (`detach`) still has it, as in the sidebar.
+/// The menu of the root's row in the rail, opened with a right click or from the keyboard: each
+/// action has its own icon, and Detach is there while an agent that started the session
+/// (`detach`) still has it, as in the sidebar.
 fn agent_menu(
     page: &WeakEntity<SessionPage>,
     detach: Option<&str>,
@@ -11098,6 +11103,7 @@ fn agent_menu(
     let (reloader, compactor, detacher, ender) =
         (page.clone(), page.clone(), page.clone(), page.clone());
     let mut menu = Menu::new("rail-agent-menu", "Session actions", cx)
+        .context()
         .entry(
             "rail-agent-reload-tools",
             RELOAD_TOOLS,

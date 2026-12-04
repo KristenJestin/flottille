@@ -8019,7 +8019,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         std::slice::from_ref(&lead)
     );
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -8037,7 +8037,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
     );
 
     // Confirmed: the root and its children end.
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -8063,11 +8063,11 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         assert!(window.try_find("session-ended").is_some());
         assert!(window.try_find("session-resume").is_some());
         assert!(window.try_find("reply-field").is_none(), "no composer");
-        assert!(
-            window.try_find("rail-agent-menu").is_none(),
-            "an ended session has nothing to end"
-        );
     });
+    assert!(
+        !common::rail_menu_offered(cx),
+        "an ended session has nothing to end"
+    );
 
     // It left its place's list for its project's "Ended" group, folded, and opens from there.
     until(&shell, cx, "the session moved to Ended", |cx| {

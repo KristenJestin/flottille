@@ -421,7 +421,7 @@ fn the_session_menu_compacts_the_conversation(cx: &mut TestAppContext) {
     let page = open_session(&shell, &id, cx);
     settle(cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     assert!(visible(cx, "rail-agent-compact"));
     cx.update(|window, cx| window.click("rail-agent-compact", cx));

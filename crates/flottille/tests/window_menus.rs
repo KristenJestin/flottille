@@ -12,7 +12,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{session_detach_id, session_id, session_menu_id};
+use flottille_window::tree::{session_detach_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -171,7 +171,7 @@ fn open_session<'a>(
     }
     until(&shell, cx, "the agent's menu in the rail", |cx| {
         let _ = session_page(&shell, cx);
-        present(cx, "rail-agent-menu")
+        common::rail_menu_offered(cx)
     });
     settle(cx);
     (shell, cx)
@@ -208,7 +208,7 @@ fn the_rail_menu_of_a_led_session_offers_detach(cx: &mut TestAppContext) {
     let (lead, led) = lead_and_led(&user);
     let (shell, cx) = open_session(&user, &led, cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     assert!(present(cx, "rail-agent-detach"), "Detach is in the menu");
     for row in [
@@ -226,11 +226,11 @@ fn the_rail_menu_of_a_led_session_offers_detach(cx: &mut TestAppContext) {
     });
     until(&shell, cx, "the menu forgets Detach", |cx| {
         settle(cx);
-        cx.update(|window, cx| window.click("rail-agent-menu", cx));
+        common::open_rail_menu(cx);
         settle(cx);
         let offered = present(cx, "rail-agent-detach");
         let open = present(cx, "rail-agent-end");
-        cx.update(|window, cx| window.click("rail-agent-menu", cx));
+        cx.update(|window, cx| window.press("escape", cx));
         open && !offered
     });
 }
@@ -241,10 +241,49 @@ fn a_session_nobody_leads_has_no_detach_in_its_rail_menu(cx: &mut TestAppContext
     let (lead, _) = lead_and_led(&user);
     let (_, cx) = open_session(&user, &lead, cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     assert!(present(cx, "rail-agent-end"), "the menu is open");
     assert!(!present(cx, "rail-agent-detach"));
+}
+
+/// #1536: the Agents panel's row draws no "⋯"; a right click opens its menu at the pointer, with
+/// the entries the button opened.
+#[gpui_kit::test]
+fn a_right_click_on_the_agents_panel_s_row_opens_its_menu_at_the_pointer(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, _) = lead_and_led(&user);
+    let (_, cx) = open_session(&user, &lead, cx);
+
+    let row = format!("rail-row-{lead}");
+    cx.update(|window, cx| window.hover(row.clone(), cx));
+    settle(cx);
+    assert!(!present(cx, "rail-agent-menu"), "no button on the row");
+    let at = gpui_kit::point(px(30.), px(10.));
+    let origin = cx.update(|window, _| window.find(row.clone()).bounds().origin);
+    cx.update(|window, cx| {
+        window.click_with_options(
+            row.clone(),
+            gpui_kit::test::ClickOptions::new()
+                .with_button(gpui_kit::MouseButton::Right)
+                .with_offset(at),
+            cx,
+        )
+    });
+    settle(cx);
+    let list = cx.update(|window, _| window.find("rail-agent-menu-menu").bounds());
+    let pointer = origin + at;
+    assert!(
+        (list.left() - pointer.x).abs() <= px(1.) && (list.top() - pointer.y).abs() <= px(1.),
+        "{list:?} hangs from the pointer {pointer:?}"
+    );
+    for entry in [
+        "rail-agent-reload-tools",
+        "rail-agent-compact",
+        "rail-agent-end",
+    ] {
+        assert!(present(cx, entry), "{entry} in the menu");
+    }
 }
 
 fn said(cx: &mut VisualTestContext, id: &str) -> Option<String> {
@@ -269,7 +308,7 @@ fn detach_in_the_sidebar_menu_of_a_handed_session_is_one_line_whatever_its_launc
 
     cx.update(|window, cx| window.hover(session_id(&handed), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&handed), cx));
+    cx.update(|window, cx| window.right_click(session_id(&handed), cx));
     settle(cx);
     let detach = session_detach_id(&handed).to_string();
     let row = cx.update(|window, _| window.find(detach.clone()).bounds());
