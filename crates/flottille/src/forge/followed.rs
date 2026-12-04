@@ -156,10 +156,16 @@ pub(super) async fn follow_run(
             result,
             seconds,
             failed,
-        } => Outcome::Done(super::masked(&format!(
-            "{said}: {}\nNothing is followed: it has ended.",
-            ended(&result, seconds, &failed)
-        ))),
+        } => {
+            // Over before it was followed, it is still the last run of the session that ended,
+            // as one followed to its end is: a green one takes a red one's place.
+            let target = target(place, repository, forge, &started);
+            kept_ended(daemon, agent, &target, &result);
+            Outcome::Done(super::masked(&format!(
+                "{said}: {}\nNothing is followed: it has ended.",
+                ended(&result, seconds, &failed)
+            )))
+        }
         _ => {
             let said = super::masked(&format!("{said}, has not ended."));
             Outcome::Done(said + &follow(daemon, agent, place, repository, forge, Some(started)))

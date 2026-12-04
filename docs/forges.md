@@ -954,7 +954,8 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
   and for a failure the failed steps (jobs) by name, no log: `run_logs` reads it. The following is
   then over. Its session keeps the run and its result as the last followed run that ended, which
   its tree's line says (`run`, `docs/protocol.md`) and its pilot counts as a red check when it
-  ended red (`docs/design.md` §10, "A pilot sums up"), until the next one that ends.
+  ended red (`docs/design.md` §10, "A pilot sums up"), until the next one that ends; a run
+  `follow_run` finds over already takes its place the same way.
 - **A wait wakes it once**: a Bitbucket run paused on a manual step (the step named, someone
   starting it on the run's page), a GitHub run held by its environment's reviewers. The following
   goes on until the run ends; the same wait is not said twice.

@@ -2396,7 +2396,8 @@ the pull request it opened or its branch's, from the items the daemon keeps (`de
 A change of it is an `agent.updated` event (`docs/events.md`). An ended session keeps the subject
 it had when it ended. `run` (in `agent.list` and the tree) is the last run its tree followed
 (`forge` `run` or `follow_run`, `docs/forges.md`, "Following a run") that ended, as the round that
-ended the following read it, never read from the forge for this: `null` while none ended, else
+ended the following read it, or `follow_run` when it found it over already, never read from the
+forge for this: `null` while none ended, else
 `{"run", "forge", "project", "repository", "result", "link"}`, `result` how it ended in the
 forge's word lowercased (`failure`, `timed out`, `successful`); kept on the session's root, the
 next one that ends taking its place, and told as an `agent.updated`. A pilot counts it as a red
