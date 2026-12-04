@@ -352,3 +352,166 @@ fn a_rename_shows_in_the_header_and_the_sidebar_at_once(cx: &mut TestAppContext)
         "both say it in the same frame"
     );
 }
+
+/// The ticket #5 is closed: the session about it holds nothing any more.
+fn close_five(user: &User, agent: &str) {
+    user.gh_script(json!({"issues": {"acme/api": {"5": {
+        "number": 5,
+        "title": "The login fails",
+        "state": "CLOSED",
+        "body": "What it is.",
+        "url": "https://github.com/acme/api/issues/5",
+        "createdAt": "2026-10-01T10:00:00Z",
+        "updatedAt": "2999-01-02T00:00:00Z",
+        "comments": []
+    }}}, "pulls": {}}));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("free", || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == agent && a["subject"]["kind"] == "free")
+    });
+}
+
+#[gpui_kit::test]
+fn the_header_keeps_its_title_when_the_row_goes(cx: &mut TestAppContext) {
+    let user = user();
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+    user.call("agent.stop", json!({"agent": login})).unwrap();
+    until(&shell, cx, "the session ended", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.snapshot()
+                .session(&login)
+                .is_some_and(|session| session.ended)
+        })
+    });
+
+    // Its workspace removed, the session has no row any more; its page stays open.
+    user.call(
+        "workspace.remove",
+        json!({"project": "app", "name": "login"}),
+    )
+    .unwrap();
+    until(&shell, cx, "the row is gone", |cx| {
+        label(cx, session_id(&login)).is_none()
+    });
+    settle(cx);
+    assert_eq!(
+        header(cx).as_deref(),
+        Some("The login fails"),
+        "the header says what it said, by the same rule, without its row"
+    );
+}
+
+#[gpui_kit::test]
+fn a_free_session_s_header_says_its_own_title(cx: &mut TestAppContext) {
+    let user = user();
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    close_five(&user, &login);
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "Free · nothing in hand")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+    assert_eq!(
+        header(cx).as_deref(),
+        Some("fix the login form"),
+        "a header never says the placeholder words"
+    );
+}
+
+/// The rename dialog of `session`, opened as its header's pencil opens it, and its field.
+fn rename_dialog(
+    shell: &Entity<Shell>,
+    session: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<gpui_kit::base::input::InputState> {
+    let session = session.to_owned();
+    shell.update_in(cx, |s, window, cx| s.rename_of(&session, window, cx));
+    settle(cx);
+    shell.read_with(cx, |s, cx| s.rename_form().read(cx).field().clone())
+}
+
+#[gpui_kit::test]
+fn rename_pre_fills_the_words_the_header_shows(cx: &mut TestAppContext) {
+    let user = user();
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+
+    let field = rename_dialog(&shell, &login, cx);
+    assert_eq!(
+        cx.update(|_, cx| field.read(cx).value().to_string()),
+        "The login fails"
+    );
+}
+
+#[gpui_kit::test]
+fn a_rename_saved_unchanged_changes_nothing(cx: &mut TestAppContext) {
+    let user = user();
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+
+    rename_dialog(&shell, &login, cx);
+    cx.update(|window, cx| window.click("rename-save", cx));
+    settle(cx);
+    assert!(
+        !shell.read_with(cx, |s, cx| s.rename_form().read(cx).is_open()),
+        "the dialog closes"
+    );
+    // Whatever the daemon was asked has had the time to be kept.
+    for _ in 0..10 {
+        turn(&shell, cx);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = user.call("agent.show", json!({"agent": login})).unwrap();
+    assert_eq!(shown["agent"]["title"], "fix the login form");
+    assert_ne!(shown["agent"]["titled_by"], "user", "not named by the user");
+    assert_eq!(
+        label(cx, session_id(&login)).as_deref(),
+        Some("The login fails")
+    );
+    assert_eq!(header(cx).as_deref(), Some("The login fails"));
+}
+
+#[gpui_kit::test]
+fn only_the_header_says_the_row_s_title(cx: &mut TestAppContext) {
+    let user = user();
+    fixture(&user);
+    let login = start(&user, Some("login"), "fix the login form");
+    let late = Late::default();
+    let (shell, cx) = shown(&user, &late, &[(&login, "The login fails")], cx);
+    cx.update(|window, cx| window.click(session_id(&login), cx));
+    turn(&shell, cx);
+    settle(cx);
+
+    assert_eq!(header(cx).as_deref(), Some("The login fails"));
+    // What names the session elsewhere on its page (the command panel, the asks' dock, who asks
+    // on a question's card) keeps the session's own title.
+    let own = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .session_page()
+            .map(|page| page.read(cx).title().to_owned())
+    });
+    assert_eq!(own.as_deref(), Some("fix the login form"));
+}
