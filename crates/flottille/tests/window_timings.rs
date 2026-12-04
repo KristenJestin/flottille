@@ -329,3 +329,30 @@ fn two_windows_of_one_process_record_apart(a: &mut TestAppContext, b: &mut TestA
     assert!(asked_of(&first, "agent.show") || asked_of(&first, "agent.tree"));
     assert!(!asked_of(&second, "agent.show") && !asked_of(&second, "agent.tree"));
 }
+
+#[gpui_kit::test]
+fn opening_the_agents_panel_is_recorded_as_a_panel(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let agent = session(&user);
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    // Not wide: the session's rail, with its Agents, is a drawer the user opens.
+    cx.simulate_resize(size(px(1000.), px(1600.)));
+    open_session(&shell, cx, &agent);
+    let file = window_file(&user);
+    until(&shell, cx, "the session's opening is written", |_| {
+        !actions_of(&file, "session").is_empty()
+    });
+    until(&shell, cx, "Session details is there", |cx| {
+        present(cx, "open-rail")
+    });
+
+    click(cx, "open-rail");
+
+    until(&shell, cx, "the panel's opening is written", |_| {
+        !actions_of(&file, "panel").is_empty()
+    });
+    let panel = &actions_of(&file, "panel")[0];
+    assert!(panel["first_frame_ms"].as_f64().unwrap() >= 0.0, "{panel}");
+}
