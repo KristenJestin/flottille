@@ -2401,7 +2401,7 @@ forge for this: `null` while none ended, else
 `{"run", "forge", "project", "repository", "result", "link"}`, `result` how it ended in the
 forge's word lowercased (`failure`, `timed out`, `successful`); kept on the session's root, the
 next one that ends taking its place, and told as an `agent.updated`. A pilot counts it as a red
-check when it ended red (`flottille_core::leads::run_ended_red`: neither a success nor a skip).
+check when it ended red (`flottille_core::leads::run_ended_red`: neither a success, a skip nor a stop).
 
 Each method answers `not-found` when the agent does not exist.
 

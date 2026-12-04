@@ -2036,9 +2036,10 @@ nothing built, in [`extensions.md`](extensions.md).
 
 - A pilot's summary and the sessions it leads (#1452, #1610): a red check is a led session's pull
   request whose checks failed, or the last run its tree followed when it ended red (anything but
-  a success or a skip, a cancelled run included, as a pull request's cancelled check fails), as
-  its tree's line says them (#1494); the next followed run that ends takes that run's place, so a
-  green one clears it, and nothing else does. A session it leads in another project sits among that
+  a success, a skip or a stop, as a pull request's check: a cancelled GitHub run is red, a
+  stopped Bitbucket one is not), as its tree's line says them (#1494); the next run it follows
+  that ends, or that `follow_run` finds over already, takes that run's place, so a green one
+  clears it, and nothing else does. A session it leads in another project sits among that
   project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
   only once it leads a session; a launch held for the user before that is said by its card and by
   the row's mark.

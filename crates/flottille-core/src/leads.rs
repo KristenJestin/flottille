@@ -69,12 +69,13 @@ pub fn summary(led: &[Led], held: usize) -> Option<Vec<Part>> {
 }
 
 /// Whether a followed run that ended with `result` (the forge's word as the tree's line says it:
-/// `failure`, `timed out`, `successful`) ended red: anything but a success or a skip, as a pull
-/// request's check that ended so fails. `completed`, said when the forge gave no word, is not red.
+/// `failure`, `timed out`, `successful`) ended red: anything but a success, a skip or a stop, as
+/// a pull request's check that ended so fails (a stopped Bitbucket check is `stopped`, not
+/// failing). `completed`, said when the forge gave no word, is not red.
 pub fn run_ended_red(result: &str) -> bool {
     !matches!(
         result,
-        "success" | "successful" | "skipped" | "neutral" | "completed" | ""
+        "success" | "successful" | "skipped" | "neutral" | "stopped" | "completed" | ""
     )
 }
 
