@@ -177,7 +177,7 @@ pub fn group_mark_id(group: &str) -> ElementId {
     ElementId::Name(format!("projects-list-group-{group}-mark").into())
 }
 
-/// The element id of the "⋯" menu a group's heading offers.
+/// The element id of the menu a group's heading opens with a right click.
 pub fn group_menu_id(group: &str) -> ElementId {
     ElementId::Name(format!("projects-group-menu-{group}").into())
 }
@@ -228,7 +228,7 @@ pub fn session_machine_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-machine-{id}").into())
 }
 
-/// The element id of the "⋯" menu a session's row offers.
+/// The element id of the menu a session's row opens with a right click.
 pub fn session_menu_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-menu-{id}").into())
 }
@@ -471,7 +471,7 @@ impl GroupMark {
     }
 }
 
-/// A group's heading: its "⋯" menu (Rename…, Remove) and its mark.
+/// A group's heading: its menu (Rename…, Remove) and its mark.
 struct GroupParts {
     menu: Entity<Menu>,
     mark: Entity<GroupMark>,
@@ -485,6 +485,7 @@ impl GroupParts {
             let (renames, removes) = (shell.clone(), shell);
             let (rename, remove) = (id.to_owned(), id.to_owned());
             Menu::new(group_menu_id(id), "Group actions", cx)
+                .context()
                 .entry(
                     group_rename_id(id),
                     crate::rename::RENAME_LABEL,
@@ -538,7 +539,7 @@ pub struct Sidebar {
     by_machine: bool,
     /// The Projects header's "⋯": Group by machine, offered once there are machines to group by.
     arrange: Option<Entity<Menu>>,
-    /// What each group's heading holds, by the group's id: its "⋯" menu and the mark it shows
+    /// What each group's heading holds, by the group's id: its menu and the mark it shows
     /// while folded. They outlive the group while its heading folds away.
     group_parts: HashMap<String, GroupParts>,
     offered: bool,
@@ -983,7 +984,7 @@ impl Sidebar {
                     let id = group.id.clone();
                     held = held.mark(move |_, cx| mark.read(cx).mark.icon(&id).into_any_element());
                 }
-                held = held.trailing(move |_, _| menu.clone());
+                held = held.menu(menu);
             }
             for (key, place) in &order {
                 if place.as_deref() == Some(group.id.as_str())
@@ -1225,6 +1226,7 @@ impl ProjectNode {
             let (settings_of, settings_name) = (shell.clone(), name.clone());
             cx.new(|cx| {
                 Menu::new(project_options_id(&key), "Project actions", cx)
+                    .context()
                     .entry(
                         project_open_settings_id(&key),
                         SETTINGS_LABEL,
@@ -1288,11 +1290,11 @@ impl ProjectNode {
         node.removal = Some(removal.clone());
         let name = node.name.clone();
         let menu = cx.new(|cx| {
-            Menu::new(project_menu_id(&name), "Project actions", cx).danger(
-                project_remove_id(&name),
-                "Remove…",
-                move |_, cx| removal.update(cx, |removal, cx| removal.ask(cx)),
-            )
+            Menu::new(project_menu_id(&name), "Project actions", cx)
+                .context()
+                .danger(project_remove_id(&name), "Remove…", move |_, cx| {
+                    removal.update(cx, |removal, cx| removal.ask(cx))
+                })
         });
         // The row keeps the menu in sight while it is open: it draws again as it changes.
         let watch = cx.observe(&menu, |_, _, cx| cx.notify());
@@ -1307,6 +1309,11 @@ impl ProjectNode {
     /// The project's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
     }
 
     /// What its ids are made from: its name, and its machine in a machine's section; a row of a
@@ -1588,9 +1595,7 @@ impl Render for ProjectNode {
             .foldable(holds)
             .trailing(trailing)
             .on_toggle(cx.listener(|this, _, _, cx| this.toggle(cx)))
-            .when_some(self.menu.as_ref(), |row, (menu, _)| {
-                row.actions(menu.clone(), menu.read(cx).is_open())
-            })
+            .when_some(self.menu.as_ref(), |row, (menu, _)| row.menu(menu.clone()))
             // Not a `cx.listener`: that runs inside this node's update, and opening a page may
             // update this node again (#993).
             .on_click(move |_, window, cx| {
@@ -2041,7 +2046,7 @@ pub struct SessionRow {
     /// stays drawn while it fades out.
     pull: Option<PullRequest>,
     pull_shown: Option<PullRequest>,
-    /// What its "⋯" menu offers: End session while it lives, Resume when it ended and can.
+    /// What its menu offers: End session while it lives, Resume when it ended and can.
     actions: Actions,
     /// The agent that started it, while it is not detached: its menu offers "Detach from …".
     detach: Option<SharedString>,
@@ -2356,7 +2361,7 @@ impl SessionRow {
             offered => {
                 let (shell, id) = (self.shell.clone(), self.id.clone());
                 let menu = cx.new(|cx| {
-                    let mut menu = Menu::new(session_menu_id(&id), "Session actions", cx);
+                    let mut menu = Menu::new(session_menu_id(&id), "Session actions", cx).context();
                     if renamed {
                         let (shell, id) = (shell.clone(), id.clone());
                         menu = menu.entry(
@@ -2510,6 +2515,11 @@ impl SessionRow {
         &self.id
     }
 
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
     pub fn renders(&self) -> usize {
         self.renders
     }
@@ -2611,9 +2621,7 @@ impl Render for SessionRow {
                     })
                     .ok();
             })
-            .when_some(self.menu.as_ref(), |row, (menu, _)| {
-                row.actions(menu.clone(), menu.read(cx).is_open())
-            });
+            .when_some(self.menu.as_ref(), |row, (menu, _)| row.menu(menu.clone()));
         let when = match &self.scope {
             Some(scope) => SharedString::from(format!("{scope} · {}", self.ago)),
             None => self.ago.clone(),

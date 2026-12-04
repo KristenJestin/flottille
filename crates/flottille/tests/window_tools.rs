@@ -377,7 +377,7 @@ fn the_session_menu_offers_reload_tools(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, _| assert!(window.find("rail-agent-reload-tools").visible()));
     cx.update(|window, cx| window.click("rail-agent-reload-tools", cx));

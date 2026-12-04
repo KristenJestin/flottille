@@ -166,6 +166,13 @@ the wrong code first).
    with the same one; the destructive entry's is the bin), the labels start at one x, and an entry
    offers only what applies (a second, fainter line may say what it acts on, never wrapped).
    **[test]** the kit's `tests/menus.rs`.
+   A row's menu (the sidebar's sessions, projects and group headings, the Agents panel's rows)
+   has no button: nothing appears on a row under the pointer but its own fill. A right click
+   opens it at the pointer, the Menu key or Shift+F10 on the focused row below the row
+   (`Menu::context()` with `TreeRow::menu`, `ReorderGroup::menu` or `with_menu`), and the row's
+   accessible description says it has one. A "⋯" stays where it is the only way into a section's
+   menu, always shown: the Projects header, Workspace in the rail.
+   **[test]** the kit's `tests/context_menus.rs`, `window_row_menus.rs`.
 2. **One confirmation: a modal dialog.** Its title is the question with the object's name, then
    one sentence of consequence, Cancel and the danger button; Escape and the scrim cancel; when
    the action cannot be done, the dialog says why and its button is disabled. Never a button that
@@ -333,6 +340,7 @@ The components that hold them:
 | `PageHeader::new(id, title)` | `.path(p)`, `.crumb(el)`, `.below(el)`, `.action(id, label, Option<Icon>, f)` twice at most, `.more(Entity<Menu>)` |
 | `Section::new(id, title)` | `.count(c)`, `.sentence(s)`, `.action(Button)`, then its children |
 | `Menu::new(..).entry(..).danger(id, label, f)` | a "⋯" menu; danger entries come last, after a line; `.disabled(reason)` makes the entry before it inert while something it needs is missing: its ink fades to the faint one, its second line says why |
+| `Menu::new(..).context()` | a row's menu, with no button: `TreeRow::menu(menu)`, `ReorderGroup::menu(menu)` or `with_menu(row, &menu, ..)` open it with a right click at the pointer, or the Menu key or Shift+F10 below the focused row |
 | `Swatches::new(id, label).swatch(Swatch::new(key, title, colour))`, `.chosen(i)`, `.on_choose(f)` | a few colours to choose among (a device's): round buttons `<id>-<key>`, the chosen one ringed, the ring moving over `PANEL`; in a `Field` |
 | `Confirm::new(id, question)` | `.sentence(s)`, `.action(label)`, `.refused(Option<why>)`, `.open(bool)`, `.on_confirm(f)`, `.on_cancel(f)`; ids `<id>-action`, `<id>-cancel`, `<id>-scrim` |
 | `Modal::new(id, title)` | a form dialog: `.sentence(s)`, `.wide()`, `.action(Button)`, `.on_close(f)`; its body scrolls between the title and the buttons when the window is too small, and `.kept(el)` stays in sight under it (a refusal). `.large()` makes it nearly the whole window (a 32 px margin) for looking at something at length: the title and sentence left in the header, `.action(..)`s and a close button (`<id>-close`) on its right, no Cancel and no footer, and the body takes the height left (its owner scrolls it); `.fitting()` is that header around a body of its owner's size: the dialog wraps it (at least `space::DIALOG_FIT_MIN`, 400 px, wide so that the header fits; at most the window less its margin), and its owner keeps the body within the window and animates its size (the picture viewer); `.takes_focus()` so that Escape reaches it. `.search()` makes it a search over the page (the quick switcher): near the top, 640 px, no title drawn (it is its label) and no Cancel, `.above(field)` over the results, `.scroll(&handle)` for the body, `.on_key(f)` for the arrows. While a dialog or a list is open, `keys_held(cx)` says so and the window's shortcuts wait |

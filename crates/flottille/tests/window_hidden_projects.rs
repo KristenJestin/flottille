@@ -23,8 +23,7 @@ use flottille_window::device::Device;
 use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
 use flottille_window::tree::{
-    by_machine_id, machine_id, project_id, project_on_id, project_options_id, projects_menu_id,
-    session_id,
+    by_machine_id, machine_id, project_id, project_on_id, projects_menu_id, session_id,
 };
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -153,7 +152,7 @@ fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bo
 fn hide_from_its_row(name: &str, shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.hover(project_id(name), cx));
     settle(shell, cx);
-    cx.update(|window, cx| window.click(project_options_id(name), cx));
+    cx.update(|window, cx| window.right_click(project_id(name), cx));
     settle(shell, cx);
     assert_eq!(
         label(cx, format!("project-hide-{name}-label")).as_deref(),
@@ -428,7 +427,7 @@ fn the_row_menu_opens_the_settings_of_another_machine_s_project(cx: &mut TestApp
     // The same entry as for a project of this machine, the same modal: the server's settings.
     cx.update(|window, cx| window.hover(project_id("deploy"), cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(project_options_id("deploy"), cx));
+    cx.update(|window, cx| window.right_click(project_id("deploy"), cx));
     settle(&shell, cx);
     assert_eq!(
         label(cx, "project-open-settings-deploy-label").as_deref(),
