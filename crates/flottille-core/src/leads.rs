@@ -162,7 +162,7 @@ mod tests {
             ..Led::default()
         };
         assert_eq!(
-            said(&[run.clone()], 0).as_deref(),
+            said(std::slice::from_ref(&run), 0).as_deref(),
             Some("leads 1 · 1 red check")
         );
         // A session whose pull request and followed run both ended red is one red session.
