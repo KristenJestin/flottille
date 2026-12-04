@@ -1049,18 +1049,9 @@ pub(crate) fn keep_close(
     agent: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
-    let id = close_id(machine, agent);
-    let kept = daemon
-        .read(|store| store.outgoing(Some(machine)))
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
-    // A close kept for this session is replaced: the latest is the user's word now.
-    let replacing = kept.iter().any(|outgoing| outgoing.id == id);
-    if !replacing && kept.len() >= MOST_KEPT {
-        return Err(format!("{MOST_KEPT} messages wait for {name} already"));
-    }
     let outgoing = Outgoing {
         seq: 0,
-        id,
+        id: close_id(machine, agent),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -1068,13 +1059,23 @@ pub(crate) fn keep_close(
         back: false,
         at: now_ms(),
     };
+    // Read, checked and kept in one write: two closes kept at once never both take the last place.
     daemon
         .write(|store| {
+            let kept = store.outgoing(Some(machine))?;
+            // A close kept for this session is replaced: the latest is the user's word now.
+            let replacing = kept.iter().any(|kept| kept.id == outgoing.id);
+            if !replacing && kept.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
             store
                 .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
-                .map(|()| ((), None))
+                .map(|()| (Ok(()), None))
         })
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
     send_kept(daemon, machine);
     Ok(())
 }
