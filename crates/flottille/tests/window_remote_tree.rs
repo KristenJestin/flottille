@@ -2594,3 +2594,46 @@ fn a_led_session_on_another_machine_says_its_failing_pull_request_among_the_agen
         Some("leads 1 · 1 red check")
     );
 }
+
+#[gpui_kit::test]
+fn a_wait_ending_on_another_machine_clears_its_row_here(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (_pilot, mcp) = root(&pc, "auto");
+    let opened = server.user.received_requests("session/new").len();
+    let agent = led_on_server(&mcp);
+    let (url, authorization) = server_of(&server.user, opened);
+    eventually("the led session's first turn on server", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": agent}))
+            .is_ok_and(|shown| shown["agent"]["state"] == "idle")
+    });
+    // It asks to be woken: it waits on server, and its row here says so.
+    let led = Mcp::initialize(&url, &authorization);
+    let woken = led.call("wake", json!({"minutes": 20, "why": "the export"}));
+    assert!(!woken.error, "{}", woken.text);
+    let (shell, cx, row) = the_led_row(&pc, &agent, cx);
+    until(&shell, cx, "the row says it waits", |cx| {
+        machine_said(cx, &row).as_deref() == Some("server · waiting")
+    });
+
+    // Its wait ends there: the row here no longer says it waits, with no other event.
+    let listed = server
+        .user
+        .call("subscription.list", json!({"tree": agent}))
+        .unwrap();
+    let id = listed["subscriptions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server
+        .user
+        .call("subscription.cancel", json!({"subscription": id}))
+        .unwrap();
+    until(&shell, cx, "the row no longer says it waits", |cx| {
+        machine_said(cx, &row).as_deref() == Some("server · idle")
+    });
+    settle(&shell, cx);
+    let said = mark_said(&shell, &row, cx);
+    assert!(!said.starts_with("Waiting"), "{said}");
+}

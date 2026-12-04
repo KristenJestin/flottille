@@ -739,7 +739,8 @@ pub fn remote_agents(machines: &crate::machines::Machines) -> Vec<RemoteAgent> {
         .filter(|launched| under_its_pilot(launched) && !reported(launched))
         .map(|launched| {
             let machine = machines.machine(&launched.machine);
-            let (state, mark) = last_known(launched, machine, machines.listed(launched));
+            let listed = machines.listed(launched);
+            let (state, mark) = last_known(launched, machine, listed, &carried(listed));
             let offline = machine.is_some_and(|machine| !machine.online());
             let mark = match (mark, state.as_str()) {
                 (Some(mark), _) => mark,
@@ -843,11 +844,12 @@ fn listed_mark(state: &str) -> Option<AgentState> {
 
 /// The state of a session started on another machine as last known here, in words, and its mark:
 /// the state its machine lists it in (`listed`), else what it last told here, unless that machine
-/// is off now.
+/// is off now. `there` is what its ghost says of it.
 fn last_known(
     launched: &crate::machines::Launched,
     machine: Option<&crate::machines::Machine>,
     listed: Option<&crate::machines::Listed>,
+    there: &Carried,
 ) -> (String, Option<AgentState>) {
     if let Some(machine) = machine.filter(|machine| !machine.online()) {
         return (machine.state_words(), None);
@@ -864,6 +866,11 @@ fn last_known(
         _ => false,
     };
     if let Some(listed) = listed.filter(|listed| !says_less(&listed.state)) {
+        // Idle in its list, it may wait between turns for what happens outside: its ghost says
+        // so, read as a session of this machine is.
+        if listed.state == "idle" && there.waiting.is_some() {
+            return ("waiting".to_owned(), Some(AgentState::Waiting));
+        }
         return (listed.state.clone(), listed_mark(&listed.state));
     }
     // A held launch is `held` until the user's answer there comes back: allowed, it is `started`.
@@ -1254,13 +1261,18 @@ struct Carried {
     subject: Option<Subject>,
     /// While it waits on someone else: whom, and its mark's words and its row's line of it.
     blocked: Option<(Blocked, String, String)>,
+    /// While it waits between turns for what happens outside (a wake, a pull request, a run, a
+    /// session it follows): its mark's words and its row's line of it. Its machine's list says
+    /// such a session `idle`.
+    waiting: Option<(String, String)>,
 }
 
 impl Carried {
     /// The mark of a row of another machine whose machine is `online`, given its `mark` and its
     /// mark's words `said` as its list says them: blocked by someone else when its ghost says so
     /// and it neither runs nor needs the user, as `Snapshot::build` marks a row of this machine,
-    /// with its line (`waits`). An off machine's row says only that it is off.
+    /// with its line (`waits`); else waiting for what happens outside when its ghost says so, in
+    /// the words a row of this machine says it. An off machine's row says only that it is off.
     fn mark(
         &mut self,
         online: bool,
@@ -1272,6 +1284,12 @@ impl Carried {
                 if online && matches!(mark, None | Some(AgentState::Waiting)) =>
             {
                 (Some(AgentState::Blocked), said, waits, Some(blocked))
+            }
+            _ if online
+                && matches!(mark, None | Some(AgentState::Waiting))
+                && let Some((said, waits)) = self.waiting.take() =>
+            {
+                (Some(AgentState::Waiting), said, waits, None)
             }
             _ => (mark, said, String::new(), None),
         }
@@ -1306,6 +1324,8 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
     .into_iter()
     .find(|session| session.id == listed.id)
     .map(|session| Carried {
+        waiting: (session.mark == Some(AgentState::Waiting))
+            .then(|| (session.mark_said.clone(), session.waits.clone())),
         blocked: session
             .blocked
             .map(|blocked| (blocked, session.mark_said, session.waits)),
@@ -1857,12 +1877,14 @@ impl Snapshot {
             let Some(pilot) = self.session(&root).filter(|pilot| !pilot.ended) else {
                 continue;
             };
+            let listed = machines.listed(launched);
+            let mut there = carried(listed);
             let (state, mark) = last_known(
                 launched,
                 machines.machine(&launched.machine),
-                machines.listed(launched),
+                listed,
+                &there,
             );
-            let mut there = carried(machines.listed(launched));
             let said = |words: &str| {
                 format!(
                     "{}{} on {}",
@@ -3988,7 +4010,7 @@ mod tests {
             projects: None,
         };
         let online = machine("online");
-        let words = |l, m| last_known(&l, m, None).0;
+        let words = |l, m| last_known(&l, m, None, &Carried::default()).0;
         assert_eq!(words(launched("started", None), Some(&online)), "running");
         assert_eq!(words(launched("held", None), Some(&online)), "needs you");
         // Allowed there, it sends nothing back but what it does: what is heard wins over the hold.
@@ -4004,7 +4026,13 @@ mod tests {
         let off = machine("offline");
         assert!(words(launched("started", None), Some(&off)).starts_with("offline since "));
         assert_eq!(
-            last_known(&launched("started", None), Some(&off), None).1,
+            last_known(
+                &launched("started", None),
+                Some(&off),
+                None,
+                &Carried::default()
+            )
+            .1,
             None
         );
     }
@@ -4174,6 +4202,43 @@ mod tests {
         let agents = remote_agents(&led_on_server("started", turn, Some("needs you")));
         assert_eq!(agents[0].mark, AgentState::NeedsYou);
         assert_eq!(agents[0].state, "needs you");
+    }
+
+    #[test]
+    fn a_row_under_its_pilot_says_its_wait_in_the_words_of_this_machine() {
+        // Idle in its machine's list, its ghost says it waits for a wake.
+        let line = agent("a1", None, "idle", None);
+        let wake = json!([{"agent": "a1", "source": "timer", "events": ["wake"],
+            "target": {"why": "later"}, "expires_at": 600_000}]);
+        let mut machines = led_on_server("started", Some("session-turn-ended"), Some("idle"));
+        let listed = machines.lists.machines[0]
+            .1
+            .iter_mut()
+            .find(|l| l.id == "a1")
+            .unwrap();
+        listed.line = line.clone();
+        listed.subscriptions = wake.clone();
+        let row = the_led_row(&machines);
+
+        // The same session on this machine.
+        let here = Snapshot::build(Answers {
+            projects: &json!({"projects": [{"name": "app", "folder": "/work/app"}]}),
+            workspaces: &json!({"workspaces": []}),
+            agents: &json!({"agents": [line]}),
+            approvals: &json!({}),
+            vault_asks: &json!({"asks": []}),
+            needs_user: &HashSet::new(),
+            questions: &HashMap::new(),
+            briefs: &HashMap::new(),
+            commands: &json!({"commands": []}),
+            subscriptions: &json!({"subscriptions": wake}),
+        });
+        let here = here.sessions.iter().find(|s| s.id == "a1").unwrap();
+        assert_eq!(here.mark, Some(AgentState::Waiting));
+        assert_eq!(row.mark, here.mark);
+        assert_eq!(row.mark_said, here.mark_said);
+        assert_eq!(row.waits, here.waits);
+        assert_eq!(row.elsewhere.as_ref().unwrap().state, "waiting");
     }
 
     #[test]
