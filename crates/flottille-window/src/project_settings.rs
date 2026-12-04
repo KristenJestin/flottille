@@ -548,6 +548,8 @@ pub struct ProjectSettingsPage {
     prefix_field: Option<Entity<InputState>>,
     /// The branch prefix's dialog is open.
     prefix_editing: bool,
+    /// Why the daemon refused the prefix, under its field until it is typed again.
+    prefix_error: Option<SharedString>,
     /// Its agents' runs may open windows on the user's screen: what the file says, or what the
     /// switch asks while it is saved.
     windows: bool,
@@ -682,6 +684,7 @@ impl ProjectSettingsPage {
             branch_prefix: None,
             prefix_field: None,
             prefix_editing: false,
+            prefix_error: None,
             windows: false,
             _subscriptions: [observed, checked, focused]
                 .into_iter()
@@ -762,6 +765,7 @@ impl ProjectSettingsPage {
         // Its field takes the focus, as every form's dialog gives it.
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
+        self.prefix_error = None;
         self.prefix_editing = true;
         cx.notify();
     }
@@ -791,8 +795,11 @@ impl ProjectSettingsPage {
         }
         self._subscriptions
             .push(cx.subscribe(&field, |this, _, event, cx| match event {
-                // Save follows what is typed.
-                InputEvent::Change => cx.notify(),
+                // Save follows what is typed, and a refusal leaves once the text changes.
+                InputEvent::Change => {
+                    this.prefix_error = None;
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => this.save_branch_prefix(cx),
                 _ => {}
             }));
@@ -811,6 +818,7 @@ impl ProjectSettingsPage {
             "tracker": self.tracker,
             "branch_prefix": self.branch_prefix_typed(cx).trim(),
         });
+        self.prefix_error = None;
         self.send(settings, Saving::BranchPrefix, cx);
     }
 
@@ -973,10 +981,14 @@ impl ProjectSettingsPage {
                 Err(why) if self.dialog.is_some() => {
                     self.dialog_error = Some(why.clone().into());
                 }
+                // A prefix refused is said under its field, and its dialog stays (rule 3).
+                Err(why) if wrote_prefix && self.prefix_editing => {
+                    self.prefix_error = Some(why.clone().into());
+                }
                 Err(why) => toast(Toast::failure("Not saved").detail(why.clone()), cx),
             }
             if let Ok(settings) = &read {
-                // A prefix saved closes its dialog; a refusal leaves it open, said in a toast.
+                // A prefix saved closes its dialog.
                 if wrote_prefix {
                     self.prefix_editing = false;
                 }
@@ -2011,7 +2023,8 @@ impl ProjectSettingsPage {
                 )
                 .optional()
                 .hint(Self::prefix_said(&typed))
-                .warning(warning),
+                .warning(warning)
+                .error(self.prefix_error.clone()),
             )
             .action(
                 Button::primary(id("save"), "Save")

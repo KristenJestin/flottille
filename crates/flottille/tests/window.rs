@@ -13503,6 +13503,45 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
 }
 
 #[gpui_kit::test]
+fn a_refused_branch_prefix_is_said_under_its_field_and_the_dialog_stays(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_project_settings(&shell, "atlas", cx);
+    choose_tab("setup", cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("my app", window, cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-save-atlas", cx));
+    let error = "branch-prefix-input-field-atlas-error";
+    until(&shell, cx, "the refusal is said under the field", |cx| {
+        text_of(error, cx).is_some()
+    });
+    settle(cx);
+    let said = text_of(error, cx).unwrap();
+    assert!(said.contains("must not hold spaces"), "{said}");
+    assert!(page.read_with(cx, |page, _| page.is_editing_branch_prefix()));
+    assert!(
+        !toasts(&shell, cx)
+            .iter()
+            .any(|title| title.contains("Not saved")),
+        "said under the field, not in a toast"
+    );
+    // Typing again takes the refusal away.
+    cx.update(|window, cx| window.click("branch-prefix-input-atlas", cx));
+    cx.simulate_input("x");
+    settle(cx);
+    assert!(text_of(error, cx).is_none_or(|said| said.is_empty()));
+}
+
+#[gpui_kit::test]
 fn the_branch_prefix_and_format_are_in_one_section(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
