@@ -1,7 +1,7 @@
-//! The scenarios of #1120: after an update the window says, quietly, that there is something new
-//! (a dot on the top bar's update button, #1574, never a page that opens by itself), the page
-//! lists every change since the version last run, and it is found again in Settings, General,
-//! Version. On GPUI's test platform in front of a real daemon in temporary folders: no window
+//! The scenarios of #1120 and #1575: after an update the window says, quietly, that there is
+//! something new (a dot on the top bar's update button, #1574, never a dialog that opens by
+//! itself), What's new, a dialog over the page it is asked from, lists every change since the
+//! version last run, and it is found again in Settings, General, Version. On GPUI's test platform in front of a real daemon in temporary folders: no window
 //! opens on a screen and nothing reaches the network. The daemon's memory of the version last
 //! run (`whats-new.json` of the state folder) is written by the test, as a daemon that ran an
 //! older build left it.
@@ -14,10 +14,20 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::shell::Selection;
+use flottille_window::shell::switcher::action_key;
+use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use serde_json::{Value, json};
+
+/// What's new, the kit's modal: its title `<id>-title`, its close button `<id>-close`, its scrim
+/// `<id>-scrim`.
+const DIALOG: &str = "whats-new-dialog";
 
 /// The version the user last ran.
 const SINCE: &str = "0.4.0-beta.103";
@@ -198,8 +208,8 @@ fn a_newer_version_marks_what_is_new_without_opening_it(cx: &mut TestAppContext)
         Some(format!("{}: since {SINCE}", title()).as_str())
     );
     assert!(visible(cx, "update-dot"), "a dot until it is opened");
-    // Nothing opened by itself: no page, and the daemon still says it was not seen.
-    assert!(!visible(cx, "whats-new-page"));
+    // Nothing opened by itself: no dialog, and the daemon still says it was not seen.
+    assert!(!visible(cx, DIALOG));
     assert!(!visible(cx, "update-popover-menu"));
     assert_eq!(
         user.call("whatsnew.show", json!({})).unwrap()["seen"],
@@ -228,20 +238,22 @@ fn what_is_new_from_the_popover_opens_it_and_clears_its_dot(cx: &mut TestAppCont
 
     click(cx, "update-whats-new");
 
-    until(&shell, cx, "the page opens", |cx| {
-        visible(cx, "whats-new-page")
-    });
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
     until(&shell, cx, "the dot clears", |cx| {
         !visible(cx, "update-dot")
     });
     settle(cx);
     assert_eq!(
-        label(cx, "whats-new-header-title").as_deref(),
+        label(cx, "whats-new-dialog-title").as_deref(),
         Some(title().as_str())
     );
-    assert_eq!(
-        label(cx, "whats-new-range").as_deref(),
-        Some(format!("since {SINCE}").as_str())
+    // Under the title, one line: since when, and this build's version, channel and commit.
+    assert!(
+        label(cx, "whats-new-range")
+            .is_some_and(|said| said
+                .starts_with(&format!("since {SINCE} · this build {} · ", this_version()))),
+        "{:?}",
+        label(cx, "whats-new-range")
     );
     assert!(!visible(cx, "update-popover-menu"), "the panel closed");
     // Opened once, for good: the daemon keeps it.
@@ -258,9 +270,7 @@ fn the_button_folds_away_once_what_is_new_is_read_and_nothing_waits(cx: &mut Tes
     settle(cx);
     click(cx, "update");
     click(cx, "update-whats-new");
-    until(&shell, cx, "the page opens", |cx| {
-        visible(cx, "whats-new-page")
-    });
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
 
     until(&shell, cx, "the button folds away", |cx| {
         !visible(cx, "update")
@@ -346,15 +356,16 @@ fn what_is_new_is_found_again_in_settings(cx: &mut TestAppContext) {
 
     click(cx, "version-whats-new-open");
 
-    until(&shell, cx, "the page opens", |cx| {
+    until(&shell, cx, "What's new opens", |cx| {
         visible(cx, "whats-new-change-0")
     });
     assert_eq!(changes(cx).len(), NOTES.len());
-    // The page says the build it is of: version, channel and commit.
+    // It says the build it is of: version, channel and commit.
     assert!(
-        label(cx, "whats-new-build").is_some_and(|said| said.starts_with(&this_version())),
+        label(cx, "whats-new-range")
+            .is_some_and(|said| said.contains(&format!(" · this build {} · ", this_version()))),
         "{:?}",
-        label(cx, "whats-new-build")
+        label(cx, "whats-new-range")
     );
 }
 
@@ -391,6 +402,10 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     settle(cx);
 
     click(cx, "update");
+    // The panel's row comes with the notes' state: clicked before it is drawn, it is missed.
+    until(&shell, cx, "the panel has What's new", |cx| {
+        visible(cx, "update-whats-new")
+    });
     click(cx, "update-whats-new");
 
     // The line and its button are one block that unfolds: the line is seen a frame or two before
@@ -410,7 +425,7 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     assert!(visible(cx, "whats-new-again"));
 }
 
-/// The page opened on `notes`, settled.
+/// What's new opened on `notes`, settled.
 fn opened_on<'a>(
     user: &User,
     notes: Value,
@@ -422,9 +437,7 @@ fn opened_on<'a>(
     settle(cx);
     click(cx, "update");
     click(cx, "update-whats-new");
-    until(&shell, cx, "the page opens", |cx| {
-        visible(cx, "whats-new-page")
-    });
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
     until(&shell, cx, "the notes are drawn", |cx| {
         visible(cx, "whats-new-change-0")
     });
@@ -518,4 +531,412 @@ fn a_release_without_highlights_draws_no_block_for_them(cx: &mut TestAppContext)
     let (_, cx) = opened_on(&user, betas(), cx);
 
     assert!(!visible(cx, "whats-new-highlights-title"));
+}
+
+/// A project `name` of the user: a throwaway repository with one commit.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext, selection: Selection) {
+    shell.update_in(cx, |shell, window, cx| shell.open(selection, window, cx));
+    settle(cx);
+}
+
+fn page_name(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| shell.read(cx).page_name(cx))
+}
+
+/// A click on the scrim, in the window's corner, far from the dialog.
+fn click_outside(cx: &mut VisualTestContext) {
+    let corner = point(px(8.), px(8.));
+    cx.simulate_mouse_down(corner, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::none());
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn what_is_new_opens_over_the_session_and_closes_back_to_it(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": []}));
+    kept(&user, Some(SINCE), false, betas());
+    project(&user, "app");
+    let id = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "Fix the login bug"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    let row = session_id(&id);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    open(&shell, cx, Selection::Session(id.clone()));
+    until(&shell, cx, "the session's page is shown", |cx| {
+        visible(cx, "session-title")
+    });
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    settle(cx);
+
+    click(cx, "update");
+    click(cx, "update-whats-new");
+    until(&shell, cx, "What's new opens", |cx| {
+        visible(cx, DIALOG) && visible(cx, "whats-new-change-0")
+    });
+
+    // Over the session: its page stays under the dialog, and stays the page shown.
+    let session = Some(format!("session:{id}"));
+    assert_eq!(page_name(&shell, cx), session);
+    assert!(visible(cx, "session-title"));
+
+    click(cx, "whats-new-dialog-close");
+    until(&shell, cx, "What's new closes", |cx| !visible(cx, DIALOG));
+    settle(cx);
+
+    // Where the user was: the same session, and no place of the history was made for it.
+    assert_eq!(page_name(&shell, cx), session);
+    assert!(visible(cx, "session-title"));
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell
+            .visit_shown()
+            .map(|visit| visit.selection.clone())),
+        Some(Selection::Session(id))
+    );
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn escape_a_click_outside_and_close_close_what_is_new(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is read", |cx| {
+        cx.update(|_, cx| shell.read(cx).composer_of("app").is_some())
+    });
+    open(&shell, cx, Selection::Project("app".into()));
+    let composer = shell
+        .read_with(cx, |shell, _| shell.composer_of("app").cloned())
+        .expect("the project's page has its composer");
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
+    settle(cx);
+
+    // Escape.
+    open(&shell, cx, Selection::WhatsNew);
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!visible(cx, DIALOG), "Escape closes it");
+    assert!(
+        cx.update(|window, _| focus.is_focused(window)),
+        "the composer has the focus again"
+    );
+    assert_eq!(page_name(&shell, cx).as_deref(), Some("project:app"));
+
+    // A click outside.
+    open(&shell, cx, Selection::WhatsNew);
+    assert!(visible(cx, DIALOG));
+    click_outside(cx);
+    assert!(!visible(cx, DIALOG), "a click outside closes it");
+
+    // Its close button.
+    open(&shell, cx, Selection::WhatsNew);
+    assert!(visible(cx, DIALOG));
+    click(cx, "whats-new-dialog-close");
+    assert!(!visible(cx, DIALOG), "the close button closes it");
+    assert_eq!(page_name(&shell, cx).as_deref(), Some("project:app"));
+    assert!(
+        cx.update(|window, _| focus.is_focused(window)),
+        "the composer has the focus again"
+    );
+}
+
+#[gpui_kit::test]
+fn opening_what_is_new_records_it_read(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the button appears", |cx| {
+        visible(cx, "update-dot")
+    });
+
+    open(&shell, cx, Selection::WhatsNew);
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
+
+    until(&shell, cx, "the dot clears", |cx| {
+        !visible(cx, "update-dot")
+    });
+    assert_eq!(user.call("whatsnew.show", json!({})).unwrap()["seen"], true);
+}
+
+#[gpui_kit::test]
+fn what_is_new_from_settings_stacks_over_it(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), true, betas());
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
+    });
+    until(&shell, cx, "Settings says what is new", |cx| {
+        visible(cx, "version-whats-new-open")
+    });
+    settle(cx);
+    let settings = page_name(&shell, cx);
+    assert!(
+        settings
+            .as_deref()
+            .is_some_and(|page| page.starts_with("settings:")),
+        "{settings:?}"
+    );
+
+    click(cx, "version-whats-new-open");
+    until(&shell, cx, "What's new opens", |cx| {
+        visible(cx, DIALOG) && visible(cx, "whats-new-change-0")
+    });
+
+    // Stacked over Settings, which stays open under it.
+    assert!(visible(cx, "settings-dialog"));
+    assert_eq!(page_name(&shell, cx), settings);
+    // In front of it: a click on Settings beside What's new lands on What's new's scrim.
+    let (over, under) = cx.update(|window, _| {
+        (
+            window.find(DIALOG.to_owned()).bounds(),
+            window.find("settings-dialog".to_owned()).bounds(),
+        )
+    });
+    assert!(under.left() + px(16.) < over.left(), "{over:?} {under:?}");
+    let beside = point(under.left() + px(8.), under.center().y);
+    cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+    settle(cx);
+    assert!(!visible(cx, DIALOG));
+    assert!(visible(cx, "settings-dialog"), "Settings is still open");
+
+    click(cx, "version-whats-new-open");
+    until(&shell, cx, "What's new opens again", |cx| {
+        visible(cx, DIALOG)
+    });
+    // Escape closes What's new first, then Settings.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!visible(cx, DIALOG));
+    assert!(visible(cx, "settings-dialog"), "Settings is still open");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!visible(cx, "settings-dialog"));
+}
+
+#[gpui_kit::test]
+fn what_is_new_scrolls_within_the_window(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1024.), px(480.)));
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    settle(cx);
+    open(&shell, cx, Selection::WhatsNew);
+    until(&shell, cx, "the notes are drawn", |cx| {
+        visible(cx, "whats-new-change-0")
+    });
+
+    // 640 px wide, within the window whatever the notes' length.
+    let dialog = cx.update(|window, _| window.find(DIALOG.to_owned()).bounds());
+    assert_eq!(f32::from(dialog.size.width), 640.);
+    assert!(
+        dialog.top() >= px(0.) && dialog.bottom() <= px(480.),
+        "{dialog:?}"
+    );
+    // The notes go on below the dialog's edge, out of sight until they are scrolled to; the title
+    // stays where it is.
+    assert!(
+        !visible(cx, "whats-new-all"),
+        "the fold at the foot is out of sight"
+    );
+    let title = cx.update(|window, _| window.find("whats-new-dialog-title".to_owned()).bounds());
+    let scroll = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: dialog.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            ..Default::default()
+        });
+        settle(cx);
+    };
+    scroll(cx);
+    assert!(visible(cx, "whats-new-all"), "scrolled to the foot");
+    click(cx, "whats-new-all");
+    scroll(cx);
+    let last = cx.update(|window, _| {
+        let mut n = 0;
+        while window
+            .try_find(format!("whats-new-raw-{}", n + 1))
+            .is_some()
+        {
+            n += 1;
+        }
+        window.find(format!("whats-new-raw-{n}")).bounds()
+    });
+    assert!(last.bottom() <= dialog.bottom(), "{last:?} {dialog:?}");
+    assert_eq!(
+        cx.update(|window, _| window.find("whats-new-dialog-title".to_owned()).bounds()),
+        title
+    );
+}
+
+#[gpui_kit::test]
+fn the_switchers_action_opens_what_is_new(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), true, betas());
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the daemon is read", |cx| {
+        cx.update(|_, cx| shell.read(cx).whats_new().read(cx).notes().is_some())
+    });
+    let switcher = shell.read_with(cx, |shell, _| shell.switcher().clone());
+    cx.update(|window, cx| switcher.update(cx, |switcher, cx| switcher.open(window, cx)));
+    settle(cx);
+    cx.update(|window, cx| {
+        switcher.update(cx, |switcher, cx| {
+            switcher.choose(&action_key("What's new"), window, cx)
+        })
+    });
+    until(&shell, cx, "What's new opens", |cx| {
+        visible(cx, DIALOG) && visible(cx, "whats-new-change-0")
+    });
+}
+
+#[gpui_kit::test]
+fn the_link_whats_new_opens_the_dialog(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), true, betas());
+    let (shell, cx) = window(&user, cx);
+    shell.update(cx, |shell, _| shell.reopen("whats-new"));
+    until(&shell, cx, "What's new opens", |cx| {
+        visible(cx, DIALOG) && visible(cx, "whats-new-change-0")
+    });
+    // A dialog over the page, never the page itself.
+    assert_ne!(page_name(&shell, cx).as_deref(), Some("whats-new"));
+}
+
+#[gpui_kit::test]
+fn the_build_line_fades_in_when_it_is_read_after_opening(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = opened_on(&user, betas(), cx);
+    assert!(label(cx, "whats-new-range").is_some());
+
+    // The update's state answers once the dialog is open: the line says the build, fading in.
+    let whats_new = shell.read_with(cx, |shell, _| shell.whats_new().clone());
+    whats_new.update(cx, |dialog, cx| {
+        dialog.set_build(Some("9.9.9-beta.1 · beta · 0a1b2c3".into()), cx)
+    });
+    let mut faded = false;
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        faded |= gpui_design_system::seen::seen("whats-new-range-line")
+            .is_some_and(|v| 0.0 < v && v < 1.0);
+    }
+    assert!(faded, "the line moved, not a jump");
+    assert_eq!(
+        gpui_design_system::seen::seen("whats-new-range-line"),
+        Some(1.0)
+    );
+    assert!(
+        label(cx, "whats-new-range")
+            .is_some_and(|said| said.ends_with(" · this build 9.9.9-beta.1 · beta · 0a1b2c3")),
+        "{:?}",
+        label(cx, "whats-new-range")
+    );
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn what_is_new_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(560.), px(700.)));
+    until(&shell, cx, "the notes are read", |cx| {
+        cx.update(|_, cx| shell.read(cx).whats_new().read(cx).notes().is_some())
+    });
+    open(&shell, cx, Selection::WhatsNew);
+    until(&shell, cx, "the notes are drawn", |cx| {
+        visible(cx, "whats-new-change-0")
+    });
+    settle(cx);
+
+    // The dialog is the window less the modal's margin, and the notes keep its padding and
+    // border on their right: nothing goes past its edge.
+    let (dialog, body) = cx.update(|window, _| {
+        (
+            window.find(DIALOG.to_owned()).bounds(),
+            window.find("whats-new-body".to_owned()).bounds(),
+        )
+    });
+    assert!(
+        dialog.left() >= px(0.) && dialog.right() <= px(560.),
+        "{dialog:?}"
+    );
+    assert!(
+        body.right() + px(25.) <= dialog.right(),
+        "{body:?} in {dialog:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn closing_what_is_new_after_its_opener_folded_away_gives_the_focus_to_the_window(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    kept(&user, Some(SINCE), false, betas());
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the button appears", |cx| visible(cx, "update"));
+    settle(cx);
+    click(cx, "update");
+    until(&shell, cx, "the panel has What's new", |cx| {
+        visible(cx, "update-whats-new")
+    });
+    click(cx, "update-whats-new");
+    until(&shell, cx, "What's new opens", |cx| visible(cx, DIALOG));
+    // Read and nothing waits: the button that opened it folds away under the dialog.
+    until(&shell, cx, "the button folds away", |cx| {
+        !visible(cx, "update")
+    });
+    settle(cx);
+
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!visible(cx, DIALOG));
+    let window_focus = shell.read_with(cx, |shell, _| shell.focus_handle());
+    assert!(
+        cx.update(|window, _| window_focus.is_focused(window)),
+        "the window has the focus, not the button nothing draws"
+    );
+    // Keys still reach the window: What's new opens again by the switcher's keys and Escape
+    // closes it.
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    let switcher = shell.read_with(cx, |shell, _| shell.switcher().clone());
+    assert!(switcher.read_with(cx, |switcher, _| switcher.is_open()));
+    cx.update(|window, cx| {
+        switcher.update(cx, |switcher, cx| {
+            switcher.choose(&action_key("What's new"), window, cx)
+        })
+    });
+    settle(cx);
+    assert!(visible(cx, DIALOG));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!visible(cx, DIALOG), "Escape still closes it");
 }

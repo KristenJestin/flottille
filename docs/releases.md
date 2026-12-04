@@ -696,17 +696,17 @@ is the old one or the new one, never half of one.
 
 ### What's new
 
-After an update, what the user can do now, since the version last run, is a page of the window,
-never one that opens by itself: a page that opens at start is a nuisance. The page says it in the
-user's words, not the developers': the squash subjects of the pull requests, grouped by scope, were
-unreadable to the one it is for.
+After an update, what the user can do now, since the version last run, is a dialog of the window
+over the page it is asked from, never one that opens by itself: a dialog that opens at start is a
+nuisance. It says it in the user's words, not the developers': the squash subjects of the pull
+requests, grouped by scope, were unreadable to the one it is for.
 
 - **The note** is a line of a pull request's description, at the start of its line:
   `Note: <one sentence, capitalised, what the user can do now>` (`Note: Drive another machine from
   the window, each action signed.`). A fix says what no longer goes wrong (`Note: A device can be
   removed while the hub is slow.`). It is short, concrete, with no crate, scope, protocol or pull
   request number in it. A pull request with no `Note:` line (ci, refactor, test, docs, chore, or
-  invisible) is not on the page; its subject stays in the raw list. AGENTS.md and the pull request
+  invisible) is not in What's new; its subject stays in the raw list. AGENTS.md and the pull request
   template say it, and the `shape` check warns (never fails) when a `feat` or `fix` touching the
   product (`crates/` but the fakes and tests, `apps/`) has none (`.github/scripts/pr-note.sh`).
 - **The body of a release** is built by `tools/changelog.sh` from the notes, read from the merged
@@ -728,40 +728,48 @@ unreadable to the one it is for.
 - **The version last run is kept**, in `$XDG_STATE_HOME/flottille/whats-new.json` (Flottille's
   own memory, like the update channel; `~/.local/state/flottille/` without `XDG_STATE_HOME`): the
   daemon, at each start, notes that this build is the one that runs and which ran before it, the
-  changes since it (the release notes of every version between, oldest first), and whether the page
-  was opened. A start of the same version changes nothing; a build older than the one that ran
+  changes since it (the release notes of every version between, oldest first), and whether What's
+  new was opened. A start of the same version changes nothing; a build older than the one that ran
   (`--force`) or the first start with no memory shows nothing new. A jump over several versions
-  without opening the page counts from the first of them: the page shows the changes once, not
+  without opening What's new counts from the first of them: it shows the changes once, not
   beta by beta.
 - **The notes come from the release bodies** (`tools/changelog.sh`, above), of every release of the channel's kind between the two versions, as the update
   of the window reads them (`notes`: the staged build keeps them in `staged.json`, `updated.json`
-  once applied, and the daemon's next start takes them from there, so the page needs no network
+  once applied, and the daemon's next start takes them from there, so What's new needs no network
   at start). A build installed by `install.sh` or `flottille update` has none: the daemon reads
   them once, at its first start, with the update's own `curl` (no `curlrc`, `https` only), and
-  keeps them. With the check for updates off the daemon makes no request, and the page says the
+  keeps them. With the check for updates off the daemon makes no request, and What's new says the
   notes were not read, with **Check again** (also for a read that failed: offline, GitHub); a
   user's `flottille changes --since` reads them whatever the setting.
 - **The mark**: at the first start of a newer version, the update's button of the top bar says
   it with an ink dot (`What's new in 0.4: since 0.4.0-beta.103`), and its popover has a row
   **What's new in 0.4 · since 0.4.0-beta.103** with a dot. The button unfolds and fades in, folds
-  away and fades out, and is the only thing that happens: the page opens when the row is clicked
-  (until the dialog of #1575), and opening it records it for good (the dots and, with no update
-  waiting, the button go). Nothing else opens it.
-- **The page** is a page of the window, left by going elsewhere: **What's new in 0.4**, under it,
-  small, **since 0.4.0-beta.103** and this build's version, channel and commit, then, when the
-  release has them, its **Highlights**, then one section per area (Remote, Window, Agents, Tools,
+  away and fades out, and is the only thing that happens: What's new opens when the row is clicked,
+  and opening it records it for good (the dots and, with no update waiting, the button go).
+  Nothing opens it by itself.
+- **The dialog** is the kit's modal over the page it is asked from (#1575), 640 px wide, as tall
+  as the notes up to the window less the modal's margin, no footer: its title **What's new in
+  0.4**, under it, small, one line **since 0.4.0-beta.103 · this build 0.4.0-beta.106 · beta ·
+  <commit>**, a close button; its body scrolls under them: when the release has them, its
+  **Highlights**, then one section per area (Remote, Window, Agents, Tools,
   Projects, Other, the fixes last as **Fixed**), each a heading with its count and its notes as the
   rows of the kit's list: the sentence, the pull request's number as a quiet link at the end,
   opened by the system's handler. A note that several betas say is said once. At the foot, **All
   changes**, a fold closed by default, holds the raw list of subjects, by type and scope. The
-  sections enter one after another, the fold opens and closes, hover and press fade.
+  sections enter one after another, the fold opens and closes, hover and press fade; the scrim
+  fades and the dialog fades and rises, the other way when it closes. Escape, a click outside and
+  the close button close it, the focus going back to what had it, and the user is on the page
+  they were on: it is no page and no place of the history. It opens from the top bar's popover,
+  from Settings, General, Version (stacked over Settings), from the quick switcher's action
+  **What's new** and from the link `whats-new` (the place a window names to open first).
 - **Found again**: Settings, General, Version has a **What's new** line, **Since 0.4.0-beta.103**,
   for the last update's, as long as there is one.
 - `flottille changes [--since <version>]` prints the same areas (`docs/cli.md`), and the daemon
   answers `whatsnew.show` (`docs/protocol.md`).
 
-Defaults taken, to confirm: the mark goes once the page was opened (the page stays reachable from
-Settings); the notes are the first page of the releases (the 100 latest), as the update's; a
+Defaults taken, to confirm: the mark goes once What's new was opened (it stays reachable from
+Settings); the dialog keeps the kit's margin around it (24 px each side, not 32) and its close
+button's tooltip (`Close (Esc)`); the notes are the first page of the releases (the 100 latest), as the update's; a
 failure to read them is not retried by itself, only by **Check again** or the next start; the
 Highlights are written by hand into the release's body on GitHub, not in the release pull request
 (the script has no place to read them from there); only `feat`, `fix` and `perf` pull requests are

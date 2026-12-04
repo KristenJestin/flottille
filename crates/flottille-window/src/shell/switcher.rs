@@ -52,6 +52,8 @@ pub enum Do {
     ProjectSettings(String),
     /// The services of the machine.
     Services,
+    /// What is new since the version last run, the dialog.
+    WhatsNew,
     /// The bell's list: what waits for the user.
     Bell,
 }
@@ -99,6 +101,12 @@ pub fn actions(projects: &[String], features: &[(String, String)]) -> Vec<Action
             icon: Icon::Service,
             then: Do::Services,
         },
+        Action {
+            title: "What's new".into(),
+            words: "changes release notes update version changelog",
+            icon: crate::glyphs::UPDATE,
+            then: Do::WhatsNew,
+        },
     ];
     found.extend(SECTIONS.iter().enumerate().map(|(at, (_, label))| Action {
         title: format!("Settings: {label}"),
@@ -140,6 +148,7 @@ impl Do {
             Do::AddProject => shell.add_project(window, cx),
             Do::Settings => shell.open(Selection::Settings, window, cx),
             Do::Services => shell.open(Selection::Services, window, cx),
+            Do::WhatsNew => shell.open(Selection::WhatsNew, window, cx),
             Do::SettingsTab(tab) => shell.open_settings_tab(*tab, window, cx),
             Do::SettingsAt(at) => shell.open_settings_at(at.clone(), window, cx),
             Do::ProjectSettings(project) => {
