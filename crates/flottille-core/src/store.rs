@@ -4563,6 +4563,26 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps what the session holds now, with the event `name` of `data` that tells it, in one
+    /// transaction.
+    pub fn set_agent_held_told(
+        &mut self,
+        agent: &str,
+        held: &Value,
+        name: &str,
+        data: Value,
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO agent_subjects (agent, held) VALUES (?1, ?2) \
+             ON CONFLICT (agent) DO UPDATE SET held = excluded.held",
+            params![agent, held.to_string()],
+        )?;
+        let event = append_agent_event(&transaction, agent, name, data)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
     /// Keeps the subject said now, with its `agent.updated` event, in one transaction.
     pub fn set_agent_subject_shown(&mut self, agent: &str, shown: &Value) -> Result<Event> {
         let transaction = self.connection.transaction()?;

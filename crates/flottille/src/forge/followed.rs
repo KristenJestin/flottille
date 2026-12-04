@@ -372,7 +372,7 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                 ended(&result, seconds, &failed)
             );
             if subscriptions::delivered(daemon, subscription, &body) {
-                kept_ended(daemon, subscription, &result);
+                kept_ended(daemon, &subscription.agent, &subscription.target, &result);
             }
         }
         Seen::Waiting(why) => {
@@ -403,45 +403,34 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
     }
 }
 
-/// The run of `subscription` ended with `result`: its session (the root of its follower's tree)
-/// keeps it as the last followed run that ended, in place of the one before, which its tree's
-/// line says ([`ended_of`]) and a pilot counts as a red check when it ended red
-/// (`flottille_core::leads::run_ended_red`). Told as `agent.updated`, so that every client, and
-/// another machine's ghost of the session, reads its line again.
-fn kept_ended(daemon: &Daemon, subscription: &Subscription, result: &str) {
-    let target = &subscription.target;
+/// The run `target` that `agent` followed ended with `result`: its session (the root of its
+/// tree) keeps it as the last followed run that ended, in place of the one before, which its
+/// tree's line says (`run`, `tree::summary`) and a pilot counts as a red check when it ended red
+/// (`flottille_core::leads::run_ended_red`). Told as `agent.updated` with what it keeps, in the
+/// same write, so that every client, and another machine's ghost of the session, reads its line
+/// again.
+fn kept_ended(daemon: &Daemon, agent: &str, target: &Value, result: &str) {
     let run = json!({"run": target["run"], "forge": target["forge"],
         "project": target["project"], "repository": target["repository"],
         "result": result, "link": target["link"]});
-    let root = crate::tree::root_of(daemon, &subscription.agent);
+    let root = crate::tree::root_of(daemon, agent);
     let kept = daemon.write(|store| {
         let (mut held, _) = store.agent_subject(&root)?;
         if !held.is_object() {
             held = json!({});
         }
         held["run"] = run.clone();
-        store.set_agent_held(&root, &held)?;
-        Ok(((), None::<flottille_core::protocol::Event>))
+        let event = store.set_agent_held_told(
+            &root,
+            &held,
+            "agent.updated",
+            json!({"agent": root, "run": run}),
+        )?;
+        Ok(((), Some(event)))
     });
-    let told = match kept {
-        Ok(()) => daemon
-            .emit("agent.updated", json!({"agent": root, "run": run}))
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
-    };
-    if let Err(error) = told {
+    if let Err(error) = kept {
         eprintln!("flottille daemon: agent {root}: the end of its run was not kept: {error}");
     }
-}
-
-/// The last run the session `agent` followed that ended, as its tree's line says it (`run`):
-/// `{run, forge, project, repository, result, link}`, `null` while none ended.
-pub(crate) fn ended_of(daemon: &Daemon, agent: &str) -> Value {
-    daemon
-        .read(|store| store.agent_subject(agent))
-        .map(|(held, _)| held["run"].clone())
-        .unwrap_or(Value::Null)
 }
 
 /// What the agent is told of a run that ended: its result, its duration, its failed steps.
