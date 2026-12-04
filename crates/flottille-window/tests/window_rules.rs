@@ -213,8 +213,13 @@ fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
         .enumerate()
         .filter(|(_, (_, line))| line.contains("Modal::new(") || line.contains("Confirm::new("))
         .filter(|(at, (_, line))| {
-            // Its id is on its line, or on the next one when the call is broken.
-            let id = format!("{line} {}", lines.get(at + 1).map_or("", |(_, next)| next));
+            // Its id is on its line, or on the next one when the call is broken after `new(`.
+            let broken = line.ends_with("::new(");
+            let next = lines
+                .get(at + 1)
+                .filter(|_| broken)
+                .map_or("", |(_, next)| next);
+            let id = format!("{line} {next}");
             !SETTINGS_MODALS.iter().any(|settings| id.contains(settings))
         })
         .map(|(_, (at, line))| (*at, (*line).to_owned()))
