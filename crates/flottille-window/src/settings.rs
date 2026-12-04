@@ -1837,16 +1837,14 @@ impl SettingsPage {
                             .text_color(p.faint)
                             .child(file),
                     )
-                    .child(
-                        div().flex_none().child(
-                            Button::secondary("timings-copy", "Copy summary")
-                                .leading(Icon::Copy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.shell
-                                        .perform(Command::TimingsSummary { copy: true }, cx);
-                                })),
-                        ),
-                    )
+                    .child(div().flex_none().child(
+                        Button::secondary("timings-copy", "Copy summary").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.shell
+                                    .perform(Command::TimingsSummary { copy: true }, cx);
+                            },
+                        )),
+                    ))
                     .test_support(),
             )
             .test_support()
