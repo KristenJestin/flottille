@@ -60,10 +60,11 @@ const SCRIPTS: [(&str, &str); 9] = [
          while [ ! -f seeded ]; do sleep 0.1; done\n",
     ),
     // Outlives a call that waits 1 s, its last lines 20 of 1,500 characters: its end is a long note.
+    // Each line differs, so that no filter takes them for a run of identical lines.
     (
         "loud.sh",
         "#!/bin/sh\nsleep 2\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-         head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
+         printf '%s ' $i; head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
     ),
     // Says its pid, for a signal from outside Flottille.
     (
