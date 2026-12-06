@@ -1783,7 +1783,14 @@ fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bo
     if missed {
         text.push_str(" It ended before it was ready.");
     }
-    let (output, removed) = agent_output(daemon, &going.run.line, output, false, Some(end));
+    let (output, removed) = agent_output(
+        daemon,
+        &going.run.line,
+        output,
+        false,
+        Some(end),
+        Some(going),
+    );
     let lines = display_lines(&output);
     if lines.is_empty() {
         if removed == 0 {
@@ -2736,7 +2743,7 @@ fn describe(
             id = run.id
         ));
     }
-    let (output, removed) = agent_output(daemon, &run.line, &output, raw, end);
+    let (output, removed) = agent_output(daemon, &run.line, &output, raw, end, going.as_ref());
     let lines = display_lines(&output);
     if lines.is_empty() {
         text.push_str(if removed == 0 {
@@ -2779,13 +2786,16 @@ fn describe(
 /// What the agent reads of a run's output: filtered, with how many lines the filter took out,
 /// unless `raw` asks for the lines as they are, the user turned the filters off or the run still
 /// goes (its lines would shift under the pages a reader follows): `docs/tools.md`, "Filtered
-/// command output". The command is its line's words, as it ran; `end` is how it ended.
+/// command output". The command is its line's words, as it ran; `end` is how it ended; `going`
+/// the run while Flottille still holds it, whose variables and secret files mask what the filter
+/// leaves.
 fn agent_output(
     daemon: &Daemon,
     line: &str,
     output: &str,
     raw: bool,
     end: Option<End>,
+    going: Option<&Going>,
 ) -> (String, usize) {
     let Some(end) = end else {
         return (output.to_owned(), 0);
@@ -2798,7 +2808,11 @@ fn agent_output(
         RunState::Exited => end.exit_code,
         _ => None,
     };
-    filtered_output(line, output, code, &BTreeMap::new(), &[])
+    // A run read from the store was masked as it ended: its variables and secret files are gone,
+    // and what masking knows without them (the vault, the shapes of tokens) still applies.
+    let none = BTreeMap::new();
+    let (env, values) = going.map_or((&none, &[][..]), |going| (&going.env, &going.secrets[..]));
+    filtered_output(line, output, code, env, values)
 }
 
 /// `output`, masked already, as the filter of the command `line` that exited with `code` leaves
@@ -2813,8 +2827,10 @@ fn filtered_output(
 ) -> (String, usize) {
     let words = split_line(line).unwrap_or_default();
     let filtered = flottille_core::filters::apply(&words, output, code);
-    let _ = (env, values);
-    (filtered.text, filtered.removed)
+    (
+        secrets::mask_also(&filtered.text, env, values),
+        filtered.removed,
+    )
 }
 
 /// The line that ends an answer whose output lost lines to a filter, and says how to read them.
