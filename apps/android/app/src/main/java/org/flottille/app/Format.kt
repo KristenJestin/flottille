@@ -3,6 +3,8 @@ package org.flottille.app
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import org.flottille.core.Blocked
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 
@@ -29,3 +31,29 @@ fun ago(millis: Long, now: Long): String {
         else -> "${minutes / (24 * 60)} d"
     }
 }
+
+/** Who a session waits on, as the window says them: `Maya`, `Maya and Noor`, `Maya, Noor and Sam`. */
+fun Blocked.who(): String =
+    when (by.size) {
+        0 -> ""
+        1 -> by[0]
+        else -> "${by.dropLast(1).joinToString(", ")} and ${by.last()}"
+    }
+
+/** A blocked row's second line: `waits for Maya · review of #12`. */
+fun Blocked.line(): String = "waits for ${who()} · $why"
+
+private val day = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)
+
+/**
+ * What the session's screen says of a wait: `Waits for Maya: review of #12 · since 14:02`, the
+ * day too when it is not today (`since 20 Nov 2026, 09:05`).
+ */
+fun Blocked.waitLine(now: Long, zone: ZoneId): String {
+    val at = Instant.ofEpochMilli(since).atZone(zone)
+    val when_ = if (at.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()) timeOfDay(since, zone) else day.format(at)
+    return "Waits for ${who()}: $why · since $when_"
+}
+
+/** That a wait needs nothing of the user: `It comes back by itself when Maya answers.` */
+fun Blocked.comesBack(): String = "It comes back by itself when ${if (by.size == 1) "${who()} answers" else "they answer"}."
