@@ -95,6 +95,10 @@ fn fits(size: u64) -> Result<(), String> {
 /// worktree is made.
 static PLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Code that came is taken into its repository one bundle at a time, from whichever machine: two
+/// launches of a new project at once would each find its repository not made yet and make it.
+static TAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The bundles this machine offers, by transfer: the machine each is for, and its file.
 #[derive(Default)]
 pub(crate) struct Transfers(Mutex<HashMap<String, ([u8; 32], PathBuf)>>);
@@ -834,6 +838,7 @@ async fn offered(
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
     read_offered(link, &offer, &file).await?;
+    let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
     if !projects::stays_inside(&root, &offer.repository) {
