@@ -40,7 +40,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -82,7 +84,7 @@ import org.flottille.core.PhoneView
 import org.flottille.core.SessionRow
 
 /** A session's mark: the state is the row's mark, so a row never moves when it changes. */
-private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Rest("Idle"), Ended("Ended") }
+private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
 
 private fun SessionRow.ended() = state == "ended" || state == "failed"
 
@@ -91,11 +93,19 @@ private fun SessionRow.mark(): Mark =
         ended() -> Mark.Ended
         waiting -> Mark.Needs
         state == "working" || state == "starting" -> Mark.Running
+        blocked != null -> Mark.Blocked
         else -> Mark.Rest
     }
 
 /** The most urgent of [marks]: what a folded pilot or project shows for the rows it hides. */
 private fun strongest(marks: List<Mark>): Mark = marks.minByOrNull { it.ordinal } ?: Mark.Rest
+
+/**
+ * Whether [root] goes to the foot of its project (`docs/design.md` §10, "Blocked by others"): it
+ * waits on someone else and leads no live session. A pilot stays with the sessions it leads.
+ */
+private fun blockedApart(root: SessionRow, launches: Launches) =
+    root.blocked != null && launches.leads(root).none { !it.ended() }
 
 /** What the list is made of, in the order it is drawn. */
 private sealed interface Line {
@@ -237,8 +247,11 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
     val endedLines = mutableListOf<Line>()
     var endedCount = 0
     for (project in view.projects.sortedBy { it.name }) {
-        // Newest first, as the window's sidebar: what a session reports never moves its row.
+        // Newest first, as the window's sidebar: what a session reports never moves its row, but
+        // for one that waits on someone else, which goes to the foot of its project until the
+        // wait ends, the others keeping their order.
         val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedByDescending { it.created }
+            .partition { !blockedApart(it, launches) }.let { (others, blocked) -> others + blocked }
         val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedByDescending { it.last }
         if (live.isNotEmpty()) {
             val open = folds.isOpen(Folds.project(project.name), default = true)
@@ -528,21 +541,49 @@ private fun SessionLine(
                     }
                 }
                 Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "row mark") { shown ->
-                    MarkView(shown, said = said(shown, view, session), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))
+                    MarkView(shown, said = said(shown, view, session, line.leads), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))
                 }
                 if (pilot) FoldButton(session, line.open, onFold)
             }
-            // The second line: a renamed session's key, then the launcher's count. It unfolds when
-            // a first of them comes.
+            // The second line: a renamed session's key, then the launcher's count, or, for any
+            // blocked row, pilot or not, whom it waits on alone, as the window's. It unfolds
+            // when a first of them comes.
             val beside = if (session.renamed) key else ""
+            val waits = session.blocked?.line()
+            var shownWaits by remember { mutableStateOf(waits.orEmpty()) }
+            if (waits != null) shownWaits = waits
             AnimatedVisibility(
-                beside.isNotEmpty() || pilot,
+                beside.isNotEmpty() || pilot || waits != null,
                 enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     KeyOnSecondLine(beside, tag = "key:$id")
-                    if (pilot) BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The count gives way to the wait, and comes back when it ends: both fade.
+                    AnimatedVisibility(
+                        pilot && waits == null,
+                        enter = fadeIn(Motion.spec(Motion.HOVER)),
+                        exit = fadeOut(Motion.spec(Motion.HOVER)),
+                    ) {
+                        BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    // Whom it waits on, in the `away` ink; the words fade as they change.
+                    AnimatedVisibility(
+                        waits != null,
+                        Modifier.weight(1f, fill = false),
+                        enter = fadeIn(Motion.spec(Motion.HOVER)),
+                        exit = fadeOut(Motion.spec(Motion.HOVER)),
+                    ) {
+                        Crossfade(shownWaits, animationSpec = Motion.spec(Motion.HOVER), label = "row wait") {
+                            BasicText(
+                                it,
+                                Modifier.testTag("waits:$id"),
+                                style = Type.Small.copy(color = palette.away),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -593,8 +634,11 @@ private fun leadsLine(leads: List<SessionRow>, faint: androidx.compose.ui.graphi
         }
     }
 
-private fun said(mark: Mark, view: PhoneView, session: SessionRow): String =
+private fun said(mark: Mark, view: PhoneView, session: SessionRow, leads: List<SessionRow>): String =
     when (mark) {
+        // A folded pilot speaks for the led session that waits on someone else.
+        Mark.Blocked -> (session.blocked ?: leads.firstNotNullOfOrNull { it.blocked })
+            ?.let { "Blocked by ${it.who()}: ${it.why}" } ?: mark.said
         Mark.Needs -> when {
             view.requests.any { it.machine == session.machine && it.agent == session.agent } -> "Needs you: a permission"
             view.asks.any { it.machine == session.machine && it.agent == session.agent } -> "Needs you: a question"
@@ -632,6 +676,10 @@ private fun MarkView(mark: Mark, said: String, tag: String, ago: String) {
             Box(described.size(18.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(9.dp).scale(pulse).alpha(0.55f + 0.45f * (pulse - 0.7f) / 0.3f).background(palette.wait, CircleShape))
             }
+        }
+        // A person's silhouette (Lucide's `user-round`, as the window's mark), in the `away` ink.
+        Mark.Blocked -> Box(described.size(18.dp), contentAlignment = Alignment.Center) {
+            Person(palette.away, Modifier.size(14.dp))
         }
         Mark.Ended -> Box(described.size(18.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(9.dp)) { drawCircle(palette.faint, style = Stroke(1.5.dp.toPx())) }
@@ -695,5 +743,23 @@ private fun Folder() {
             close()
         }
         drawPath(path, palette.mute, style = Stroke(1.8.dp.toPx(), join = StrokeJoin.Round))
+    }
+}
+
+/** A person's silhouette, the mark of a wait on someone else (Lucide's `user-round`). */
+@Composable
+fun Person(ink: androidx.compose.ui.graphics.Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val s = size.width / 24f
+        val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawCircle(ink, radius = 5 * s, center = Offset(12 * s, 8 * s), style = stroke)
+        drawPath(
+            Path().apply {
+                moveTo(20 * s, 21 * s)
+                arcTo(androidx.compose.ui.geometry.Rect(4 * s, 13 * s, 20 * s, 29 * s), 0f, -180f, false)
+            },
+            ink,
+            style = stroke,
+        )
     }
 }

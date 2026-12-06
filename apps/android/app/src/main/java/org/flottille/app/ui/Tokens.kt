@@ -73,6 +73,8 @@ data class Palette(
     /** Waits for the user, and nothing else. */
     val wait: Color,
     val waitBg: Color,
+    /** Waits on someone else: a session blocked by a person (the kit's `away`). */
+    val away: Color,
     val ok: Color,
     val okBg: Color,
     val fail: Color,
@@ -88,6 +90,7 @@ data class Palette(
             text = Color(0xFFECECEC), mute = Color(0xFFA3A3A3), faint = Color(0xFF8A8A8A),
             acc = Color(0xFFECECEC), onAcc = Color(0xFF111111), field = Color(0xFF121212),
             run = Color(0xFF7AA7FF), runBg = Color(0xFF18233A), wait = Color(0xFFF5A524), waitBg = Color(0xFF2E2210),
+            away = Color(0xFF4FD1C5),
             ok = Color(0xFF4ADE80), okBg = Color(0xFF15291C), fail = Color(0xFFF87171), failBg = Color(0xFF3A1C1C),
             onFail = Color(0xFF1A0606), failLine = Color(0xFF5A2A2A), scrim = Color(0x80000000),
         )
@@ -97,6 +100,7 @@ data class Palette(
             text = Color(0xFF171717), mute = Color(0xFF4F4F4E), faint = Color(0xFF636362),
             acc = Color(0xFF1C1C1C), onAcc = Color(0xFFFAFAFA), field = Color(0xFFFDFDFD),
             run = Color(0xFF2251C4), runBg = Color(0xFFE7EDFB), wait = Color(0xFF8F5200), waitBg = Color(0xFFFAEFDC),
+            away = Color(0xFF0A6B68),
             ok = Color(0xFF17703A), okBg = Color(0xFFE2F2E7), fail = Color(0xFFB3261E), failBg = Color(0xFFFBE7E5),
             onFail = Color(0xFFFFFFFF), failLine = Color(0xFFEAB8B3), scrim = Color(0x4D000000),
         )

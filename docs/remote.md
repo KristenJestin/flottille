@@ -1622,7 +1622,12 @@ As built (#818):
   a session an agent launched is under its launcher, on any machine, folded by default (#1522,
   "Machines are one"); the state is the row's mark, so rows never jump between groups. A row says what its session
   is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
-  faint, and a title the user gave first with the key under it (#1488). **Machines**: their state, their agents, their slots.
+  faint, and a title the user gave first with the key under it (#1488). A session blocked by
+  someone else is said as in the window (`design.md` §10, "Blocked by others", #1478): the person's
+  mark in the `away` ink, `waits for Maya · review of #12` on its second line, a root that leads no
+  live session moved to the foot of its project (no group of its own) and back to its place when
+  the wait ends; its page says under the top bar whom it waits for, since when, and that it comes
+  back by itself. **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the
   same session every device keeps, which carries the links (#1151). Android requires its permanent

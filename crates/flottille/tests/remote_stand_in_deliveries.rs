@@ -62,6 +62,10 @@ struct Linked {
     night: String,
     caller: Value,
     key: std::path::PathBuf,
+    /// The id of the root's stand-in on the server, its machine's key read while pc was on:
+    /// asking pc's daemon starts it again, and the server takes the link of pc's own daemon over
+    /// the test's.
+    stand_in: String,
 }
 
 impl Linked {
@@ -117,6 +121,7 @@ fn linked(user: User) -> Linked {
         .unwrap();
     let (root, _mcp) = pc.root("full");
     let caller = pc.agent(&root);
+    let stand_in = format!("{root}@{}", hex_of(&pc));
     let key = pc.stand_in();
     Linked {
         hub,
@@ -126,6 +131,7 @@ fn linked(user: User) -> Linked {
         night,
         caller,
         key,
+        stand_in,
     }
 }
 
@@ -354,14 +360,14 @@ fn a_delivery_aimed_at_a_stand_in_here_is_refused() {
         "wake",
         json!({"minutes": 20, "why": "the export of the night should be done"}),
     );
-    let stand_in = format!("{}@{}", linked.root, hex_of(&linked.pc));
+    let stand_in = &linked.stand_in;
 
     let answers = sent_with(
         &linked.key,
         &linked.server,
         vec![stood_in(
             "d1",
-            &stand_in,
+            stand_in,
             "report",
             "Relayed through the server to the pc.",
         )],
@@ -380,7 +386,7 @@ fn an_approval_queued_for_a_stand_in_is_never_sent_with_its_later_deliveries() {
         "wake",
         json!({"minutes": 20, "why": "the export of the night should be done"}),
     );
-    let stand_in = format!("{}@{}", linked.root, hex_of(&linked.pc));
+    let stand_in = &linked.stand_in;
     // The user's answer to its request, stored for the stand-in and not yet taken by its own
     // route (`request-<n>`).
     changed_while_stopped(

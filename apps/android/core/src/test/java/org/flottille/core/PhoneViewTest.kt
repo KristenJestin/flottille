@@ -2,6 +2,7 @@ package org.flottille.core
 
 import org.flottille.core.ffi.ArgumentView
 import org.flottille.core.ffi.AskView
+import org.flottille.core.ffi.BlockedView
 import org.flottille.core.ffi.MachineView
 import org.flottille.core.ffi.MemberView
 import org.flottille.core.ffi.ProjectView
@@ -29,7 +30,7 @@ class PhoneViewTest {
     private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
         SessionView(
             machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
-            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null,
         )
 
     private fun state(
@@ -106,6 +107,16 @@ class PhoneViewTest {
                 null to false,
             ),
             view.projects[0].sessions.map { it.subject to it.renamed },
+        )
+    }
+
+    @Test
+    fun a_session_s_wait_on_someone_else_reaches_the_screens() {
+        val blocked = session("server", "a1").copy(blocked = BlockedView(listOf("Maya", "Noor"), "review of #12", 1_700uL))
+        val view = state(projects = listOf(ProjectView("alpha", listOf(blocked, session("server", "a2"))))).toPhoneView()
+        assertEquals(
+            listOf(Blocked(listOf("Maya", "Noor"), "review of #12", 1_700L), null),
+            view.projects[0].sessions.map { it.blocked },
         )
     }
 
