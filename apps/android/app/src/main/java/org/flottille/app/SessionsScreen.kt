@@ -545,10 +545,11 @@ private fun SessionLine(
                 }
                 if (pilot) FoldButton(session, line.open, onFold)
             }
-            // The second line: a renamed session's key, then the launcher's count, or whom it waits
-            // on. It unfolds when a first of them comes.
+            // The second line: a renamed session's key, then the launcher's count, or, for any
+            // blocked row, pilot or not, whom it waits on alone, as the window's. It unfolds
+            // when a first of them comes.
             val beside = if (session.renamed) key else ""
-            val waits = session.blocked?.takeUnless { pilot }?.line()
+            val waits = session.blocked?.line()
             var shownWaits by remember { mutableStateOf(waits.orEmpty()) }
             if (waits != null) shownWaits = waits
             AnimatedVisibility(
@@ -558,7 +559,14 @@ private fun SessionLine(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     KeyOnSecondLine(beside, tag = "key:$id")
-                    if (pilot) BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The count gives way to the wait, and comes back when it ends: both fade.
+                    AnimatedVisibility(
+                        pilot && waits == null,
+                        enter = fadeIn(Motion.spec(Motion.HOVER)),
+                        exit = fadeOut(Motion.spec(Motion.HOVER)),
+                    ) {
+                        BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     // Whom it waits on, in the `away` ink; the words fade as they change.
                     AnimatedVisibility(
                         waits != null,
