@@ -842,7 +842,11 @@ async fn offered(
             offer.repository
         ));
     }
-    let received = if received_before(&folder)? {
+    let before = received_before(&folder)?;
+    if playing_slow_receive() {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let received = if before {
         bundle::receive(&folder, &file, &machine, &offer.launch).await?
     } else {
         if folder.exists() {
@@ -877,6 +881,15 @@ async fn offered(
             .map(|_| ((), None))
     }))?;
     Ok(json!({}))
+}
+
+/// Whether a test plays a machine slow to take the code it was offered, between seeing whether it
+/// has the repository and receiving into it: in a test build, while the file
+/// `FLOTTILLE_TEST_SLOW_RECEIVE_FILE` names exists.
+fn playing_slow_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
 }
 
 /// The folders that lead to the repository at `path` of the project folder `root`, made one at a
