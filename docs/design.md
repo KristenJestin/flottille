@@ -99,7 +99,10 @@ child, and a child never asks the user anything: what it needs goes to its paren
   file system with the client except paths the user typed.
 - **Store**: SQLite (bundled), one file. Agents' conversations (the ACP events), tool calls,
   approvals, deliveries, sessions, projects, workspaces, steps, command runs, and every pull
-  request and ticket of the projects (`items.md`).
+  request and ticket of the projects (`items.md`). It keeps everything, and stays fast whatever
+  its size because every read the window causes goes through an index, never through the whole
+  log nor JSON read from it: the events by name (`events_by_name`), an agent's events by name
+  (the name kept beside them in `agent_events`).
 - **Events**: everything that changes emits an event on the bus; `flottille watch` prints them,
   the window renders them. The event names and fields are a documented contract (`docs/events.md`,
   written with the code). Every event has a sequence number and is stored: a client that drops
