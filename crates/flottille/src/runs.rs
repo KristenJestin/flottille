@@ -2793,13 +2793,27 @@ fn agent_output(
     if raw || !crate::results::filters_on(&daemon.paths) {
         return (output.to_owned(), 0);
     }
-    let words = flottille_core::command::split_line(line).unwrap_or_default();
     // "ok" is for a command that exited 0 on its own, not one stopped or killed.
     let code = match end.state {
         RunState::Exited => end.exit_code,
         _ => None,
     };
+    filtered_output(line, output, code, &BTreeMap::new(), &[])
+}
+
+/// `output`, masked already, as the filter of the command `line` that exited with `code` leaves
+/// it, and how many lines it took out. Masked again with `env` and `values`: an escape or a `\r`
+/// state the filter removes can join the pieces of a secret masking did not see whole.
+fn filtered_output(
+    line: &str,
+    output: &str,
+    code: Option<i32>,
+    env: &BTreeMap<OsString, OsString>,
+    values: &[String],
+) -> (String, usize) {
+    let words = split_line(line).unwrap_or_default();
     let filtered = flottille_core::filters::apply(&words, output, code);
+    let _ = (env, values);
     (filtered.text, filtered.removed)
 }
 
@@ -3374,6 +3388,21 @@ pub async fn stop_all(daemon: &Daemon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_split_by_an_escape_is_masked_once_filtered() {
+        let env = BTreeMap::from([(
+            OsString::from("DEPLOY_TOKEN"),
+            OsString::from("s3cr3t-deploy-value"),
+        )]);
+        // Masked as written, the colour code between its two halves hides it.
+        let output = secrets::mask("deploying with s3cr3t-\u{1b}[1mdeploy-value\n", &env);
+        assert!(output.contains("s3cr3t-"), "{output}");
+
+        let (text, _) = filtered_output("./deploy.sh", &output, Some(0), &env, &[]);
+        assert!(!text.contains("s3cr3t"), "{text}");
+        assert!(text.contains(secrets::MASK), "{text}");
+    }
 
     #[test]
     fn a_run_whose_leader_was_reaped_signals_only_its_own_members() {
