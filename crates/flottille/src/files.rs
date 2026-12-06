@@ -607,17 +607,26 @@ fn outline_of(cx: &Context, path: &Resolved) -> std::io::Result<Outcome> {
     else {
         return Ok(Outcome::Refused(no_outline_for(extension)));
     };
-    let size = file.metadata()?.len();
-    if size > OUTLINE_BYTES {
-        return Ok(Outcome::Refused(format!(
+    let too_large = |size: u64| {
+        Outcome::Refused(format!(
             "refused: {} is {size} bytes: too large for an outline ({} KiB at most); read it a \
              page at a time with fs_read",
             path.shown,
             OUTLINE_BYTES / 1024
-        )));
+        ))
+    };
+    let size = file.metadata()?.len();
+    if size > OUTLINE_BYTES {
+        return Ok(too_large(size));
     }
+    // A file that grew since its size was read is not read whole: one byte past the limit says it.
     let mut source = Vec::new();
-    file.read_to_end(&mut source)?;
+    file.by_ref()
+        .take(OUTLINE_BYTES + 1)
+        .read_to_end(&mut source)?;
+    if source.len() as u64 > OUTLINE_BYTES {
+        return Ok(too_large(file.metadata()?.len()));
+    }
     // Masked here, entry by entry, before an entry is cut (the result is masked again as any).
     let secrets = flottille_core::secrets::Secrets::new(
         &std::env::vars_os().collect(),
