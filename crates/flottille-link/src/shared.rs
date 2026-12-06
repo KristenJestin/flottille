@@ -77,6 +77,7 @@ pub const SHARED_NAMES: &[&str] = &[
     "review.guidance.security",
     "tool_results.limit",
     "tool_results.unchanged",
+    "tool_results.filters",
     "appearance.shade",
     "specs.language",
     "specs.mode",
