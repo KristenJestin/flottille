@@ -23,6 +23,8 @@ pub struct RenameSession {
     /// taken as it opened (#1271).
     session: Option<String>,
     asks: Option<crate::actions::Actions>,
+    /// The words the field opened with: saved unchanged, they name nothing (#1661).
+    held: String,
     field: Entity<InputState>,
     error: Option<SharedString>,
     _subscription: Subscription,
@@ -44,6 +46,7 @@ impl RenameSession {
             shell,
             session: None,
             asks: None,
+            held: String::new(),
             field,
             error: None,
             _subscription: subscription,
@@ -69,6 +72,7 @@ impl RenameSession {
     ) {
         self.session = Some(session.to_owned());
         self.asks = asks;
+        self.held = title.trim().to_owned();
         self.error = None;
         self.field
             .update(cx, |field, cx| field.set_value(title, window, cx));
@@ -90,6 +94,11 @@ impl RenameSession {
         if title.is_empty() {
             self.error = Some("Give the session a title.".into());
             cx.notify();
+            return;
+        }
+        // The words it showed, left as they were, are not the user's title.
+        if title == self.held {
+            self.close(cx);
             return;
         }
         match &self.asks {

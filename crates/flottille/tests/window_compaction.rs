@@ -1034,3 +1034,52 @@ fn after_a_compaction_the_brief_is_not_shown_again_as_a_message_of_the_user(
         "{shown:?}"
     );
 }
+
+#[gpui_kit::test]
+fn compaction_s_four_values_are_a_segmented_choice(cx: &mut TestAppContext) {
+    let user = user("");
+    let (shell, cx) = window(&user, cx);
+    let page = open_compaction_tab(&shell, cx);
+    cx.update(|window, cx| window.click("compaction-more", cx));
+    settle(cx);
+    // The value in force is the chosen segment, each of the four is on the row at once.
+    for (id, keys, chosen) in [
+        (
+            "compaction-kept",
+            ["5000", "10000", "20000", "40000"],
+            "20000",
+        ),
+        (
+            "compaction-minimum",
+            ["20000", "50000", "100000", "200000"],
+            "50000",
+        ),
+    ] {
+        for key in keys {
+            let segment = format!("{id}-{key}");
+            assert!(visible(cx, &segment), "{segment}");
+            let selected = cx.update(|window, _| window.find(segment.clone()).selected());
+            assert_eq!(selected, Some(key == chosen), "{segment}");
+        }
+    }
+    // The margin's row shows once compacting before the expiry is on.
+    cx.update(|window, cx| window.click("compaction-before-expiry", cx));
+    until(&shell, cx, "the margin's row shows", |cx| {
+        page.read_with(cx, |p, _| p.compaction().is_some_and(|c| c.before_expiry))
+    });
+    settle(cx);
+    for key in ["2", "5", "10", "15"] {
+        assert!(visible(cx, &format!("compaction-margin-{key}")), "{key}");
+    }
+    // A click on a segment is the choice: the daemon keeps it.
+    cx.update(|window, cx| window.click("compaction-margin-10", cx));
+    until(&shell, cx, "the daemon keeps the margin", |_| {
+        shown(&user)["margin"] == 10
+    });
+    until(&shell, cx, "the page follows", |cx| {
+        page.read_with(cx, |p, _| p.compaction().is_some_and(|c| c.margin == 10))
+    });
+    settle(cx);
+    let selected = cx.update(|window, _| window.find("compaction-margin-10").selected());
+    assert_eq!(selected, Some(true));
+}

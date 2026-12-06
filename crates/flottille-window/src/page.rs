@@ -31,7 +31,10 @@ pub enum Page {
     },
     Session {
         id: String,
+        /// The session's own title, which names it on its page beside the header.
         title: String,
+        /// What its page header says: its sidebar row's first line (#1661).
+        header: String,
         place: Place,
         /// The model the session's row reads.
         status: Entity<Status>,
@@ -428,7 +431,7 @@ impl Render for MainArea {
         // A project's settings' own dialogs, after their modal: over it, under the host's.
         let dialogs = match &self.last_project_settings {
             Some(settings) if matches!(self.last_modal, Some(Page::ProjectSettings { .. })) => {
-                settings.update(cx, |page, cx| page.dialogs(cx))
+                settings.update(cx, |page, cx| page.dialogs(window, cx))
             }
             _ => Vec::new(),
         };

@@ -401,6 +401,8 @@ pub struct Opened {
     /// The root agent.
     pub id: String,
     pub title: String,
+    /// What the header says: the sidebar row's first line, by its rule (#1661).
+    pub header: String,
     pub project: String,
     pub place: Place,
     /// The place's folder, for the editor.
@@ -1490,12 +1492,21 @@ impl SessionPage {
         }
     }
 
-    pub fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
+    pub fn set_title(&mut self, title: &str, header: &str, cx: &mut Context<Self>) {
         if self.opened.title != title {
             self.opened.title = title.to_owned();
             self.ask_dock.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
+        if self.opened.header != header {
+            self.opened.header = header.to_owned();
+            cx.notify();
+        }
+    }
+
+    /// What the header says.
+    pub fn header(&self) -> &str {
+        &self.opened.header
     }
 
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -3055,16 +3066,17 @@ impl Render for SessionPage {
                     .text_ellipsis()
                     .text_size(px(14.))
                     .semibold()
-                    // A title its agent or the user gives fades in over the one before.
+                    // The row's words, which fade in over the ones before: another session's,
+                    // a rename, a new ticket.
                     .opacity(gpui_design_system::changed(
                         &"session-title".into(),
-                        &SharedString::from(self.opened.title.clone()),
+                        &SharedString::from(self.opened.header.clone()),
                         window,
                         cx,
                     ))
-                    .aria_label(SharedString::from(self.opened.title.clone()))
-                    .child(SharedString::from(self.opened.title.clone())),
-                SharedString::from(self.opened.title.clone()),
+                    .aria_label(SharedString::from(self.opened.header.clone()))
+                    .child(SharedString::from(self.opened.header.clone())),
+                SharedString::from(self.opened.header.clone()),
                 window,
                 cx,
             ))
@@ -9150,9 +9162,9 @@ fn remote_row(
     let p = palette(cx);
     let id = format!("rail-remote-{}", remote.agent);
     let off = fade(format!("{id}-off"), remote.offline, HOVER, window, cx);
-    let (waits, ink, pull) = match led {
-        Some(led) => (led.waits, led.ink, led.pull),
-        None => (None, None, None),
+    let (waits, ink) = match led {
+        Some(led) => (led.waits, led.ink),
+        None => (None, None),
     };
     // Its words take the ink of the mark of what it waits for, and give it back as it ends.
     let asks = waits.is_some() || remote.mark == AgentState::NeedsYou;
@@ -9241,8 +9253,7 @@ fn remote_row(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .child(SharedString::from(remote.title.clone())),
-                        )
-                        .children(pull),
+                        ),
                 )
                 .child(second_line_column(state)),
         )
@@ -10030,7 +10041,7 @@ impl Render for SessionRail {
         for found in seen {
             let here =
                 live.iter().any(|now| now.key == found.key) && !arriving.contains(&found.key);
-            let led = self.led.facts(&found.key, window, cx);
+            let led = self.led.facts(&found.key);
             let tie = (found.kind == "led").then(|| (lines_of(&found.key), 1));
             rows.push(remote_row(
                 &found,

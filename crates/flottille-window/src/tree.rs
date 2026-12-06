@@ -426,8 +426,9 @@ impl Mark {
 /// nothing the group's removal clears.
 struct GroupMark {
     mark: Mark,
-    /// The mark that went is still drawn while it folds away: it is held until then, so that the
-    /// heading keeps its slot.
+    /// The mark that went while the group stays folded is still drawn while it fades out: the kit
+    /// keeps the heading's slot and fades the mark as the group folds and opens, but this fade
+    /// (the icon's own `presence`) is the only one when the mark goes with the group still folded.
     leaving: Option<Task<()>>,
 }
 
@@ -2180,14 +2181,13 @@ impl SessionRow {
 
     /// The words of its first line: what it is about, unless the user named it.
     pub fn first_line(&self) -> SharedString {
-        match self
-            .subject
-            .as_ref()
-            .filter(|_| !self.renamed && self.summary.is_none())
-        {
-            Some(subject) => subject.line().into(),
-            None => self.title.clone(),
-        }
+        crate::model::first_line(
+            self.subject.as_ref(),
+            self.renamed,
+            self.summary.is_some(),
+            &self.title,
+        )
+        .into()
     }
 
     /// The key's mono word on the second line, fading in as it comes and out as it goes over
