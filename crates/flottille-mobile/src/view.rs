@@ -111,6 +111,20 @@ pub struct SessionView {
     /// Whether the user named it: their title keeps the row's first line, the key goes to the
     /// second.
     pub renamed: bool,
+    /// At rest, it waits on someone else (`blocked`, as its machine derives it, `docs/design.md`
+    /// §10, "Blocked by others"); none otherwise.
+    pub blocked: Option<BlockedView>,
+}
+
+/// Whom a session blocked by someone else waits on, what for and since when.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BlockedView {
+    /// The people, by the names the forge or the tracker gives them.
+    pub by: Vec<String>,
+    /// What for, in words: `review of #12`, `ticket SHOP-12`.
+    pub why: String,
+    /// Since when, in milliseconds since the Unix epoch.
+    pub since: u64,
 }
 
 /// What a session is about, as its row says it.
@@ -354,6 +368,7 @@ struct Session {
     subject: Option<SubjectView>,
     /// The user named it (`titled_by`).
     renamed: bool,
+    blocked: Option<BlockedView>,
 }
 
 /// A session's `launched_from`: none for a session no agent of another machine launched.
@@ -376,6 +391,21 @@ fn subject_view(subject: &Value) -> Option<SubjectView> {
             .unwrap_or_default()
             .to_owned(),
         line: words::subject_line(kind, subject["title"].as_str(), key),
+    })
+}
+
+/// A line's `blocked` as the daemon gives it; none while it is `null` or names no one.
+fn blocked_view(blocked: &Value) -> Option<BlockedView> {
+    let by: Vec<String> = blocked["by"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    (!by.is_empty()).then(|| BlockedView {
+        by,
+        why: text(&blocked["why"]),
+        since: blocked["since"].as_u64().unwrap_or_default(),
     })
 }
 
@@ -562,6 +592,7 @@ impl View {
                     launched_from: launch_of(&agent["launched_from"]),
                     subject: subject_view(&agent["subject"]),
                     renamed: agent["titled_by"] == "user",
+                    blocked: blocked_view(&agent["blocked"]),
                 },
             );
         }
@@ -725,6 +756,7 @@ impl View {
                         launched_from: None,
                         subject: None,
                         renamed: false,
+                        blocked: None,
                     },
                 );
             }
@@ -734,6 +766,11 @@ impl View {
                     && let Some(session) = self.sessions.get_mut(&key)
                 {
                     session.subject = subject_view(subject);
+                }
+            }
+            "agent.blocked" => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.blocked = blocked_view(&data["blocked"]);
                 }
             }
             "agent.detached" => {
@@ -1095,6 +1132,7 @@ impl View {
                     pilot_machine,
                     subject: session.subject.clone(),
                     renamed: session.renamed,
+                    blocked: session.blocked.clone(),
                 });
         }
         let projects = projects

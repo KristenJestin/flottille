@@ -3304,3 +3304,69 @@ async fn the_mobile_view_carries_a_session_s_subject() {
     .await;
     place.served.stop().await;
 }
+
+/// A session as `agent.list` gives it, waiting on someone else as `blocked` says.
+fn waiting(id: &str, blocked: Value) -> Value {
+    json!({"id": id, "project": "app", "title": "Fix the login", "state": "idle",
+        "created_at": 1, "blocked": blocked})
+}
+
+/// What a session's row is given of its wait: its agent, and who, what for and since when.
+type Wait = (String, Option<(Vec<String>, String, u64)>);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mobile_view_carries_a_session_s_wait() {
+    let maya = json!({"by": ["Maya"], "why": "review of #12",
+        "on": {"kind": "pull_request", "repository": "api", "number": 12}, "since": 1_700});
+    let both = json!({"by": ["Maya", "Noor"], "why": "ticket SHOP-12",
+        "on": {"kind": "ticket", "key": "SHOP-12"}, "since": 2_400});
+    let place = Place::new().await;
+    place.runner.answer(
+        "agent.list",
+        json!({"agents": [waiting("a1", maya), waiting("a2", Value::Null)]}),
+    );
+    let (phone, _taken) = place.linked().await;
+
+    fn said(view: &ViewState) -> Vec<Wait> {
+        let mut said: Vec<_> = view
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .map(|session| {
+                let wait = session
+                    .blocked
+                    .as_ref()
+                    .map(|wait| (wait.by.clone(), wait.why.clone(), wait.since));
+                (session.agent.clone(), wait)
+            })
+            .collect();
+        said.sort();
+        said
+    }
+    let row = |agent: &str, wait: Option<(&[&str], &str, u64)>| {
+        let wait = wait.map(|(by, why, since)| {
+            (
+                by.iter().map(|name| (*name).to_owned()).collect(),
+                why.to_owned(),
+                since,
+            )
+        });
+        (agent.to_owned(), wait)
+    };
+    let listed = vec![
+        row("a1", Some((&["Maya"], "review of #12", 1_700))),
+        row("a2", None),
+    ];
+    until(&phone, "the waits listed", |view| said(view) == listed).await;
+
+    // `agent.blocked` says each change: the review came for one, the other now waits on two people.
+    let runner = &place.runner;
+    runner.emit("agent.blocked", json!({"agent": "a1", "blocked": null}));
+    runner.emit("agent.blocked", json!({"agent": "a2", "blocked": both}));
+    let followed = vec![
+        row("a1", None),
+        row("a2", Some((&["Maya", "Noor"], "ticket SHOP-12", 2_400))),
+    ];
+    until(&phone, "the waits followed", |view| said(view) == followed).await;
+    place.served.stop().await;
+}
