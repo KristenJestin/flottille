@@ -2252,7 +2252,7 @@ by each setting's own loader under the machine's own file:
 | The rules for every project | `rules` | `rules.md` |
 | The judge's and the compaction's guidance | `judge.guidance`, `compaction.guidance` | `judge.md`, `compaction.md` |
 | Review's guidance, and each check's | `review.guidance`, `review.guidance.<check>` | `review.md`, `review-<check>.md` |
-| Long tool results | `tool_results.limit`, `tool_results.unchanged` | the key of `tool-results.toml` |
+| Long tool results | `tool_results.limit`, `tool_results.unchanged`, `tool_results.outline` | the key of `tool-results.toml` |
 | The shade | `appearance.shade` | `shade` of `appearance.toml` |
 | Specs | `specs.language`, `specs.mode` | the key under `[specs]` of `extensions.toml`, and a project's |
 | Automatic subscriptions | `autosubscriptions.created_pull`, `.branch_pull`, `.ticket` | the key under `[autosubscriptions]`, and a project's |

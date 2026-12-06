@@ -399,10 +399,11 @@ definitions under an `if` or a `try`.
   page of `fs_read` is sized not to be, since it makes a fingerprint.
 - **The switch** is `outline` in `tool-results.toml` (`docs/protocol.md`, "The tool results
   methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Offer the
-  outline of a file". Off, `outline: true` is refused (`refused: outlines are turned off by the user;
-  read it with fs_read`) while the description of `fs_read` still names it: the descriptions of the
-  tools are the same for every agent whatever the user chose, as for "Unchanged files". Recording
-  it with the turns' `tuning` (#547) comes once that column is merged.
+  outline of a file", and All machines shares it as `tool_results.outline` beside the other two
+  (`docs/remote.md`, "Settings for all machines"). Off, `outline: true` is refused (`refused:
+  outlines are turned off by the user; read it with fs_read`) while the description of `fs_read`
+  still names it: the descriptions of the tools are the same for every agent whatever the user
+  chose, as for "Unchanged files". Recording it with the turns' `tuning` is #998.
 - **The dependency**: the `tree-sitter` crate and the official grammars of those five languages
   (Rust, TypeScript with TSX, JavaScript, Python, Go), no other.
 

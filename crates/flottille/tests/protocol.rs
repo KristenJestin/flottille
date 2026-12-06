@@ -100,6 +100,7 @@ fn every_method_the_sources_name_is_catalogued() {
         "review.passes",
         "tool_results.limit",
         "tool_results.unchanged",
+        "tool_results.outline",
         "appearance.shade",
         "autosubscriptions.created_pull",
         "autosubscriptions.branch_pull",

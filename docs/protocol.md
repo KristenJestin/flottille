@@ -780,8 +780,8 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 `judge.guidance`, `compaction.guidance`, `review.guidance` and `review.guidance.<check>` (`spec`,
 `bugs`, `standards`, `security`), each the text of the file it stands for, within that file's
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
-the largest limit, or `"off"`), `tool_results.unchanged` (`"true"` or `"false"`),
-`appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
+the largest limit, or `"off"`), `tool_results.unchanged` and `tool_results.outline` (`"true"` or
+`"false"`), `appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
 `"[\"merged\"]"`). A guidance is free text: one that holds a secret (a vault entry's value, a
@@ -1382,8 +1382,8 @@ the outline of a source file when it is asked (`docs/tools.md`, "Files"): `outli
   whole number from 4000 to 40000, or an `unchanged` or an `outline` that is not a boolean.
 - `tool_results.set {limit?, unchanged?, outline?}` takes a number of characters or `"off"`, a
   boolean, another, or any of them, keeps what it is not given as the file says, writes the file
-  (`limit = 16000`, or `limit = "off"`, then `unchanged = true` when it is on, then `outline =
-  false` when it is off) and answers as `tool_results.show`; `invalid-params` for anything else, a
+  (what this machine chose: `limit = 16000` or `limit = "off"`, `unchanged = true`, `outline =
+  false`) and answers as `tool_results.show`; `invalid-params` for anything else, a
   number out of the range and no field given included (a client leaves null fields out, so `"off"`
   is a word).
 

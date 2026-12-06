@@ -44,9 +44,10 @@ pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
 }
 
-/// The names of the two settings as values of all machines (`crate::all_settings`).
+/// The names of the three settings as values of all machines (`crate::all_settings`).
 pub const SHARED_LIMIT: &str = "tool_results.limit";
 pub const SHARED_UNCHANGED: &str = "tool_results.unchanged";
+pub const SHARED_OUTLINE: &str = "tool_results.outline";
 
 /// The first line of a `tool-results.toml` this version writes: what it holds is what the user
 /// chose here. A file of before held the limit whatever the user chose, so its default there is
@@ -86,7 +87,7 @@ pub fn shared_limit(value: &str) -> Result<Option<usize>, String> {
     }
 }
 
-/// All machines' choice of an unchanged page: `true` or `false`.
+/// All machines' choice of an unchanged page, or of the outline: `true` or `false`.
 pub fn shared_unchanged(value: &str) -> Result<bool, String> {
     value.parse().map_err(|_| "true or false".to_owned())
 }
@@ -104,14 +105,22 @@ fn read(paths: &Paths) -> Result<Settings, String> {
             .unchanged
             .or_else(|| all(SHARED_UNCHANGED).and_then(|value| shared_unchanged(&value).ok()))
             .unwrap_or(false),
-        outline: own.outline.unwrap_or(true),
+        outline: own
+            .outline
+            .or_else(|| all(SHARED_OUTLINE).and_then(|value| shared_unchanged(&value).ok()))
+            .unwrap_or(true),
     })
 }
 
-/// Which of the two this machine chose itself: the limit, whether a page is said unchanged.
-pub fn own_keys(paths: &Paths) -> Result<(bool, bool), String> {
+/// Which of the three this machine chose itself: the limit, whether a page is said unchanged,
+/// whether an outline is offered.
+pub fn own_keys(paths: &Paths) -> Result<(bool, bool, bool), String> {
     let own = own(paths)?;
-    Ok((own.limit.is_some(), own.unchanged.is_some()))
+    Ok((
+        own.limit.is_some(),
+        own.unchanged.is_some(),
+        own.outline.is_some(),
+    ))
 }
 
 /// Drops this machine's choice of the value `name`: all machines' applies again.
@@ -119,6 +128,7 @@ pub fn forget(paths: &Paths, name: &str) -> Result<(), String> {
     let mut own = own(paths)?;
     match name {
         SHARED_LIMIT => own.limit = None,
+        SHARED_OUTLINE => own.outline = None,
         _ => own.unchanged = None,
     }
     write(paths, &own)

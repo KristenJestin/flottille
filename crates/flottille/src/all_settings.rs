@@ -60,7 +60,7 @@ const EXTENSION_SETTINGS: [&str; 6] = [
 
 /// The names of these values: each is also in `flottille_link::SHARED_NAMES`, which the hub keeps
 /// to.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 31] = [
     provider::NEW_SESSION,
     provider::JUDGE,
     compaction::SHARED,
@@ -84,6 +84,7 @@ pub const NAMES: [&str; 30] = [
     "review.guidance.security",
     results::SHARED_LIMIT,
     results::SHARED_UNCHANGED,
+    results::SHARED_OUTLINE,
     appearance::SHARED_SHADE,
     "specs.language",
     "specs.mode",
@@ -131,7 +132,9 @@ fn check(name: &str, value: &str) -> Result<(), String> {
         judge::SHARED => judge::check(value),
         compaction::SHARED_GUIDANCE => compaction::check_guidance(value),
         results::SHARED_LIMIT => results::shared_limit(value).map(drop),
-        results::SHARED_UNCHANGED => results::shared_unchanged(value).map(drop),
+        results::SHARED_UNCHANGED | results::SHARED_OUTLINE => {
+            results::shared_unchanged(value).map(drop)
+        }
         appearance::SHARED_SHADE => appearance::shared_shade(value),
         name if TEXTS.contains(&name) => {
             let (extension, _) = guidance_of(name).expect("a guidance's name");
@@ -205,6 +208,7 @@ fn defaults() -> Map<String, Value> {
         json!(results::DEFAULT_LIMIT.to_string()),
     );
     defaults.insert(results::SHARED_UNCHANGED.into(), json!("false"));
+    defaults.insert(results::SHARED_OUTLINE.into(), json!("true"));
     defaults.insert(appearance::SHARED_SHADE.into(), json!("dark"));
     for name in EXTENSION_SETTINGS {
         let (extension, key) = name.split_once('.').expect("<extension>.<key>");
@@ -273,6 +277,7 @@ fn own(
             compaction::SHARED_GUIDANCE => written(&compaction::guidance_file(paths)),
             results::SHARED_LIMIT => read(name, results::own_keys(paths).map(|keys| keys.0)),
             results::SHARED_UNCHANGED => read(name, results::own_keys(paths).map(|keys| keys.1)),
+            results::SHARED_OUTLINE => read(name, results::own_keys(paths).map(|keys| keys.2)),
             appearance::SHARED_SHADE => read(name, appearance::own_shade(paths)),
             name if TEXTS.contains(&name) => {
                 let (extension, part) = guidance_of(name).expect("a guidance's name");
@@ -523,7 +528,9 @@ fn changed_here(paths: &flottille_core::paths::Paths, name: &str) -> Option<u64>
         rules::SHARED => paths.rules(),
         judge::SHARED => paths.judge(),
         compaction::SHARED_GUIDANCE => compaction::guidance_file(paths),
-        results::SHARED_LIMIT | results::SHARED_UNCHANGED => results::config(paths),
+        results::SHARED_LIMIT | results::SHARED_UNCHANGED | results::SHARED_OUTLINE => {
+            results::config(paths)
+        }
         appearance::SHARED_SHADE => appearance::config(paths),
         name if TEXTS.contains(&name) => {
             let (extension, part) = guidance_of(name)?;
@@ -564,6 +571,10 @@ fn keep_here(daemon: &Arc<Daemon>, name: &str, value: &str) -> Result<(), Failur
         results::SHARED_UNCHANGED => {
             let unchanged = results::shared_unchanged(value).map_err(refused)?;
             results::call(daemon, "tool_results.set", json!({"unchanged": unchanged}))
+        }
+        results::SHARED_OUTLINE => {
+            let outline = results::shared_unchanged(value).map_err(refused)?;
+            results::call(daemon, "tool_results.set", json!({"outline": outline}))
         }
         appearance::SHARED_SHADE => {
             appearance::call(daemon, "appearance.set", json!({"shade": value}))
@@ -618,7 +629,7 @@ fn use_all(daemon: &Arc<Daemon>, name: &str) -> Result<(), Failure> {
         rules::SHARED => removed(&paths.rules()),
         judge::SHARED => removed(&paths.judge()),
         compaction::SHARED_GUIDANCE => removed(&compaction::guidance_file(paths)),
-        results::SHARED_LIMIT | results::SHARED_UNCHANGED => {
+        results::SHARED_LIMIT | results::SHARED_UNCHANGED | results::SHARED_OUTLINE => {
             results::forget(paths, name).map_err(unavailable)
         }
         appearance::SHARED_SHADE => appearance::forget_shade(paths).map_err(unavailable),
@@ -669,7 +680,9 @@ pub fn applied(daemon: &Arc<Daemon>, names: &[String]) {
             rules::SHARED => "rules.changed",
             judge::SHARED => "judge.changed",
             compaction::SHARED_GUIDANCE => "compaction",
-            results::SHARED_LIMIT | results::SHARED_UNCHANGED => "tool_results.changed",
+            results::SHARED_LIMIT | results::SHARED_UNCHANGED | results::SHARED_OUTLINE => {
+                "tool_results.changed"
+            }
             appearance::SHARED_SHADE => "appearance.changed",
             name if TEXTS.contains(&name) => {
                 // Review's change of that part, as `review.set {part}` says it.
