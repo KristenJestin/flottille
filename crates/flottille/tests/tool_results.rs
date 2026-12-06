@@ -541,7 +541,8 @@ fn the_filter_switch_is_on_until_the_user_turns_it_off_and_is_kept() {
         .unwrap();
     assert_eq!(on["filters"], true);
     let file = std::fs::read_to_string(user.path("config/flottille/tool-results.toml")).unwrap();
-    assert!(!file.contains("filters"), "{file}");
+    // Written as chosen, the default too: this machine's own choice.
+    assert!(file.contains("filters = true"), "{file}");
     let refused = user
         .call("tool_results.set", json!({"filters": "yes"}))
         .unwrap_err();
