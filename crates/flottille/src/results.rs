@@ -220,7 +220,7 @@ pub fn says_unchanged(paths: &Paths) -> bool {
 /// Whether `fs_read` gives the outline of a file now. On by default; a file that cannot be read is
 /// the default's.
 pub fn offers_outline(paths: &Paths) -> bool {
-    read(paths).is_ok_and(|settings| settings.outline)
+    read(paths).map_or(true, |settings| settings.outline)
 }
 
 /// How many bytes of text a result may hold now and still go to the agent whole: a tool that
