@@ -24,6 +24,10 @@ serde_json = "1.0.154"
 serde_path_to_error = "0.1.20"
 toml = { version = "1.1.8", features = ["preserve_order"] }
 
+[features]
+# A store as a long use leaves it, written with invented data, for the daemon's tests to start on.
+generated-store = []
+
 [dev-dependencies]
 # The statements a read runs, with their plans (`the_reads_of_events_by_name_use_an_index`, `store/large.rs`).
 rusqlite = { version = "0.41.0", features = ["trace"] }

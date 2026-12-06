@@ -1,246 +1,13 @@
-//! A store as a long use leaves it (#1659): millions of events, most of them agents'
-//! conversations, hundreds of agents, thousands of runs and workspaces, all invented. The reads
-//! the window's common actions cause are timed on it, each statement with its plan.
+//! The reads the window's common actions cause, timed on a generated store (`generated.rs`), each
+//! statement with its plan.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
+use super::generated::*;
 use super::*;
-
-/// How much a generated store holds.
-pub(super) struct Sizes {
-    /// Every event, the agents' included.
-    pub events: usize,
-    /// The share of `events` that are agents' conversations, in thousandths.
-    pub of_agents: usize,
-    pub agents: usize,
-    pub runs: usize,
-    pub deliveries: usize,
-    /// Workspaces ever made; one in ten is still there.
-    pub workspaces: usize,
-}
-
-/// The maintainer's store, in round numbers: 2 M events, 1.9 M of them agents'.
-pub(super) const LARGE: Sizes = Sizes {
-    events: 2_000_000,
-    of_agents: 960,
-    agents: 400,
-    runs: 15_000,
-    deliveries: 10_000,
-    workspaces: 2_000,
-};
-
-/// A tenth of it, for a test that runs at every build.
-pub(super) const SMALL: Sizes = Sizes {
-    events: 200_000,
-    of_agents: 960,
-    agents: 400,
-    runs: 1_500,
-    deliveries: 1_000,
-    workspaces: 200,
-};
-
-/// The migrations a store had before #1659: the generated store is written at that schema, and
-/// opening it applies what came since, as the maintainer's store will.
-const BEFORE: usize = 69;
-
-/// The session the user opens: the longest, a tenth of every conversation, whose rare events
-/// (its one question, its first prompt) are at its very start.
-pub(super) const OPENED: &str = "s0000";
-
-fn agent_id(n: usize) -> String {
-    format!("s{n:04}")
-}
-
-/// Writes the store at `path` and opens it: the time `open` took, its migrations included.
-pub(super) fn generate(path: &Path, sizes: &Sizes) -> (Store, Duration) {
-    let mut connection = Connection::open(path).unwrap();
-    connection
-        .pragma_update(None, "journal_mode", "WAL")
-        .unwrap();
-    connection
-        .pragma_update(None, "synchronous", "OFF")
-        .unwrap();
-    let transaction = connection.transaction().unwrap();
-    for migration in &MIGRATIONS[..BEFORE] {
-        transaction.execute_batch(migration).unwrap();
-    }
-    transaction
-        .pragma_update(None, "user_version", BEFORE)
-        .unwrap();
-    fill(&transaction, sizes);
-    transaction.commit().unwrap();
-    drop(connection);
-    let began = Instant::now();
-    let store = Store::open(path).unwrap();
-    (store, began.elapsed())
-}
-
-fn fill(connection: &Connection, sizes: &Sizes) {
-    let start: u64 = 1_780_000_000_000;
-    let projects = ["app", "site", "docs", "tools"];
-    for n in 0..sizes.agents {
-        let id = agent_id(n);
-        // One in four is a child of the root before it.
-        let parent = (n % 4 != 0).then(|| agent_id(n - n % 4));
-        let state = if n < 10 { "idle" } else { "ended" };
-        connection
-            .execute(
-                "INSERT INTO agents (id, provider, role, project, workspace, folder, state, \
-                 created_at, updated_at, instructions, tools, parent, depth, title) \
-                 VALUES (?1, 'claude', 'lead', ?2, ?3, ?4, ?5, ?6, ?6, '', '[]', ?7, ?8, ?9)",
-                params![
-                    id,
-                    projects[n % projects.len()],
-                    format!("w{:04}", n % sizes.workspaces),
-                    format!("/data/workspaces/w{n:04}"),
-                    state,
-                    start + n as u64,
-                    parent,
-                    u64::from(parent.is_some()),
-                    format!("Session {n}"),
-                ],
-            )
-            .unwrap();
-    }
-    let text = "a line of an answer, long enough to weigh what a real message weighs. ".repeat(4);
-    let mut event = connection
-        .prepare("INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)")
-        .unwrap();
-    let mut agent_event = connection
-        .prepare("INSERT INTO agent_events (seq, agent) VALUES (?1, ?2)")
-        .unwrap();
-    let names = [
-        "agent.message",
-        "agent.message",
-        "agent.message",
-        "agent.tool_call",
-        "agent.tool_served",
-        "agent.thought",
-        "agent.usage",
-        "agent.turn_ended",
-    ];
-    let globals = [
-        "item.changed",
-        "run.output",
-        "run.started",
-        "run.ended",
-        "notifications.changed",
-    ];
-    let mut workspaces = 0;
-    // The opened session takes a tenth of the conversations, the others share the rest.
-    let opened_every = 10;
-    let mut said = vec![0usize; sizes.agents];
-    for n in 0..sizes.events {
-        let at = start + n as u64 * 50;
-        let of_agent = n % 1000 < sizes.of_agents;
-        if of_agent {
-            let agent = if n % opened_every == 0 {
-                0
-            } else {
-                1 + n % (sizes.agents - 1)
-            };
-            let id = agent_id(agent);
-            // Each conversation starts with its prompt and its one question: rare names are far
-            // from the end.
-            let name = match said[agent] {
-                0 => "agent.prompted",
-                1 => "agent.asked",
-                k => names[k % names.len()],
-            };
-            said[agent] += 1;
-            event
-                .execute(params![
-                    at,
-                    name,
-                    json!({"agent": id, "text": text, "number": n}).to_string()
-                ])
-                .unwrap();
-            agent_event
-                .execute(params![connection.last_insert_rowid(), id])
-                .unwrap();
-        } else if workspaces < sizes.workspaces && n % 7 == 1 {
-            let (project, workspace) = (projects[workspaces % 4], format!("w{workspaces:04}"));
-            let branch = format!("feat/{workspace}");
-            event
-                .execute(params![
-                    at,
-                    "workspace.created",
-                    json!({"project": project, "workspace": workspace, "branch": branch})
-                        .to_string()
-                ])
-                .unwrap();
-            event
-                .execute(params![
-                    at,
-                    "workspace.changed",
-                    json!({"project": project, "workspace": workspace,
-                        "branch": format!("{branch}-2")})
-                    .to_string()
-                ])
-                .unwrap();
-            // One in ten is still there.
-            if workspaces % 10 == 0 {
-                connection
-                    .execute(
-                        "INSERT INTO workspaces (project, name, branch, folder, project_folder, \
-                         created_at, variables, repositories) \
-                         VALUES (?1, ?2, ?3, ?4, '/data/app', ?5, '{}', '[]')",
-                        params![
-                            project,
-                            workspace,
-                            format!("{branch}-2"),
-                            format!("/data/workspaces/{workspace}"),
-                            at
-                        ],
-                    )
-                    .unwrap();
-            }
-            workspaces += 1;
-        } else {
-            event
-                .execute(params![
-                    at,
-                    globals[n % globals.len()],
-                    json!({"project": projects[n % 4], "text": text}).to_string()
-                ])
-                .unwrap();
-        }
-    }
-    let output = "the end of what a command printed\n".repeat(120);
-    for n in 0..sizes.runs {
-        let agent = agent_id(n % sizes.agents);
-        let at = start + n as u64 * 1000;
-        connection
-            .execute(
-                "INSERT INTO runs (id, agent, name, line, folder, state, exit_code, started_at, \
-                 ended_at, output, project) \
-                 VALUES (?1, ?2, NULL, 'cargo test', '/data/app', ?3, 0, ?4, ?5, ?6, 'app')",
-                params![
-                    format!("r{n:06}"),
-                    agent,
-                    if n % 1000 == 0 { "running" } else { "ended" },
-                    at,
-                    at + 500,
-                    output
-                ],
-            )
-            .unwrap();
-    }
-    for n in 0..sizes.deliveries {
-        let agent = agent_id(n % sizes.agents);
-        let at = start + n as u64 * 1000;
-        connection
-            .execute(
-                "INSERT INTO deliveries (id, agent, kind, body, state, created_at, sent_at) \
-                 VALUES (?1, ?2, 'user', ?3, 'sent', ?4, ?4)",
-                params![format!("d{n:06}"), agent, text, at],
-            )
-            .unwrap();
-    }
-}
 
 /// One read: what it is, how long it took, and each statement it ran with its plan.
 pub(super) struct Measured {
@@ -774,6 +541,7 @@ fn a_store_from_before_names_its_agent_events() {
         runs: 4,
         deliveries: 4,
         workspaces: 4,
+        idle: 1,
     };
     let (store, _) = generate(&dir.path().join("flottille.db"), &tiny);
     let unnamed: u64 = store
@@ -802,4 +570,16 @@ fn a_message_sent_while_the_window_reads_waits_for_no_slow_read() {
     let mut waits = sent.waits.clone();
     waits.sort();
     assert!(percentile(&waits, 95) < 50.0, "{}", sent.line());
+}
+
+#[test]
+fn a_migrated_store_gives_its_wal_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flottille.db");
+    let (_store, _) = generate(&path, &SMALL);
+    let wal = std::fs::metadata(path.with_extension("db-wal")).map_or(0, |m| m.len());
+    assert!(
+        wal < 1024 * 1024,
+        "the WAL holds {wal} bytes after the migrations"
+    );
 }

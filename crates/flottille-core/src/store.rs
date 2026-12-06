@@ -6406,6 +6406,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "generated-store"))]
+pub mod generated;
+
 #[cfg(test)]
 mod large;
 
@@ -6622,7 +6625,10 @@ mod tests {
     #[test]
     fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
         let mut connection = Connection::open_in_memory().unwrap();
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("events_by_name ON events"))
+            .unwrap();
         let transaction = connection.transaction().unwrap();
         for migration in &MIGRATIONS[..before] {
             transaction.execute_batch(migration).unwrap();
