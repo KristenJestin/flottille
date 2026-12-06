@@ -1381,11 +1381,12 @@ output"): `filters`, `true` or `false`, true when it is absent.
   when the file cannot be read, names another key, holds a `limit` that is neither `"off"` nor a
   whole number from 4000 to 40000, or an `unchanged` or a `filters` that is not a boolean.
 - `tool_results.set {limit?, unchanged?, filters?}` takes a number of characters or `"off"` and
-  the booleans, any of them, keeps what it is not given as the file says, writes the file
-  (`limit = 16000`, or `limit = "off"`, then `unchanged = true` when it is on and `filters =
-  false` when it is off) and answers as `tool_results.show`; `invalid-params` for anything else, a
-  number out of the range and no field given included (a client leaves null fields out, so
-  `"off"` is a word).
+  the booleans, any of them, keeps what it is not given as the file says, writes in the file what
+  this machine chose (`limit = 16000` or `limit = "off"`, `unchanged = true`, `filters = false`)
+  and answers as `tool_results.show`; `invalid-params` for anything else, a number out of the
+  range and no field given included (a client leaves null fields out, so `"off"` is a word).
+  `filters` is this machine's own: no value of all machines says it (`docs/remote.md`, "The
+  guidance and the rest"), and with no key it is on.
 
 The daemon reads the file at every tool call: a change applies to the next result of every
 running session. `tool_results.set` emits `tool_results.changed` with what it answers. The user's

@@ -840,10 +840,10 @@ and that an aggressive rewriting cost more than it saved.
   earlier and the later lines of a `raw` read carry `"raw": true`.
 - **The switch** is `filters` in `tool-results.toml` (`docs/protocol.md`, "The tool results
   methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Filter
-  command output". It is read at every call: a change applies to the next answer of every session,
-  to the lines of a run already started too. Off, an output reaches the agent as the command wrote
-  it.
-- **Not done yet**: the turns do not record `filters` in their `tuning` (#547 adds the column).
+  command output". It is this machine's own, not a value of all machines. It is read at every
+  call: a change applies to the next answer of every session, to the lines of a run already
+  started too. Off, an output reaches the agent as the command wrote it.
+- **Not done yet**: the turns do not record `filters` in their `tuning` (#998).
 
 ### `acli` in a run
 
