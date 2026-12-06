@@ -780,7 +780,7 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 `judge.guidance`, `compaction.guidance`, `review.guidance` and `review.guidance.<check>` (`spec`,
 `bugs`, `standards`, `security`), each the text of the file it stands for, within that file's
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
-the largest limit, or `"off"`), `tool_results.unchanged` (`"true"` or `"false"`),
+the largest limit, or `"off"`), `tool_results.unchanged` and `tool_results.filters` (`"true"` or `"false"`),
 `appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
@@ -1385,8 +1385,9 @@ output"): `filters`, `true` or `false`, true when it is absent.
   this machine chose (`limit = 16000` or `limit = "off"`, `unchanged = true`, `filters = false`)
   and answers as `tool_results.show`; `invalid-params` for anything else, a number out of the
   range and no field given included (a client leaves null fields out, so `"off"` is a word).
-  `filters` is this machine's own: no value of all machines says it (`docs/remote.md`, "The
-  guidance and the rest"), and with no key it is on.
+  A key the file leaves out follows all machines' value (`tool_results.limit`,
+  `tool_results.unchanged`, `tool_results.filters`, `docs/remote.md`, "The guidance and the
+  rest"), else the default: `filters` is on.
 
 The daemon reads the file at every tool call: a change applies to the next result of every
 running session. `tool_results.set` emits `tool_results.changed` with what it answers. The user's

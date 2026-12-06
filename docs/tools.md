@@ -838,11 +838,15 @@ and that an aggressive rewriting cost more than it saved.
   `raw: true` reads the run's lines as the command wrote them, up to the 64 KiB kept. The line
   numbers of an answer without `raw` are those of the filtered lines, and the hints to read the
   earlier and the later lines of a `raw` read carry `"raw": true`.
+- **Masked again once filtered.** The output is masked before the filter, and what the filter
+  leaves is masked once more: an escape or a `\r` state it removes can join the two halves of a
+  secret that masking did not see whole.
 - **The switch** is `filters` in `tool-results.toml` (`docs/protocol.md`, "The tool results
   methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Filter
-  command output". It is this machine's own, not a value of all machines. It is read at every
-  call: a change applies to the next answer of every session, to the lines of a run already
-  started too. Off, an output reaches the agent as the command wrote it.
+  command output". It is shared as the other two are (`tool_results.filters`, `docs/remote.md`,
+  "The guidance and the rest"): All machines has it, and a machine's own choice wins there. It is
+  read at every call: a change applies to the next answer of every session, to the lines of a run
+  already started too. Off, an output reaches the agent as the command wrote it.
 - **Not done yet**: the turns do not record `filters` in their `tuning` (#998).
 
 ### `acli` in a run
