@@ -4,7 +4,7 @@
 //! `outline.rs`. The agent is the fake ACP agent, in a throwaway repository and temporary XDG
 //! folders.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 
