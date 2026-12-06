@@ -51,6 +51,8 @@ mod show_link;
 mod stream_load;
 #[path = "../subscriptions.rs"]
 mod subscriptions;
+#[path = "../timings.rs"]
+mod timings;
 #[path = "../tool_list_cost.rs"]
 mod tool_list_cost;
 #[path = "../update_staged.rs"]

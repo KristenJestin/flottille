@@ -1577,6 +1577,7 @@ impl SessionPage {
             panel.open(run, cx);
             panel.set_rows(&rows, cx);
         });
+        crate::timings::opened("panel", cx);
         self.run_drawer.update(cx, |drawer, cx| drawer.open(cx));
     }
 
@@ -1751,6 +1752,7 @@ impl SessionPage {
             panel.follow(run, cx);
             panel.set_rows(&rows, cx);
         });
+        crate::timings::opened("panel", cx);
         self.run_drawer.update(cx, |drawer, cx| drawer.open(cx));
     }
 
@@ -2342,6 +2344,7 @@ impl SessionPage {
     /// The conversation's line about a request was clicked: the rail shows its card, at its top.
     pub fn reveal_waiting(&mut self, number: u64, cx: &mut Context<Self>) {
         if self.layout != Layout::Wide {
+            crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
         self.rail.update(cx, |rail, cx| rail.reveal(number, cx));
@@ -3162,7 +3165,10 @@ impl Render for SessionPage {
             }))
             .when(!wide, |d| {
                 let mut agents = Button::icon("open-rail", Icon::PanelRight, "Session details")
-                    .on_click(move |_, _, cx| drawer.update(cx, |d, cx| d.open(cx)));
+                    .on_click(move |_, _, cx| {
+                        crate::timings::opened("panel", cx);
+                        drawer.update(cx, |d, cx| d.open(cx))
+                    });
                 if self.needs_you {
                     agents = agents.badge(Badge::alert());
                 }
@@ -5193,6 +5199,10 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        let _frame = crate::timings::frame("conversation", cx);
+        if crate::timings::on(cx) && self.is_read(cx) {
+            crate::timings::shown_once_drawn("session", window, cx);
+        }
         let p = palette(cx);
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
@@ -9300,6 +9310,7 @@ fn remote_row(
 impl Render for SessionRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         // The sessions and children this tree started on other machines. A child among them that
         // reported has ended: it leaves the panel, as one of this machine (#1537).

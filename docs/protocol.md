@@ -162,6 +162,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `developer.reports` | read |
 | `developer.report_filed` | drive |
 | `developer.reports_export` | drive |
+| `developer.timings` | read |
 | `developer.report_issues` | read |
 | `update.show` | read |
 | `update.set` | drive |
@@ -898,13 +899,22 @@ user's door alone reaches them: no tool of an agent does.
 log of what the daemon decides and why, `log = true` in `developer.toml` of Flottille's
 configuration folder.
 
-- `developer.show` answers `{"log", "file"}`: whether the log is written, as the file says now
-  (read again, the daemon follows it), and the log's path. `invalid-config` when the file cannot be
-  read, or its `log` is not `true` or `false`.
-- `developer.set {log}` writes the file and answers as `developer.show`.
+- `developer.show` answers `{"log", "file", "timings", "timings_file"}`: whether the log is
+  written, as the file says now (read again, the daemon follows it), and the log's path; whether
+  the timings are recorded (`timings = true`, `docs/developer.md`, "Timings"), and their file's
+  path. `invalid-config` when the file cannot be read, or its `log` or `timings` is not `true` or
+  `false`.
+- `developer.set {log?, timings?}` writes the file, each switch not given as it was (off when the
+  file could not be read: the switch repairs it), and answers as `developer.show`.
+- `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
+  the daemon's and the window's timings files (of their last `since` milliseconds when given):
+  `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
+  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
+  `flottille timings` prints them.
 
-`developer.set` emits `developer.changed`. The user's door alone reaches them: no tool of an agent
-does.
+`developer.set` emits `developer.changed` (`{"log", "timings"}`). The user's door alone reaches
+them: no tool of an agent does.
 
 The findings agents filed about Flottille itself (`docs/developer.md`, "The findings") are read and
 marked by four more, whether or not the mode is on:
