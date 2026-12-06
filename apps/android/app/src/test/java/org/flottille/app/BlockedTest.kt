@@ -195,6 +195,41 @@ class BlockedTest {
             .assert(hasContentDescription("Blocked by Maya: review of #12"))
     }
 
+    @Test
+    fun a_blocked_root_whose_launched_sessions_ended_sits_at_the_foot_and_says_whom_it_waits_for() {
+        val phone = FakePhone(
+            joined(
+                Project(
+                    "alpha",
+                    listOf(session("u2", 300), session("l1", 250, pilot = "p1", state = "ended"), session("p1", 200, maya), session("u0", 100)),
+                ),
+            ),
+        )
+        start(phone)
+
+        // It leads no live session: at the foot, its second line the wait, as the window's.
+        assertEquals(listOf("session:server:u2", "session:server:u0", "session:server:p1"), rows())
+        rule.onNodeWithTag("session:server:p1").assertTextContains("waits for Maya · review of #12")
+        assertEquals(Palette.Light.away, ink("waits:server:p1"))
+    }
+
+    @Test
+    fun a_blocked_pilot_of_a_live_session_says_whom_it_waits_for() {
+        val phone = FakePhone(
+            joined(
+                Project(
+                    "alpha",
+                    listOf(session("u2", 300), session("l1", 250, pilot = "p1", state = "working"), session("p1", 200, maya), session("u0", 100)),
+                ),
+            ),
+        )
+        start(phone)
+
+        // It keeps its place with the session it leads, and says whom it waits for.
+        assertEquals(listOf("session:server:u2", "session:server:p1", "session:server:u0"), rows())
+        rule.onNodeWithTag("session:server:p1").assertTextContains("waits for Maya · review of #12")
+    }
+
     private fun opened(blocked: Blocked?): FakePhone {
         val phone = FakePhone(joined(Project("alpha", listOf(session("a1", 100, blocked)))))
         phone.pages["a1"] = Conversation("server", "a1", "Session a1", "auto", false, false, false, false, listOf(Entry(1, "user", "Fix the login")), emptyList())
