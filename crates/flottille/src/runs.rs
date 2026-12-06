@@ -2743,7 +2743,7 @@ fn describe(
             id = run.id
         ));
     }
-    let (output, removed) = agent_output(daemon, &run.line, &output, raw, end, going.as_ref());
+    let (output, removed) = agent_output(daemon, &run.line, &output, raw, end, going.as_deref());
     let lines = display_lines(&output);
     if lines.is_empty() {
         text.push_str(if removed == 0 {
