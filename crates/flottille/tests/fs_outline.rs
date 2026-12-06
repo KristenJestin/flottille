@@ -419,3 +419,18 @@ fn fs_read_says_outline_in_its_description() {
         "boolean"
     );
 }
+
+#[test]
+fn an_unreadable_file_offers_the_outline() {
+    let user = User::with_fake_agent();
+    let (mcp, _) = session(&user);
+    // A key no version writes: the file cannot be read, and its default applies, which is on.
+    std::fs::write(
+        user.path("config/flottille/tool-results.toml"),
+        "nothing = true\n",
+    )
+    .unwrap();
+
+    let text = ok(outline(&mcp, "src/api.rs"));
+    assert!(text.starts_with("outline of src/api.rs"), "{text}");
+}
