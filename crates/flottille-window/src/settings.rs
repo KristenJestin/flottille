@@ -334,7 +334,8 @@ pub const UNCHANGED_HINT: &str = "A file the agent already read and that has not
 
 /// What the switch that offers the outline of a file does, under its label.
 pub const OUTLINE_HINT: &str = "An agent can ask for the declarations of a Rust, TypeScript, \
-     JavaScript, Python or Go file instead of reading it; that is not a read.";
+     JavaScript, Python or Go file instead of reading it; it still reads a file before changing \
+     it.";
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
