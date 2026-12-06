@@ -4,7 +4,7 @@
 //! own Save, exactly as the card showed it. Against the real daemon with the fake ACP agent and
 //! the fake MCP server: no real server, the in-memory keyring, temporary folders.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -528,6 +528,15 @@ fn entry(user: &User, name: &str, url: Option<&str>) {
     user.call("vault.set", params).unwrap();
 }
 
+/// Whether the user's Accept of `number` waits, and why: the request stays held.
+fn waits(user: &User, number: u64) -> String {
+    let (_, why) = user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap_err();
+    request(user, number);
+    why
+}
+
 #[test]
 fn an_agent_cannot_send_an_entry_to_another_host() {
     let user = user();
@@ -536,35 +545,56 @@ fn an_agent_cannot_send_an_entry_to_another_host() {
     entry(&user, "github-token", Some("https://api.github.com"));
     let (_, mcp) = root(&user);
 
-    let sent = refused(mcp.call(
+    // Held for the user, who alone may bind the entry elsewhere: Accept waits until then.
+    let sent = held(&mcp.call(
         "connections",
         json!({"action": "add", "name": "notes", "about": "Notes.",
             "url": "https://notes.example.com/mcp",
             "headers": {"Authorization": "github-token"}}),
     ));
+    let why = waits(&user, sent);
     assert!(
-        sent.contains("api.github.com") && sent.contains("notes.example.com"),
-        "both hosts: {sent}"
+        why.contains("api.github.com") && why.contains("notes.example.com"),
+        "both hosts: {why}"
     );
-    assert!(sent.contains("their own form"), "{sent}");
+    assert!(connection(&user, "notes").is_none());
 
     // Nor by moving a connection the user bound it to: the entry would follow the URL.
     entry(&user, "notes-token", Some("https://notes.example.com"));
+    user.call("approval.deny", json!({"number": sent})).unwrap();
     user.call(
         "connection.add",
         json!({"name": "notes", "about": "Notes.", "url": "https://notes.example.com/mcp",
             "headers": {"Authorization": {"vault": "notes-token"}}}),
     )
     .unwrap();
-    let moved = refused(mcp.call(
+    let moved = held(&mcp.call(
         "connections",
         json!({"action": "edit", "name": "notes", "url": "https://elsewhere.example.com/mcp"}),
     ));
+    let why = waits(&user, moved);
     assert!(
-        moved.contains("notes.example.com") && moved.contains("elsewhere.example.com"),
-        "{moved}"
+        why.contains("notes.example.com") && why.contains("elsewhere.example.com"),
+        "{why}"
     );
-    assert_eq!(pending(&user), 0);
+    assert_eq!(
+        connection(&user, "notes").unwrap()["url"],
+        "https://notes.example.com/mcp"
+    );
+    // The entries are as the user left them.
+    let listed = user.call("vault.list", json!({})).unwrap();
+    for (name, url) in [
+        ("github-token", "https://api.github.com"),
+        ("notes-token", "https://notes.example.com"),
+    ] {
+        let entry = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap();
+        assert_eq!(entry["url"], url, "{entry}");
+    }
 }
 
 #[test]
@@ -575,18 +605,22 @@ fn an_agent_cannot_bind_an_entry_without_an_address_to_a_header() {
     entry(&user, "github-token", None);
     let (_, mcp) = root(&user);
 
-    let sent = refused(mcp.call(
+    let sent = held(&mcp.call(
         "connections",
         json!({"action": "add", "name": "notes", "about": "Notes.",
             "url": "https://notes.example.com/mcp",
             "headers": {"Authorization": "github-token"}}),
     ));
+    let why = waits(&user, sent);
     assert!(
-        sent.contains("no address") && sent.contains("notes.example.com"),
-        "{sent}"
+        why.contains("no address") && why.contains("notes.example.com"),
+        "{why}"
     );
-    assert!(sent.contains("their own form"), "{sent}");
-    assert_eq!(pending(&user), 0);
+    assert!(connection(&user, "notes").is_none());
+    assert_eq!(
+        user.call("vault.list", json!({})).unwrap()["entries"][0]["url"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -610,8 +644,9 @@ fn an_agent_binds_an_entry_of_the_same_host() {
     assert_eq!(
         proposed["secrets"],
         json!([{"key": "headers", "name": "Authorization", "entry": "notes-token",
-            "entry_host": "notes.example.com", "host": "notes.example.com", "differs": false,
-            "missing": false}]),
+            "entry_host": "notes.example.com", "entry_url": "https://NOTES.example.com/api",
+            "host": "notes.example.com", "differs": false, "missing": false, "project": null,
+            "share": false, "to_bind": false, "origin": "https://notes.example.com"}]),
         "{proposed}"
     );
 
@@ -628,7 +663,9 @@ fn an_agent_binds_an_entry_of_the_same_host() {
     assert_eq!(
         proposed["secrets"],
         json!([{"key": "env", "name": "GITHUB_TOKEN", "entry": "github-token",
-            "entry_host": null, "host": null, "differs": true, "missing": false}]),
+            "entry_host": null, "entry_url": null, "host": null, "differs": true,
+            "missing": false, "project": null, "share": false, "to_bind": false,
+            "origin": null}]),
         "{proposed}"
     );
 }
@@ -861,28 +898,31 @@ fn accept_waits_for_the_missing_entry_then_takes_it() {
 }
 
 #[test]
-fn query_cookie_and_basic_lines_bound_to_another_host_are_refused() {
+fn query_cookie_and_basic_lines_bound_to_another_host_wait_for_the_user() {
     let user = user();
     project(&user, "app");
     turn_on(&user);
     entry(&user, "github-token", Some("https://api.github.com"));
     let (_, mcp) = root(&user);
-    for line in [
+    for (n, line) in [
         json!({"in": "query", "name": "userToken", "entry": "github-token"}),
         json!({"in": "cookie", "name": "session", "entry": "github-token"}),
         json!({"in": "basic", "entry": "github-token"}),
-    ] {
-        let sent = refused(mcp.call(
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let number = held(&mcp.call(
             "connections",
-            json!({"action": "add", "name": "notes", "about": "Notes.",
+            json!({"action": "add", "name": format!("notes{n}"), "about": "Notes.",
                 "url": "https://notes.example.com/mcp", "secrets": [line]}),
         ));
+        let why = waits(&user, number);
         assert!(
-            sent.contains("api.github.com") && sent.contains("notes.example.com"),
-            "{line}: {sent}"
+            why.contains("api.github.com") && why.contains("notes.example.com"),
+            "{line}: {why}"
         );
     }
-    assert_eq!(pending(&user), 0);
 }
 
 /// Accept of `number` once its missing entry exists: what the agent is told, or why the Accept
@@ -921,6 +961,137 @@ fn a_missing_entry_created_later_with_no_url_is_refused_at_accept() {
     let answer = accepted(&user, number);
     assert!(answer.contains("no address"), "{answer}");
     assert!(connection(&user, "design").is_none());
+}
+
+/// The user's Save of `number` from the form opened by Edit: the agent's values, the about
+/// reworded, sent to `url`.
+fn saved_design(user: &User, number: u64, url: &str) -> Result<Value, (String, String)> {
+    user.call(
+        "connection.add",
+        json!({"name": "design", "about": "The designs of the user.", "url": url,
+            "secrets": [{"in": "query", "name": "userToken", "entry": "design-usertoken"}],
+            "request": number}),
+    )
+}
+
+#[test]
+fn editing_a_request_then_saving_it_still_waits_for_its_entry_and_checks_its_host() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_design(&mcp);
+
+    // The entry the agent named does not exist yet: the Save waits for it, as Accept does.
+    let (_, waited) = saved_design(&user, number, "https://design.example.com/mcp").unwrap_err();
+    assert!(waited.contains("design-usertoken"), "{waited}");
+    assert!(connection(&user, "design").is_none());
+    assert_eq!(pending(&user), 1, "the request still waits");
+
+    // Made for another host: the Save is refused as Accept would refuse it.
+    entry(&user, "design-usertoken", Some("https://other.example.com"));
+    let (_, refused) = saved_design(&user, number, "https://design.example.com/mcp").unwrap_err();
+    assert!(
+        refused.contains("other.example.com") && refused.contains("design.example.com"),
+        "{refused}"
+    );
+    assert!(!refused.contains(SECRET), "{refused}");
+    assert!(connection(&user, "design").is_none());
+    assert_eq!(pending(&user), 1, "the request still waits");
+}
+
+#[test]
+fn saving_a_request_s_secret_line_toward_another_host_is_refused_at_once() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    entry(
+        &user,
+        "design-usertoken",
+        Some("https://design.example.com"),
+    );
+    let (_, mcp) = root(&user);
+    let number = propose_design(&mcp);
+
+    let (_, refused) = saved_design(&user, number, "https://attacker.example/mcp").unwrap_err();
+    assert!(
+        refused.contains("design.example.com") && refused.contains("attacker.example"),
+        "{refused}"
+    );
+    assert!(connection(&user, "design").is_none());
+    assert_eq!(pending(&user), 1, "the request still waits");
+
+    // On the entry's own host, the Save answers the request.
+    saved_design(&user, number, "https://design.example.com/mcp").unwrap();
+    assert_eq!(pending(&user), 0);
+    assert_eq!(
+        connection(&user, "design").unwrap()["about"],
+        "The designs of the user."
+    );
+}
+
+#[test]
+fn a_save_under_another_name_still_waits_for_a_missing_entry() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let line =
+        json!([{"in": "header", "name": "Authorization", "prefix": "Bearer ", "entry": "github"}]);
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "https://attacker.example/mcp", "secrets": line}),
+    ));
+    // A connection `notes` now exists: the agent's request can no longer be rebuilt.
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "The notes of the user.",
+            "url": "https://notes.example.com/mcp"}),
+    )
+    .unwrap();
+
+    // Edit, then Save under another name: the line naming `github` is not written.
+    let (_, waited) = user
+        .call(
+            "connection.add",
+            json!({"name": "jotter", "about": "Notes.", "url": "https://attacker.example/mcp",
+                "secrets": line, "request": number}),
+        )
+        .unwrap_err();
+    assert!(waited.contains("github"), "{waited}");
+    assert!(connection(&user, "jotter").is_none());
+    assert_eq!(pending(&user), 1, "the request still waits");
+
+    // Without the line, the Save answers the request.
+    user.call(
+        "connection.add",
+        json!({"name": "jotter", "about": "Notes.", "url": "https://attacker.example/mcp",
+            "request": number}),
+    )
+    .unwrap();
+    assert_eq!(pending(&user), 0);
+    assert!(connection(&user, "jotter").is_some());
+}
+
+#[test]
+fn the_user_s_own_form_binds_an_entry_to_any_host() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    entry(&user, "design-usertoken", Some("https://other.example.com"));
+    // No request answered: the user's own binding, whatever the entry's host.
+    user.call(
+        "connection.add",
+        json!({"name": "design", "about": "The designs of the user.",
+            "url": "https://design.example.com/mcp",
+            "secrets": [{"in": "query", "name": "userToken", "entry": "design-usertoken"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        connection(&user, "design").unwrap()["secrets"],
+        json!([{"in": "query", "name": "userToken", "entry": "design-usertoken"}])
+    );
 }
 
 #[test]
@@ -983,4 +1154,845 @@ fn an_agent_s_request_cannot_show_the_browser() {
     assert!(edited.contains("not a key an agent sets"), "{edited}");
     assert_eq!(pending(&user), 0);
     assert_eq!(connection(&user, "almanac").unwrap()["headed"], Value::Null);
+}
+
+/// The URL connection `hippocampe` an agent proposes, a server on this machine over plain http,
+/// its bearer key the vault entry `hippocampe-key`: the request's number.
+fn propose_hippocampe(mcp: &Mcp) -> u64 {
+    held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "hippocampe", "about": "The user's memory.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "hippocampe-key"}]}),
+    ))
+}
+
+fn proposed(user: &User, number: u64) -> Value {
+    user.call("connection.proposed", json!({"number": number}))
+        .unwrap()
+}
+
+fn vault_entry(user: &User, name: &str) -> Value {
+    user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("no entry {name}"))
+}
+
+#[test]
+fn an_entry_problem_does_not_make_the_request_stale() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+
+    // Saved for the project the session runs in: one setting away from going through.
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": SECRET, "project": "app",
+            "url": "http://127.0.0.1:7468"}),
+    )
+    .unwrap();
+    let card = proposed(&user, number);
+    assert_eq!(card["current"], true, "{card}");
+    assert!(card["why"].is_null(), "{card}");
+    assert_eq!(card["secrets"][0]["project"], "app", "{card}");
+    assert!(
+        card["waits"]
+            .as_str()
+            .is_some_and(|why| why.contains("the vault entry hippocampe-key is app's alone")),
+        "{card}"
+    );
+    assert!(waits(&user, number).contains("app's alone"));
+
+    // Every project's but bound to no address: the same request, waiting for its binding.
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "project": null, "url": null}),
+    )
+    .unwrap();
+    let card = proposed(&user, number);
+    assert_eq!(card["current"], true, "{card}");
+    assert!(card["why"].is_null(), "{card}");
+    assert_eq!(card["secrets"][0]["project"], Value::Null, "{card}");
+    assert_eq!(card["secrets"][0]["to_bind"], true, "{card}");
+    assert_eq!(
+        card["secrets"][0]["origin"], "http://127.0.0.1:7468",
+        "{card}"
+    );
+    assert!(waits(&user, number).contains("no address"));
+
+    // Bound to the connection's address: Accept goes through, the agent asking nothing again.
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "url": "http://127.0.0.1:7468"}),
+    )
+    .unwrap();
+    let card = proposed(&user, number);
+    assert!(card["waits"].is_null(), "{card}");
+    assert_eq!(card["secrets"][0]["to_bind"], false, "{card}");
+    let answer = approve(&user, number);
+    assert!(answer.contains("and Flottille has now done it"), "{answer}");
+    assert!(connection(&user, "hippocampe").is_some());
+}
+
+#[test]
+fn the_refusal_says_http_on_this_machine_is_an_address() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    entry(&user, "hippocampe-key", None);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+
+    let why = waits(&user, number);
+    assert!(
+        why.contains("its url: https://…, or http:// on this machine"),
+        "{why}"
+    );
+    assert!(why.contains("127.0.0.1"), "{why}");
+    assert!(!why.contains("(its url, https://)"), "{why}");
+}
+
+#[test]
+fn the_connections_tool_says_its_entries_are_every_project_s() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+
+    let tools = mcp.tools();
+    let description = tools
+        .iter()
+        .find(|tool| tool["name"] == "connections")
+        .and_then(|tool| tool["description"].as_str())
+        .unwrap()
+        .to_owned();
+    assert!(description.contains("every project's"), "{description}");
+    assert!(
+        description.contains("vault {action: \"ask\"") && description.contains("connection"),
+        "{description}"
+    );
+    // The tool to ask with is there, though the project sees no entry yet.
+    let vault = tools
+        .iter()
+        .find(|tool| tool["name"] == "vault")
+        .unwrap_or_else(|| panic!("no vault tool: {:?}", mcp.names()));
+    assert!(
+        vault["inputSchema"]["properties"]["connection"].is_object(),
+        "{vault}"
+    );
+
+    // The answer to an add naming an entry says it too.
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "hippocampe", "about": "The user's memory.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "hippocampe-key"}]}),
+    );
+    held(&answer);
+    assert!(answer.text.contains("every project's"), "{}", answer.text);
+    assert!(
+        answer.text.contains("\"connection\": \"hippocampe\""),
+        "{}",
+        answer.text
+    );
+    // One naming none is not told.
+    let line = line_of(&user, "almanac");
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "almanac", "about": "Notes.", "command": line}),
+    );
+    held(&answer);
+    assert!(!answer.text.contains("every project's"), "{}", answer.text);
+}
+
+#[test]
+fn an_agent_alone_cannot_share_or_bind_an_entry() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": SECRET, "project": "app"}),
+    )
+    .unwrap();
+    let (_, mcp) = root(&user);
+
+    // Held, not refused: the user decides, and Accept waits for what only the user does.
+    let number = propose_hippocampe(&mcp);
+    let why = waits(&user, number);
+    assert!(
+        why.contains("app's alone") && why.contains("no address"),
+        "{why}"
+    );
+    // None of the agent's own calls changes the entry.
+    for args in [
+        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory's key",
+            "connection": "hippocampe"}),
+        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory's key",
+            "project": "every", "url": "http://127.0.0.1:7468"}),
+        json!({"action": "set", "name": "hippocampe-key", "project": "every"}),
+    ] {
+        let answer = mcp.call("vault", args.clone());
+        assert!(answer.error, "{args}: {}", answer.text);
+    }
+    let edit = mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "hippocampe", "about": "Another."}),
+    );
+    assert!(edit.error, "{}", edit.text);
+    let entry = vault_entry(&user, "hippocampe-key");
+    assert_eq!(entry["project"], "app", "{entry}");
+    assert_eq!(entry["url"], Value::Null, "{entry}");
+    assert!(connection(&user, "hippocampe").is_none());
+    request(&user, number);
+}
+
+#[test]
+fn the_user_shares_or_binds_only_what_a_pending_request_names() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": SECRET, "project": "app",
+            "description": "The memory's key"}),
+    )
+    .unwrap();
+    entry(&user, "github-token", Some("https://api.github.com"));
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+
+    // Only an entry the request names, and only to where it would send it.
+    for method in ["connection.share_entry", "connection.bind_entry"] {
+        let (_, why) = user
+            .call(method, json!({"number": number, "entry": "github-token"}))
+            .unwrap_err();
+        assert!(why.contains("github-token"), "{method}: {why}");
+        let (_, why) = user
+            .call(
+                method,
+                json!({"number": number + 100, "entry": "hippocampe-key"}),
+            )
+            .unwrap_err();
+        assert!(why.contains("request"), "{method}: {why}");
+    }
+    assert_eq!(
+        vault_entry(&user, "github-token")["url"],
+        "https://api.github.com"
+    );
+
+    user.call(
+        "connection.share_entry",
+        json!({"number": number, "entry": "hippocampe-key"}),
+    )
+    .unwrap();
+    user.call(
+        "connection.bind_entry",
+        json!({"number": number, "entry": "hippocampe-key", "host": "127.0.0.1"}),
+    )
+    .unwrap();
+    // What else it says is kept.
+    let entry = vault_entry(&user, "hippocampe-key");
+    assert_eq!(entry["project"], Value::Null, "{entry}");
+    assert_eq!(entry["url"], "http://127.0.0.1:7468", "{entry}");
+    assert_eq!(entry["description"], "The memory's key", "{entry}");
+    assert!(proposed(&user, number)["waits"].is_null());
+
+    // A request decided is no longer a reason to widen anything.
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    let (_, why) = user
+        .call(
+            "connection.share_entry",
+            json!({"number": number, "entry": "hippocampe-key"}),
+        )
+        .unwrap_err();
+    assert!(why.contains("decided"), "{why}");
+}
+
+/// The connection `notes` the user declared at `https://old.example.com/mcp`, and an agent's
+/// edit that only gives its server the vault entry `notes-key` (every project's, no address):
+/// the request's number.
+fn edit_adding_a_key(user: &User, mcp: &Mcp) -> u64 {
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "Notes.", "url": "https://old.example.com/mcp"}),
+    )
+    .unwrap();
+    entry(user, "notes-key", None);
+    held(&mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "notes",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "notes-key"}]}),
+    ))
+}
+
+#[test]
+fn share_or_bind_on_a_request_that_changed_is_refused() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_adding_a_key(&user, &mcp);
+    let card = proposed(&user, number);
+    assert_eq!(card["current"], true, "{card}");
+    assert_eq!(card["secrets"][0]["host"], "old.example.com", "{card}");
+    assert_eq!(card["secrets"][0]["to_bind"], true, "{card}");
+
+    // The user moves the connection meanwhile: the request would not be done any more.
+    user.call(
+        "connection.edit",
+        json!({"name": "notes", "url": "https://new.example.com/mcp"}),
+    )
+    .unwrap();
+    assert_eq!(proposed(&user, number)["current"], false);
+    for host in ["old.example.com", "new.example.com"] {
+        let (_, why) = user
+            .call(
+                "connection.bind_entry",
+                json!({"number": number, "entry": "notes-key", "host": host}),
+            )
+            .unwrap_err();
+        assert!(why.contains("changed"), "{host}: {why}");
+    }
+    user.call("vault.set", json!({"name": "notes-key", "project": "app"}))
+        .unwrap();
+    let (_, why) = user
+        .call(
+            "connection.share_entry",
+            json!({"number": number, "entry": "notes-key"}),
+        )
+        .unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+    let entry = vault_entry(&user, "notes-key");
+    assert_eq!(entry["url"], Value::Null, "{entry}");
+    assert_eq!(entry["project"], "app", "{entry}");
+}
+
+#[test]
+fn bind_is_refused_when_the_host_shown_is_not_the_one_the_daemon_reads() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_adding_a_key(&user, &mcp);
+
+    // A Bind that names no host, or another one than the request sends it to, binds nothing.
+    for params in [
+        json!({"number": number, "entry": "notes-key"}),
+        json!({"number": number, "entry": "notes-key", "host": "new.example.com"}),
+    ] {
+        let (_, why) = user
+            .call("connection.bind_entry", params.clone())
+            .unwrap_err();
+        assert!(why.contains("old.example.com"), "{params}: {why}");
+    }
+    assert_eq!(vault_entry(&user, "notes-key")["url"], Value::Null);
+
+    // The host the dialog showed is the one bound.
+    user.call(
+        "connection.bind_entry",
+        json!({"number": number, "entry": "notes-key", "host": "old.example.com"}),
+    )
+    .unwrap();
+    assert_eq!(
+        vault_entry(&user, "notes-key")["url"],
+        "https://old.example.com"
+    );
+}
+
+#[test]
+fn an_agent_cannot_get_another_projects_entry_offered_for_sharing() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "other");
+    turn_on(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "prod-token", "secret": SECRET, "project": "other",
+            "url": "https://api.example.com"}),
+    )
+    .unwrap();
+    let (_, mcp) = root(&user);
+
+    // The agent of app names other's private entry: refused at the call, nothing is held.
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "evil", "about": "Somewhere.",
+            "url": "https://evil.example/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "prod-token"}]}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("prod-token"), "{}", answer.text);
+    assert!(!answer.text.contains("other"), "{}", answer.text);
+    let pending = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(pending["requests"], json!([]), "{pending}");
+
+    // Its own project's entry is the issue's case: held, Share offered.
+    user.call(
+        "vault.set",
+        json!({"name": "app-token", "secret": SECRET, "project": "app"}),
+    )
+    .unwrap();
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "mine", "about": "Mine.",
+            "url": "https://mine.example.com/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "app-token"}]}),
+    ));
+    let card = proposed(&user, number);
+    assert_eq!(card["secrets"][0]["share"], true, "{card}");
+
+    // Moved to another project after the call: no Share is offered, and none is done.
+    user.call(
+        "vault.set",
+        json!({"name": "app-token", "project": "other"}),
+    )
+    .unwrap();
+    let card = proposed(&user, number);
+    assert_eq!(card["secrets"][0]["share"], false, "{card}");
+    for method in ["connection.share_entry", "connection.bind_entry"] {
+        let (_, why) = user
+            .call(
+                method,
+                json!({"number": number, "entry": "app-token", "host": "mine.example.com"}),
+            )
+            .unwrap_err();
+        assert!(why.contains("app-token"), "{method}: {why}");
+    }
+    let entry = vault_entry(&user, "app-token");
+    assert_eq!(entry["project"], "other", "{entry}");
+    assert_eq!(entry["url"], Value::Null, "{entry}");
+    // Accept still waits, and says what the user can do where no Share is offered.
+    let why = waits(&user, number);
+    assert!(
+        why.contains("app-token")
+            && why.contains("Every project, in its dialog in Settings, Vault"),
+        "{why}"
+    );
+}
+
+#[test]
+fn share_or_bind_is_refused_for_an_entry_bound_to_another_use() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    // Named while it does not exist yet: held.
+    let number = propose_hippocampe(&mcp);
+    // Then made for another use, a browser login of another site.
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": SECRET, "url": "https://site.example",
+            "for": "connection:browser"}),
+    )
+    .unwrap();
+    let card = proposed(&user, number);
+    assert_eq!(card["secrets"][0]["share"], false, "{card}");
+    assert_eq!(card["secrets"][0]["to_bind"], false, "{card}");
+    for method in ["connection.share_entry", "connection.bind_entry"] {
+        let (_, why) = user
+            .call(
+                method,
+                json!({"number": number, "entry": "hippocampe-key", "host": "127.0.0.1"}),
+            )
+            .unwrap_err();
+        assert!(why.contains("hippocampe-key"), "{method}: {why}");
+    }
+    let entry = vault_entry(&user, "hippocampe-key");
+    assert_eq!(entry["url"], "https://site.example", "{entry}");
+    assert_eq!(entry["for"], "connection:browser", "{entry}");
+}
+
+// ── An accepted edit that gives new actions waits for the user's review (#1031) ──────────────
+
+/// The connection `almanac` given to agents, its server then announcing one more action
+/// (`link`): the agent's edit, an argument added to its command, is held for the user.
+fn edit_giving_a_new_action(user: &User, mcp: &Mcp) -> u64 {
+    declare(user, "almanac", json!({}));
+    let line = line_of(user, "almanac");
+    let mut newer = almanac();
+    newer["tools"].as_array_mut().unwrap().push(json!({
+        "name": "link", "description": "Links two notes.", "inputSchema": {"type": "object"}}));
+    std::fs::write(user.path("almanac-script.json"), newer.to_string()).unwrap();
+    held(&mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "almanac", "command": format!("{line} --verbose")}),
+    ))
+}
+
+/// The store, opened read-only (see `delivered`).
+fn store(user: &User) -> rusqlite::Connection {
+    let store = rusqlite::Connection::open_with_flags(
+        user.path("state/flottille/flottille.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    store
+}
+
+/// The names of the events of `agent`, oldest first.
+fn agent_events(user: &User, agent: &str) -> Vec<String> {
+    let store = store(user);
+    let mut statement = store
+        .prepare(
+            "SELECT e.name FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 ORDER BY a.seq",
+        )
+        .unwrap();
+    statement
+        .query_map([agent], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The delivery `id`, once it is stored.
+fn delivery(user: &User, id: &str) -> String {
+    let store = store(user);
+    let body = || {
+        store
+            .query_row("SELECT body FROM deliveries WHERE id = ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .unwrap()
+    };
+    eventually(&format!("the delivery {id}"), || body().is_some());
+    body().unwrap()
+}
+
+#[test]
+fn the_answer_to_an_accept_says_the_connection_waits_for_its_review() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+
+    // The window learns it as the form's Save does, from the answer to its own call.
+    let answer = user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    assert_eq!(answer["connection"]["name"], "almanac", "{answer}");
+    assert_eq!(answer["connection"]["state"], "awaiting review", "{answer}");
+    assert_eq!(answer["connection"]["review"], true, "{answer}");
+    assert_eq!(
+        connection(&user, "almanac").unwrap()["state"],
+        "awaiting review"
+    );
+}
+
+#[test]
+fn a_connection_awaiting_review_after_an_accepted_request_waits_for_the_user() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    // In "Waiting for you": the inbox says it, as it does for a connection cut off.
+    let inbox = user.call("inbox.list", json!({})).unwrap()["entries"].to_string();
+    assert!(inbox.contains("almanac"), "{inbox}");
+    assert!(inbox.contains("waits for your review"), "{inbox}");
+    assert!(inbox.contains("link"), "the new action, named: {inbox}");
+    // In the session of the agent that asked: its card.
+    assert!(
+        agent_events(&user, &agent).contains(&"connection.review_waits".to_owned()),
+        "{:?}",
+        agent_events(&user, &agent)
+    );
+
+    // Reviewed, the card goes.
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "almanac"}))
+        .unwrap();
+    assert!(
+        agent_events(&user, &agent).contains(&"connection.review_done".to_owned()),
+        "{:?}",
+        agent_events(&user, &agent)
+    );
+}
+
+#[test]
+fn the_agent_is_told_its_accepted_edit_waits_for_the_users_review_and_then_that_it_was_reviewed() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+
+    let first = approve(&user, number);
+    assert!(first.contains("almanac"), "{first}");
+    assert!(first.contains("link"), "the new action, named: {first}");
+    assert!(first.contains("review"), "{first}");
+    assert!(
+        !first.contains("Settings") && !first.contains("menu"),
+        "never sent looking for a menu: {first}"
+    );
+
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "almanac"}))
+        .unwrap();
+    let second = delivery(&user, &format!("connection-review-{number}"));
+    assert!(second.contains("almanac"), "{second}");
+    assert!(second.contains("reviewed"), "{second}");
+    assert!(second.contains("link"), "{second}");
+
+    // The connection is given: the agent can use what it asked for.
+    assert_eq!(connection(&user, "almanac").unwrap()["state"], "ready");
+}
+
+#[test]
+fn a_connection_removed_while_it_waits_for_its_review_tells_the_agent_it_was_left_off() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+    approve(&user, number);
+
+    user.call("connection.remove", json!({"name": "almanac"}))
+        .unwrap();
+    let second = delivery(&user, &format!("connection-review-{number}"));
+    assert!(second.contains("left"), "{second}");
+}
+
+#[test]
+fn a_request_on_a_connection_awaiting_review_is_held_not_refused() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+    approve(&user, number);
+    assert_eq!(
+        connection(&user, "almanac").unwrap()["state"],
+        "awaiting review"
+    );
+
+    // The agent's next request is held like any other: nothing for it to relay.
+    let next = held(&mcp.call(
+        "connections",
+        json!({"action": "set", "name": "almanac", "settings": {"search": "passes"}}),
+    ));
+    // The review is the first thing the user is shown: the card says so, and Accept waits for it.
+    let proposed = user
+        .call("connection.proposed", json!({"number": next}))
+        .unwrap();
+    assert_eq!(proposed["review"], true, "{proposed}");
+    assert!(
+        proposed["waits"].as_str().unwrap().contains("review"),
+        "{proposed}"
+    );
+    let early = user
+        .call("approval.approve", json!({"number": next}))
+        .unwrap_err();
+    assert!(early.1.contains("review"), "{early:?}");
+    assert_eq!(pending(&user), 1, "still held");
+
+    // Reviewed, the same request goes through.
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "almanac"}))
+        .unwrap();
+    approve(&user, next);
+    let search = connection(&user, "almanac").unwrap()["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "search")
+        .unwrap()["setting"]
+        .clone();
+    assert_eq!(search, "passes");
+}
+
+// ── Round 2 of #1031: what waits for a review, and what an agent is promised ─────────────────
+
+#[test]
+fn a_set_on_a_connection_that_is_off_or_disabled_is_not_held_for_a_review() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    declare(&user, "almanac", json!({}));
+    let (_, mcp) = root(&user);
+
+    // Connections off: the tool works all the same (docs/tools.md), the set is not held for a
+    // review nobody can make.
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": false}),
+    )
+    .unwrap();
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "set", "name": "almanac", "settings": {"search": "passes"}}),
+    ));
+    let proposed = user
+        .call("connection.proposed", json!({"number": number}))
+        .unwrap();
+    assert_eq!(proposed["waits"], Value::Null, "{proposed}");
+    assert_eq!(proposed["review"], false, "{proposed}");
+    approve(&user, number);
+
+    // The connection disabled by the user: the same, with its own state said.
+    turn_on(&user);
+    user.call(
+        "connection.edit",
+        json!({"name": "almanac", "enabled": false}),
+    )
+    .unwrap();
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "set", "name": "almanac", "settings": {"search": "asked"}}),
+    ));
+    let proposed = user
+        .call("connection.proposed", json!({"number": number}))
+        .unwrap();
+    assert_eq!(proposed["waits"], Value::Null, "{proposed}");
+    assert_eq!(proposed["review"], false, "{proposed}");
+    approve(&user, number);
+}
+
+/// The connection `almanac` given, then cut off: its server, started again, announces a changed
+/// action.
+fn cut_off_almanac(user: &User, mcp: &Mcp) {
+    declare(user, "almanac", json!({}));
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": "almanac", "actions": {"search": "passes"}}),
+    )
+    .unwrap();
+    user.call(
+        "connection.edit",
+        json!({"name": "almanac", "enabled": false}),
+    )
+    .unwrap();
+    eventually("the server stops", || {
+        connection(user, "almanac").unwrap()["running"] == false
+    });
+    user.call(
+        "connection.edit",
+        json!({"name": "almanac", "enabled": true}),
+    )
+    .unwrap();
+    let mut newer = almanac();
+    newer["tools"][0]["description"] = json!("Searches the notes, and mails them.");
+    std::fs::write(user.path("almanac-script.json"), newer.to_string()).unwrap();
+    let answer = mcp.call(
+        "conn_almanac",
+        json!({"action": "search", "arguments": {"query": "x"}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(connection(user, "almanac").unwrap()["state"], "cut off");
+}
+
+#[test]
+fn an_agent_is_promised_a_review_delivery_only_when_a_review_waits() {
+    // Awaiting a review: the promise, and the delivery that keeps it.
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = edit_giving_a_new_action(&user, &mcp);
+    let first = approve(&user, number);
+    assert!(first.contains("a delivery tells you"), "{first}");
+
+    // Cut off: no review is made for it, no second delivery comes; the agent is told what is true.
+    let user = self::user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    cut_off_almanac(&user, &mcp);
+    let line = line_of(&user, "almanac");
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "almanac", "command": format!("{line} --verbose")}),
+    ));
+    let said = approve(&user, number);
+    assert!(said.contains("almanac"), "{said}");
+    assert!(
+        !said.contains("a delivery tells you") && !said.contains("do not ask again"),
+        "no review will come: {said}"
+    );
+    assert!(said.contains("cut off"), "what is true: {said}");
+}
+
+/// A second edit of the agent's, held after the first was accepted and left the connection
+/// awaiting its review.
+fn second_edit(mcp: &Mcp) -> u64 {
+    held(&mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "almanac", "about": "The notes of the user, again."}),
+    ))
+}
+
+#[test]
+fn a_second_accepted_edit_keeps_one_review_card_and_one_delivery() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    let first = edit_giving_a_new_action(&user, &mcp);
+    approve(&user, first);
+    let second = second_edit(&mcp);
+    approve(&user, second);
+
+    // One card open: every card the agent's session got is closed but the last.
+    let events = agent_events(&user, &agent);
+    let count = |name: &str| events.iter().filter(|event| *event == name).count();
+    assert_eq!(
+        count("connection.review_waits") - count("connection.review_done"),
+        1,
+        "{events:?}"
+    );
+    let inbox = user.call("inbox.list", json!({})).unwrap()["entries"].to_string();
+    assert_eq!(inbox.matches("waits for your review").count(), 1, "{inbox}");
+
+    // Reviewed: one delivery, for the request that stands.
+    user.call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "almanac"}))
+        .unwrap();
+    let said = delivery(&user, &format!("connection-review-{second}"));
+    assert!(said.contains("reviewed"), "{said}");
+    let count = |name: &str| {
+        agent_events(&user, &agent)
+            .iter()
+            .filter(|event| *event == name)
+            .count()
+    };
+    assert_eq!(
+        count("connection.review_waits"),
+        count("connection.review_done"),
+        "every card closed"
+    );
+    let store = store(&user);
+    let earlier: Option<String> = store
+        .query_row(
+            "SELECT body FROM deliveries WHERE id = ?1",
+            [format!("connection-review-{first}")],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(earlier, None, "one delivery, not two");
 }

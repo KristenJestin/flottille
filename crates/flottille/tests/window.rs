@@ -2,7 +2,7 @@
 //! whose agents are the fake ACP agent, with a throwaway user (temporary home and XDG folders).
 //! No window opens on a screen.
 
-mod common;
+use crate::common;
 
 use flottille_window::state::AgentState;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use common::mcp::Mcp;
 use flottille_core::workspace::StepState;
 use flottille_window::Shell;
 use flottille_window::actions::Changes;
-use flottille_window::composer::{Choice, Composer, Menu, PlaceChoice};
+use flottille_window::composer::{Choice, Composer, PlaceChoice};
 use flottille_window::conversation::Block;
 use flottille_window::link::{self, Connect};
 use flottille_window::model::{Place, Preparation};
@@ -26,7 +26,7 @@ use flottille_window::project_settings::{
 use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
-use flottille_window::state::icon_id;
+use flottille_window::state::{Mark, icon_id, mark_id};
 use flottille_window::tree::{project_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
@@ -408,7 +408,7 @@ fn a_root_s_question_marks_its_session_and_rings_the_bell_until_the_user_writes(
     });
     assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).count()), 1);
     let item = shell.read_with(cx, |s, _| s.snapshot().bell[0].clone());
-    assert_eq!(item.session, id);
+    assert_eq!(item.session.as_deref(), Some(id.as_str()));
     assert_eq!(item.detail, "Which database?");
 
     send(&user, &id, "postgres");
@@ -2467,7 +2467,7 @@ fn mode_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Option<Stri
 }
 
 #[gpui_kit::test]
-fn the_mode_is_a_compact_ask_auto_control_with_a_warning_icon_when_auto_has_no_judge(
+fn the_mode_is_a_compact_select_with_a_warning_icon_when_auto_has_no_judge(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -2480,8 +2480,7 @@ fn the_mode_is_a_compact_ask_auto_control_with_a_warning_icon_when_auto_has_no_j
     );
     settle(cx);
     cx.update(|window, _| {
-        assert_eq!(window.find("reply-mode-auto").selected(), Some(true));
-        assert_eq!(window.find("reply-mode-ask").selected(), Some(false));
+        assert_eq!(window.find("reply-mode").label(), Some("Auto"));
         // No sentence: the long line is gone, a small icon with a tooltip stands for it.
         assert!(window.try_find("reply-mode-said").is_none());
         let warning = window.find("reply-mode-warning");
@@ -2491,7 +2490,7 @@ fn the_mode_is_a_compact_ask_auto_control_with_a_warning_icon_when_auto_has_no_j
             "an icon, not a sentence"
         );
         let control = window.find("reply-mode").bounds();
-        // Three short words, Ask | Auto | Full.
+        // One short word, in a pill.
         assert!(
             control.size.width < px(170.),
             "a compact control: {control:?}"
@@ -2515,6 +2514,8 @@ fn the_mode_is_a_compact_ask_auto_control_with_a_warning_icon_when_auto_has_no_j
     settle(cx);
 
     // Choosing Ask puts the session in Ask: no judge is needed, no warning.
+    cx.update(|window, cx| window.click("reply-mode", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("reply-mode-ask", cx));
     eventually("the daemon puts the session in Ask", || {
         user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["gate_mode"] == "ask"
@@ -2524,7 +2525,7 @@ fn the_mode_is_a_compact_ask_auto_control_with_a_warning_icon_when_auto_has_no_j
     });
     settle(cx);
     cx.update(|window, _| {
-        assert_eq!(window.find("reply-mode-ask").selected(), Some(true));
+        assert_eq!(window.find("reply-mode").label(), Some("Ask"));
         assert!(window.try_find("reply-mode-warning").is_none());
     });
 
@@ -2544,10 +2545,16 @@ fn the_composer_shows_full_in_the_alarm_colour(cx: &mut TestAppContext) {
         mode_shown(&shell, cx).0.as_deref() == Some("auto")
     });
     settle(cx);
+    // Open, the select says each mode in a line, Full among them.
+    cx.update(|window, cx| window.click("reply-mode", cx));
+    settle(cx);
     cx.update(|window, _| {
         assert_eq!(window.find("reply-mode-full").selected(), Some(false));
         assert_eq!(window.find("reply-mode-full").label(), Some("Full"));
+        assert!(window.find("reply-mode-full-line").label().is_some());
     });
+    cx.update(|window, cx| window.click("reply-mode", cx));
+    settle(cx);
     let alarm = |cx: &mut VisualTestContext| {
         let page = session_page(&shell, cx);
         page.read_with(cx, |page, cx| {
@@ -2557,6 +2564,8 @@ fn the_composer_shows_full_in_the_alarm_colour(cx: &mut TestAppContext) {
     assert!(!alarm(cx), "Auto is not drawn in the alarm colour");
 
     // The user chooses Full: the session is in Full, drawn in the alarm colour.
+    cx.update(|window, cx| window.click("reply-mode", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("reply-mode-full", cx));
     eventually("the daemon puts the session in Full", || {
         user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["gate_mode"] == "full"
@@ -2566,7 +2575,7 @@ fn the_composer_shows_full_in_the_alarm_colour(cx: &mut TestAppContext) {
     });
     settle(cx);
     cx.update(|window, _| {
-        assert_eq!(window.find("reply-mode-full").selected(), Some(true));
+        assert_eq!(window.find("reply-mode").label(), Some("Full"));
         let control = window.find("reply-mode").bounds();
         assert!(
             control.size.width < px(170.),
@@ -3173,7 +3182,7 @@ fn the_header_has_no_editor_button_and_the_workspace_menu_opens_the_place_s_fold
 }
 
 #[gpui_kit::test]
-fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut TestAppContext) {
+fn ended_children_leave_the_panel(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let done = worker_doing(&mcp, "REPORT", "write the notes");
@@ -3201,45 +3210,21 @@ fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut
     });
     settle(cx);
 
-    // The running child keeps its place; the two ended ones are behind one folded row.
+    // The running child keeps its place; the ended ones have no row, and no `N ended` (#1537).
     cx.update(|window, _| {
         assert!(window.try_find(format!("rail-row-{lead}")).is_some());
         assert!(window.try_find(format!("rail-row-{running}")).is_some());
         assert!(window.try_find(format!("rail-row-{done}")).is_none());
         assert!(window.try_find(format!("rail-row-{stopped}")).is_none());
-        assert!(window.try_find(format!("rail-ended-{lead}")).is_some());
+        assert!(window.try_find(format!("rail-ended-{lead}")).is_none());
     });
     assert_eq!(
         page.read_with(cx, |p, cx| p.rail().read(cx).rows()),
         [
             RailRow::Agent(lead.clone()),
-            RailRow::Agent(running.clone()),
-            RailRow::Ended {
-                parent: lead.clone(),
-                count: 2,
-                open: false
-            }
+            RailRow::Agent(running.clone())
         ]
     );
-
-    // A click opens it, and the ended children come back; a second click folds it again.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| {
-        assert!(window.try_find(format!("rail-row-{done}")).is_some());
-        assert!(window.try_find(format!("rail-row-{stopped}")).is_some());
-    });
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| assert!(window.try_find(format!("rail-row-{done}")).is_none()));
-
-    // An ended child shown in the conversation stays reachable from the row.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, cx| window.click(format!("rail-row-{stopped}"), cx));
-    until(&shell, cx, "the ended child's conversation", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.shown() == stopped)
-    });
 }
 
 /// Runs the clock `by` forward, a frame at a time, as the platform would.
@@ -3252,65 +3237,6 @@ fn run_for(by: Duration, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         gone += step;
     }
-}
-
-/// The height the ended children of `parent` take in the rail, once a frame is drawn; `None`
-/// when they are not drawn at all.
-fn ended_height(parent: &str, cx: &mut VisualTestContext) -> Option<f32> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let group = window.try_find(format!("rail-ended-children-{parent}"))?;
-        Some(f32::from(group.bounds().size.height))
-    })
-}
-
-#[gpui_kit::test]
-fn the_ended_row_opens_and_folds_its_children_with_an_animation(cx: &mut TestAppContext) {
-    let user = team_user();
-    let (lead, mcp, _) = lead_in_w(&user);
-    let done = worker_doing(&mcp, "REPORT", "write the notes");
-    eventually("it has ended", || {
-        user.call("agent.show", json!({"agent": done})).unwrap()["agent"]["state"] == "ended"
-    });
-    let (shell, cx) = open_session(&user, &lead, 1280., cx);
-    let page = session_page(&shell, cx);
-    until(&shell, cx, "the rail knows the ended child", |cx| {
-        rail_ids(&page, cx).contains(&done)
-            && page.read_with(cx, |p, cx| {
-                matches!(
-                    p.state(&done, cx),
-                    Some(AgentState::Completed | AgentState::Stopped)
-                )
-            })
-    });
-    settle(cx);
-    assert_eq!(ended_height(&lead, cx), None, "folded, nothing is drawn");
-
-    // Opening: the child grows into place, then the rail asks for no more frames.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    let first = ended_height(&lead, cx).expect("drawn from the first frame");
-    run_for(Duration::from_millis(60), cx);
-    let part_way = ended_height(&lead, cx).unwrap();
-    run_for(Duration::from_millis(600), cx);
-    let open = ended_height(&lead, cx).unwrap();
-    assert!(
-        first < part_way && part_way < open,
-        "it grows: {first} then {part_way} then {open}"
-    );
-    assert!(open > 20., "a whole row: {open}");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
-
-    // Folding: still drawn part way, shrinking, gone once the animation ended.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    run_for(Duration::from_millis(60), cx);
-    let leaving = ended_height(&lead, cx).expect("still drawn, leaving");
-    assert!(
-        leaving < open && leaving > 0.,
-        "it shrinks: {leaving} of {open}"
-    );
-    run_for(Duration::from_millis(600), cx);
-    assert_eq!(ended_height(&lead, cx), None, "gone once the fold ended");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
 fn row_ids(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<gpui_kit::EntityId> {
@@ -3818,6 +3744,7 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let other = start(&user, "app", None, "another task");
+    let third = start(&user, "app", None, "a third task");
     // The daemon's answer to the click, and what a page reads of the conversation, reach the
     // window when the test lets them.
     let (connect, held) = holding_answers(&user, &["approval.approve", "agent.show"]);
@@ -3837,12 +3764,15 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     });
 
     // The session's page is opened again, its conversation not read yet; then the daemon's answer
-    // to the click reaches the window.
-    cx.update(|window, cx| window.click(session_id(&other), cx));
-    until(&shell, cx, "the other session's page", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
-    });
-    settle(cx);
+    // to the click reaches the window. Two other sessions shown meanwhile, the window no longer
+    // keeps its page.
+    for session in [&other, &third] {
+        cx.update(|window, cx| window.click(session_id(session), cx));
+        until(&shell, cx, "another session's page", |cx| {
+            session_page(&shell, cx).read_with(cx, |p, _| p.id() == *session)
+        });
+        settle(cx);
+    }
     held.lock().unwrap().insert("agent.show");
     cx.update(|window, cx| window.click(session_id(&lead), cx));
     until(&shell, cx, "the session's page, not read", |cx| {
@@ -3957,6 +3887,7 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
             "appearance",
             "workspaces",
             "developer",
+            "usage-summary",
         ]
         .into_iter()
         .filter(|key| {
@@ -4026,7 +3957,7 @@ fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_has_five_tabs_in_order(cx: &mut TestAppContext) {
+fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
     assert_eq!(
         flottille_window::settings::SECTIONS[..],
         [
@@ -4034,6 +3965,8 @@ fn settings_has_five_tabs_in_order(cx: &mut TestAppContext) {
             ("approvals", "Approvals"),
             ("features", "Features"),
             ("vault", "Vault"),
+            ("machines", "Machines"),
+            ("usage", "Usage"),
             ("general", "General"),
         ]
     );
@@ -4049,13 +3982,255 @@ fn settings_has_five_tabs_in_order(cx: &mut TestAppContext) {
             .iter()
             .map(|key| window.find(format!("settings-tabs-{key}")).bounds().left())
             .collect();
-        assert_eq!(lefts.len(), 5);
+        assert_eq!(lefts.len(), 7);
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
         assert!(
             window.try_find("settings-tabs-guidance").is_none(),
             "the guidance has no tab of its own"
         );
     });
+}
+
+/// Whether Settings' modal is drawn open.
+fn settings_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+#[gpui_kit::test]
+fn settings_open_as_a_modal_over_the_session_that_stays_behind(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let lead = start(&user, "atlas", None, "Hello");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    settle(cx);
+    let before = session_page(&shell, cx);
+
+    // The top bar's Settings: a modal over the session, which is still drawn behind it.
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "Settings is open", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx), "Settings is a modal");
+    assert!(
+        cx.update(|window, _| window.find("settings-dialog-scrim").visible()),
+        "over a scrim"
+    );
+    assert_eq!(
+        session_page(&shell, cx).entity_id(),
+        before.entity_id(),
+        "the session stays behind it"
+    );
+    cx.update(|window, _| {
+        assert!(window.find("settings-tabs-agents").visible());
+        assert!(window.find(session_id(&lead)).visible(), "the sidebar too");
+    });
+
+    // Escape closes it: the session is where it was, the same page.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx), "Escape closes it");
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead.clone())),
+        "the session is the page again"
+    );
+
+    // Its close button closes it too.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    cx.update(|window, cx| window.click("settings-dialog-close", cx));
+    settle(cx);
+    assert!(!settings_modal_open(cx), "the close button closes it");
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+}
+
+#[gpui_kit::test]
+fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
+    cx: &mut TestAppContext,
+) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let editor = page.read_with(cx, |p, _| p.about().clone());
+    until(&shell, cx, "About you is read", |cx| {
+        editor.read_with(cx, |e, _| e.shown().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let (dialog, settings) = cx.update(|window, _| {
+        (
+            window.find("about-dialog").bounds(),
+            window.find("settings-dialog").bounds(),
+        )
+    });
+    assert!(settings_modal_open(cx));
+    assert!(
+        dialog.size.width < settings.size.width,
+        "the dialog is over Settings"
+    );
+    let about_open = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("about-dialog-title")
+                .is_some_and(|title| title.visible())
+        })
+    };
+    assert!(about_open(cx), "About you's dialog is open");
+
+    // Escape closes the dialog on top, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!about_open(cx), "the dialog closed");
+    assert!(settings_modal_open(cx), "Settings is still open");
+    // Then Settings.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let (about, travelled, workspaces) = page.read_with(cx, |p, _| {
+        (
+            p.about().clone(),
+            p.travelled_folder().clone(),
+            p.workspaces_folder().clone(),
+        )
+    });
+    until(&shell, cx, "General is read", |cx| {
+        about.read_with(cx, |e, _| e.shown().is_some())
+            && travelled.read_with(cx, |s, _| s.shown().is_some())
+            && workspaces.read_with(cx, |s, _| s.shown().is_some())
+    });
+    settle(cx);
+    let focused = |field: gpui_kit::FocusHandle, cx: &mut VisualTestContext| {
+        cx.update(|window, _| field.is_focused(window))
+    };
+
+    // About you: its name.
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let name = about.read_with(cx, |e, cx| {
+        e.name_field().unwrap().read(cx).focus_handle(cx)
+    });
+    assert!(focused(name, cx), "About you's name has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // Projects from other machines: its folder.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    let folder = travelled.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(folder, cx), "the folder has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // A workspaces folder of one's own: its folder.
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+    settle(cx);
+    let own = workspaces.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(own, cx), "the workspaces folder has the focus");
+    // Escape closes the dialog, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
+    use flottille_window::settings::Reveal as At;
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let tab_of = |key: &str| settings_keys().iter().position(|k| *k == key).unwrap();
+    let close = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!settings_modal_open(cx));
+    };
+    let shown_tab = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).tab())
+        })
+    };
+    // A link to a section: Machines, the version (General), the judge (Approvals).
+    for (at, key) in [
+        (At::Machines, "machines"),
+        (At::Version, "general"),
+        (At::Judge, "approvals"),
+    ] {
+        shell.update_in(cx, |s, window, cx| s.open_settings_at(at, window, cx));
+        settle(cx);
+        assert!(settings_modal_open(cx), "{key}");
+        assert_eq!(shown_tab(cx), Some(tab_of(key)), "{key}");
+        close(cx);
+    }
+    // A tab asked by its place (Usage).
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_tab(tab_of("usage"), window, cx)
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(tab_of("usage")));
+    close(cx);
+    // The top bar's button opens it on its first tab.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(0));
+}
+
+#[gpui_kit::test]
+fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    // Tall enough for every section of General to be laid out in view.
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    until(
+        &shell,
+        cx,
+        "the developer mode and the version are read",
+        |cx| {
+            page.read_with(cx, |p, _| p.developer().is_some())
+                && cx.update(|window, _| window.try_find("version-title").is_some())
+        },
+    );
+    settle(cx);
+    let tops: Vec<_> = cx.update(|window, _| {
+        [
+            "about-title",
+            "appearance-title",
+            "workspaces-title",
+            "check-flottille-title",
+            "version-title",
+            "developer-title",
+        ]
+        .map(|id| (id, window.find(id).bounds().top()))
+        .to_vec()
+    });
+    assert!(
+        tops.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "About you first, the version and the update, then Developer mode last: {tops:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -4186,8 +4361,10 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
         let wanted: &[&str] = match *key {
             "agents" => &["providers", "rules", "tool-results", "sessions"],
             "approvals" => &["judge", "guidance"],
-            "features" => &[],
+            // Machines, remote off: a notice and a button, no section title (`window_machines.rs`).
+            "features" | "machines" => &[],
             "vault" => &["vault"],
+            "usage" => &["usage-summary"],
             _ => &["appearance", "workspaces", "developer"],
         };
         assert_eq!(settings_shown(cx), wanted, "{key} alone");
@@ -4315,14 +4492,16 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
         page.read_with(cx, |p, _| p.providers().known)
     });
     choose_settings_tab("general", cx);
-    // The page read again (the daemon's events, the settings button again): the tab stays.
-    cx.update(|window, cx| window.click("settings", cx));
+    // Asked again while open (the daemon's events, a link, the switcher): the tab stays.
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     assert_eq!(
         settings_shown(cx),
         ["appearance", "workspaces", "developer"]
     );
-    // Gone elsewhere and back, it opens afresh.
+    // Closed and opened again, it opens afresh.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_project(&shell, "atlas", cx);
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
@@ -4393,18 +4572,23 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
     });
 
-    cx.update(|window, cx| window.click("provider-picker", cx));
-    cx.update(|window, cx| window.click("provider-choice-opencode", cx));
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-open/small", cx));
-    // The effort picker's room opens as the model's efforts come.
+    // One picker: the provider, then its model, then its effort, in one menu.
+    cx.update(|window, cx| window.click("agent-picker", cx));
+    cx.update(|window, cx| window.click("agent-picker-provider-opencode", cx));
+    cx.update(|window, cx| window.click("agent-picker-model-opencode-open-small", cx));
+    // The efforts' section opens as the model's efforts come.
     settle(cx);
-    cx.update(|window, cx| window.click("effort-picker", cx));
-    cx.update(|window, cx| window.click("effort-choice-high", cx));
+    cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     type_task("Please launch a helper", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
 
     let page = session_page(&shell, cx);
@@ -4564,7 +4748,13 @@ fn the_pickers_start_on_the_project_s_default_then_on_the_last_ones_used(cx: &mu
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     open_project(&shell, "borealis", cx);
     let borealis = composer_of(&shell, "borealis", cx);
@@ -4577,11 +4767,118 @@ fn the_pickers_start_on_the_project_s_default_then_on_the_last_ones_used(cx: &mu
     });
 }
 
+/// The scenario of #1202: the provider, the model, the effort and the mode, each chosen in the
+/// one picker and the one select, are what the session starts with.
+#[gpui_kit::test]
+fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_session_with_them(
+    cx: &mut TestAppContext,
+) {
+    let user = providers_user();
+    project(&user, "atlas");
+    learn_models(&user, "atlas", "opencode", "open/small");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    open_project(&shell, "atlas", cx);
+    let composer = composer_of(&shell, "atlas", cx);
+    until(&shell, cx, "the composer starts on the first ready", |cx| {
+        composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
+    });
+
+    // The picker: the provider, its model, its effort, in one menu; the label says them.
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-provider-opencode", cx));
+    cx.update(|window, cx| window.click("agent-picker-model-opencode-open-small", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
+    settle(cx);
+    assert_eq!(picker_said(cx), "OpenCode · open/small · high");
+    // The select: the mode, with its line.
+    cx.update(|window, cx| window.click("start-mode", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("start-mode-ask", cx));
+    settle(cx);
+    cx.update(|window, _| assert_eq!(window.find("start-mode").label(), Some("Ask")));
+
+    type_task("Look around", cx);
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "the session's page opens", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
+    });
+    let page = session_page(&shell, cx);
+    let lead = page.read_with(cx, |p, _| p.id().to_owned());
+    let shown = user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone();
+    assert_eq!(shown["provider"], "opencode");
+    assert_eq!(shown["chosen"]["model"], "open/small");
+    assert_eq!(shown["chosen"]["effort"], "high");
+    assert_eq!(shown["gate_mode"], "ask");
+}
+
 // Providers' follow-ups (#48).
 
-/// What the composer's model picker shows.
-fn model_shown(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> String {
-    composer.read_with(cx, |c, _| c.model_shown())
+/// The efforts the fake agents offer, in the order a label ends on one of them.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// What the composer's one agent picker says closed: `Provider · Model · effort`.
+fn picker_said(cx: &mut VisualTestContext) -> String {
+    cx.update(|window, _| {
+        window
+            .try_find("agent-picker")
+            .and_then(|found| found.label().map(str::to_owned))
+            .unwrap_or_default()
+    })
+}
+
+/// The model the picker names: its label less the provider and the effort.
+fn model_shown(cx: &mut VisualTestContext) -> String {
+    let said = picker_said(cx);
+    let mut parts: Vec<&str> = said.split(" · ").skip(1).collect();
+    if parts.len() > 1 && parts.last().is_some_and(|last| EFFORTS.contains(last)) {
+        parts.pop();
+    }
+    parts.join(" · ")
+}
+
+/// The effort the picker names, none when its label has none.
+fn effort_shown(cx: &mut VisualTestContext) -> String {
+    let said = picker_said(cx);
+    said.rsplit(" · ")
+        .next()
+        .filter(|last| EFFORTS.contains(last))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Whether the picker already names a model (it says the models are to be learnt before).
+fn models_known(cx: &mut VisualTestContext) -> bool {
+    let said = picker_said(cx);
+    !said.is_empty() && !said.contains("learnt")
+}
+
+/// Opens the picker's menu.
+fn open_picker(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click("agent-picker", cx));
+    settle(cx);
+}
+
+/// Closes the picker's menu when it is open (a model with efforts leaves it open).
+fn close_picker(cx: &mut VisualTestContext) {
+    if cx.update(|window, _| window.try_find("agent-picker-backdrop").is_some()) {
+        cx.update(|window, cx| {
+            window.click_at("agent-picker-backdrop", gpui_kit::point(px(4.), px(4.)), cx)
+        });
+        settle(cx);
+    }
+}
+
+/// Whether the entry of the open menu is the one chosen.
+fn chosen_in_menu(id: &str, cx: &mut VisualTestContext) -> Option<bool> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.selected()))
 }
 
 /// Starts a session on that provider and model and waits for its first turn: its sessions then
@@ -4626,34 +4923,89 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
             })
         },
     );
-    assert_eq!(model_shown(&composer, cx), "fake-large · the project's");
-    cx.update(|window, cx| window.click("model-picker", cx));
+    assert_eq!(model_shown(cx), "fake-large · the project's");
+    open_picker(cx);
     cx.update(|window, _| {
-        assert!(window.try_find("model-choice-fake-large").is_some());
+        assert!(
+            window
+                .try_find("agent-picker-model-claude-fake-large")
+                .is_some()
+        );
     });
-    cx.update(|window, cx| window.click("model-choice-fake-large", cx));
-    // The effort picker's room opens as the model's efforts come.
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fake-large", cx));
+    // The efforts' section opens as the model's efforts come.
     settle(cx);
-    cx.update(|window, cx| window.click("effort-picker", cx));
-    cx.update(|window, cx| window.click("effort-choice-high", cx));
+    cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
 
     // Another provider is not the one the project's model goes to: its own default there.
-    cx.update(|window, cx| window.click("provider-picker", cx));
-    cx.update(|window, cx| window.click("provider-choice-opencode", cx));
-    assert_eq!(model_shown(&composer, cx), "model not known yet");
-    cx.update(|window, cx| window.click("provider-picker", cx));
-    cx.update(|window, cx| window.click("provider-choice-claude", cx));
-    assert_eq!(model_shown(&composer, cx), "fake-large · the project's");
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-provider-opencode", cx));
+    assert_eq!(model_shown(cx), "models learnt at its first session");
+    // The menu stays open after a provider: the next section is chosen in it.
+    cx.update(|window, cx| window.click("agent-picker-provider-claude", cx));
+    assert_eq!(model_shown(cx), "fake-large · the project's");
+    close_picker(cx);
 
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
     let shown = user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone();
     assert_eq!(shown["provider"], "claude");
+    assert_eq!(shown["chosen"]["model"], "fake-large");
+}
+
+/// A project's model the agent's list dropped (#1076): the composer picks the model of its family
+/// a session starts on, its row is the one picked and the project's, and nothing is refused.
+#[gpui_kit::test]
+fn a_project_model_the_list_dropped_is_picked_as_the_model_of_its_family(cx: &mut TestAppContext) {
+    let user = providers_user();
+    project(&user, "atlas");
+    learn_models(&user, "atlas", "claude", "fake-large");
+    let file = user.project_file("atlas");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("model = \"large\"\n{text}")).unwrap();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    open_project(&shell, "atlas", cx);
+    let composer = composer_of(&shell, "atlas", cx);
+    until(
+        &shell,
+        cx,
+        "the composer starts on the model of the family",
+        |cx| {
+            composer.read_with(cx, |c, _| c.pick().model.as_deref() == Some("fake-large"))
+                && models_known(cx)
+        },
+    );
+    assert_eq!(model_shown(cx), "fake-large · the project's");
+    assert!(composer.read_with(cx, |c, _| c.model_refused()).is_none());
+    open_picker(cx);
+    assert_eq!(
+        chosen_in_menu("agent-picker-model-claude-fake-large", cx),
+        Some(true),
+        "the row of the model it runs on is picked"
+    );
+    close_picker(cx);
+
+    // A pick the list dropped is the model of its family too.
+    composer.update(cx, |c, cx| c.pick_model(Some("small".into()), cx));
+    assert_eq!(
+        composer
+            .read_with(cx, |c, _| c.pick().model.clone())
+            .as_deref(),
+        Some("fake-small")
+    );
+    composer.update(cx, |c, cx| c.pick_model(Some("large".into()), cx));
+    let shown = start_from_composer(&shell, &user, cx);
     assert_eq!(shown["chosen"]["model"], "fake-large");
 }
 
@@ -4673,10 +5025,8 @@ fn composer_on_setting<'a>(
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on the setting", |cx| {
         composer.read_with(cx, |c, _| {
-            c.pick().provider.as_deref() == Some("claude")
-                && c.pick().model == model
-                && c.entries(Menu::Model).len() > 1
-        })
+            c.pick().provider.as_deref() == Some("claude") && c.pick().model == model
+        }) && models_known(cx)
     });
     settle(cx);
     (shell, composer, cx)
@@ -4693,15 +5043,6 @@ fn click_when_drawn(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str)
     settle(cx);
 }
 
-/// The effort the composer marks recommended for the model picked.
-fn recommended_effort(composer: &Composer) -> Option<String> {
-    composer
-        .entries(Menu::Effort)
-        .into_iter()
-        .find(|e| e.note.as_deref() == Some("recommended"))
-        .map(|e| e.label)
-}
-
 /// Sends a task from the composer: what the session started on, as the daemon shows it.
 fn start_from_composer(
     shell: &Entity<Shell>,
@@ -4711,7 +5052,13 @@ fn start_from_composer(
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4730,11 +5077,12 @@ fn picking_the_recommended_model_in_the_composer_wins_over_the_setting(cx: &mut 
         Some("fake-large")
     );
     // Claude's recommended model, picked: the session starts on it, not on the setting's.
-    click_when_drawn(&shell, cx, "model-picker");
-    click_when_drawn(&shell, cx, "model-choice-fake-small");
+    click_when_drawn(&shell, cx, "agent-picker");
+    click_when_drawn(&shell, cx, "agent-picker-model-claude-fake-small");
     until(&shell, cx, "the composer shows the model", |cx| {
-        model_shown(&composer, cx) == "fake-small"
+        model_shown(cx) == "fake-small"
     });
+    close_picker(cx);
     let shown = start_from_composer(&shell, &user, cx);
     assert_eq!(shown["taken"]["model"], "fake-small");
 }
@@ -4743,31 +5091,26 @@ fn picking_the_recommended_model_in_the_composer_wins_over_the_setting(cx: &mut 
 fn picking_the_recommended_effort_in_the_composer_wins_over_the_setting(cx: &mut TestAppContext) {
     let user = providers_user();
     // The setting's effort is the one the model does not run with by itself.
-    let (shell, composer, cx) = composer_on_setting(
+    let (shell, _composer, cx) = composer_on_setting(
         &user,
         json!({"provider": "claude", "model": "fake-small", "effort": "high"}),
         cx,
     );
-    let own = composer
-        .read_with(cx, |c, _| recommended_effort(c))
-        .unwrap();
-    assert_ne!(
-        own, "high",
-        "the setting's effort is not the recommended one"
-    );
+    // The middle of the two efforts the fake offers is what its model runs with by itself.
+    let own = "low";
     assert_eq!(
-        composer.read_with(cx, |c, _| c.effort_shown()),
+        effort_shown(cx),
         "high",
         "the composer starts on the setting's effort"
     );
-    click_when_drawn(&shell, cx, "effort-picker");
-    click_when_drawn(&shell, cx, &format!("effort-choice-{own}"));
+    click_when_drawn(&shell, cx, "agent-picker");
+    click_when_drawn(&shell, cx, &format!("agent-picker-effort-{own}"));
     until(&shell, cx, "the composer shows the effort", |cx| {
-        composer.read_with(cx, |c, _| c.effort_shown()) == own
+        effort_shown(cx) == own
     });
     let shown = start_from_composer(&shell, &user, cx);
     assert_eq!(shown["taken"]["model"], "fake-small");
-    assert_eq!(shown["chosen"]["effort"], own.as_str());
+    assert_eq!(shown["chosen"]["effort"], own);
 }
 
 #[gpui_kit::test]
@@ -4810,13 +5153,20 @@ fn a_project_model_its_provider_is_known_not_to_offer_is_said_instead_of_dropped
     assert!(!composer.read_with(cx, |c, _| c.is_sending()));
 
     // Another model picked, it starts.
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-open/medium", cx));
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-opencode-open-medium", cx));
+    close_picker(cx);
     assert!(composer.read_with(cx, |c, _| c.model_refused()).is_none());
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5105,15 +5455,13 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
     open_project(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
-        composer.read_with(cx, |c, _| !c.entries(Menu::Effort).is_empty())
+        !effort_shown(cx).is_empty()
     });
     settle(cx);
 
     for (picker, menu) in [
         ("place-picker", "place-picker-menu"),
-        ("provider-picker", "provider-picker-menu"),
-        ("model-picker", "model-picker-menu"),
-        ("effort-picker", "effort-picker-menu"),
+        ("agent-picker", "agent-picker-menu"),
     ] {
         cx.update(|window, cx| window.click(picker, cx));
         settle(cx);
@@ -5142,10 +5490,10 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
 
     // The effort's list opens over the places' cards and the new-workspace card: what is under
     // the pointer is the entry, not the card.
-    cx.update(|window, cx| window.click("effort-picker", cx));
+    cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
     let covers = cx.update(|window, _| {
-        let list = window.find("effort-picker-menu").bounds();
+        let list = window.find("agent-picker-menu").bounds();
         ["project-tabs", "place-main", "place-login"]
             .iter()
             .any(|card| {
@@ -5155,7 +5503,7 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
             })
     });
     assert!(covers, "the list is drawn over a card");
-    cx.update(|window, cx| window.click("effort-choice-high", cx));
+    cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     assert_eq!(
         composer
             .read_with(cx, |c, _| c.pick().effort.clone())
@@ -5171,25 +5519,24 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
     );
 }
 
-/// The labels of a picker's list.
-fn menu_labels(composer: &Entity<Composer>, menu: Menu, cx: &mut VisualTestContext) -> Vec<String> {
-    composer.read_with(cx, |c, _| {
-        c.entries(menu).into_iter().map(|e| e.label).collect()
-    })
+/// No "default model" nor "default effort" in what the picker says, in its label or in the
+/// entries of its open menu.
+fn no_default_wording(cx: &mut VisualTestContext) {
+    assert!(!picker_said(cx).to_lowercase().contains("default"));
+    open_picker(cx);
+    for id in [
+        "agent-picker-model-claude-default",
+        "agent-picker-effort-default",
+    ] {
+        assert!(!has_element(id, cx), "{id}");
+    }
+    close_picker(cx);
 }
 
-/// No "default model" nor "default effort" in what the pickers say: neither on them nor in their
-/// lists, a "default" note aside.
-fn no_default_wording(composer: &Entity<Composer>, cx: &mut VisualTestContext) {
-    let mut said = vec![
-        model_shown(composer, cx),
-        composer.read_with(cx, |c, _| c.effort_shown()),
-    ];
-    said.extend(menu_labels(composer, Menu::Model, cx));
-    said.extend(menu_labels(composer, Menu::Effort, cx));
-    for said in said {
-        assert!(!said.to_lowercase().contains("default"), "{said:?}");
-    }
+/// Whether an element of that id is drawn.
+fn has_element(id: &str, cx: &mut VisualTestContext) -> bool {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).is_some())
 }
 
 #[gpui_kit::test]
@@ -5204,35 +5551,50 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
-    until(&shell, cx, "claude's models are known", |cx| {
-        composer.read_with(cx, |c, _| {
-            c.entries(Menu::Model)
-                .iter()
-                .all(|e| e.id != "models-unknown")
-                && !c.entries(Menu::Model).is_empty()
-        })
-    });
+    until(&shell, cx, "claude's models are known", models_known);
 
-    assert_eq!(model_shown(&composer, cx), "Fable");
-    assert_eq!(menu_labels(&composer, Menu::Model, cx), ["Fable", "Haiku"]);
-    let fable = composer.read_with(cx, |c, _| c.entries(Menu::Model)[0].clone());
-    assert!(fable.on, "the default model's row is the selected one");
-    assert_eq!(fable.note.as_deref(), Some("recommended"));
-    no_default_wording(&composer, cx);
+    assert_eq!(model_shown(cx), "Fable");
+    open_picker(cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("agent-picker-model-claude-fable").label(),
+            Some("Fable")
+        );
+        assert_eq!(
+            window.find("agent-picker-model-claude-haiku").label(),
+            Some("Haiku")
+        );
+    });
+    assert_eq!(
+        chosen_in_menu("agent-picker-model-claude-fable", cx),
+        Some(true),
+        "the default model's row is the selected one"
+    );
+    close_picker(cx);
+    no_default_wording(cx);
 
     // Another model, then the default's row again: that is picking none.
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-haiku", cx));
-    assert_eq!(model_shown(&composer, cx), "Haiku");
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-fable", cx));
-    assert_eq!(model_shown(&composer, cx), "Fable");
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-haiku", cx));
+    settle(cx);
+    assert_eq!(model_shown(cx), "Haiku");
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fable", cx));
+    settle(cx);
+    assert_eq!(model_shown(cx), "Fable");
     assert_eq!(composer.read_with(cx, |c, _| c.pick().model.clone()), None);
+    close_picker(cx);
 
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5252,20 +5614,20 @@ fn a_session_started_with_nothing_picked_names_the_model_shown(cx: &mut TestAppC
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
-    until(&shell, cx, "claude's models are known", |cx| {
-        composer.read_with(cx, |c, _| {
-            c.entries(Menu::Model)
-                .iter()
-                .any(|e| e.id == "model-choice-fable")
-        })
-    });
+    until(&shell, cx, "claude's models are known", models_known);
     assert_eq!(composer.read_with(cx, |c, _| c.pick().model.clone()), None);
-    assert_eq!(model_shown(&composer, cx), "Fable");
+    assert_eq!(model_shown(cx), "Fable");
 
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5303,20 +5665,30 @@ fn the_project_s_model_still_wins_and_is_marked(cx: &mut TestAppContext) {
         |cx| composer.read_with(cx, |c, _| c.pick().model.as_deref() == Some("haiku")),
     );
 
-    assert_eq!(model_shown(&composer, cx), "Haiku · the project's");
-    let rows = composer.read_with(cx, |c, _| c.entries(Menu::Model));
-    let haiku = rows.iter().find(|e| e.id == "model-choice-haiku").unwrap();
-    assert!(haiku.on);
-    // Haiku has no effort: its row says so, the one place it is said.
-    assert_eq!(haiku.note.as_deref(), Some("the project's · no effort"));
-    let fable = rows.iter().find(|e| e.id == "model-choice-fable").unwrap();
-    assert!(!fable.on);
-    assert_eq!(fable.note.as_deref(), Some("recommended"));
+    assert_eq!(model_shown(cx), "Haiku · the project's");
+    // Haiku has no effort: the label says none.
+    assert_eq!(effort_shown(cx), "");
+    open_picker(cx);
+    assert_eq!(
+        chosen_in_menu("agent-picker-model-claude-haiku", cx),
+        Some(true)
+    );
+    assert_eq!(
+        chosen_in_menu("agent-picker-model-claude-fable", cx),
+        Some(false)
+    );
+    close_picker(cx);
 
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5345,15 +5717,7 @@ fn no_picker_ever_says_chosen_by(cx: &mut TestAppContext) {
             assert!(!said.to_lowercase().contains("chosen by"), "{said:?}");
         }
     };
-    let all = |composer: &Entity<Composer>, cx: &mut VisualTestContext| {
-        let mut said = vec![
-            model_shown(composer, cx),
-            composer.read_with(cx, |c, _| c.effort_shown()),
-        ];
-        said.extend(menu_labels(composer, Menu::Model, cx));
-        said.extend(menu_labels(composer, Menu::Effort, cx));
-        said
-    };
+    let all = |cx: &mut VisualTestContext| vec![picker_said(cx)];
     // Before any session said the models.
     let user = providers_user();
     project(&user, "atlas");
@@ -5363,21 +5727,16 @@ fn no_picker_ever_says_chosen_by(cx: &mut TestAppContext) {
     until(&shell, cx, "the composer starts on claude", |cx| {
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
     });
-    never(&all(&composer, cx));
+    never(&all(cx));
     // Once they are known, a `default` that says nothing of what it stands for included.
     learn_models(&user, "atlas", "claude", "fake-small");
-    until(&shell, cx, "the models are known", |cx| {
-        composer.read_with(cx, |c, _| {
-            c.entries(Menu::Model)
-                .iter()
-                .all(|e| e.id != "models-unknown")
-        })
-    });
-    never(&all(&composer, cx));
+    until(&shell, cx, "the models are known", models_known);
+    never(&all(cx));
     // A model picked whose efforts no session said yet.
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-fake-large", cx));
-    never(&all(&composer, cx));
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fake-large", cx));
+    settle(cx);
+    never(&all(cx));
 }
 
 #[gpui_kit::test]
@@ -5400,23 +5759,31 @@ fn picking_the_default_model_s_row_while_the_project_has_its_own_model_names_the
         "the composer starts on the project's model",
         |cx| composer.read_with(cx, |c, _| c.pick().model.as_deref() == Some("haiku")),
     );
-    assert_eq!(model_shown(&composer, cx), "Haiku · the project's");
+    assert_eq!(model_shown(cx), "Haiku · the project's");
 
     // The default's row names its model: left unnamed, the project's would be taken instead.
-    cx.update(|window, cx| window.click("model-picker", cx));
-    cx.update(|window, cx| window.click("model-choice-fable", cx));
-    assert_eq!(model_shown(&composer, cx), "Fable");
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fable", cx));
+    settle(cx);
+    assert_eq!(model_shown(cx), "Fable");
     assert_eq!(
         composer
             .read_with(cx, |c, _| c.pick().model.clone())
             .as_deref(),
         Some("fable")
     );
+    close_picker(cx);
 
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5432,22 +5799,23 @@ fn the_effort_shown_is_the_one_the_model_runs_with(cx: &mut TestAppContext) {
     start(&user, "atlas", None, "hello");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
-    let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
-        composer.read_with(cx, |c, _| !c.entries(Menu::Effort).is_empty())
+        !effort_shown(cx).is_empty()
     });
 
     // Claude does not say which effort a model runs with: the middle of those it offers, the one
     // Flottille applies.
-    assert_eq!(composer.read_with(cx, |c, _| c.effort_shown()), "high");
-    assert_eq!(
-        menu_labels(&composer, Menu::Effort, cx),
-        ["low", "medium", "high", "xhigh", "max"]
-    );
-    let high = composer.read_with(cx, |c, _| c.entries(Menu::Effort)[2].clone());
-    assert!(high.on);
-    assert_eq!(high.note.as_deref(), Some("recommended"));
-    no_default_wording(&composer, cx);
+    assert_eq!(effort_shown(cx), "high");
+    open_picker(cx);
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        assert_eq!(
+            chosen_in_menu(&format!("agent-picker-effort-{level}"), cx),
+            Some(level == "high"),
+            "{level}"
+        );
+    }
+    close_picker(cx);
+    no_default_wording(cx);
 }
 
 #[gpui_kit::test]
@@ -5459,28 +5827,30 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     open_project(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
-        composer.read_with(cx, |c, _| !c.entries(Menu::Effort).is_empty())
+        !effort_shown(cx).is_empty()
     });
     settle(cx);
 
-    assert_eq!(composer.read_with(cx, |c, _| c.effort_shown()), "low");
-    assert_eq!(menu_labels(&composer, Menu::Effort, cx), ["low", "high"]);
-    let low = composer.read_with(cx, |c, _| c.entries(Menu::Effort)[0].clone());
-    assert!(low.on);
-    assert_eq!(low.note.as_deref(), Some("recommended"));
-    no_default_wording(&composer, cx);
+    assert_eq!(effort_shown(cx), "low");
+    open_picker(cx);
+    assert_eq!(chosen_in_menu("agent-picker-effort-low", cx), Some(true));
+    assert_eq!(chosen_in_menu("agent-picker-effort-high", cx), Some(false));
+    close_picker(cx);
+    no_default_wording(cx);
 
-    cx.update(|window, cx| window.click("effort-picker", cx));
-    cx.update(|window, cx| window.click("effort-choice-high", cx));
-    assert_eq!(composer.read_with(cx, |c, _| c.effort_shown()), "high");
-    cx.update(|window, cx| window.click("effort-picker", cx));
-    cx.update(|window, cx| window.click("effort-choice-low", cx));
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
+    settle(cx);
+    assert_eq!(effort_shown(cx), "high");
+    open_picker(cx);
+    cx.update(|window, cx| window.click("agent-picker-effort-low", cx));
+    settle(cx);
     assert_eq!(composer.read_with(cx, |c, _| c.pick().effort.clone()), None);
-    assert_eq!(composer.read_with(cx, |c, _| c.effort_shown()), "low");
+    assert_eq!(effort_shown(cx), "low");
 }
 
 #[gpui_kit::test]
-fn before_a_session_said_its_models_the_picker_says_they_are_not_known_yet(
+fn before_a_session_said_its_models_the_picker_says_they_are_learnt_at_the_first(
     cx: &mut TestAppContext,
 ) {
     let user = providers_user();
@@ -5492,12 +5862,8 @@ fn before_a_session_said_its_models_the_picker_says_they_are_not_known_yet(
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
     });
 
-    assert_eq!(model_shown(&composer, cx), "model not known yet");
-    assert_eq!(
-        menu_labels(&composer, Menu::Model, cx),
-        ["Claude's models are known once one of its sessions opened"]
-    );
-    no_default_wording(&composer, cx);
+    assert_eq!(model_shown(cx), "models learnt at its first session");
+    no_default_wording(cx);
 }
 
 /// A secret the daemon knows through its environment (#63).
@@ -6325,10 +6691,10 @@ fn no_visible_text_of_a_session_holds_lead(cx: &mut TestAppContext) {
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
         bar,
-        "Reading build the form. It belongs to the conversation: only the conversation takes \
-         your messages."
+        "Launched by the conversation, which talks to it. You can answer its questions or stop \
+         it."
     );
-    assert_eq!(back, "Back to the conversation");
+    assert_eq!(back, "Back");
     said.extend([bar, back]);
 
     assert!(said.iter().all(|text| !text.contains("lead")), "{said:?}");
@@ -6836,7 +7202,13 @@ fn open_row(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page is shown", |cx| {
         selected(shell, cx) == Some(Selection::Session(id.into()))
-            && shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+            && shell.read_with(cx, |s, cx| {
+                s.main().read(cx).session_page().is_some_and(|p| {
+                    !p.read(cx)
+                        .id()
+                        .starts_with(flottille_window::shell::STARTING)
+                })
+            })
     });
     settle(cx);
 }
@@ -6884,7 +7256,14 @@ fn back_from_a_session_shows_the_project_page_and_forward_shows_the_session_agai
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
-    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some()));
+    assert!(
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some_and(
+            |p| !p
+                .read(cx)
+                .id()
+                .starts_with(flottille_window::shell::STARTING)
+        ))
+    );
     // Nothing is left to go forward to, nor back before the first page.
     forward(cx);
     assert_eq!(
@@ -7035,19 +7414,25 @@ fn going_back_to_a_session_shows_the_agent_that_was_shown_there(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn back_from_the_settings_returns_to_where_the_user_was(cx: &mut TestAppContext) {
+fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx, ids) = atlas_with_sessions(&user, &["Tidy the aliases"], cx);
     open_row(&shell, &ids[0], cx);
     open_settings(&shell, cx);
 
+    // Settings is a modal over the session, no place of the history: Back closes it.
     back(cx);
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
     forward(cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Session(ids[0].clone())),
+        "nothing ahead"
+    );
 }
 
 #[gpui_kit::test]
@@ -7208,12 +7593,12 @@ fn back_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("provider-picker", cx));
+    cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
-    assert!(cx.update(|window, _| window.try_find("provider-picker-menu").is_some()));
+    assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_some()));
 
     back(cx);
-    assert!(cx.update(|window, _| window.try_find("provider-picker-menu").is_none()));
+    assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_none()));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into())),
@@ -7305,13 +7690,13 @@ fn alt_left_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppCont
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("provider-picker", cx));
+    cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
-    assert!(cx.update(|window, _| window.try_find("provider-picker-menu").is_some()));
+    assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_some()));
 
     cx.simulate_keystrokes("alt-left");
     settle(cx);
-    assert!(cx.update(|window, _| window.try_find("provider-picker-menu").is_none()));
+    assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_none()));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into())),
@@ -7397,6 +7782,7 @@ fn alt_left_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAp
 fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
+    let other = start(&user, "app", None, "another task");
     let child = worker_doing(&mcp, "WRITE", "draft the notes");
     eventually("the child replied", || {
         user.call("agent.show", json!({"agent": child})).unwrap()["agent"]["state"] == "idle"
@@ -7417,10 +7803,18 @@ fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut Tes
         session_page(&shell, cx).read_with(cx, |p, _| p.shown() == child)
     });
 
-    // The child leaves the tree while the user is elsewhere.
+    // The child leaves the tree while the user is elsewhere, long enough for the window not to
+    // keep the session's page: another session was shown since.
     cx.update(|window, cx| window.click(project_id("app"), cx));
     settle(cx);
     hidden.lock().unwrap().insert(child.clone());
+    cx.update(|window, cx| window.click(session_id(&other), cx));
+    until(&shell, cx, "the other session's page", |cx| {
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
+    });
+    settle(cx);
+    back(cx);
+    settle(cx);
     back(cx);
     assert_eq!(selected(&shell, cx), Some(Selection::Session(lead.clone())));
     let page = session_page(&shell, cx);
@@ -7625,7 +8019,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         std::slice::from_ref(&lead)
     );
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -7643,7 +8037,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
     );
 
     // Confirmed: the root and its children end.
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -7669,11 +8063,11 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         assert!(window.try_find("session-ended").is_some());
         assert!(window.try_find("session-resume").is_some());
         assert!(window.try_find("reply-field").is_none(), "no composer");
-        assert!(
-            window.try_find("rail-agent-menu").is_none(),
-            "an ended session has nothing to end"
-        );
     });
+    assert!(
+        !common::rail_menu_offered(cx),
+        "an ended session has nothing to end"
+    );
 
     // It left its place's list for its project's "Ended" group, folded, and opens from there.
     until(&shell, cx, "the session moved to Ended", |cx| {
@@ -9504,6 +9898,46 @@ fn every_switch_of_the_task_dialog_draws_its_label_and_its_hint(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn the_task_dialog_says_what_is_required_and_what_is_optional_once(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+
+    cx.update(|window, cx| window.click("add-task", cx));
+    settle(cx);
+    assert_eq!(
+        text_of("task-section-run-tag", cx).as_deref(),
+        Some("required")
+    );
+    assert_eq!(
+        text_of("task-optional", cx).as_deref(),
+        Some("Optional: everything below can stay empty")
+    );
+    cx.update(|window, _| {
+        let line = window.find("task-optional").bounds();
+        for required in ["task-name-field-label", "task-line-field-label"] {
+            assert!(
+                window.find(required).bounds().bottom() <= line.top(),
+                "{required}"
+            );
+        }
+        for optional in [
+            "task-section-kind-title",
+            "task-needs",
+            "task-section-ready-title",
+            "task-section-address-title",
+            "task-section-agents-title",
+        ] {
+            assert!(
+                window.find(optional).bounds().top() >= line.bottom(),
+                "{optional}"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn a_task_s_kinds_read_as_what_they_are(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
@@ -9690,7 +10124,7 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
                 "repositories" => &["repository-list", "tracker-row"],
                 "workspaces" => &["add-setup"],
                 "tasks" => &["add-task"],
-                "instructions" => &["add-skill", "add-command", "message-checks-text-atlas"],
+                "instructions" => &["add-skill", "add-command", "message-checks-edit-atlas"],
                 "features" => &["project-features-list"],
                 "vault" => &["project-vault-add"],
                 other => panic!("no editor known for {other}"),
@@ -11181,14 +11615,18 @@ fn a_task_s_ready_and_address_are_chosen_in_its_form(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("add-task", cx));
     settle(cx);
     cx.update(|window, _| {
-        assert!(window.find("task-ready-field-label").visible());
-        assert!(window.find("task-url-field-label").visible());
-        assert!(
-            window
-                .try_find("task-ready-line-block")
-                .is_none_or(|b| !b.visible()),
-            "no field while nothing is said"
-        );
+        assert!(window.find("task-ready-switch-label").visible());
+        assert!(window.find("task-url-switch-label").visible());
+        for hidden in [
+            "task-ready-line-block",
+            "task-ready-line",
+            "task-url-command",
+        ] {
+            assert!(
+                window.try_find(hidden).is_none_or(|b| !b.visible()),
+                "{hidden}: nothing while nothing is said"
+            );
+        }
     });
     let (name, line) = section.read_with(cx, |s, _| {
         (
@@ -11200,6 +11638,9 @@ fn a_task_s_ready_and_address_are_chosen_in_its_form(cx: &mut TestAppContext) {
         name.update(cx, |f, cx| f.set_value("web", window, cx));
         line.update(cx, |f, cx| f.set_value("npm run dev", window, cx));
     });
+    cx.update(|window, cx| window.click("task-ready-switch", cx));
+    cx.update(|window, cx| window.click("task-url-switch", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("task-ready-line", cx));
     cx.update(|window, cx| window.click("task-url-command", cx));
     settle(cx);
@@ -11209,7 +11650,7 @@ fn a_task_s_ready_and_address_are_chosen_in_its_form(cx: &mut TestAppContext) {
         // Each field is `space::MD` under the choice that asks for it, not against it.
         for (choice, field) in [
             ("task-ready-command", "task-ready-line-block"),
-            ("task-url-field-hint", "task-url-command-block"),
+            ("task-url-command", "task-url-command-block"),
         ] {
             assert_eq!(
                 window.find(field).bounds().top() - window.find(choice).bounds().bottom(),
@@ -11261,9 +11702,17 @@ fn a_task_s_ready_and_address_are_chosen_in_its_form(cx: &mut TestAppContext) {
         )
     });
     assert_eq!(shown, (Some(ReadyKind::Line), "ready in".to_owned()));
-    cx.update(|window, cx| window.click("task-ready-none", cx));
+    cx.update(|window, cx| window.click("task-ready-switch", cx));
     settle(cx);
     assert_eq!(section.read_with(cx, |s, _| s.ready_kind()), None);
+    cx.update(|window, _| {
+        assert!(
+            window
+                .try_find("task-ready-line-block")
+                .is_none_or(|b| !b.visible()),
+            "its field folds away with the switch"
+        );
+    });
     cx.update(|window, cx| window.click("task-url-address", cx));
     let url = section.read_with(cx, |s, _| {
         s.url_field(AddressKind::Address).unwrap().clone()
@@ -12287,6 +12736,84 @@ fn a_preparing_workspace_lists_its_steps_and_their_states_change_with_motion(
 }
 
 #[gpui_kit::test]
+fn a_ready_workspace_keeps_each_step_s_time_folded_and_unfolds_it_with_motion(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "atlas");
+    recipe(&user, "atlas", "sleep 0.2\n");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    cx.simulate_resize(size(px(1280.), px(1400.)));
+    open_project(&shell, "atlas", cx);
+    user.call(
+        "workspace.create",
+        json!({"project": "atlas", "name": "onboarding"}),
+    )
+    .unwrap();
+    until(&shell, cx, "the workspace is ready", |cx| {
+        card_of(&shell, Some("onboarding"), cx).is_some_and(|card| {
+            card.read_with(cx, |c, _| c.data().preparation == Preparation::Ready)
+        })
+    });
+    settle(cx);
+    let gone = |id: &str, cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.try_find(id).is_none())
+    };
+
+    // Ready: its setup is folded away, and a labelled line offers its times, folded.
+    assert!(gone("setup-onboarding", cx), "no setup block any more");
+    assert_eq!(
+        text_of("place-times-onboarding", cx).as_deref(),
+        Some("How long it took")
+    );
+    assert!(
+        gone("place-times-onboarding-body", cx),
+        "folded, its steps are not drawn"
+    );
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+    cx.update(|window, cx| window.click("place-times-onboarding", cx));
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it unfolds with motion"
+    );
+    run_for(Duration::from_secs(1), cx);
+    // The reach of the remote, then every step, the checkout too, each with its time.
+    assert_eq!(
+        text_of("made-step-onboarding-0", cx).as_deref(),
+        Some("Fetch .")
+    );
+    assert_eq!(
+        text_of("made-step-onboarding-1", cx).as_deref(),
+        Some("Check out .")
+    );
+    let steps = card_of(&shell, Some("onboarding"), cx)
+        .unwrap()
+        .read_with(cx, |c, _| c.data().made.len());
+    assert!(
+        steps >= 3,
+        "the fetch, the checkout and the recipe: {steps}"
+    );
+    for at in 0..steps {
+        assert!(
+            text_of(&format!("made-time-onboarding-{at}"), cx).is_some_and(|t| t.ends_with('s')),
+            "row {at} says how long it took: {:?}",
+            text_of(&format!("made-time-onboarding-{at}"), cx)
+        );
+    }
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+    cx.update(|window, cx| window.click("place-times-onboarding", cx));
+    assert!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "it folds away with motion"
+    );
+    run_for(Duration::from_secs(1), cx);
+    assert!(gone("place-times-onboarding-body", cx));
+}
+
+#[gpui_kit::test]
 fn a_run_row_opens_the_run_drawer_and_escape_closes_it(cx: &mut TestAppContext) {
     let user = user().with_fake_escalation();
     let folder = project(&user, "atlas");
@@ -12719,6 +13246,102 @@ fn type_folder(
 }
 
 #[gpui_kit::test]
+fn the_folder_for_projects_from_other_machines_is_typed_in_a_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    let atlas = project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let section = settings.read_with(cx, |page, _| page.travelled_folder().clone());
+    until(&shell, cx, "the folder is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    settle(cx);
+    // The page says the data folder and holds Change: no field on it, nothing to undo.
+    let shown = section.read_with(cx, |s, _| s.shown().cloned()).unwrap();
+    let data = user.path("data/flottille/projects");
+    assert_eq!(shown.folder, data.to_str().unwrap());
+    assert!(shown.own.is_none());
+    assert_eq!(
+        text_of("travelled-folder-value", cx).as_deref(),
+        data.to_str()
+    );
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-change").visible());
+        assert!(
+            window.try_find("travelled-folder-path").is_none(),
+            "no field on the page"
+        );
+        assert!(window.try_find("travelled-folder-default").is_none());
+        let made = window
+            .find("travelled-folder-made")
+            .label()
+            .unwrap()
+            .to_owned();
+        assert!(made.contains("nothing is moved"), "{made}");
+    });
+    let typed = |text: &str, cx: &mut VisualTestContext| {
+        let field = section
+            .read_with(cx, |section, _| section.field().cloned())
+            .expect("the field is made once the dialog is drawn");
+        field.update_in(cx, |field, window, cx| field.set_value(text, window, cx));
+        settle(cx);
+    };
+
+    // Change opens the dialog, its field filled with the folder kept.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-dialog-title").visible());
+        assert!(window.find("travelled-folder-path").visible());
+    });
+    assert_eq!(
+        section.read_with(cx, |s, cx| s.typed(cx)).as_deref(),
+        data.to_str()
+    );
+
+    // A folder inside a project's is refused, under the field, and the dialog stays open.
+    typed(atlas.join("others").to_str().unwrap(), cx);
+    cx.update(|window, cx| window.click("travelled-folder-save", cx));
+    until(&shell, cx, "the refusal", |cx| {
+        section.read_with(cx, |s, _| s.problem().is_some())
+    });
+    settle(cx);
+    let said = section.read_with(cx, |s, _| s.problem().unwrap().to_owned());
+    assert!(said.contains("the project atlas"), "{said}");
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-problem").visible());
+        assert!(window.find("travelled-folder-dialog-title").visible());
+    });
+
+    // A folder of the user's: kept in its file, the dialog closed, the data folder offered back.
+    typed("~/from-others", cx);
+    cx.update(|window, cx| window.click("travelled-folder-save", cx));
+    until(&shell, cx, "the folder kept", |cx| {
+        section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_some()))
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("travelled-folder-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("travelled-folder-problem").is_none());
+        assert!(window.find("travelled-folder-default").visible());
+    });
+    let text = std::fs::read_to_string(user.path("config/flottille/travelled.toml")).unwrap();
+    assert!(text.contains("from-others"), "{text}");
+
+    cx.update(|window, cx| window.click("travelled-folder-default", cx));
+    until(&shell, cx, "the data folder again", |cx| {
+        section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_none()))
+    });
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find("travelled-folder-default").is_none()));
+    assert!(!user.path("config/flottille/travelled.toml").exists());
+}
+
+#[gpui_kit::test]
 fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut TestAppContext) {
     use flottille_window::workspaces_folder::Place;
 
@@ -12759,10 +13382,14 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         user.path("work/atlas-work").to_str().unwrap()
     );
 
-    // A folder of my own: its field unfolds, and Save keeps what was typed, not what it expands to.
+    // A folder of my own: its dialog opens, and Save keeps what was typed, not what it expands
+    // to. Nothing is typed on the page.
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
-    cx.update(|window, _| assert!(window.find("workspaces-path-default").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("workspaces-dialog-title").visible());
+        assert!(window.find("workspaces-path-default").visible());
+    });
     assert!(
         !section.read_with(cx, |s, cx| s.savable(cx)),
         "nothing typed"
@@ -12781,8 +13408,27 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("path = \"~/Worktrees/<project>\""), "{text}");
     settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("workspaces-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("workspaces-path-default").is_none());
+        assert!(window.find("workspaces-change-default").visible());
+    });
+    assert_eq!(
+        text_of("workspaces-own-default", cx).as_deref(),
+        Some("~/Worktrees/<project>")
+    );
+    cx.update(|window, cx| window.click("workspaces-change-default", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("workspaces-dialog-title").visible()));
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find("workspaces-dialog-title").is_none()));
 
-    // Another kind folds the field away.
+    // Another kind folds the folder away.
     cx.update(|window, cx| window.click("workspaces-choice-default-data", cx));
     until(&shell, cx, "the daemon keeps the data folder", |cx| {
         section.read_with(cx, |s, _| {
@@ -12790,7 +13436,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         })
     });
     settle(cx);
-    cx.update(|window, _| assert!(window.try_find("workspaces-path-default").is_none()));
+    cx.update(|window, _| assert!(window.try_find("workspaces-own-default").is_none()));
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
     type_folder(&section, "~/Worktrees/<project>", cx);
@@ -12816,20 +13462,24 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     );
     cx.update(|window, cx| window.click("workspaces-choice-atlas-own", cx));
     settle(cx);
-    type_folder(&own, "/srv/trees/<project>", cx);
+    // An absolute folder the daemon can make: under this test's own tree.
+    let trees = user.path("trees");
+    let folder = format!("{}/<project>", trees.display());
+    let made = format!("{}/atlas", trees.display());
+    type_folder(&own, &folder, cx);
     cx.update(|window, cx| window.click("workspaces-save-atlas", cx));
     until(&shell, cx, "the project's own folder is kept", |cx| {
-        own.read_with(cx, |s, _| s.folder() == Some("/srv/trees/atlas"))
+        own.read_with(cx, |s, _| s.folder() == Some(made.as_str()))
     });
     settle(cx);
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(
-        text.contains("workspaces_root = \"/srv/trees/<project>\""),
+        text.contains(&format!("workspaces_root = \"{folder}\"")),
         "{text}"
     );
     assert_eq!(
         text_of("workspaces-folder-atlas", cx),
-        Some("Its workspaces are made in /srv/trees/atlas".to_owned())
+        Some(format!("Its workspaces are made in {made}"))
     );
 
     cx.update(|window, cx| window.click("workspaces-choice-atlas-data", cx));
@@ -12868,7 +13518,9 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     );
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
 
-    // Emptied: Save keeps `branch_prefix = ""`, and the daemon says so.
+    // Emptied in its dialog: Save keeps `branch_prefix = ""`, and the daemon says so.
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
         .expect("the field is made once the page is drawn");
@@ -12883,6 +13535,49 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     assert!(text.contains("branch_prefix = \"\"\n"), "{text}");
     toast_said(&shell, "Branch prefix saved", cx);
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
+    assert!(
+        !page.read_with(cx, |page, _| page.is_editing_branch_prefix()),
+        "the dialog closed"
+    );
+}
+
+#[gpui_kit::test]
+fn a_refused_branch_prefix_is_said_under_its_field_and_the_dialog_stays(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_project_settings(&shell, "atlas", cx);
+    choose_tab("setup", cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("my app", window, cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-save-atlas", cx));
+    let error = "branch-prefix-input-field-atlas-error";
+    until(&shell, cx, "the refusal is said under the field", |cx| {
+        text_of(error, cx).is_some()
+    });
+    settle(cx);
+    let said = text_of(error, cx).unwrap();
+    assert!(said.contains("must not hold spaces"), "{said}");
+    assert!(page.read_with(cx, |page, _| page.is_editing_branch_prefix()));
+    assert!(
+        !toasts(&shell, cx)
+            .iter()
+            .any(|title| title.contains("Not saved")),
+        "said under the field, not in a toast"
+    );
+    // Typing again takes the refusal away.
+    cx.update(|window, cx| window.click("branch-prefix-input-atlas", cx));
+    cx.simulate_input("x");
+    settle(cx);
+    assert!(text_of(error, cx).is_none_or(|said| said.is_empty()));
 }
 
 #[gpui_kit::test]
@@ -12930,11 +13625,13 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.simulate_resize(size(px(1280.), px(1600.)));
     let page = open_project_settings(&shell, "atlas", cx);
     choose_tab("setup", cx);
-    let warning = "branch-prefix-field-atlas-warning";
+    let warning = "branch-prefix-input-field-atlas-warning";
 
     // The prefix alone, or a prefix the format accepts, says nothing.
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
     let format = page.read_with(cx, |page, _| page.convention("branch_format").clone());
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| {
         s.type_text("^(feat|fix|chore)/[A-Z]+-[0-9]+-[a-z0-9-]+$", window, cx)
     });
@@ -12943,14 +13640,17 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     until(&shell, cx, "the daemon keeps the format", |cx| {
         format.read_with(cx, |s, _| s.saved().is_some_and(|saved| !saved.is_empty()))
     });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
-        .expect("the field is made once the page is drawn");
+        .expect("the field is made once the dialog is drawn");
     field.update_in(cx, |field, window, cx| field.set_value("feat", window, cx));
     settle(cx);
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
 
-    // A prefix the format refuses is warned about under the prefix, and still savable.
+    // A prefix the format refuses is warned about under the prefix's field, and still savable.
     field.update_in(cx, |field, window, cx| {
         field.set_value("feature", window, cx)
     });
@@ -12963,7 +13663,6 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.update(|window, _| {
         let y = |id| window.find(id).bounds().origin.y;
         assert!(y("branch-prefix-input-atlas") < y(warning));
-        assert!(y(warning) < y("branch-format-field-atlas-label"));
     });
 
     // A prefix the format accepts again takes the warning away.
@@ -12991,7 +13690,10 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     );
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
 
-    // A pattern that is no regular expression: refused under its field, nothing written.
+    // A pattern that is no regular expression, typed in its dialog: refused under its field,
+    // nothing written.
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| s.type_text("^(feat", window, cx));
     settle(cx);
     assert!(format.read_with(cx, |s, cx| s.savable(cx)));
@@ -13003,7 +13705,7 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     assert!(problem.contains("unclosed group"), "{problem}");
     settle(cx);
     assert_eq!(
-        text_of("branch-format-field-atlas-error", cx),
+        text_of("branch-format-input-field-atlas-error", cx),
         Some(problem.clone())
     );
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
@@ -13030,6 +13732,15 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(text.contains("branch_format = "), "{text}");
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
+    assert!(
+        !format.read_with(cx, |s, _| s.is_open()),
+        "the dialog closed"
+    );
+    settle(cx);
+    assert_eq!(
+        text_of("branch-format-value-atlas", cx).as_deref(),
+        Some(pattern)
+    );
 
     // The template, under the message checks: the Instructions tab is tall.
     cx.simulate_resize(size(px(1280.), px(3200.)));
@@ -13038,6 +13749,8 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
         page.convention("pull_request_template").clone()
     });
     let written = "## Why\n\n## How to verify\n";
+    cx.update(|window, cx| window.click("pull-request-template-edit-atlas", cx));
+    settle(cx);
     template.update_in(cx, |s, window, cx| s.type_text(written, window, cx));
     settle(cx);
     cx.update(|window, cx| window.click("pull-request-template-save-atlas", cx));
@@ -13200,7 +13913,11 @@ fn the_project_page_says_when_the_default_cannot_be_followed(cx: &mut TestAppCon
 }
 
 /// The bounds of the element `id` of the open window.
-fn bounds_of(cx: &mut VisualTestContext, id: String) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+fn bounds_of(
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
     cx.update(|window, _| window.find(id).bounds())
 }
 
@@ -13221,32 +13938,239 @@ fn lead_and_two_workers<'a>(
     (lead, first, second, cx)
 }
 
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// The middle of the vertical line a turn draws: its left border, one pixel wide.
+fn line_x(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.left() + gpui_kit::px(0.5)
+}
+
+/// Where a turn meets its row: its bottom border, one pixel high.
+fn turn_y(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.bottom() - gpui_kit::px(0.5)
+}
+
+/// The turn of the kit's connector on the rail's row `row`.
+fn turn_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The line that goes on below the turn on the row `row`.
+fn below_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_below_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The shape the state icon of the row `row` is drawn with, and the bounds of that shape.
+fn glyph_of(cx: &mut VisualTestContext, row: &str) -> (Mark, gpui_kit::Bounds<gpui_kit::Pixels>) {
+    let scope = format!("rail-mark-{row}");
+    cx.update(|window, _| {
+        let within = window.within(scope.clone());
+        [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| {
+            within
+                .try_find(mark_id(mark))
+                .map(|found| (mark, found.bounds()))
+        })
+        .unwrap_or_else(|| panic!("no icon drawn in {scope}"))
+    })
+}
+
 #[gpui_kit::test]
-fn a_child_s_elbow_turns_at_the_middle_of_its_mark(cx: &mut TestAppContext) {
+fn a_parent_s_line_leaves_from_the_middle_of_its_icon(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let (mark, icon) = glyph_of(cx, &lead);
+    assert_eq!(mark, Mark::Hollow, "a lead between its turns");
+    let turn = bounds_of(cx, turn_of(&first));
+    assert!(
+        near(line_x(turn), icon.center().x),
+        "under the middle of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+    assert!(
+        near(turn.top(), icon.bottom()),
+        "from the bottom of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_ends_at_its_icon_s_middle(cx: &mut TestAppContext) {
     let user = team_user();
     let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
     for child in [&first, &second] {
-        let row = bounds_of(cx, format!("rail-row-{child}"));
-        let turn = bounds_of(cx, format!("elbow-turn-{child}"));
-        let mark = bounds_of(cx, format!("rail-mark-{child}"));
-        let name = bounds_of(cx, format!("rail-name-{child}"));
-        let wrapper = bounds_of(cx, format!("rail-agent-{child}"));
-        // The line of the turn is the last pixel of its box.
-        let at = turn.bottom() - gpui_kit::px(0.5);
+        let (mark, icon) = glyph_of(cx, child);
+        assert_eq!(mark, Mark::Spinner, "a worker in its turn");
+        let turn = bounds_of(cx, turn_of(child));
         assert!(
-            f32::from(at - mark.center().y).abs() <= 1.,
-            "at the middle of the mark: {turn:?} {mark:?} {row:?}"
+            near(turn.right(), icon.left()),
+            "against the left side of the drawn icon: {turn:?} {icon:?}"
         );
         assert!(
-            at > name.top() && at < row.bottom() - gpui_kit::px(4.),
-            "in the row, not at its bottom: {turn:?} {name:?} {row:?}"
-        );
-        assert!(
-            turn.right() <= row.left() && turn.left() > wrapper.left(),
-            "it runs into the row from the left: {turn:?} {row:?} {wrapper:?}"
+            near(turn_y(turn), icon.center().y),
+            "at the vertical middle of the icon: {turn:?} {icon:?}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_two_line_row_is_met_at_its_icon_not_between_its_lines(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let turn = bounds_of(cx, turn_of(&first));
+    let (_, icon) = glyph_of(cx, &first);
+    let name = bounds_of(cx, format!("rail-name-{first}"));
+    let said = bounds_of(cx, format!("rail-runs-on-{first}"));
+    assert!(
+        f32::from(icon.center().y - name.center().y).abs() <= 1.,
+        "the icon sits on the first line: {icon:?} {name:?}"
+    );
+    let at = turn_y(turn);
+    assert!(
+        at > name.top() && at < name.bottom() && at < said.top(),
+        "the turn meets the first line, not between the two: {turn:?} {name:?} {said:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_line_stops_at_the_last_child(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
+
+    let below = bounds_of(cx, below_of(&first));
+    let last = bounds_of(cx, turn_of(&second));
+    let (_, icon) = glyph_of(cx, &second);
+    assert!(
+        near(below.left(), last.left()),
+        "one line down to the last child: {below:?} {last:?}"
+    );
+    assert!(
+        near(turn_y(last), icon.center().y),
+        "it ends in the last child's turn: {last:?} {icon:?}"
+    );
+    cx.update(|window, _| {
+        assert!(
+            window.try_find(below_of(&second)).is_none(),
+            "nothing runs on below the last child"
+        );
+        assert!(
+            window
+                .try_find(gpui_design_system::tie_through_id(
+                    gpui_kit::ElementId::Name(second.clone().into()),
+                    0
+                ))
+                .is_none(),
+            "nothing runs past the last child"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds_and_folds(
+    cx: &mut TestAppContext,
+) {
+    // The clock is the test's, so that the wake can come due.
+    let user = team_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (lead, mcp, _) = lead_in_w(&user);
+    let (first, _a) = worker(&user, &mcp, "build the form");
+    let (_second, _b) = worker(&user, &mcp, "write the tests");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the three agents", |cx| {
+        rail_ids(&page, cx).len() == 3
+    });
+    settle(cx);
+    let waiting = format!("rail-waiting-{lead}");
+    let meets = |cx: &mut VisualTestContext| {
+        let (_, icon) = glyph_of(cx, &lead);
+        let turn = bounds_of(cx, turn_of(&first));
+        assert!(
+            near(turn.top(), icon.bottom()) && near(line_x(turn), icon.center().x),
+            "from the bottom of the root's icon: {turn:?} {icon:?}"
+        );
+        icon
+    };
+    let alone = meets(cx);
+
+    // Its second line unfolds: its icon moves up with its first line, and the line with it.
+    let woken = mcp.call("wake", json!({"minutes": 20, "why": "the build"}));
+    assert!(!woken.error, "{}", woken.text);
+    until(&shell, cx, "the root says what it waits for", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_some())
+    });
+    settle(cx);
+    let waits = meets(cx);
+    assert!(
+        waits.top() < alone.top(),
+        "it moved up: {alone:?} {waits:?}"
+    );
+
+    // It folds away as the wake comes due, over the panel's duration, which passes only as the
+    // clock moves: the icon comes back down, and the line with it.
+    user.call("test.advance", json!({"ms": 21 * 60_000}))
+        .unwrap();
+    until_time_passes(&shell, cx, "the waiting line folded away", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_none())
+    });
+    settle(cx);
+    let back = meets(cx);
+    assert!(near(back.top(), alone.top()), "{alone:?} {back:?}");
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_follows_its_icon_as_it_swaps(cx: &mut TestAppContext) {
+    let user = team_user();
+    // The child's turn lasts until the test releases it: running, then idle.
+    user.fake_script(json!({"turns": [
+        {"when": "HOLD", "do": [{"hold": "release"}]},
+    ]}));
+    let (lead, mcp, _) = lead_in_w(&user);
+    let child = worker_doing(&mcp, "HOLD", "build the form");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the child", |cx| {
+        rail_ids(&page, cx).len() == 2
+    });
+    settle(cx);
+    until(&shell, cx, "the child runs", |cx| {
+        glyph_of(cx, &child).0 == Mark::Spinner
+    });
+    settle(cx);
+
+    // Its turn ends: its spinner swaps to the idle ring, which grows in from smaller.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the child's icon swaps", |cx| {
+        glyph_of(cx, &child).0 == Mark::Hollow
+    });
+    let mut mid = 0;
+    for _ in 0..30 {
+        let (mark, icon) = glyph_of(cx, &child);
+        let turn = bounds_of(cx, turn_of(&child));
+        assert!(
+            near(turn.right(), icon.left()),
+            "against the left side of the icon as drawn now: {turn:?} {icon:?}"
+        );
+        if mark == Mark::Hollow && f32::from(icon.size.width) < 7.9 {
+            mid += 1;
+        }
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert!(mid > 0, "sampled while the icon swaps");
 }
 
 #[gpui_kit::test]
@@ -13254,9 +14178,9 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     let user = team_user();
     let (lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
-    let first_turn = bounds_of(cx, format!("elbow-turn-{first}"));
-    let below = bounds_of(cx, format!("elbow-below-{first}"));
-    let second_turn = bounds_of(cx, format!("elbow-turn-{second}"));
+    let first_turn = bounds_of(cx, turn_of(&first));
+    let below = bounds_of(cx, below_of(&first));
+    let second_turn = bounds_of(cx, turn_of(&second));
     let first_row = bounds_of(cx, format!("rail-agent-{first}"));
     assert_eq!(below.left(), first_turn.left(), "one line");
     assert_eq!(below.left(), second_turn.left(), "one line");
@@ -13277,7 +14201,7 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     );
     cx.update(|window, _| {
         assert!(
-            window.try_find(format!("elbow-below-{second}")).is_none(),
+            window.try_find(below_of(&second)).is_none(),
             "nothing goes on past the last child"
         );
         assert!(
@@ -13310,7 +14234,9 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
         true => connector(),
         false => std::os::unix::net::UnixStream::connect(&socket),
     });
-    // Before the window asks anything.
+    // Before the window asks anything. It gives up on a Flottille after two seconds, not thirty.
+    let limit = Duration::from_secs(2);
+    link::not_answering_after_on_this_thread(limit);
     let asked = Instant::now();
     let (shell, cx) = window(&user, connect, 1280., cx);
     let restarted = Arc::new(AtomicUsize::new(0));
@@ -13339,7 +14265,7 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
         &shell,
         cx,
         "the window says Flottille does not answer",
-        || asked.elapsed() < link::NOT_ANSWERING + Duration::from_secs(20),
+        || asked.elapsed() < limit + Duration::from_secs(20),
         |cx| {
             assert!(
                 text_of("add-first-project", cx).is_none(),
@@ -13348,11 +14274,7 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
             text_of("not-answering-title", cx).is_some()
         },
     );
-    assert!(
-        asked.elapsed() >= link::NOT_ANSWERING,
-        "{:?}",
-        asked.elapsed()
-    );
+    assert!(asked.elapsed() >= limit, "{:?}", asked.elapsed());
     assert_eq!(
         text_of("not-answering-title", cx).as_deref(),
         Some("Flottille is not answering")
@@ -13400,4 +14322,87 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
     folded.store(true, Ordering::SeqCst);
     settle(cx);
     assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
+}
+
+// ── A dialog open holds the update back, Settings left open does not (#1572) ─────────────────
+
+/// How many connections hold this machine's update back, as the daemon says it.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_new_task_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    assert_eq!(update_holds(&user), 0);
+
+    // A dialog its page draws, not the window's host of dialogs.
+    cx.update(|window, cx| window.click("add-task", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("task-modal-cancel", cx));
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
+}
+
+#[gpui_kit::test]
+fn an_edit_dialog_of_settings_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the default is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    settle(cx);
+
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    until(&shell, cx, "the hold let go, Settings still open", |_| {
+        update_holds(&user) == 0
+    });
+}
+
+#[gpui_kit::test]
+fn settings_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    settle(cx);
+    settle(cx);
+
+    // Every edit in Settings is a dialog, which holds: Settings itself does not. A hold is taken
+    // on a thread of its own: time for one to reach the daemon.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    settle(cx);
+    assert_eq!(update_holds(&user), 0);
+}
+
+#[gpui_kit::test]
+fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+
+    // The project's settings go with their dialog open, as when the project is removed or its
+    // machine leaves: nothing is left to close the dialog.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("atlas".into()), window, cx)
+    });
+    // Their modal folds out, then they are let go.
+    settle(cx);
+
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }

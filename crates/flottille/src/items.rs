@@ -109,6 +109,9 @@ pub struct Fetched {
     pub created_at: Option<u64>,
     /// Its checks, reviews and comments were read; a listed one keeps those stored.
     pub detailed: bool,
+    /// Who merged it, when the forge's read of the pull request says it (`gh pr view`): the
+    /// history of the item need not be read to say who made a merge (`who`).
+    pub merged_by: Option<String>,
 }
 
 impl Fetched {
@@ -123,6 +126,7 @@ impl Fetched {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -207,6 +211,9 @@ pub struct Items {
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
     /// its last round found: `items.list` says it of each source.
     mine_unknown: crate::locks::Lock<HashMap<String, String>>,
+    /// Rung when items were stored or the user was learned: what blocks a session may have
+    /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
+    pub stored: tokio::sync::Notify,
 }
 
 /// A source of a project, as the maps of [`Items`] know it.
@@ -496,6 +503,14 @@ impl Reader {
         }
     }
 
+    /// The forge whose history says who made a change; none for Jira, whose `acli` gives none.
+    fn history_forge(&self) -> Option<&forge::Forge> {
+        match self {
+            Reader::Pulls(pulls) => Some(pulls.forge()),
+            Reader::Tickets(tickets) => tickets.forge(),
+        }
+    }
+
     /// The forge whose user `mine` is said of, when it can say it.
     fn forge(&self) -> Option<&forge::Forge> {
         match self {
@@ -519,8 +534,15 @@ async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
     let me = forge::me(found).await;
     if let Some(me) = &me {
         daemon.items.me.lock().unwrap().insert(host, me.clone());
+        daemon.items.stored.notify_one();
     }
     me
+}
+
+/// Whom the forges said the user is, each forge's: what tells the user apart from the others a
+/// pull request or a ticket names (`blocked`).
+pub(crate) fn me_names(daemon: &Daemon) -> Vec<String> {
+    daemon.items.me.lock().unwrap().values().cloned().collect()
 }
 
 /// Whether `item` was opened by, or is assigned to, `me`.
@@ -626,6 +648,7 @@ fn flush(
         .map_err(|error| format!("the items could not be stored: {error}"))?;
     crate::subscriptions::items(daemon, project, &items, &events);
     crate::extensions::heard(daemon, &events);
+    daemon.items.stored.notify_one();
     Ok(true)
 }
 
@@ -937,6 +960,7 @@ async fn read_round(
     let (mut items, mut events) = (Vec::new(), Vec::new());
     let mut listed_keys = Vec::new();
     let followed = followed_work_items(daemon, &project.name);
+    let subscribed = crate::subscriptions::all(daemon);
     for mut fetched in listing.items {
         let item = &mut fetched.item;
         item.project = project.name.clone();
@@ -998,11 +1022,36 @@ async fn read_round(
                 .created_at
                 .zip(cursor.first_at)
                 .is_some_and(|(made, first_at)| made + OVERLAP_MS < first_at);
-            events.extend(
-                events_of(old, &fetched)
-                    .into_iter()
-                    .filter(|(name, _)| !(*name == "item.opened" && made_before)),
-            );
+            let mut found: Vec<_> = events_of(old, &fetched)
+                .into_iter()
+                .filter(|(name, _)| !(*name == "item.opened" && made_before))
+                .collect();
+            // Read once, for a change someone made; never on a poll that found none, and for an
+            // item someone waits for alone: the others' changes need no author.
+            if crate::subscriptions::watches(&subscribed, &fetched.item) {
+                let item = &fetched.item;
+                let made = crate::posts::changes_of(
+                    daemon,
+                    &project.name,
+                    &item.source,
+                    &item.repository,
+                    &item.key,
+                );
+                crate::who::attribute(
+                    crate::who::Read {
+                        forge: reader.history_forge(),
+                        number: &fetched.item.key,
+                        me: me.as_deref(),
+                        since: old.map(|old| old.seen_at.saturating_sub(OVERLAP_MS)),
+                        round: old.map(|old| old.seen_at),
+                        merged_by: fetched.merged_by.as_deref(),
+                        made: &made,
+                    },
+                    &mut found,
+                )
+                .await;
+            }
+            events.extend(found);
         }
         items.push(fetched.item);
         if items.len() >= BATCH && !flush(daemon, &project.name, &mut items, &mut events)? {
@@ -1035,12 +1084,16 @@ async fn read_round(
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         events.extend(events_of(Some(old), &fetched));
         items.push(fetched.item);
     }
     if !flush(daemon, &project.name, &mut items, &mut events)? {
         return Ok(None);
+    }
+    if first {
+        crate::subject::project_read(daemon, &project.name);
     }
     if sweep || first {
         daemon
@@ -1053,12 +1106,15 @@ async fn read_round(
     Ok(Some(listing.note))
 }
 
-/// The checks as one mark: `failing` when one fails, else `pending` when one runs, else `passing`.
+/// The checks as one mark: `failing` when one fails, else `pending` when one runs, else `stopped`
+/// when one was stopped, else `passing`.
 fn mark(checks: &[Check]) -> &'static str {
     if checks.iter().any(|c| c.state == "failing") {
         "failing"
     } else if checks.iter().any(|c| c.state == "pending") {
         "pending"
+    } else if checks.iter().any(|c| c.state == "stopped") {
+        "stopped"
     } else {
         "passing"
     }
@@ -1452,6 +1508,7 @@ mod tests {
             reviews: Vec::new(),
             created_at: None,
             detailed: true,
+            merged_by: None,
         }
     }
 
@@ -1561,6 +1618,7 @@ mod tests {
             reviews: vec![said("dave")],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         // The decision went from none to approved: that is an approval too.
@@ -1612,6 +1670,7 @@ mod tests {
             ],
             created_at: None,
             detailed: true,
+            merged_by: None,
         };
         let events = events_of(Some(&old), &new);
         assert_eq!(names(&events), ["item.reviewed", "item.approved"]);

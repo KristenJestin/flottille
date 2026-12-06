@@ -3,39 +3,59 @@
 //! row in the settings, Settings and New workspace), the composer that starts a session, then its
 //! tabs: **Work**, one column of the project's places (`main` first, then the workspaces from the
 //! newest), each with its sessions and the task runs going on there, the ended runs folded at the
-//! bottom; **Pull requests**, **Tickets**, and **Specs** while Specs is on. Each place is its own
-//! view: a session changing redraws its block, a letter typed in the composer redraws neither.
+//! bottom; **Pull requests**, **Tickets**, **Specs** while Specs is on, and **Progress** for a
+//! project that declares a tracker: its milestones and their tickets (`progress.rs`). Each place is
+//! its own view: a session changing redraws its block, a letter typed in the composer redraws
+//! neither.
 
 mod ended;
+mod machine;
 mod place;
 
 pub use ended::EndedRuns;
+pub use machine::{MachineBlock, MachineSessions};
 pub use place::{PlaceBlock, block_id, session_end_id, session_menu_id, session_row_id};
+
+/// The block of the sessions of the machine `machine` on a shared project's page.
+pub fn machine_block_id(machine: &str) -> ElementId {
+    ElementId::Name(format!("machine-block-{machine}").into())
+}
+
+/// The time ago of the row of the session `id` of another machine.
+pub fn machine_session_ago_id(id: &str) -> ElementId {
+    ElementId::Name(format!("machine-session-ago-{id}").into())
+}
+
+/// The machine's icon on the row of the session `id` of another machine.
+pub fn machine_session_mark_id(id: &str) -> ElementId {
+    ElementId::Name(format!("machine-session-mark-{id}").into())
+}
 
 use std::collections::HashMap;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Chip, Field, Icon, Modal, PageHeader, Tabs, Toast, Type, changing, enter, fade,
-    follow_theme, icon, palette, presence, selectable, space, toast,
+    Button, Chip, Field, Icon, PageHeader, Tabs, Toast, Type, changing, enter, fade, follow_theme,
+    icon, palette, presence, selectable, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div, point, px,
+    Subscription, TestSupportExt as _, Window, div, point, px,
 };
 
 use crate::actions::{Command, Details, RepositoryStatus};
 use crate::composer::Composer;
 use crate::items::{Kind, ProjectItems};
 use crate::model::{Place, Preparation};
+use crate::progress::ProgressPage;
 use crate::project_settings::Reveal;
 use crate::repositories::ProjectRepositories;
 use crate::runs::{CommandRow, arrange};
-use crate::shell::{Selection, Shell};
+use crate::shell::Selection;
 use crate::tasks::{ProjectTasks, TaskInfo};
 
 /// A session as its place lists it.
@@ -68,6 +88,9 @@ pub struct PlaceData {
     pub preparation: Preparation,
     /// Each step of its preparation; none for `main`.
     pub steps: Vec<crate::model::SetupLine>,
+    /// How long it took to be ready, from the request; none before, and for `main`.
+    pub total_ms: Option<u64>,
+    pub made: Vec<crate::model::SetupLine>,
     pub sessions: Vec<SessionLine>,
 }
 
@@ -79,6 +102,11 @@ pub struct ProjectData {
     pub folder: String,
     pub repositories: Vec<String>,
     pub places: Vec<PlaceData>,
+    /// It declares a tracker: its Progress tab shows.
+    pub tracked: bool,
+    /// Its sessions on the other machines that have it, one block a machine, this machine first
+    /// when another machine's page of it is shown (#1266).
+    pub machines: Vec<MachineSessions>,
 }
 
 /// A repository's name on the page: the project's own name for the folder itself.
@@ -111,6 +139,8 @@ pub enum PageTab {
     Work,
     /// One of the lists: which one is the items' own.
     Lists,
+    /// The milestones of the tracker and their tickets.
+    Progress,
 }
 
 /// What the tabs say of the lists, kept so that the page is drawn again only when it changes.
@@ -122,7 +152,7 @@ struct ListsSaid {
 }
 
 pub struct ProjectPage {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     name: String,
     folder: String,
     repositories: Vec<String>,
@@ -133,6 +163,10 @@ pub struct ProjectPage {
     places: Vec<Place>,
     /// The blocks as drawn: one that comes unfolds, one that goes folds away.
     place_rows: gpui_design_system::Listing<Place>,
+    /// The blocks of its other machines' sessions, and their machines as drawn.
+    machine_blocks: HashMap<String, Entity<MachineBlock>>,
+    machines: Vec<String>,
+    machine_rows: gpui_design_system::Listing<String>,
     composer: Entity<Composer>,
     new_workspace: Entity<NewWorkspace>,
     /// Its tasks and runs, and the run drawer.
@@ -143,6 +177,10 @@ pub struct ProjectPage {
     repositories_section: Entity<ProjectRepositories>,
     /// Its pull requests and tickets.
     items: Entity<ProjectItems>,
+    /// Whether the project declares a tracker: its Progress tab shows.
+    tracked: bool,
+    /// What the Progress tab shows, read when the tab is chosen and dropped when it is left.
+    progress: Option<Entity<ProgressPage>>,
     tab: PageTab,
     /// A tab was chosen since the page opened: its content enters at once, not after the
     /// page's own entrance.
@@ -159,7 +197,7 @@ pub struct ProjectPage {
 
 impl ProjectPage {
     pub fn new(
-        shell: WeakEntity<Shell>,
+        shell: crate::commands::ShellOf,
         name: String,
         composer: Entity<Composer>,
         new_workspace: Entity<NewWorkspace>,
@@ -201,12 +239,17 @@ impl ProjectPage {
             blocks: Vec::new(),
             places: Vec::new(),
             place_rows: gpui_design_system::Listing::default(),
+            machine_blocks: HashMap::new(),
+            machines: Vec::new(),
+            machine_rows: gpui_design_system::Listing::default(),
             composer,
             new_workspace,
             tasks,
             ended,
             repositories_section,
             items,
+            tracked: false,
+            progress: None,
             tab: PageTab::Work,
             switched: false,
             lists: ListsSaid::default(),
@@ -216,6 +259,11 @@ impl ProjectPage {
             _subscriptions: subscriptions,
             renders: 0,
         }
+    }
+
+    /// The machine the page is of (`None`: this one).
+    pub fn machine(&self) -> Option<&str> {
+        self.shell.machine()
     }
 
     pub fn name(&self) -> &str {
@@ -262,12 +310,33 @@ impl ProjectPage {
             .cloned()
     }
 
-    /// Shows Work, or the lists.
+    /// The Progress tab's page, while that tab is the one shown.
+    pub fn progress(&self) -> Option<&Entity<ProgressPage>> {
+        self.progress.as_ref()
+    }
+
+    /// Shows Work, the lists, or Progress (a project that declares no tracker has none). Opening
+    /// Progress reads it, as its page did when it opened; leaving it drops what it held.
     pub fn choose(&mut self, tab: PageTab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            cx.notify();
+        let tab = match tab {
+            PageTab::Progress if !self.tracked => PageTab::Work,
+            tab => tab,
+        };
+        if self.tab == tab {
+            return;
         }
+        self.tab = tab;
+        self.progress = match tab {
+            PageTab::Progress => {
+                let (shell, name) = (self.shell.clone(), self.name.clone());
+                let made = cx.new(|cx| ProgressPage::new(shell, name, cx));
+                let reading = made.clone();
+                cx.defer(move |cx| reading.update(cx, |page, cx| page.read(cx)));
+                Some(made)
+            }
+            _ => None,
+        };
+        cx.notify();
     }
 
     /// Each repository and the branch it is on, once known: the header's chips, drawn for a
@@ -304,11 +373,53 @@ impl ProjectPage {
         }
     }
 
+    /// The blocks of the other machines' sessions, each unfolding as its machine comes to have
+    /// the project and folding away as it goes.
+    fn machine_items(&mut self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+        let (at, reduce) = (cx.background_executor().now(), cx.reduce_motion());
+        self.machine_rows.sync(
+            self.machines
+                .iter()
+                .map(|name| (name.clone(), name.clone())),
+            at,
+            reduce,
+        );
+        // A block that leaves keeps its sessions until it has folded away.
+        let drawn: Vec<String> = self.machine_rows.rows().map(|r| r.key.to_owned()).collect();
+        self.machine_blocks.retain(|name, _| drawn.contains(name));
+        self.machine_rows
+            .rows()
+            .filter_map(|row| {
+                let block = self.machine_blocks.get(row.key)?.clone();
+                Some(
+                    gpui_design_system::Item::new(
+                        ElementId::Name(format!("machine-item-{}", row.key).into()),
+                        row.placement,
+                        block,
+                    )
+                    .gap(space::SM)
+                    .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    /// The blocks of the other machines' sessions, by machine.
+    pub fn machine_block(&self, machine: &str) -> Option<&Entity<MachineBlock>> {
+        self.machine_blocks.get(machine)
+    }
+
     /// Brings the page up to `data`; a block whose data did not change is not drawn again.
     pub fn set(&mut self, data: ProjectData, cx: &mut Context<Self>) {
         let mut changed = self.folder != data.folder || self.repositories != data.repositories;
         self.folder = data.folder;
         self.repositories = data.repositories;
+        // The tracker was taken off while its tab was shown: the page goes back to Work.
+        changed |= self.tracked != data.tracked;
+        self.tracked = data.tracked;
+        if !self.tracked && self.tab == PageTab::Progress {
+            self.choose(PageTab::Work, cx);
+        }
         let mut old = std::mem::take(&mut self.blocks);
         let mut blocks = Vec::new();
         let places: Vec<Place> = data.places.iter().map(|p| p.place.clone()).collect();
@@ -333,6 +444,19 @@ impl ProjectPage {
             blocks.push(block);
         }
         self.blocks = blocks;
+        let machines: Vec<String> = data.machines.iter().map(|m| m.machine.clone()).collect();
+        changed |= self.machines != machines;
+        self.machines = machines;
+        for sessions in data.machines {
+            match self.machine_blocks.get(&sessions.machine) {
+                Some(block) => block.update(cx, |block, cx| block.set(sessions, cx)),
+                None => {
+                    let (shell, name) = (self.shell.clone(), sessions.machine.clone());
+                    let block = cx.new(|_| MachineBlock::new(shell, sessions));
+                    self.machine_blocks.insert(name, block);
+                }
+            }
+        }
         self.runs_moved(cx);
         if changed {
             cx.notify();
@@ -440,6 +564,17 @@ impl ProjectPage {
                 block.update(cx, |_, cx| cx.notify());
             }
         }
+        for block in page
+            .read(cx)
+            .machine_blocks
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if block.read(cx).times_changed(now) {
+                block.update(cx, |_, cx| cx.notify());
+            }
+        }
     }
 }
 
@@ -458,6 +593,9 @@ impl Render for ProjectPage {
             }
         }
         let pad = if self.narrow { space::LG } else { space::XXL };
+        // Synced on every frame, also while another tab is shown, so that a block that left
+        // meanwhile does not fold away when Work comes back.
+        let machine_items = self.machine_items(cx);
         let key = |part: &str| ElementId::Name(format!("enter-{}-{part}", self.name).into());
         let new_workspace = self.new_workspace.clone();
         // A project of one repository has no chip: its folder is its repository.
@@ -514,15 +652,20 @@ impl Render for ProjectPage {
             header
         };
 
-        // The tabs: Work, the two lists, and Specs while it is on.
+        // The tabs: Work, the two lists, Specs while it is on, and Progress while the project
+        // declares a tracker.
+        let progress_at = 3 + usize::from(self.lists.specs.is_some());
         let chosen = match (self.tab, self.lists.chosen) {
             (PageTab::Work, _) => 0,
             (PageTab::Lists, Some(Kind::Pulls)) => 1,
             (PageTab::Lists, Some(Kind::Tickets)) => 2,
             (PageTab::Lists, None) => 3,
+            (PageTab::Progress, _) => progress_at,
         };
+        let (shell, project) = (self.shell.clone(), self.name.clone());
         let this = cx.entity().downgrade();
         let items = self.items.clone();
+        let tracked = self.tracked;
         let tabs = Tabs::new("project-tabs", "Project", chosen)
             .tab("work", "Work")
             .counted("pulls", "Pull requests", self.lists.counts[0].to_string())
@@ -530,16 +673,19 @@ impl Render for ProjectPage {
             .when_some(self.lists.specs, |tabs, count| {
                 tabs.counted("specs", "Specs", count.to_string())
             })
+            .when(self.tracked, |tabs| tabs.tab("progress", "Progress"))
             .on_choose(move |at, _, cx| {
-                let tab = if at == 0 {
-                    PageTab::Work
-                } else {
-                    PageTab::Lists
+                let tab = match at {
+                    0 => PageTab::Work,
+                    at if at == progress_at && tracked => PageTab::Progress,
+                    _ => PageTab::Lists,
                 };
                 match at {
                     1 => items.update(cx, |items, cx| items.choose(Kind::Pulls, cx)),
                     2 => items.update(cx, |items, cx| items.choose(Kind::Tickets, cx)),
-                    3 => items.update(cx, |items, cx| items.choose_specs(cx)),
+                    3 if tab == PageTab::Lists => {
+                        items.update(cx, |items, cx| items.choose_specs(cx))
+                    }
                     _ => {}
                 }
                 this.update(cx, |page, cx| {
@@ -547,6 +693,13 @@ impl Render for ProjectPage {
                     page.choose(tab, cx);
                 })
                 .ok();
+                // Not inside the page's own update: the shell keeps the history, and feeds the
+                // Progress page the sessions it shows.
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.tab_chosen(&project, tab == PageTab::Progress, cx)
+                    })
+                    .ok();
             });
 
         let shown = match self.tab {
@@ -579,16 +732,22 @@ impl Render for ProjectPage {
                         )
                         .gap(space::SM)
                     }))
+                    .children(machine_items)
                     .child(self.ended.clone())
                     .test_support()
                     .into_any_element()
             }
             PageTab::Lists => self.items.clone().into_any_element(),
+            PageTab::Progress => match &self.progress {
+                Some(progress) => progress.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         };
         let shown_key = match chosen {
             0 => "work",
             1 => "pulls",
             2 => "tickets",
+            at if at == progress_at && self.tracked => "progress",
             _ => "specs",
         };
         let column = div()
@@ -602,7 +761,18 @@ impl Render for ProjectPage {
             .flex_col()
             .gap(space::XXL)
             .child(enter(key("header"), 0, header))
-            .child(enter(key("composer"), 1, self.composer.clone()))
+            // What writes is held while the machine in front takes no change; the tabs still read.
+            .child(enter(
+                key("composer"),
+                1,
+                crate::machines::hold_unless_off(
+                    div()
+                        .id("project-composer-held")
+                        .child(self.composer.clone()),
+                    window,
+                    cx,
+                ),
+            ))
             .child(
                 div()
                     .flex()
@@ -613,7 +783,11 @@ impl Render for ProjectPage {
                     .child(enter(
                         key(shown_key),
                         if self.switched { 0 } else { 3 },
-                        shown,
+                        crate::machines::hold_unless_covered(
+                            div().id("project-shown-held").child(shown),
+                            window,
+                            cx,
+                        ),
                     )),
             )
             // The form's dialog stays in the tree whatever the tab.
@@ -706,7 +880,7 @@ const PREVIEW_AFTER: std::time::Duration = std::time::Duration::from_millis(300)
 /// branch, and a button that creates it, as `flottille workspace create` does (the command line
 /// keeps `--offline`; the window always fetches).
 pub struct NewWorkspace {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     open: bool,
     name: Entity<InputState>,
@@ -739,9 +913,14 @@ pub struct NewWorkspace {
 }
 
 impl NewWorkspace {
+    /// The shell as the form's machine asks it: its project's page is of the same machine.
+    pub fn shell(&self) -> &crate::commands::ShellOf {
+        &self.shell
+    }
+
     /// The form of one project: a name asked in it is answered in it.
     pub fn new(
-        shell: WeakEntity<Shell>,
+        shell: crate::commands::ShellOf,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -923,9 +1102,7 @@ impl NewWorkspace {
                         project: this.project.clone(),
                         ticket: typed,
                     };
-                    this.shell
-                        .update(cx, |shell, _| shell.perform(command))
-                        .ok();
+                    this.shell.perform(command, cx);
                 }
             })
             .ok();
@@ -1019,9 +1196,7 @@ impl NewWorkspace {
             branch: (!branch.is_empty()).then_some(branch),
             bases,
         };
-        self.shell
-            .update(cx, |shell, _| shell.perform(command))
-            .ok();
+        self.shell.perform(command, cx);
         cx.notify();
     }
 
@@ -1191,9 +1366,8 @@ impl Render for NewWorkspace {
                 .children(rows)
         };
         let preview = self.preview_line(cx).map(IntoElement::into_any_element);
-        let modal = Modal::new("new-workspace-modal", "New workspace")
+        let modal = crate::dialogs::modal("new-workspace-modal", "New workspace", self.open, cx)
             .sentence("A branch of its own in each repository it takes.")
-            .open(self.open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })

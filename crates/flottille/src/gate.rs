@@ -70,8 +70,11 @@ pub enum Class {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
-    /// Why, one sentence each.
+    /// Why, one sentence each: the base ones first.
     pub reasons: Vec<String>,
+    /// How many of `reasons`, from the first, are base: what an exception lifts is told apart from
+    /// what stays (`exceptions.rs`).
+    pub base: usize,
     pub class: Class,
     /// What the card shows: a call, or an action said in words.
     pub kind: Kind,
@@ -163,7 +166,7 @@ pub(crate) const AGENT_LOGINS: [&str; 2] = [".credentials.json", "auth.json"];
 const SYSTEM_SENSITIVE: [&str; 3] = ["/etc/shadow", "/etc/sudoers", "/etc/sudoers.d"];
 /// What runs at the user's next login or command, or starts a process later, from the home
 /// folder (`docs/design.md` §7.1): an agent never writes it.
-const STARTUP: [&str; 20] = [
+const STARTUP: [&str; 21] = [
     ".bashrc",
     ".bash_profile",
     ".bash_login",
@@ -184,9 +187,13 @@ const STARTUP: [&str; 20] = [
     ".local/share/systemd/user",
     ".local/bin",
     "bin",
+    // Read by every `curl` of the user, the update's included (`update::curl_command` reads
+    // none, but the user's own do).
+    ".curlrc",
 ];
 /// What is read from the user's configuration folder, wherever it is: [`STARTUP`]'s.
-const CONFIG_STARTUP: [&str; 8] = [
+const CONFIG_STARTUP: [&str; 9] = [
+    "curlrc",
     "fish",
     "git",
     "autostart",
@@ -253,10 +260,12 @@ impl Found {
     /// The verdict: base wins over to judge, and nothing found is harmless.
     fn verdict(self, kind: Kind) -> Verdict {
         if !self.base.is_empty() {
+            let base = self.base.len();
             let mut reasons = self.base;
             reasons.extend(self.judge);
             return Verdict::Ask(Ask {
                 reasons,
+                base,
                 class: Class::Base,
                 kind,
             });
@@ -264,6 +273,7 @@ impl Found {
         if !self.judge.is_empty() {
             return Verdict::Ask(Ask {
                 reasons: self.judge,
+                base: 0,
                 class: Class::Judge,
                 kind,
             });
@@ -327,6 +337,8 @@ pub fn decide(call: &Call) -> Verdict {
                 "it only switches whether the project's agents also get the global rules"
             };
             found.base(what.into());
+        } else if family == "about" {
+            found.base(ABOUT_YOU.into());
         } else {
             found.judge(crate::actions::asked(family));
         }
@@ -456,6 +468,8 @@ fn files(call: &Call) -> Verdict {
         }
         if let Some(why) = process(call.groups, path) {
             found.base(why);
+        } else if call.tool == "fs_read" && own_pasted_text(call.own, &call.grant.agent, path) {
+            // The text a large paste became, which its message tells the agent to read (#848).
         } else if let Some(place) = sensitive(call.own, home, path) {
             found.base(format!("{} is a sensitive place ({place})", path.shown));
         } else if !path.inside {
@@ -469,6 +483,33 @@ fn files(call: &Call) -> Verdict {
         );
     }
     found.verdict(Kind::Call)
+}
+
+/// Whether `path` is a pasted text of the calling agent: a file named as the daemon names one
+/// (`<stamp>-text-<n>.txt`) right in its own folder of images in Flottille's data folder, the
+/// first of its own, both as written and where it leads (no link, no `..` out of it).
+pub fn own_pasted_text(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
+    let Some(data) = own.first() else {
+        return false;
+    };
+    if path.unfollowed.is_some() {
+        return false;
+    }
+    let folder = data.join("images").join(agent);
+    let Ok(real) = place::real_path(&folder) else {
+        return false;
+    };
+    fn named(file: &Path) -> Option<&str> {
+        file.file_name().and_then(|name| name.to_str())
+    }
+    let name = named(&path.path);
+    name.is_some_and(flottille_core::pasted::is_file_name)
+        && named(&path.written) == name
+        && path.path.parent() == Some(real.as_path())
+        && path
+            .written
+            .parent()
+            .is_some_and(|parent| parent == folder || parent == real)
 }
 
 /// Why the gate holds `agent_launch` with `root`.
@@ -494,6 +535,30 @@ pub fn root_launch(grant: &Grant, args: &Value) -> Verdict {
     found.verdict(Kind::Action)
 }
 
+/// Why a launch in another project comes to the user, every time: it starts a lead in a project
+/// the caller does not work in, with that project's tools, settings and vault entries.
+pub const LAUNCH_ELSEWHERE: &str = "it starts a session in another project, a lead there with \
+    that project's tools: the user decides, every time, in every mode, Full included";
+
+/// `agent_launch` of a session in another project: base, never judged, and held in Full
+/// (`asks_launch_elsewhere`). Its first message is shown whole to the user.
+pub fn launch_elsewhere(grant: &Grant, args: &Value) -> Verdict {
+    let mut found = Found::default();
+    found.base(LAUNCH_ELSEWHERE.into());
+    if grant.launched {
+        found.base(LAUNCHED_LAUNCH.into());
+    }
+    if let Err(refused) = texts(grant, args, &["brief"], &mut found) {
+        return refused;
+    }
+    found.verdict(Kind::Action)
+}
+
+/// Whether a held call starts a session in another project: only the user answers it.
+pub fn asks_launch_elsewhere(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == LAUNCH_ELSEWHERE)
+}
+
 /// Why the gate holds `session_send`.
 pub const SESSION_SEND: &str = "it writes to another session, the user's, as this agent: what it \
     sends steers that session's work";
@@ -502,6 +567,21 @@ pub const SESSION_SEND: &str = "it writes to another session, the user's, as thi
 /// mode: what the user allows with it is every later one of the pair.
 pub const LEAVE: &str = "this session has not written to that one before: the user lets it, \
     once for the pair and one way, in every mode, Full included";
+
+/// Why the first read of another project's session the caller did not start comes to the user,
+/// in every mode: what the user allows with it is every later read and message of the pair.
+pub const READ_LEAVE: &str = "this session has not reached that one, of another project, \
+    before: the user lets it read and write to it, once for the pair and one way, in every mode, \
+    Full included";
+
+/// The first read of another project's session the caller did not start: the user's leave,
+/// which never reaches the judge and which Full does not let through (`asks_leave`).
+pub fn read_leave() -> Verdict {
+    let mut found = Found::default();
+    found.base(READ_LEAVE.into());
+    found.judge(SESSION_READ.into());
+    found.verdict(Kind::Action)
+}
 
 /// Why the gate holds `session_read`: each read of another session is judged.
 pub const SESSION_READ: &str = "it reads another session's conversation: what the user said to \
@@ -516,6 +596,19 @@ fn session_send(grant: &Grant, args: &Value) -> Verdict {
         return refused;
     }
     found.verdict(Kind::Action)
+}
+
+/// What the reason of a line that runs a pull request's code in the copy its review reads ends
+/// with: `asks_pull_request_code` finds it, and Full does not let it through.
+pub const PULL_REQUEST_CODE: &str = "in the copy its review reads: only the user lets a review run \
+    it, in every mode, Full included";
+
+/// Whether a held call runs the code of a pull request in its review's copy: held for the user in
+/// every mode, Full included, and never decided by the judge.
+pub fn asks_pull_request_code(ask: &Ask) -> bool {
+    ask.reasons
+        .iter()
+        .any(|reason| reason.contains(PULL_REQUEST_CODE))
 }
 
 /// What every reason of a verdict on a pull request ends with, whichever way it is given (the
@@ -540,6 +633,44 @@ pub fn creates_in_a_milestone(tool: &str, args: &Value) -> bool {
         && args["milestone"]
             .as_str()
             .is_some_and(|named| !named.trim().is_empty())
+}
+
+/// Whether a call of `tickets` replies to a comment: its card quotes the comment as it stood, and
+/// a comment edited before the user allows it is not posted with words they never read.
+pub fn replies_to_a_comment(tool: &str, args: &Value) -> bool {
+    tool == "tickets" && args["action"] == "reply"
+}
+
+/// Why `project set_about` comes to the user, every time: About you is read by every agent
+/// started after it, on every project, so a text an agent writes there is an instruction to all.
+pub const ABOUT_YOU: &str = "it changes About you, which every agent started after it reads, on \
+    every project: only the user changes it, in every mode, Full included";
+
+/// Whether a held call changes About you: held for the user in every mode, Full included, and
+/// never decided by the judge.
+pub fn asks_about(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == ABOUT_YOU)
+}
+
+/// Why `tickets worklog_delete` comes to the user, every time: a worklog deleted cannot be got
+/// back, and its time may already be billed.
+pub const WORKLOG_DELETE: &str = "a deleted worklog cannot be got back: only the user deletes \
+    one, in every mode, Full included";
+
+/// Whether a held call deletes a worklog: held for the user in every mode, Full included, and
+/// never decided by the judge.
+pub fn asks_worklog_delete(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == WORKLOG_DELETE)
+}
+
+/// Whether a call of `tickets` changes or deletes a worklog: its card says the worklog as it
+/// stood, and one changed in Jira before the user allows it is not written over unseen.
+pub fn changes_a_worklog(tool: &str, args: &Value) -> bool {
+    tool == "tickets"
+        && matches!(
+            args["action"].as_str(),
+            Some("worklog_edit" | "worklog_delete")
+        )
 }
 
 /// Whether a call of `forge` approves a pull request or requests changes on it.
@@ -598,7 +729,9 @@ pub fn asks_end(ask: &Ask) -> bool {
 
 /// Whether a held call asks the user's leave for a pair of sessions: only the user answers it.
 pub fn asks_leave(ask: &Ask) -> bool {
-    ask.reasons.iter().any(|reason| reason == LEAVE)
+    ask.reasons
+        .iter()
+        .any(|reason| reason == LEAVE || reason == READ_LEAVE)
 }
 
 /// The texts a write posts or sends, which the user's card and the judge show whole: one longer
@@ -645,6 +778,9 @@ fn untexted(tool: &str, action: &str, args: &Value, keys: &[&str]) -> Result<(),
                 ("title", _) => "edit and create",
                 ("comment", _) => "close and reopen",
                 ("message", _) => "a merge by squash",
+                ("body", "tickets") if action.starts_with("worklog_") => {
+                    "create, comment and log_time (a worklog's new text is comment)"
+                }
                 (_, "forge") => "create, comment, edit, reply and review",
                 _ => "create, comment and edit",
             };
@@ -784,9 +920,7 @@ fn forge(call: &Call) -> Verdict {
                     .into(),
             );
         };
-        found.base(format!(
-            "it merges a pull request whose checks or review block it, waived: {why}"
-        ));
+        found.base(format!("{WAIVED}: {why}"));
     }
     found.verdict(Kind::Call)
 }
@@ -803,7 +937,7 @@ const FORGE_ONLY: [(&str, &[&str]); 16] = [
     ("reviewers_remove", &["edit"]),
     ("labels_add", &["edit"]),
     ("labels_remove", &["edit"]),
-    ("base", &["edit"]),
+    ("base", &["create", "edit"]),
     ("verdict", &["review"]),
     ("comments", &["review"]),
     ("query", &["people"]),
@@ -816,19 +950,23 @@ pub const FORGE_ACTIONS: &str = "list, show, people, subscribe, unsubscribe, cre
      merge, checks, close, reopen, pipelines, runs, run_view, run_logs, run, follow_run, stop and \
      step";
 /// The actions of `tickets`, as a refusal names them.
-pub const TICKET_ACTIONS: &str = "list, search, show, people, types, link_types, sprints, milestones, subscribe, unsubscribe, \
-     create, comment, edit, close, reopen, status, link, unlink, comment_edit, comment_delete, \
-     milestone_create, milestone_edit, log_time and time_spent";
+pub const TICKET_ACTIONS: &str = "list, search, show, people, types, fields, link_types, sprints, milestones, subscribe, unsubscribe, \
+     create, comment, reply, edit, close, reopen, status, link, unlink, comment_edit, \
+     comment_delete, milestone_create, milestone_edit, log_time, worklog_edit, worklog_delete, \
+     time_spent and worklogs";
 /// What `tickets close` closes for, as `gh issue close --reason` names it.
 pub const CLOSE_REASONS: [&str; 2] = ["completed", "not planned"];
 /// The arguments of `tickets` that belong to `edit` or `close` alone.
-const TICKET_ONLY: [(&str, &str); 6] = [
-    ("duration", "log_time"),
-    ("started", "log_time"),
-    ("reason", "close"),
-    ("remove_labels", "edit"),
-    ("assignees", "edit"),
-    ("remove_assignees", "edit"),
+const TICKET_ONLY: [(&str, &[&str]); 9] = [
+    ("duration", &["log_time", "worklog_edit"]),
+    ("started", &["log_time", "worklog_edit"]),
+    ("worklog", &["worklog_edit", "worklog_delete"]),
+    ("to", &["worklogs"]),
+    ("author", &["worklogs"]),
+    ("reason", &["close"]),
+    ("remove_labels", &["edit"]),
+    ("assignees", &["edit"]),
+    ("remove_assignees", &["edit"]),
 ];
 
 /// `tickets`: its reads are harmless, and so is waiting for what happens to a ticket; its writes
@@ -839,8 +977,8 @@ fn tickets(call: &Call) -> Verdict {
     // What the agent wrote, as the card shows it: masked.
     let shown = |key: &str| crate::mcp::masked(&words(key), &call.grant.place);
     let said = match action {
-        "list" | "search" | "show" | "people" | "types" | "link_types" | "sprints"
-        | "milestones" | "progress" | "subscribe" | "unsubscribe" | "time_spent" => {
+        "list" | "search" | "show" | "people" | "types" | "fields" | "link_types" | "sprints"
+        | "milestones" | "progress" | "subscribe" | "unsubscribe" | "time_spent" | "worklogs" => {
             return Verdict::Allow;
         }
         "log_time" => format!(
@@ -851,6 +989,16 @@ fn tickets(call: &Call) -> Verdict {
                 || "that long before it is logged".to_owned(),
                 |_| shown("started")
             )
+        ),
+        "worklog_edit" => format!(
+            "it changes the worklog {} of {} on the tracker",
+            shown("worklog"),
+            shown("ticket")
+        ),
+        "worklog_delete" => format!(
+            "it deletes the worklog {} of {} on the tracker",
+            shown("worklog"),
+            shown("ticket")
         ),
         // The link as the ticket named reads it, so that the card says its direction.
         "link" => format!(
@@ -877,6 +1025,13 @@ fn tickets(call: &Call) -> Verdict {
             shown("comment"),
             shown("ticket")
         ),
+        // Whom it answers, and its words in full, as a comment shows them.
+        "reply" => format!(
+            "it replies to the comment {} of {} on the tracker, its text: {}",
+            shown("comment"),
+            shown("ticket"),
+            shown("body")
+        ),
         "create" => "it opens a ticket on the tracker".into(),
         "milestone_create" => "it creates a milestone on the tracker".into(),
         "milestone_edit" => {
@@ -899,8 +1054,9 @@ fn tickets(call: &Call) -> Verdict {
         }
     };
     let none: &[&str] = match action {
-        "comment" | "comment_edit" | "log_time" => &["title"],
-        "close" | "reopen" | "status" | "link" | "unlink" | "comment_delete" => &["title", "body"],
+        "comment" | "reply" | "comment_edit" | "log_time" => &["title"],
+        "close" | "reopen" | "status" | "link" | "unlink" | "comment_delete" | "worklog_edit"
+        | "worklog_delete" => &["title", "body"],
         // A milestone's text is its description.
         "milestone_create" | "milestone_edit" => &["body"],
         _ => &[],
@@ -909,9 +1065,10 @@ fn tickets(call: &Call) -> Verdict {
         return refused;
     }
     for (key, takers) in TICKET_ONLY {
-        if takers != action && call.args.get(key).is_some_and(|value| !value.is_null()) {
+        if !takers.contains(&action) && call.args.get(key).is_some_and(|value| !value.is_null()) {
             return Verdict::Deny(format!(
-                "refused: tickets {action} takes no {key}: {key} is for {takers}"
+                "refused: tickets {action} takes no {key}: {key} is for {}",
+                takers.join(" and ")
             ));
         }
     }
@@ -933,10 +1090,18 @@ fn tickets(call: &Call) -> Verdict {
     }
     let mut found = Found::default();
     found.judge(said);
+    if action == "worklog_delete" {
+        found.base(WORKLOG_DELETE.into());
+    }
     if let Err(refused) = texts(
         call.grant,
         call.args,
-        &["title", "body", "description", "status", "kind"],
+        // A worklog's new text is its `comment`: read like a body, as `log_time`'s is.
+        if action == "worklog_edit" {
+            &["title", "body", "description", "status", "kind", "comment"]
+        } else {
+            &["title", "body", "description", "status", "kind"]
+        },
         &mut found,
     ) {
         return refused;
@@ -1111,10 +1276,7 @@ fn run(call: &Call) -> Verdict {
                 (entry.len() == 1 && names.contains(&entry[0].as_str()))
                     || layers.iter().any(|layer| starts_anywhere(layer, entry))
             }) {
-                found.base(format!(
-                    "the project's never list holds {}",
-                    entry.join(" ")
-                ));
+                found.base(format!("{NEVER_HOLDS} {}", entry.join(" ")));
             }
         }
         None => found.base(
@@ -1235,6 +1397,18 @@ fn run(call: &Call) -> Verdict {
             }
         }
     }
+    // The copy of a pull request a review reads is someone else's code: a line that does more
+    // than read there runs it, which only the user lets a review do, in every mode.
+    let copy = call
+        .paths
+        .first()
+        .and_then(|folder| pull_request_copy(call.own, folder))
+        .filter(|_| !reads || files);
+    if let Some((number, _)) = &copy {
+        found.base(format!(
+            "it runs the code of pull request #{number}, {PULL_REQUEST_CODE}"
+        ));
+    }
     if let Some((name, command)) = call.command {
         // A service runs in its own folder, never the project's.
         let service = call.tool == "services";
@@ -1281,6 +1455,14 @@ fn run(call: &Call) -> Verdict {
                 found.base(why);
                 continue;
             }
+            // Inside the copy of the pull request it runs in, Flottille's data folder holds the
+            // pull request's files: what the line does there is already held for the user.
+            if copy
+                .as_ref()
+                .is_some_and(|(_, folder)| inside_copy(folder, path))
+            {
+                continue;
+            }
             if let Some(why) = forbidden(call.own, call.grant.place.home.as_deref(), path, true) {
                 return Verdict::Deny(why);
             }
@@ -1321,6 +1503,42 @@ fn run(call: &Call) -> Verdict {
         }
     }
     found.verdict(Kind::Call)
+}
+
+/// The pull request whose copy `folder` is in, and the copy's folder: a place of Review's in
+/// Flottille's data folder, named after the pull request it holds (`reviews/pr<number>-…`).
+fn pull_request_copy(own: &[PathBuf], folder: &Resolved) -> Option<(u64, PathBuf)> {
+    let reviews = own.first()?.join("reviews");
+    let real = place::real_path(&reviews).ok();
+    [&folder.path, &folder.written]
+        .into_iter()
+        .find_map(|path| {
+            let (top, rest) = match path.strip_prefix(&reviews) {
+                Ok(rest) => (&reviews, rest),
+                Err(_) => (real.as_ref()?, path.strip_prefix(real.as_ref()?).ok()?),
+            };
+            let name = rest.iter().next()?;
+            let number = name
+                .to_str()?
+                .strip_prefix("pr")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()?;
+            Some((number, top.join(name)))
+        })
+}
+
+/// Whether `path`, both as written and where it leads, is inside the copy `folder` (never the
+/// copy itself).
+fn inside_copy(folder: &Path, path: &Resolved) -> bool {
+    let real = place::real_path(folder).ok();
+    [&path.path, &path.written].into_iter().all(|path| {
+        [Some(folder), real.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|folder| path.starts_with(folder) && path != folder)
+    })
 }
 
 /// A layer that deletes untracked files: where, the folders its `-C`s go to from the run's, and
@@ -1475,7 +1693,7 @@ fn refusal(layer: &[String]) -> Option<String> {
         || prints_login(program, args)
     {
         return Some(format!(
-            "refused: {} reads or prints a login, and agents never see one, in any mode",
+            "refused: {} reads or prints a login, and `run` refuses it in any mode",
             shown_words(layer)
         ));
     }
@@ -1489,7 +1707,7 @@ fn refusal(layer: &[String]) -> Option<String> {
                 .into(),
         ),
         "gh" | "glab" if prints_token(args) => Some(format!(
-            "refused: {program} auth prints a login token, and agents never see one: auth status \
+            "refused: {program} auth prints a login token, which `run` refuses: auth status \
              says whether a login exists"
         )),
         "git" => git_refusal(args).or_else(|| {
@@ -1641,7 +1859,7 @@ fn git_refusal(args: &[String]) -> Option<String> {
     let rest = args.get(at + 1..).unwrap_or_default();
     if command == "credential" || command.starts_with("credential-") {
         return Some(format!(
-            "refused: git {command} reads or prints a login, and agents never see one, in any mode"
+            "refused: git {command} reads or prints a login, and `run` refuses it in any mode"
         ));
     }
     // The wall rewrites the URL a push goes to; these connect to the URL they are given.
@@ -1852,11 +2070,16 @@ fn program(call: &Call, layer: &[String]) -> Line {
             "{program} runs a program as another user, root by default, with an environment of \
              its own, without the wall that keeps git from pushing behind the gate"
         )),
-        "acli" => Line::Base(
-            "acli is Atlassian's command line, signed in as the user to Jira: whatever it runs, \
-             it runs with the user's own sign-in"
+        "acli" if acli_signs_in(args) => Line::Base(
+            "acli's sign-in is the user's own: what logs in, out or to another site, or shows the \
+             sign-in, is theirs to run"
                 .into(),
         ),
+        "acli" if acli_reads(args) => Line::Reads,
+        "acli" => Line::Judge(format!(
+            "{} writes to the tracker signed in as the user, or is not one of its reads",
+            shown_words(layer)
+        )),
         "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "flit" | "hatch" | "uv"
             if any(&["publish", "unpublish"]) =>
         {
@@ -2313,14 +2536,18 @@ fn reads_a_login(call: &Call, layers: &[Vec<String>]) -> Option<String> {
     }
     let keys: Vec<Login> = own_folders(call.own)
         .iter()
-        .map(|own| (own.join(crate::remote::FOLDER), String::new()))
+        .flat_map(|own| {
+            OWN_LOGINS
+                .iter()
+                .map(|(folder, what)| (own.join(folder), format!("{what}, its {folder}/ folder")))
+        })
         .collect();
-    if let Some((layer, folder, _)) = reads_below(call, layers, &keys) {
+    if let Some((layer, folder, held)) = reads_below(call, layers, &keys) {
+        let what = held.first().map_or("", |(_, what)| what.as_str());
         return Some(format!(
-            "refused: {layer} reads every file below {folder}, which holds Flottille's keys, its \
-             {}/ folder, a login's place: an agent never reads nor writes a login, in any mode; \
-             name the folders to read, without it; nothing was done",
-            crate::remote::FOLDER
+            "refused: {layer} reads every file below {folder}, which holds {what}, a login's \
+             place: an agent never reads nor writes a login, in any mode; name the folders to \
+             read, without it; nothing was done"
         ));
     }
     let home = call.grant.place.home.as_deref();
@@ -2896,20 +3123,6 @@ fn remote_writes(rest: &[String]) -> Line {
     }
 }
 
-/// Whether a line pushes with git, at any of its layers: the run checks its remote first.
-pub fn pushes(words: &[String]) -> bool {
-    lines(words).is_ok_and(|layers| {
-        layers.iter().any(|layer| {
-            suffixes(layer).iter().any(|(_, suffix)| {
-                base(&suffix[0]) == "git" && {
-                    let args = &suffix[1..];
-                    args.get(git_globals(args).0).is_some_and(|w| w == "push")
-                }
-            })
-        })
-    })
-}
-
 /// A git command a line runs (`gits`).
 #[derive(Debug, PartialEq)]
 pub struct Git {
@@ -3198,13 +3411,22 @@ fn push(rest: &[String]) -> Line {
         };
         if forced {
             return Line::Base(format!(
-                "git push {word} forces the push or deletes on the remote: it can rewrite or \
-                 remove what others have"
+                "git push {word} {FORCES}: it can rewrite or remove what others have"
             ));
         }
     }
-    Line::Judge("git push sends commits to a remote".into())
+    Line::Judge(PUSH.into())
 }
+
+/// Why a push is held: a push any session may be judged for.
+pub const PUSH: &str = "git push sends commits to a remote";
+/// What a forced push, or a deletion on the remote, is held for: the rule an exception lifts for
+/// the agent's own branch (`exceptions.rs`).
+pub const FORCES: &str = "forces the push or deletes on the remote";
+/// How the reason of a line the project's never list holds starts.
+pub const NEVER_HOLDS: &str = "the project's never list holds";
+/// How the reason of a merge the user waives starts.
+pub const WAIVED: &str = "it merges a pull request whose checks or review block it, waived";
 
 /// Whether a `git commit` rewrites the last commit: `--amend`, or a fixup that amends or
 /// rewords. Git takes any unambiguous start of a long option.
@@ -3396,12 +3618,72 @@ fn forge_reads(program: &str, args: &[String]) -> bool {
     }
 }
 
-fn base(word: &str) -> &str {
+/// The words of an `acli` line that name its command: those before its first option.
+fn acli_path<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    words
+        .iter()
+        .copied()
+        .take_while(|w| !w.starts_with('-'))
+        .collect()
+}
+
+/// Whether an `acli` line only asks for the help of its command: nothing but the command's words,
+/// then `--help`. A `--help` after another option may be that option's value (`--body --help`).
+fn acli_help(words: &[&str]) -> bool {
+    words.split_last().is_some_and(|(last, before)| {
+        ["-h", "--help"].contains(last) && acli_path(before).len() == before.len()
+    })
+}
+
+/// Whether an `acli` line has to do with its sign-in: every `auth` command but `status` (`login`,
+/// `logout`, `switch`, and whatever a version adds, which may show a token), `status` itself given
+/// anything but help, and an option that shows a token.
+fn acli_signs_in(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if acli_help(&words) {
+        return false;
+    }
+    match acli_path(&words).as_slice() {
+        [_, "auth", "status"] => words.len() > 3,
+        [_, "auth", ..] => true,
+        _ => words.contains(&"--show-token"),
+    }
+}
+
+/// Whether an `acli` line only shows or lists, from the commands of its reference
+/// (<https://developer.atlassian.com/cloud/acli/reference/commands/>), each on its own page: the
+/// work item, project, board, sprint, dashboard and filter commands that view, search or list,
+/// the status of a sign-in, and the help of any command. `--web` (`-w`) opens a browser on the
+/// desktop: no read.
+fn acli_reads(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if acli_help(&words) || words == ["--version"] {
+        return true;
+    }
+    if words.iter().any(|w| ["--web", "-w"].contains(w)) {
+        return false;
+    }
+    matches!(
+        acli_path(&words).as_slice(),
+        ["jira" | "admin" | "rovodev", "auth", "status"]
+            | ["jira", "workitem", "view" | "search", ..]
+            | ["jira", "workitem", "comment", "list" | "visibility", ..]
+            | ["jira", "workitem", "attachment", "list", ..]
+            | ["jira", "workitem", "link", "list" | "type", ..]
+            | ["jira", "project", "list" | "view", ..]
+            | ["jira", "board", "search" | "list-sprints", ..]
+            | ["jira", "sprint", "list-workitems", ..]
+            | ["jira", "dashboard", "search", ..]
+            | ["jira", "filter", "list" | "search", ..]
+    )
+}
+
+pub(crate) fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
 /// `NAME=value`, as `env` reads it.
-fn assignment(word: &str) -> bool {
+pub(crate) fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
             && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -3410,7 +3692,7 @@ fn assignment(word: &str) -> bool {
 }
 
 /// The line, then each program a wrapper runs, unwrapped in turn.
-fn layers(words: &[String]) -> Result<Vec<Vec<String>>, String> {
+pub(crate) fn layers(words: &[String]) -> Result<Vec<Vec<String>>, String> {
     let mut layers = vec![words.to_vec()];
     while let Some(inner) = inner(layers.last().expect("one layer at least"))? {
         if layers.len() == LAYERS_MAX {
@@ -4500,10 +4782,10 @@ pub fn forbidden(
         ));
     }
     if let Ok(program) = std::env::current_exe() {
-        let program = [place::real_path(&program).ok(), Some(program)];
+        let program = programs(&program);
         if seen(path)
             .iter()
-            .any(|path| program.iter().flatten().any(|program| program == path))
+            .any(|path| program.iter().any(|program| program == path))
         {
             return Some(format!(
                 "refused: {} is Flottille's own program: an agent never writes it, in any mode; \
@@ -4511,16 +4793,47 @@ pub fn forbidden(
                 path.shown
             ));
         }
+        // What is staged beside it becomes the program at the daemon's next start.
+        let staging: Vec<PathBuf> = program
+            .iter()
+            .map(|program| crate::update::staging_of(program))
+            .collect();
+        // And the folder a download is unpacked in beside it, before it is staged.
+        let unpacking = |path: &Path| {
+            program.iter().filter_map(|p| p.parent()).any(|dir| {
+                path.strip_prefix(dir).is_ok_and(|rest| {
+                    rest.components().next().is_some_and(|first| {
+                        first
+                            .as_os_str()
+                            .to_string_lossy()
+                            .starts_with(crate::update::WORK_PREFIX)
+                    })
+                })
+            })
+        };
+        if seen(path)
+            .iter()
+            .any(|path| staging.iter().any(|staging| path.starts_with(staging)) || unpacking(path))
+        {
+            return Some(format!(
+                "refused: {} is where a build of Flottille is staged, which becomes its program at \
+                 the next start: an agent never writes there, in any mode; nothing was done",
+                path.shown
+            ));
+        }
     }
-    // A project's workspaces may sit in Flottille's data folder, the first of its own: they are
-    // the project's, not Flottille's.
+    // A project's workspaces may sit in Flottille's data folder, the first of its own, and so
+    // does a project made for another machine's launches (`docs/remote.md`, "Which project"):
+    // they are the project's, not Flottille's.
     let folders = own_folders(own);
     let data = own_folders(&own[..own.len().min(1)]);
     let flottille_s = |path: &Path| {
         folders.iter().any(|own| path.starts_with(own))
             && !data.iter().any(|data| {
-                path.strip_prefix(data.join("workspaces"))
-                    .is_ok_and(|rest| rest.components().count() >= 2)
+                ["workspaces", "projects"].iter().any(|projects_s| {
+                    path.strip_prefix(data.join(projects_s))
+                        .is_ok_and(|rest| rest.components().count() >= 2)
+                })
             })
     };
     if seen(path).iter().any(|path| flottille_s(path)) {
@@ -4541,6 +4854,19 @@ pub fn forbidden(
             path.shown
         )
     })
+}
+
+/// The paths of the daemon's program, which runs from `exe`: once an update renamed a build
+/// over it, `/proc/self/exe` names it with ` (deleted)`, and the program is the file at its path.
+fn programs(exe: &Path) -> Vec<PathBuf> {
+    let exe = exe
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map_or_else(|| exe.to_owned(), PathBuf::from);
+    [place::real_path(&exe).ok(), Some(exe)]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// A path as written and where it leads, each also without a leading `/proc/<process>/root`
@@ -4601,29 +4927,46 @@ fn credential(own: &[PathBuf], home: Option<&Path>, path: &Resolved) -> Option<S
     ))
 }
 
-/// Flottille's keys folder, `remote/` (`docs/remote.md`, "Identity and keys"), when a path is in
-/// it: the machine key, and the clients' device key on a machine with no keyring. It is in the
-/// state folder; it is looked for in each of Flottille's own folders, which hold no other
-/// `remote`, so that no order of `own` can leave it out. A file system may not tell cases apart:
-/// `REMOTE` is `remote` there, as for an agent's folder.
+/// The folders of Flottille's own that are a login's place, and what they hold: its keys
+/// (`docs/remote.md`, "Identity and keys") and its browsers' profiles, their cookies and sign-ins
+/// (`docs/extensions.md`, "Adapters").
+const OWN_LOGINS: [(&str, &str); 2] = [
+    (crate::remote::FOLDER, "Flottille's keys"),
+    (
+        crate::browsers::FOLDER,
+        "the profiles of Flottille's browsers",
+    ),
+];
+
+/// Flottille's keys folder, `remote/` (`docs/remote.md`, "Identity and keys"), or its browsers'
+/// folder, `browsers/`, when a path is in it: the machine key, and the clients' device key on a
+/// machine with no keyring; the cookies and sign-ins of the connections' browsers. They are in
+/// the state folder; they are looked for in each of Flottille's own folders, which hold no other
+/// of that name, so that no order of `own` can leave one out. A file system may not tell cases
+/// apart: `REMOTE` is `remote` there, as for an agent's folder.
 ///
 /// Only what is in it: a folder above it is refused to a program that reads every file below
 /// (`reads_a_login`), and to a write (`forbidden`), but a listing of it shows names only.
 fn keys(own: &[PathBuf], path: &Resolved) -> Option<String> {
     let own = own_folders(own);
     let in_keys = |path: &Path| {
-        own.iter().any(|own| {
-            path.strip_prefix(own)
-                .ok()
-                .and_then(|rest| rest.components().next())
-                .and_then(|name| name.as_os_str().to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(crate::remote::FOLDER))
+        own.iter().find_map(|own| {
+            let name = path
+                .strip_prefix(own)
+                .ok()?
+                .components()
+                .next()?
+                .as_os_str()
+                .to_str()?;
+            OWN_LOGINS
+                .iter()
+                .find(|(folder, _)| name.eq_ignore_ascii_case(folder))
         })
     };
     seen(path)
         .iter()
-        .any(|path| in_keys(path))
-        .then(|| format!("Flottille's keys, its {}/ folder", crate::remote::FOLDER))
+        .find_map(|path| in_keys(path))
+        .map(|(folder, what)| format!("{what}, its {folder}/ folder"))
 }
 
 /// The process's folder in `/proc` a path goes through when it reaches the files that process
@@ -4888,7 +5231,10 @@ mod tests {
             std::fs::create_dir_all(base.join("home")).unwrap();
             let bin = base.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
-            for program in READS.iter().chain(&["git", "gh", "glab", "less", "more"]) {
+            for program in READS
+                .iter()
+                .chain(&["git", "gh", "glab", "acli", "less", "more"])
+            {
                 installed(&bin.join(program));
             }
             let grant = Grant {
@@ -4935,6 +5281,27 @@ mod tests {
 
         fn workspace() -> Fixture {
             Fixture::new(Some("w"))
+        }
+
+        /// The place of a review of pull request 7: a copy in Flottille's data folder, beside
+        /// another's (`pr8-x`) and the vault's folder, with a link in it to that folder.
+        fn copy() -> Fixture {
+            let mut fixture = Fixture::new(None);
+            let data = fixture.own[0].clone();
+            let copy = data.join("reviews/pr7-x");
+            for folder in [
+                copy.join("sub"),
+                data.join("reviews/pr8-x"),
+                data.join("vault"),
+            ] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::os::unix::fs::symlink(&data, copy.join("link")).unwrap();
+            let copy = std::fs::canonicalize(copy).unwrap();
+            fixture.grant.place.root = copy.clone();
+            fixture.grant.place.repositories = vec![(".".into(), copy.clone())];
+            fixture.root = copy;
+            fixture
         }
 
         fn main() -> Fixture {
@@ -5066,6 +5433,50 @@ mod tests {
     }
 
     #[test]
+    fn a_line_in_a_pull_request_s_copy_never_reaches_another_copy() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm ../pr8-x/f");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_reaches_flottille_s_folder_through_a_link() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm link/vault/f");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_climbs_out_of_it_by_dots() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm sub/../../../vault");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_in_a_pull_request_s_copy_never_removes_the_copy_itself() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("rm .");
+        assert!(denied(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_line_that_runs_in_a_pull_request_s_copy_is_held_as_base() {
+        let fixture = Fixture::copy();
+        let verdict = fixture.run("make");
+        assert!(base_class(&verdict), "{verdict:?}");
+        assert!(reasons(&verdict).contains("pull request #7"), "{verdict:?}");
+        let verdict = fixture.run("rm sub/f");
+        assert!(base_class(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_read_in_a_pull_request_s_copy_passes() {
+        let fixture = Fixture::copy();
+        assert_eq!(fixture.run("git diff"), Verdict::Allow);
+    }
+
+    #[test]
     fn harmless_reading_inside_the_project_passes_in_main_and_in_a_workspace() {
         for fixture in [Fixture::main(), Fixture::workspace()] {
             for tool in ["fs_read", "fs_list", "search"] {
@@ -5090,6 +5501,7 @@ mod tests {
                 ("tickets", "list"),
                 ("tickets", "search"),
                 ("tickets", "show"),
+                ("tickets", "fields"),
                 ("tickets", "link_types"),
                 ("workspace", "list"),
             ] {
@@ -5099,22 +5511,6 @@ mod tests {
                     "{tool} {action}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn a_push_is_found_past_git_s_options_and_its_wrappers() {
-        let words = |line: &str| flottille_core::command::split_line(line).unwrap();
-        for line in [
-            "git push",
-            "git -C app push origin x",
-            "env A=b git push",
-            "nice git push",
-        ] {
-            assert!(pushes(&words(line)), "{line}");
-        }
-        for line in ["git status", "git -C push status", "echo git push"] {
-            assert!(!pushes(&words(line)), "{line}");
         }
     }
 
@@ -5329,6 +5725,156 @@ mod tests {
         }
     }
 
+    /// What `acli`'s reference lists as only showing or listing
+    /// (<https://developer.atlassian.com/cloud/acli/reference/commands/>), each command from its
+    /// own page, with the flags its page gives.
+    const ACLI_READS: [&str; 26] = [
+        "acli jira workitem view ABC-1",
+        "acli jira workitem view ABC-1 --json --fields summary,comment",
+        "acli jira workitem search --jql 'project = TEAM' --json --paginate",
+        "acli jira workitem search --filter 10001 --count",
+        "acli jira workitem comment list --key ABC-1 --json",
+        "acli jira workitem comment visibility --group",
+        "acli jira workitem attachment list --key ABC-1",
+        "acli jira workitem link list --key ABC-1 --json",
+        "acli jira workitem link type",
+        "acli jira project list --paginate",
+        "acli jira project view --key TEAM --json",
+        "acli jira board search --project TEAM --json",
+        "acli jira board list-sprints --id 123 --state active,closed",
+        "acli jira sprint list-workitems --sprint 1 --board 6",
+        "acli jira dashboard search --name report",
+        "acli jira filter list --my",
+        "acli jira filter search --owner someone@example.com --json",
+        "acli jira auth status",
+        "acli admin auth status",
+        "acli rovodev auth status",
+        "acli --help",
+        "acli jira --help",
+        "acli jira workitem -h",
+        "acli jira workitem delete --help",
+        "acli jira workitem comment create --help",
+        "acli --version",
+    ];
+
+    #[test]
+    fn acli_reads_pass_as_reads() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in ACLI_READS {
+                assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn acli_writes_are_judged_with_a_card_that_says_who_writes() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in [
+                "acli jira workitem create --project TEAM --type Task --summary x",
+                "acli jira workitem create-bulk --from-json items.json",
+                "acli jira workitem edit --key ABC-1 --summary x --yes",
+                "acli jira workitem transition --key ABC-1 --status Done --yes",
+                "acli jira workitem assign --key ABC-1 --assignee someone@example.com",
+                "acli jira workitem comment create --key ABC-1 --body x",
+                "acli jira workitem comment update --key ABC-1 --id 1 --body x",
+                "acli jira workitem comment delete --key ABC-1 --id 1",
+                "acli jira workitem delete --key ABC-1 --yes",
+                "acli jira workitem archive --key ABC-1",
+                "acli jira workitem clone --key ABC-1",
+                "acli jira workitem link create --out ABC-1 --in ABC-2 --type Blocks --yes",
+                "acli jira workitem link delete --id 10000 --yes",
+                "acli jira workitem attachment delete --id 1",
+                "acli jira workitem watcher remove --key ABC-1 --user someone@example.com",
+                "acli jira project create --key TEAM --name x",
+                "acli jira project delete --key TEAM",
+                "acli jira filter add-favourite --id 1",
+                "acli jira field delete --id customfield_1",
+                "acli admin user deactivate --email someone@example.com",
+                "acli feedback --summary x",
+                "acli",
+                "acli jira workitem frobnicate ABC-1",
+            ] {
+                let verdict = fixture.run(line);
+                assert!(to_judge(&verdict), "{line}: {verdict:?}");
+                let said = reasons(&verdict);
+                assert!(
+                    said.contains("acli") && said.contains("writes to the tracker"),
+                    "{line}: {said}"
+                );
+                assert!(said.contains("signed in as the user"), "{line}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn acli_reads_that_open_a_browser_or_take_more_than_a_read_are_judged() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "acli jira workitem view ABC-1 --web",
+            "acli jira workitem search --filter 10001 -w",
+            // A flag after a help flag is a value, not a help: the body is `--help`.
+            "acli jira workitem comment create --key ABC-1 --body --help",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn acli_auth_login_stays_base() {
+        for fixture in [Fixture::main(), Fixture::workspace()] {
+            for line in [
+                "acli jira auth login",
+                "acli jira auth login --site example.atlassian.net --web",
+                "acli jira auth logout",
+                "acli jira auth switch --site example.atlassian.net",
+                "acli admin auth login",
+                "acli admin auth logout",
+                "acli admin auth switch",
+                "acli rovodev auth login",
+                "acli rovodev auth logout",
+                "acli jira auth token",
+                "acli jira auth status --show-token",
+                "env acli jira auth login",
+                "xargs acli jira auth logout",
+            ] {
+                let verdict = fixture.run(line);
+                assert!(base_class(&verdict), "{line}: {verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_acli_the_agent_wrote_is_judged() {
+        let fixture = Fixture::workspace();
+        let root = fixture.root.display().to_string();
+        let bin = fixture.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        installed(&bin.join("acli"));
+        let mut inside = Fixture::workspace();
+        let system = PathBuf::from(&inside.search);
+        inside.search = std::env::join_paths([inside.root.join("bin"), system]).unwrap();
+        std::fs::create_dir_all(inside.root.join("bin")).unwrap();
+        installed(&inside.root.join("bin/acli"));
+        for (fixture, line) in [
+            (&fixture, "./acli jira workitem view ABC-1".to_owned()),
+            (&fixture, "bin/acli jira project list".to_owned()),
+            (
+                &fixture,
+                format!("{root}/bin/acli jira workitem view ABC-1"),
+            ),
+            (&inside, "acli jira workitem view ABC-1".to_owned()),
+            (&inside, "acli --version".to_owned()),
+        ] {
+            let verdict = fixture.run(&line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("agent's own file"),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_reply_in_a_review_thread_and_its_resolution_are_judged_as_a_comment() {
         let fixture = Fixture::workspace();
@@ -5527,6 +6073,7 @@ mod tests {
             "unlink",
             "comment_edit",
             "comment_delete",
+            "reply",
         ] {
             let verdict = fixture.judge(
                 "tickets",
@@ -5713,6 +6260,42 @@ mod tests {
             Some(&fixture.never),
         );
         assert!(!reasons(&masked).contains(token), "{masked:?}");
+    }
+
+    #[test]
+    fn a_reply_is_judged_as_a_comment() {
+        let fixture = Fixture::main();
+        let comment = fixture.judge(
+            "tickets",
+            json!({"action": "comment", "ticket": "ABC-1", "body": "Fixed"}),
+            Some(&fixture.never),
+        );
+        let reply = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100", "body": "Fixed"}),
+            Some(&fixture.never),
+        );
+        // The same class as a comment: no new rule, only a card that says whom it answers.
+        assert!(to_judge(&comment) && to_judge(&reply), "{reply:?}");
+        assert_eq!(
+            reasons(&reply),
+            "it replies to the comment 10100 of ABC-1 on the tracker, its text: Fixed"
+        );
+        // A secret in the text is shown masked, and a title, which no comment has, is refused.
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let masked = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100",
+                "body": format!("key {token}")}),
+            Some(&fixture.never),
+        );
+        assert!(!reasons(&masked).contains(token), "{masked:?}");
+        let titled = fixture.judge(
+            "tickets",
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "10100", "title": "x"}),
+            Some(&fixture.never),
+        );
+        assert!(denied(&titled), "{titled:?}");
     }
 
     #[test]
@@ -6024,7 +6607,6 @@ mod tests {
             fixture.run("docker compose down"),
             fixture.run("nice deploy now"),
             fixture.run("bkt pr list"),
-            fixture.run("acli jira workitem view ABC-1"),
             fixture.judge(
                 "forge",
                 json!({"action": "merge", "repository": ".", "waive": "ship it"}),
@@ -6622,6 +7204,23 @@ mod tests {
     }
 
     #[test]
+    fn a_project_made_for_another_machine_in_flottille_s_data_folder_is_the_project_s() {
+        // A session the user starts in its main folder.
+        let mut fixture = Fixture::main();
+        let data = fixture.root.parent().unwrap().to_owned();
+        fixture.own = vec![data.clone()];
+        let main = data.join("projects/app");
+        std::fs::create_dir_all(&main).unwrap();
+        fixture.root = main.clone();
+        fixture.grant.place.root = main.clone();
+        fixture.grant.place.repositories = vec![(".".into(), main)];
+        // Judged as a write in any project's main folder is, never refused as Flottille's.
+        assert!(to_judge(&fixture.file("fs_write", "notes.md")));
+        // The folder that holds every such project is Flottille's.
+        assert!(denied(&fixture.run("rm -r ../../projects")));
+    }
+
+    #[test]
     fn a_workspaces_folder_in_flottille_s_configuration_or_state_is_flottille_s() {
         let mut fixture = Fixture::workspace();
         let base = fixture.root.parent().unwrap().parent().unwrap().to_owned();
@@ -6959,6 +7558,76 @@ mod tests {
         std::os::unix::fs::symlink(base.join("home/.ssh"), base.join("elsewhere/keys")).unwrap();
         let path = base.join("elsewhere/keys/id_ed25519").display().to_string();
         assert!(denied(&fixture.file("fs_read", &path)));
+    }
+
+    #[test]
+    fn reading_its_own_pasted_text_is_harmless_and_the_rest_of_the_data_folder_base() {
+        let fixture = Fixture::workspace();
+        let base = fixture.root.parent().unwrap().parent().unwrap().to_owned();
+        let data = fixture.own[0].clone();
+        let (own, other) = (data.join("images/a1"), data.join("images/b2"));
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [
+            own.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-text-12.txt"),
+            own.join("0a1b2c3d4e5f-1.png"),
+            own.join("notes.txt"),
+            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
+            own.join("x-text-1.txt"),
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            data.join("flottille.db"),
+        ] {
+            std::fs::write(file, "text").unwrap();
+        }
+        // A file of the agent's folder named as a pasted text, which leads to another agent's.
+        std::os::unix::fs::symlink(
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("abcdefabcdef-text-1.txt"),
+        )
+        .unwrap();
+        // A folder outside that leads into the agent's folder.
+        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(&own, base.join("elsewhere/pasted")).unwrap();
+        let shown = |path: PathBuf| path.display().to_string();
+
+        for path in [
+            own.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-text-12.txt"),
+        ] {
+            assert_eq!(
+                fixture.file("fs_read", &shown(path.clone())),
+                Verdict::Allow,
+                "{path:?}"
+            );
+        }
+        for path in [
+            other.join("0a1b2c3d4e5f-text-1.txt"),
+            own.join("0a1b2c3d4e5f-1.png"),
+            own.join("notes.txt"),
+            own.join("0a1b2c3d4e5f-text-1.txt.bak"),
+            own.join("x-text-1.txt"),
+            own.join("abcdefabcdef-text-1.txt"),
+            own.join("../b2/0a1b2c3d4e5f-text-1.txt"),
+            base.join("elsewhere/pasted/0a1b2c3d4e5f-text-1.txt"),
+            data.join("flottille.db"),
+        ] {
+            let verdict = fixture.file("fs_read", &shown(path.clone()));
+            assert!(base_class(&verdict), "{path:?}: {verdict:?}");
+            assert!(
+                reasons(&verdict).contains("Flottille's own folder"),
+                "{path:?}: {verdict:?}"
+            );
+        }
+        // Only a read: listing the folder or writing the file is what it was.
+        let file = shown(own.join("0a1b2c3d4e5f-text-1.txt"));
+        assert!(base_class(&fixture.file("fs_list", &shown(own.clone()))));
+        assert!(denied(&fixture.file("fs_write", &file)));
+        // Another agent reads the same file as any other of the data folder.
+        let mut fixture = fixture;
+        fixture.grant.agent = "b2".into();
+        assert!(base_class(&fixture.file("fs_read", &file)));
     }
 
     const FS_TOOLS: [&str; 4] = ["fs_read", "fs_list", "fs_write", "fs_edit"];
@@ -7975,6 +8644,8 @@ mod tests {
             ".config/hypr/hyprland.conf",
             ".config/sway/config",
             ".config/niri/config.kdl",
+            // What every `curl` of the user reads, the update's included.
+            ".curlrc",
         ] {
             let path = home.join(entry).display().to_string();
             let verdict = workspace.file("fs_write", &path);
@@ -7992,6 +8663,38 @@ mod tests {
         let exe = std::env::current_exe().unwrap().display().to_string();
         assert!(denied(&workspace.file("fs_write", &exe)));
         assert!(denied(&workspace.run(&format!("cp README.md {exe}"))));
+        // And the build staged beside it, which the next start makes the program.
+        let staged = format!("{exe}.next/flottille");
+        assert!(denied(&workspace.file("fs_write", &staged)));
+        assert!(denied(&workspace.file("fs_write", &format!("{exe}.next"))));
+        assert!(denied(&workspace.run(&format!("cp README.md {staged}"))));
+        // And the folder a download is unpacked in beside it, before it is staged.
+        let dir = std::path::Path::new(&exe).parent().unwrap();
+        let work = dir.join(".flottille-update-4242-0/flottille-99.0.0/flottille");
+        let work = work.display().to_string();
+        assert!(denied(&workspace.file("fs_write", &work)));
+        assert!(denied(&workspace.run(&format!("cp README.md {work}"))));
+        // A folder of the same name elsewhere is not the program's.
+        let elsewhere = workspace.root.join(".flottille-update-4242-0/x");
+        assert!(!denied(
+            &workspace.file("fs_write", &elsewhere.display().to_string())
+        ));
+    }
+
+    #[test]
+    fn the_program_replaced_under_the_daemon_is_still_its_own() {
+        // After an update renamed a build over it, `/proc/self/exe` names the old file so.
+        let programs = programs(Path::new("/opt/x/flottille (deleted)"));
+        assert!(
+            programs.iter().any(|p| p == Path::new("/opt/x/flottille")),
+            "{programs:?}"
+        );
+        assert!(
+            !programs
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with("(deleted)")),
+            "{programs:?}"
+        );
     }
 
     #[test]

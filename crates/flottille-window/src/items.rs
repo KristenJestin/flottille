@@ -14,8 +14,8 @@ use gpui_design_system::fuzzy;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Block, Button, Card, EmptyLine, Field, FlatRow, Icon, LINE_GAP, LabelledLine, ListCard,
-    ListRow, Listing, Modal, Segmented, Select, SelectOption, Switch, Type, changing, fade, icon,
-    palette, presence, presence_of, space, tipped,
+    ListRow, Listing, Segmented, Select, SelectOption, Switch, Type, changing, fade, icon, palette,
+    presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,7 +33,7 @@ use crate::model::ago;
 use crate::project::repository_label;
 use crate::project_settings::{Reveal, field_frame, styled_input};
 use crate::session::MarkdownText;
-use crate::shell::{Shell, now_ms};
+use crate::shell::now_ms;
 
 /// Which list a tab shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,7 @@ fn ci_of(checks: &Value) -> Option<String> {
         _ if states.is_empty() => None,
         _ if any("failing") => Some("failing".into()),
         _ if any("pending") => Some("pending".into()),
+        _ if any("stopped") => Some("stopped".into()),
         _ => Some("passing".into()),
     }
 }
@@ -242,6 +243,7 @@ fn ci_state(ci: &str) -> AgentState {
     match ci {
         "failing" => AgentState::Failed,
         "pending" => AgentState::Running,
+        "stopped" => AgentState::Stopped,
         _ => AgentState::Completed,
     }
 }
@@ -476,7 +478,7 @@ impl Detail {
 /// The project page's Pull requests, Tickets and Specs tabs: the page draws the tabs, this the
 /// one chosen.
 pub struct ProjectItems {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     read: Option<Result<Read, String>>,
     tab: Kind,
@@ -525,7 +527,7 @@ struct CiMark {
 }
 
 impl ProjectItems {
-    pub fn new(shell: WeakEntity<Shell>, project: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String, cx: &mut Context<Self>) -> Self {
         let write_spec = {
             let (shell, project) = (shell.clone(), project.clone());
             cx.new(|_| WriteSpec::new(shell, project))
@@ -1170,18 +1172,22 @@ impl ProjectItems {
                 repository_label(&self.project, &row.repository)
             );
         }
-        let mut modal = Modal::new("item-detail", format!("{} {}", row.label(), row.title))
-            .sentence(format!("{sentence}, {}.", row.state_said()))
-            .wide()
-            .takes_focus()
-            .cancel_label("Close")
-            .open(self.detail_open)
-            .on_close({
-                let this = this.clone();
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.close_detail(cx)).ok();
-                }
-            });
+        let mut modal = crate::dialogs::modal(
+            "item-detail",
+            format!("{} {}", row.label(), row.title),
+            self.detail_open,
+            cx,
+        )
+        .sentence(format!("{sentence}, {}.", row.state_said()))
+        .wide()
+        .takes_focus()
+        .cancel_label("Close")
+        .on_close({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.close_detail(cx)).ok();
+            }
+        });
         if let Some(url) = row.url.clone() {
             let this = this.clone();
             modal = modal.action(
@@ -1735,6 +1741,10 @@ mod tests {
         assert_eq!(checks(&[]), None);
         assert_eq!(checks(&["passing", "skipped"]).as_deref(), Some("passing"));
         assert_eq!(checks(&["passing", "pending"]).as_deref(), Some("pending"));
+        // A stop is neither a failure nor a run that goes on.
+        assert_eq!(checks(&["passing", "stopped"]).as_deref(), Some("stopped"));
+        assert_eq!(checks(&["stopped", "pending"]).as_deref(), Some("pending"));
+        assert_eq!(checks(&["stopped", "failing"]).as_deref(), Some("failing"));
         assert_eq!(
             checks(&["pending", "failing", "passing"]).as_deref(),
             Some("failing")

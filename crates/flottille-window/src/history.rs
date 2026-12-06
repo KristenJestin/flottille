@@ -7,8 +7,13 @@ use crate::shell::Selection;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visit {
     pub selection: Selection,
+    /// The machine whose page it was (`None`: this one): Settings, a project's settings and a
+    /// spec are each machine's own (#1271).
+    pub machine: Option<String>,
     /// The sub-agent whose conversation is shown, `None` for the session's own.
     pub agent: Option<String>,
+    /// For a project's page, whether its Progress tab was the one shown.
+    pub progress: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,14 +33,40 @@ impl History {
         self.visits.get(self.at)
     }
 
-    /// A page was opened: what was ahead is gone. The page already shown adds nothing.
-    pub fn open(&mut self, selection: Selection) {
-        if self.current().is_some_and(|v| v.selection == selection) {
+    /// A page of `machine` was opened: what was ahead is gone. The page already shown adds
+    /// nothing.
+    pub fn open(&mut self, selection: Selection, machine: Option<String>) {
+        if self
+            .current()
+            .is_some_and(|v| v.selection == selection && v.machine == machine)
+        {
             return;
         }
         self.push(Visit {
             selection,
+            machine,
             agent: None,
+            progress: false,
+        });
+    }
+
+    /// The project `project`'s page shows its Progress tab (`progress`), or leaves it: each is a
+    /// place of its own, so that back and forward return to the tab.
+    pub fn show_progress(&mut self, project: &str, progress: bool) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        if current.selection != Selection::Project(project.to_owned())
+            || current.progress == progress
+        {
+            return;
+        }
+        let (selection, machine) = (current.selection.clone(), current.machine.clone());
+        self.push(Visit {
+            selection,
+            machine,
+            agent: None,
+            progress,
         });
     }
 
@@ -48,8 +79,21 @@ impl History {
         if current.selection != Selection::Session(session.to_owned()) || current.agent == agent {
             return;
         }
-        let selection = current.selection.clone();
-        self.push(Visit { selection, agent });
+        let (selection, machine) = (current.selection.clone(), current.machine.clone());
+        self.push(Visit {
+            selection,
+            machine,
+            agent,
+            progress: false,
+        });
+    }
+
+    /// The page `from` is `to`'s now, wherever the history holds it: a session that started in
+    /// place of the page that stood in for it.
+    pub fn rename(&mut self, from: &Selection, to: &Selection) {
+        for visit in self.visits.iter_mut().filter(|v| &v.selection == from) {
+            visit.selection = to.clone();
+        }
     }
 
     fn push(&mut self, visit: Visit) {
@@ -69,6 +113,11 @@ impl History {
     }
 
     /// Stands on the place `at` (found by [`History::find`]).
+    /// The visit `at`, a place [`History::find`] gave.
+    pub fn visit(&self, at: usize) -> &Visit {
+        &self.visits[at]
+    }
+
     pub fn move_to(&mut self, at: usize) -> Visit {
         self.at = at;
         self.visits[at].clone()

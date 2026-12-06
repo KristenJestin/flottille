@@ -4,7 +4,7 @@
 //! to the judge or the user, and no local or private address is ever reached. The agents and the
 //! judge are fake ACP agents, in throwaway repositories and temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -108,6 +108,8 @@ fn answer(addr: SocketAddr, path: &str) -> Vec<u8> {
             ));
         }
         "/bomb.pdf" => return pdf_response(bomb()),
+        "/piano.png" => return image_response(&piano()),
+        "/cut.png" => return image_response(&piano()[..60]),
         "/html/" if path.contains("q=blocked") => (
             "202 Accepted",
             "text/html",
@@ -128,6 +130,31 @@ fn answer(addr: SocketAddr, path: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
+}
+
+/// A small picture of a piano's keys, as a PNG.
+fn piano() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(60, 20, |x, _| {
+        if x % 8 < 5 {
+            image::Rgb([240, 240, 240])
+        } else {
+            image::Rgb([10, 10, 10])
+        }
+    })
+    .write_to(&mut out, image::ImageFormat::Png)
+    .unwrap();
+    out.into_inner()
+}
+
+fn image_response(body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
 }
 
 fn pdf_response(body: &[u8]) -> Vec<u8> {
@@ -315,6 +342,18 @@ fn held(answer: Answer) -> String {
     answer.text
 }
 
+fn size_of(data: &str) -> (u32, u32) {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .unwrap()
+        .into_dimensions()
+        .unwrap()
+}
+
 fn read(url: &str) -> Value {
     json!({"action": "read", "url": url})
 }
@@ -333,6 +372,41 @@ fn read_of_an_html_page_returns_its_main_content_as_markdown_without_navigation(
     );
     assert!(text.contains("Title: The guide"), "{text}");
     assert!(!text.contains("Site menu"), "{text}");
+}
+
+#[test]
+fn a_web_page_that_is_an_image_is_read_as_an_image() {
+    let web = Web::start();
+    let user = user_of(&web, json!([]));
+    let (_, mcp) = session(
+        &user,
+        &format!("look at the piano at {}", web.url("/piano.png")),
+    );
+    let (answer, images) = mcp.call_with_images("web", read(&web.url("/piano.png")));
+    let text = done(answer);
+    assert_eq!(images.len(), 1, "{text}");
+    assert_eq!(images[0].0, "image/png");
+    assert_eq!(
+        size_of(&images[0].1),
+        (60, 20),
+        "the picture the page answered"
+    );
+    assert!(text.starts_with(UNTRUSTED), "still the web's: {text}");
+    assert!(
+        text.contains("/piano.png") && text.contains("60×20"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_web_image_cut_short_is_left_out() {
+    let web = Web::start();
+    let user = user_of(&web, json!([]));
+    let (_, mcp) = session(&user, &format!("look at {}", web.url("/cut.png")));
+    let (answer, images) = mcp.call_with_images("web", read(&web.url("/cut.png")));
+    let text = done(answer);
+    assert!(images.is_empty(), "{text}");
+    assert!(text.contains("left out"), "{text}");
 }
 
 #[test]
@@ -712,7 +786,9 @@ fn a_child_and_its_parent_share_one_budget_of_link_reads() {
 #[test]
 fn a_page_that_blows_up_its_reader_is_refused_and_the_daemon_lives() {
     let web = Web::start();
-    let user = user_of(&web, says("ask"));
+    // The reader is given six seconds, not twenty-five: a page that exhausts it is refused all
+    // the same.
+    let user = user_of(&web, says("ask")).with_env("FLOTTILLE_TEST_READER_MS", "6000");
     let (id, mcp) = session(
         &user,
         &format!(

@@ -13,10 +13,12 @@ use std::time::Duration;
 
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, new_id};
 use flottille_core::approval;
+use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
 use flottille_core::project::Project;
 use flottille_core::protocol::{
-    AgentAnswer, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, ImageUpload,
+    AgentAnswer, AgentFile, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, ImageUpload,
+    TextUpload,
 };
 use flottille_core::secrets::{self, Secrets};
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -45,6 +47,10 @@ const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The events `agent.show` gives at once.
 const PAGE: usize = 1000;
+/// What a page read backwards (`before`, the window's) holds at most, in bytes of its events'
+/// data: a thousand events of long tool outputs are tens of megabytes, which the window waited
+/// for to open a conversation (#1531).
+const PAGE_BYTES: usize = 1_000_000;
 
 /// `agent.unqueue`'s and `agent.send_now`'s parameters: a message that waits for the root.
 /// `images` asks for its pictures back.
@@ -109,9 +115,9 @@ type Task = (mpsc::UnboundedSender<Order>, JoinHandle<()>);
 #[derive(Default)]
 pub struct Live {
     tasks: crate::locks::Lock<HashMap<String, Task>>,
-    /// The processes this daemon started that have not ended, with their start times: the only
-    /// ones it kills when it stops, whatever the shared table holds.
-    processes: crate::locks::Lock<HashMap<u32, u64>>,
+    /// The processes this daemon started that have not ended, with their start times and their
+    /// agents: the only ones it kills when it stops, whatever the shared table holds.
+    processes: crate::locks::Lock<HashMap<u32, (u64, String)>>,
     /// The agents whose tools the user reloads: their process goes between turns, and the next
     /// one says what changed (`mcp::mint`).
     reloads: crate::locks::Lock<HashSet<String>>,
@@ -125,13 +131,34 @@ impl Live {
     pub fn any_process(&self) -> bool {
         !self.processes.lock().unwrap().is_empty()
     }
+
+    /// The agents whose process runs: those a stop of the daemon stops.
+    pub fn with_process(&self) -> HashSet<String> {
+        let processes = self.processes.lock().unwrap();
+        processes.values().map(|(_, agent)| agent.clone()).collect()
+    }
 }
 
 fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
     let agent = find(daemon, &asked.agent)?;
-    refuse_child(daemon, &agent, "answers it")?;
+    // A child's question waits for its launcher, which the user may answer in its place (#1537).
+    let child_asks = agent.parent_here().is_some() && agent.waiting_on_answer;
+    if !child_asks {
+        refuse_child(daemon, &agent, "answers it")?;
+    }
     refuse_final(&agent)?;
-    let open = tree::unanswered(daemon, &agent.id)?;
+    // Whom the question was asked of: the user, or its launcher (its parent, on any machine, or
+    // its pilot), whom the user may answer in place of (#1537).
+    let to = match child_asks {
+        true => "parent".to_owned(),
+        false => daemon
+            .read(|store| store.last_agent_events(&agent.id, "agent.asked", 50))?
+            .into_iter()
+            .find(|event| event.seq == asked.question)
+            .and_then(|event| event.data["to"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "user".to_owned()),
+    };
+    let open = tree::unanswered_to(daemon, &agent.id, &to)?;
     let waits = Failure::new(
         "refused",
         format!("question {} does not wait for an answer", asked.question),
@@ -153,6 +180,10 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &crate::commands::Message::plain(&message),
     )?;
     crate::subscriptions::user_wrote(daemon, &agent.id);
+    // Its pilot was woken with the question and may answer it too: it is told at its next wake.
+    if to == "pilot" {
+        crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
+    }
     let env = std::env::vars_os().collect();
     let answers: Vec<_> = asked
         .answers
@@ -182,13 +213,19 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         // `agent.run` is the name it had before the pilot door; both stay.
         "agent.start" | "agent.run" => start(daemon, serde_json::from_value(params)?).await,
+        "agent.upload" => crate::uploads::chunk(daemon, params).await,
         "agent.send" => {
-            let asked: AgentSend = serde_json::from_value(params)?;
+            let mut asked: AgentSend = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "writes to it")?;
+            // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
+            // has no input (#1537).
+            refuse_any_child(daemon, &agent, "writes to it")?;
             refuse_final(&agent)?;
+            let upload = asked.upload.take();
+            take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
             // `/<word>` of an active extension is Flottille's to run, never the agent's to read.
             if asked.images.is_empty()
+                && asked.texts.is_empty()
                 && let Some(running) =
                     crate::extensions::typed(daemon, &agent, &asked.message).await
             {
@@ -199,26 +236,37 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     "command": done}),
                 );
             }
-            if asked.images.is_empty() {
+            if asked.images.is_empty() && asked.texts.is_empty() {
                 refuse_empty(&asked.message)?;
             }
             let after = daemon.read(Store::last_seq)?;
             // `/name` sends the project's command of that name. Its images are kept only once
             // it can be sent: a command whose file cannot be read leaves none behind.
-            let message = crate::commands::message_for(
+            let mut message = crate::commands::message_for(
                 daemon,
                 &agent.project,
                 agent.workspace.as_deref(),
                 &asked.message,
             )?;
             // Decoding and scaling a big picture takes a good while for a 4K screenshot: it
-            // runs where it holds no thread of the runtime.
-            let images = {
-                let (daemon, agent, uploads) = (daemon.clone(), agent.clone(), asked.images);
-                tokio::task::spawn_blocking(move || keep_images(&daemon, &agent, &uploads))
-                    .await
-                    .map_err(|e| Failure::new("unavailable", format!("images not kept: {e}")))??
+            // runs where it holds no thread of the runtime. The pasted texts are written there too.
+            let (images, written) = {
+                let (daemon, agent) = (daemon.clone(), agent.clone());
+                let (uploads, texts) = (asked.images, asked.texts);
+                tokio::task::spawn_blocking(move || {
+                    let written = keep_texts(&daemon, &agent.id, &texts)?;
+                    match keep_images(&daemon, &agent, &uploads) {
+                        Ok(images) => Ok((images, written)),
+                        Err(failure) => {
+                            discard_texts(&written);
+                            Err(failure)
+                        }
+                    }
+                })
+                .await
+                .map_err(|e| Failure::new("unavailable", format!("images not kept: {e}")))??
             };
+            say_where(&mut message, &written);
             // Before the delivery wakes the agent: the turn it starts takes the choice.
             if let Some(compact) = asked.compact {
                 crate::compaction::choose(daemon, &agent.id, compact);
@@ -234,6 +282,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             )
             .ok_or_else(|| {
                 deliveries::discard_images(&daemon.paths, &agent.id, &images);
+                discard_texts(&written);
                 Failure::new("unavailable", "the message could not be stored")
             })?;
             crate::subscriptions::user_wrote(daemon, &agent.id);
@@ -245,19 +294,19 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.quota_resume" => {
             let asked: AgentQuotaResume = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "chooses when it resumes")?;
+            refuse_any_child(daemon, &agent, "chooses when it resumes")?;
             crate::quota::choose(daemon, &agent, asked.resume)
         }
         "agent.unqueue" => {
             let asked: AgentUnqueue = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "takes back a message")?;
+            refuse_any_child(daemon, &agent, "takes back a message")?;
             deliveries::withdraw(daemon, &agent.id, &asked.delivery, asked.images)
         }
         "agent.send_now" => {
             let asked: AgentUnqueue = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "sends a message now")?;
+            refuse_any_child(daemon, &agent, "sends a message now")?;
             deliveries::send_now(daemon, &agent.id, &asked.delivery)
         }
         "agent.image" => {
@@ -267,10 +316,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .ok_or_else(|| Failure::new("not-found", format!("no image {}", asked.name)))?;
             Ok(json!({"mime": mime, "data": data}))
         }
+        "agent.file" => {
+            let mut asked: AgentFile = serde_json::from_value(params)?;
+            asked.agent = find(daemon, &asked.agent)?.id;
+            crate::show::serve_file(daemon, asked).await
+        }
         "agent.stop" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "stops it")?;
+            // The user stops any agent a session launched, a child too, with what it launched
+            // (#1537); its launcher hears of its end.
             refuse_final(&agent)?;
             tree::stop_tree(daemon, &agent.id, "stopped by the user");
             let agent = find(daemon, &agent.id)?;
@@ -279,7 +334,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.reload_tools" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "reloads its tools")?;
+            refuse_any_child(daemon, &agent, "reloads its tools")?;
             refuse_final(&agent)?;
             let asked = daemon
                 .agents
@@ -299,7 +354,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.resume" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "resumes it")?;
+            refuse_any_child(daemon, &agent, "resumes it")?;
             crate::projects::refuse_removing(daemon, &agent.project)?;
             if !agent.state.is_final() {
                 return Err(Failure::refused(format!(
@@ -325,13 +380,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let waited = agent.waiting_on_answer;
             let failed = (agent.state == AgentState::Failed)
                 .then(|| agent.state_reason.clone().unwrap_or_default());
-            let resumed = daemon.write(|store| match store.resume_agent(&agent.id)? {
-                Some((agent, event)) => Ok((Some(agent), Some(event))),
-                None => Ok((None, None)),
-            })?;
-            let agent = resumed.ok_or_else(|| {
-                Failure::refused(format!("agent {} was resumed already", agent.id))
-            })?;
+            let agent = resume_write(daemon, &agent)?;
             if waited {
                 crate::tree::answered(daemon, &agent.id, "resumed");
             }
@@ -348,8 +397,13 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.rename" => {
             let asked: flottille_core::protocol::AgentRename = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "names it, with agent_launch")?;
+            refuse_any_child(daemon, &agent, "names it, with agent_launch")?;
             crate::titles::rename(daemon, &agent, &asked.title)
+        }
+        "agent.ending" => {
+            let asked: AgentName = serde_json::from_value(params)?;
+            let agent = find(daemon, &asked.agent)?;
+            tree::ending(daemon, &agent.id).await
         }
         "agent.detach" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -376,8 +430,24 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     ),
                 )
             })?;
-            // A tree has one mode, its root's.
-            let agent = find(daemon, &tree::root_of(daemon, &asked.agent))?;
+            // A tree has one mode, its root's: a child of another machine's agent, and every
+            // agent under it, has its root there, and no switch here sets its mode apart from it.
+            let root = tree::root_of(daemon, &asked.agent);
+            if let Some((caller, machine, kind)) = crate::launches::launched_from(daemon, &root)
+                && kind == "child"
+            {
+                let whose = if root == asked.agent {
+                    format!("a child of agent {caller} of {machine}")
+                } else {
+                    format!("under agent {root}, a child of agent {caller} of {machine}")
+                };
+                return Err(Failure::refused(format!(
+                    "agent {} is {whose}: its mode is its session's, set on {machine}",
+                    asked.agent
+                )));
+            }
+            let agent = find(daemon, &root)?;
+            let was = agent.gate_mode;
             // Only the user's door reaches this method: no tool of an agent changes a mode.
             daemon.write(|store| {
                 let (_, event) = store.change_agent(
@@ -394,6 +464,17 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Ok(((), event))
             })?;
             let agent = find(daemon, &agent.id)?;
+            match (was, mode) {
+                (GateMode::Full, GateMode::Full) => {}
+                (_, GateMode::Full) => crate::project_map::tell_switched_to_full(daemon, &agent),
+                (GateMode::Full, GateMode::Ask) => {
+                    crate::project_map::tell_left_full(daemon, &agent, "Ask")
+                }
+                (GateMode::Full, GateMode::Auto) => {
+                    crate::project_map::tell_left_full(daemon, &agent, "Auto")
+                }
+                _ => {}
+            }
             Ok(json!({"agent": agent.to_json()}))
         }
         "agent.options" => {
@@ -464,7 +545,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.cancel" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "cancels its turn")?;
+            refuse_any_child(daemon, &agent, "cancels its turn")?;
+            // The user's Stop: what its turn waits on stops with it (#1548).
+            crate::runs::stop_with_turn(daemon, &agent.id);
             let (answer, answered) = oneshot::channel();
             let task = daemon
                 .agents
@@ -486,15 +569,32 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
                 None => store.agent_events(&agent.id, asked.after.unwrap_or(0), PAGE + 1),
             })?;
-            let more = events.len() > PAGE;
+            let mut more = events.len() > PAGE;
             if more && asked.before.is_some() {
                 events.remove(0);
             }
             events.truncate(PAGE);
+            if asked.before.is_some() {
+                // The newest events that fit, one at least.
+                let (mut from, mut bytes) = (events.len(), 0);
+                while from > 0 {
+                    let size = events[from - 1].data.to_string().len();
+                    if from < events.len() && bytes + size > PAGE_BYTES {
+                        break;
+                    }
+                    bytes += size;
+                    from -= 1;
+                }
+                if from > 0 {
+                    events.drain(..from);
+                    more = true;
+                }
+            }
             let mut shown = agent.to_json();
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
             shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
+            shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
             Ok(json!({"agent": shown, "events": events, "more": more}))
         }
@@ -510,7 +610,7 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
         .read(|store| store.agent(id))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no agent {id}")))?;
     // A child's mode is its root's: what it stored is not used.
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         agent.gate_mode = crate::judge::mode(daemon, id);
     }
     Ok(agent)
@@ -518,15 +618,41 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
 
 /// A child belongs to its parent: only its parent writes to it, and it stops with its root.
 fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
-    let Some(parent) = &agent.parent else {
+    let Some(parent) = agent.parent_here() else {
         return Ok(());
     };
     let root = tree::root_of(daemon, &agent.id);
+    // A root that is itself a child of another machine's agent is not the user's either: theirs
+    // is that tree's root, on that machine.
+    let theirs = match crate::launches::launched_from(daemon, &root) {
+        Some((caller, machine, kind)) if kind == "child" => {
+            format!("the root of agent {caller}'s tree, on {machine}")
+        }
+        _ => format!("its root, agent {root}"),
+    };
     Err(Failure::refused(format!(
-        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to and \
-         stops its root, agent {root}",
+        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to {theirs}",
         agent.id
     )))
+}
+
+/// A child an agent of another machine launched here belongs to that agent: only it writes to
+/// it. The user still answers its questions and stops it, the ways out while that machine is off
+/// (`docs/remote.md`, "Where a question goes when the parent is off").
+fn refuse_remote_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
+    match crate::launches::launched_from(daemon, &agent.id) {
+        Some((caller, machine, kind)) if kind == "child" => Err(Failure::refused(format!(
+            "agent {} is a child of agent {caller} of {machine}: only its parent {does}",
+            agent.id
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// [`refuse_child`] for a child wherever its parent is: here, or on another machine.
+fn refuse_any_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
+    refuse_child(daemon, agent, does)?;
+    refuse_remote_child(daemon, agent, does)
 }
 
 fn refuse_final(agent: &Agent) -> Result<(), Failure> {
@@ -634,6 +760,77 @@ fn store_images(daemon: &Daemon, agent: &str, checked: Checked) -> Result<Vec<St
     Ok(names)
 }
 
+/// The large pasted texts of a message, checked, masked as every delivered text is, and written
+/// to the agent's folder of images (the pictures' folder, which goes with them): each as
+/// `<stamp>-text-<n>.txt`, the files the message says where to read.
+fn keep_texts(
+    daemon: &Daemon,
+    agent: &str,
+    texts: &[TextUpload],
+) -> Result<Vec<pasted::Written>, Failure> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    if texts.len() > pasted::MAX_TEXTS {
+        return Err(Failure::refused(format!(
+            "a message carries {} pasted texts at most",
+            pasted::MAX_TEXTS
+        )));
+    }
+    if texts
+        .iter()
+        .any(|t| t.text.is_empty() || t.text.len() > pasted::MAX_TEXT_BYTES)
+    {
+        return Err(Failure::refused(format!(
+            "a pasted text is empty or over {} MiB",
+            pasted::MAX_TEXT_BYTES / 1024 / 1024
+        )));
+    }
+    let folder = daemon.paths.images(agent);
+    ensure_private_dir(&folder).map_err(|e| Failure::new("unavailable", e.to_string()))?;
+    let stamp = new_id().map_err(|e| Failure::new("unavailable", format!("no stamp: {e}")))?;
+    let env = std::env::vars_os().collect();
+    let mut written: Vec<pasted::Written> = Vec::new();
+    for (at, upload) in texts.iter().enumerate() {
+        let path = folder.join(format!("{stamp}-text-{}.txt", at + 1));
+        // The same masking a delivered text has: the agent never reads a secret from the file.
+        let text = secrets::mask(&upload.text, &env);
+        if let Err(error) = std::fs::write(&path, &text) {
+            discard_texts(&written);
+            return Err(Failure::new(
+                "unavailable",
+                format!("a pasted text cannot be stored: {error}"),
+            ));
+        }
+        written.push(pasted::Written {
+            // The daemon's name, never the client's: the marker the agent reads is Flottille's.
+            name: pasted::NAME.into(),
+            bytes: text.len(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(written)
+}
+
+/// The files of pasted texts go, because the message that named them was not stored.
+fn discard_texts(written: &[pasted::Written]) {
+    for file in written {
+        let _ = std::fs::remove_file(&file.path);
+    }
+}
+
+/// Says in the message, where each marker is, where the file of its pasted text is.
+fn say_where(message: &mut crate::commands::Message, written: &[pasted::Written]) {
+    if written.is_empty() {
+        return;
+    }
+    message.text = pasted::place(&message.text, written);
+    message.typed = message
+        .typed
+        .take()
+        .map(|typed| pasted::place(&typed, written));
+}
+
 fn refuse_empty(message: &str) -> Result<(), Failure> {
     if message.trim().is_empty() {
         return Err(Failure::refused("the message is empty"));
@@ -641,10 +838,31 @@ fn refuse_empty(message: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn start(daemon: &Arc<Daemon>, asked: AgentRun) -> Answer {
+/// The pictures and texts of the upload a message names, as if it carried them inline
+/// (`uploads`): with an upload, the message carries none of its own.
+async fn take_upload(
+    daemon: &Arc<Daemon>,
+    (images, texts): (&mut Vec<ImageUpload>, &mut Vec<TextUpload>),
+    upload: Option<String>,
+) -> Result<(), Failure> {
+    let Some(upload) = upload else {
+        return Ok(());
+    };
+    if !images.is_empty() || !texts.is_empty() {
+        return Err(Failure::refused(
+            "a message carries its pictures and texts inline or in an upload, not both",
+        ));
+    }
+    (*images, *texts) = crate::uploads::take(daemon, &upload).await?;
+    Ok(())
+}
+
+async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
     let project = projects::load_project(daemon, &asked.project)?;
+    let upload = asked.upload.take();
+    take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
     // Pictures alone are a first message, as they are a later one.
-    if asked.images.is_empty() {
+    if asked.images.is_empty() && asked.texts.is_empty() {
         refuse_empty(&asked.message)?;
     }
     // An agent's own permission modes decide which of its calls run unasked: in bare mode every
@@ -655,19 +873,17 @@ async fn start(daemon: &Arc<Daemon>, asked: AgentRun) -> Answer {
              and a permission mode of the agent's could only loosen it"
         )));
     }
-    // The user's door alone reaches this method, so it is the user who names the session's mode.
-    let gate_mode = asked
-        .gate_mode
-        .as_deref()
-        .map(|text| {
-            GateMode::parse(text).ok_or_else(|| {
-                Failure::new(
-                    "invalid-params",
-                    format!("there is no mode {text}: the modes are ask, auto and full"),
-                )
-            })
-        })
-        .transpose()?;
+    // The user's door alone reaches this method, so it is the user who names the session's mode,
+    // or who chose the one a new session starts in (`new_session_mode` of `providers.toml`).
+    let gate_mode = match asked.gate_mode.as_deref() {
+        Some(text) => GateMode::parse(text).ok_or_else(|| {
+            Failure::new(
+                "invalid-params",
+                format!("there is no mode {text}: the modes are ask, auto and full"),
+            )
+        })?,
+        None => providers::new_session_mode(daemon)?,
+    };
     let role = roles::role(asked.role.as_deref().unwrap_or(roles::LEAD)).ok_or_else(|| {
         Failure::refused(format!(
             "there is no role {}: the roles are {}",
@@ -699,9 +915,12 @@ async fn start(daemon: &Arc<Daemon>, asked: AgentRun) -> Answer {
     // runtime's threads, like a later message's.
     let id = new_id().map_err(|e| Failure::new("unavailable", e.to_string()))?;
     let images = {
-        let (daemon, id, uploads) = (daemon.clone(), id.clone(), asked.images);
+        let (daemon, id) = (daemon.clone(), id.clone());
+        let (uploads, texts) = (asked.images, asked.texts);
         tokio::task::spawn_blocking(move || {
-            let stored = store_images(&daemon, &id, check_images(&uploads)?);
+            let stored = keep_texts(&daemon, &id, &texts).and_then(|written| {
+                store_images(&daemon, &id, check_images(&uploads)?).map(|images| (images, written))
+            });
             if stored.is_err() {
                 deliveries::forget_images(&daemon.paths, &id);
             }
@@ -710,15 +929,17 @@ async fn start(daemon: &Arc<Daemon>, asked: AgentRun) -> Answer {
         .await
         .map_err(|e| Failure::new("unavailable", format!("images not kept: {e}")))??
     };
+    let (images, written) = images;
     let after = daemon.read(Store::last_seq)?;
     // `/name` starts the session with the project's command of that name.
-    let message = crate::commands::message_for(
+    let mut message = crate::commands::message_for(
         daemon,
         &project.name,
         asked.workspace.as_deref(),
         &asked.message,
     )
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
+    say_where(&mut message, &written);
     let agent = create(
         daemon,
         &project,
@@ -733,7 +954,7 @@ async fn start(daemon: &Arc<Daemon>, asked: AgentRun) -> Answer {
             provider: asked.provider,
             model: asked.model,
             effort: asked.effort,
-            gate_mode,
+            gate_mode: Some(gate_mode),
             launched_by: None,
             led: false,
             launched: None,
@@ -766,7 +987,8 @@ pub struct New {
     /// Its workspace may still be preparing: the agent is sent nothing until it is ready.
     pub preparing: bool,
     pub role: &'static Role,
-    /// Its parent, with the parent's depth; `None` for a root.
+    /// Its parent, with the parent's depth; `None` for a root. A child an agent of another
+    /// machine launched has that agent, stood in for here, at its depth there.
     pub parent: Option<(String, u32)>,
     pub title: Option<String>,
     pub brief: String,
@@ -795,6 +1017,8 @@ pub struct Launched {
     pub kind: &'static str,
     /// The extension's text, after the role's: what it is and what it may do.
     pub instructions: String,
+    /// The folder it works in when that is not its parent's place: a pull request's copy.
+    pub at: Option<std::path::PathBuf>,
 }
 
 /// Writes a new agent, its instructions and tools frozen in it; nothing is sent to it yet.
@@ -808,7 +1032,17 @@ pub fn create(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent
 /// checked.
 pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, Failure> {
     crate::projects::refuse_removing(daemon, &project.name)?;
-    let (place, folder, repositories) = match &new.workspace {
+    let (place, folder, repositories, branch) = match &new.workspace {
+        // An extension's agent that reads a place of the extension's own (a pull request's copy).
+        None if new.launched.as_ref().is_some_and(|l| l.at.is_some()) => {
+            let at = new.launched.as_ref().and_then(|l| l.at.clone()).unwrap();
+            (
+                "the copy of a pull request".to_owned(),
+                at.clone(),
+                vec![(".".to_owned(), at.clone(), at)],
+                String::new(),
+            )
+        }
         None => {
             let repositories: Vec<_> = project
                 .repositories
@@ -821,7 +1055,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
                     (r.path.clone(), folder.clone(), folder)
                 })
                 .collect();
-            ("main".to_owned(), project.folder.clone(), repositories)
+            (
+                "main".to_owned(),
+                project.folder.clone(),
+                repositories,
+                String::new(),
+            )
         }
         Some(name) => {
             let workspace = daemon
@@ -859,7 +1098,13 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
                     (r.path.clone(), workspace.folder_of(&r.path), original)
                 })
                 .collect();
-            (format!("workspace {name}"), workspace.folder, repositories)
+            let branch = workspace.branch.clone();
+            (
+                format!("workspace {name}"),
+                workspace.folder,
+                repositories,
+                branch,
+            )
         }
     };
     // Refused now rather than failed later: the user can act on it before anything is written.
@@ -879,7 +1124,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         daemon,
         provider,
         project,
-        new.parent.is_none(),
+        depth == 0,
         depth,
         crate::vault::listed_to(daemon, project),
         new.launched
@@ -908,6 +1153,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     if new.launched.is_some() {
         rules.own.clear();
     }
+    let about = crate::about::effective(daemon);
     let mut instructions = roles::instructions(
         new.role,
         &roles::Session {
@@ -919,11 +1165,29 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             at_depth_limit: at_depth_limit && new.launched.is_none(),
             skills: &skills,
             rules: &rules,
+            about: &about,
         },
         &files,
     );
-    if let Some(launched) = &new.launched {
-        instructions.push_str(&format!("\n\n{}", launched.instructions.trim_end()));
+    match &new.launched {
+        Some(launched) => {
+            instructions.push_str(&format!("\n\n{}", launched.instructions.trim_end()));
+        }
+        // Masked as the rest of the session's part: the project's file is the user's to write.
+        None => instructions.push_str(&format!(
+            "\n\n{}",
+            flottille_core::secrets::mask(
+                &crate::project_map::map(
+                    project,
+                    &place,
+                    &folder,
+                    &branch,
+                    &crate::forge_scopes::runs_as(crate::across::own_name(daemon)),
+                ),
+                &std::env::vars_os().collect(),
+            )
+            .trim_end()
+        )),
     }
     let agent = Agent {
         id: match new.id {
@@ -968,15 +1232,47 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     Ok(agent)
 }
 
+/// Starts the ended `agent` again on its own session: the write of `agent.resume`. The room of
+/// its pilot in its machine's cap is checked in this very write, as for a new session
+/// ([`write_new`]): a pilot whose sessions all ended counts again with this one.
+pub(crate) fn resume_write(daemon: &Arc<Daemon>, agent: &Agent) -> Result<Agent, Failure> {
+    let pilot = agent.launched_by.as_ref().or(agent.detached_from.as_ref());
+    let resumed = daemon.write(|store| {
+        if let Some(pilot) = pilot
+            && let Some(why) = crate::across::pilot_refused(store, pilot)?
+        {
+            return Ok((Err(why), None));
+        }
+        match store.resume_agent(&agent.id)? {
+            Some((agent, event)) => Ok((Ok(Some(agent)), Some(event))),
+            None => Ok((Ok(None), None)),
+        }
+    })?;
+    resumed
+        .map_err(Failure::refused)?
+        .ok_or_else(|| Failure::refused(format!("agent {} was resumed already", agent.id)))
+}
+
 /// Writes the agent `made` made.
 pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
     let data = json!({"agent": agent.id, "project": agent.project, "workspace": agent.workspace,
         "folder": agent.folder, "provider": agent.provider, "model": agent.chosen.model,
-        "role": agent.role, "parent": agent.parent, "depth": agent.depth, "title": agent.title});
-    daemon.write(|store| {
+        "role": agent.role, "parent": agent.parent, "depth": agent.depth, "title": agent.title,
+        "led_by": agent.launched_by.as_ref().filter(|_| agent.led)});
+    // The pilot's room in its machine's cap is checked in this very write: one session that makes
+    // it count again, and another caller, never pass the cap together.
+    let refused = daemon.write(|store| {
+        if let Some(pilot) = &agent.launched_by
+            && let Some(why) = crate::across::pilot_refused(store, pilot)?
+        {
+            return Ok((Some(why), None));
+        }
         let event = store.create_agent(agent, ("agent.created", data.clone()))?;
-        Ok(((), event))
+        Ok((None, Some(event)))
     })?;
+    if let Some(why) = refused {
+        return Err(Failure::refused(why));
+    }
     crate::extensions::heard(daemon, &[("agent.created", data)]);
     Ok(())
 }
@@ -1138,6 +1434,11 @@ fn tell_resumed(daemon: &Arc<Daemon>, agent: &Agent, ended_at: u64, failed: Opti
 
 /// Hands an order to the agent's task, starting the task when it has none.
 pub fn order(daemon: &Arc<Daemon>, id: &str, order: Order) {
+    // A caller of another machine stood in for here is no agent of this machine's: nothing is
+    // ever started for it.
+    if crate::across::is_stand_in(id) {
+        return;
+    }
     let mut tasks = daemon.agents.tasks.lock().unwrap();
     let sender = match tasks.get(id) {
         Some((sender, _)) if !sender.is_closed() => sender.clone(),
@@ -1171,7 +1472,7 @@ pub async fn stop_all(daemon: &Daemon) {
         // killed while their leader is alive (the task is aborted after, which kills it too).
         let left: Vec<_> = daemon.agents.processes.lock().unwrap().drain().collect();
         let _ = daemon.read(|store| {
-            for (pid, started) in left {
+            for (pid, (started, _)) in left {
                 kill_left(store, pid, started);
             }
             Ok(())
@@ -1219,18 +1520,21 @@ async fn agent_task(daemon: Arc<Daemon>, id: String, orders: mpsc::UnboundedRece
         (provider.forget_agent)(&daemon.paths, &agent.id);
     }
     deliveries::forget_images(&daemon.paths, &id);
+    crate::drafts::forget_session(&daemon, &id);
 }
 
 /// Forgets the sessions of the ended roots kept longer than `tree::KEPT_MS`: they are resumed no
-/// more, and what their tools printed goes with them.
+/// more, and what their tools printed goes with them. A child of another machine's agent that
+/// ended before a release made it a child (#1304) was kept as a root: its session is a child's,
+/// never kept, and goes at once. A child that ends now is not among them: its end clears
+/// `reopens` (`Store::change_agent`) and its own task forgets its session.
 pub fn forget_kept_sessions(daemon: &Daemon) {
     let now = now_ms();
     for agent in daemon.read(Store::kept_sessions).unwrap_or_default() {
         let Some(ended_at) = agent.ended_at else {
             continue;
         };
-        if !tree::keeps_session(&agent)
-            || now.saturating_sub(ended_at) < tree::KEPT_MS
+        if (tree::keeps_session(&agent) && now.saturating_sub(ended_at) < tree::KEPT_MS)
             || stopping(daemon, &agent.id)
         {
             continue;
@@ -1249,6 +1553,7 @@ pub fn forget_kept_sessions(daemon: &Daemon) {
         else {
             continue;
         };
+        crate::drafts::forget_session(daemon, &agent.id);
         let paths = daemon.paths.clone();
         tokio::task::spawn_blocking(move || {
             (provider.forget_session)(&paths, &native);
@@ -1275,8 +1580,10 @@ pub fn tools_of(
     launched: Option<(&str, &str)>,
 ) -> Vec<String> {
     let given = crate::extensions::tools_for(daemon, project, root, launched);
-    // A connection's login takes an entry the user may have yet to add: its agent may ask for it.
+    // A connection's login takes an entry the user may have yet to add, and so may a connection
+    // a root proposes while Connections is on: its agent may ask for it.
     let vault = vault
+        || (root && launched.is_none() && crate::extensions::entries_proposed(daemon))
         || given
             .iter()
             .any(|tool| crate::extensions::logs_in(daemon, tool));
@@ -1454,8 +1761,10 @@ async fn process(
         }
     };
     if let Some(started) = start_time(pid) {
-        daemon.agents.processes.lock().unwrap().insert(pid, started);
-        let _ = daemon.read(|store| store.add_process(pid, started, &agent.id));
+        let process = (started, agent.id.clone());
+        daemon.agents.processes.lock().unwrap().insert(pid, process);
+        let _ = daemon
+            .read(|store| store.add_process(pid, started, &agent.id, crate::children::boot()));
     }
     // What Flottille set (a password) is masked too, wherever the agent would say it.
     let env: BTreeMap<OsString, OsString> = std::env::vars_os()
@@ -2188,6 +2497,16 @@ impl Recorder {
             return;
         };
         let session = tree::root_of(&self.daemon, &agent.id);
+        // What the agent's turns are for comes from what launched it (`docs/usage.md`).
+        let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
+            .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        // What it took, else what was chosen, as `providers::runs_on` says it.
+        let effort = agent
+            .taken
+            .effort
+            .clone()
+            .or_else(|| agent.chosen.effort.clone())
+            .unwrap_or_default();
         let rows: Vec<TurnUsage> = used
             .into_iter()
             .map(|used| TurnUsage {
@@ -2205,6 +2524,11 @@ impl Recorder {
                     model: used.model.or_else(|| agent.taken.model.clone()),
                     ..used
                 },
+                // No optimisation exists yet to be on (`docs/usage.md`, "What was on").
+                tuning: flottille_core::usage::tuning([]),
+                effort: Some(effort.clone()),
+                purpose: Some(purpose.as_str().to_owned()),
+                review: review.clone(),
             })
             .collect();
         if let Err(error) = self
@@ -2379,6 +2703,29 @@ impl acp::Events for Recorder {
         }
     }
 
+    fn effort_dropped(&self) {
+        let result = self.daemon.write(|store| {
+            let Some(agent) = store.agent(&self.agent)? else {
+                return Ok(((), None));
+            };
+            let (_, event) = store.change_agent(
+                &self.agent,
+                AgentChange {
+                    chosen: Some(Choices {
+                        effort: None,
+                        ..agent.chosen
+                    }),
+                    ..AgentChange::default()
+                },
+                None,
+            )?;
+            Ok(((), event))
+        });
+        if let Err(error) = result {
+            eprintln!("flottille daemon: agent {}: {error}", self.agent);
+        }
+    }
+
     fn pump(&self) -> Option<deliveries::Prompt> {
         crate::compaction::before_turn(&self.daemon, &self.agent);
         deliveries::pump(&self.daemon, &self.agent)
@@ -2539,7 +2886,9 @@ pub fn start_time(pid: u32) -> Option<u64> {
 }
 
 /// At daemon start: kills the process groups a previous daemon left running, each only when the
-/// process is still the one it started, then forgets them all.
+/// process is still the one it started, then forgets them all. A record of another boot (or when
+/// this boot's id cannot be read) is forgotten unsignalled: its pid and start time say nothing
+/// of this boot's processes.
 pub fn kill_orphans(store: &Store) {
     let processes = match store.processes() {
         Ok(processes) => processes,
@@ -2548,16 +2897,21 @@ pub fn kill_orphans(store: &Store) {
             return;
         }
     };
-    for (pid, started) in processes {
+    let boot = crate::children::boot();
+    for (pid, started, recorded) in processes {
+        if boot.is_empty() || recorded != boot {
+            let _ = store.remove_process(pid);
+            continue;
+        }
         kill_left(store, pid, started);
     }
 }
 
 /// Kills the process group of `pid` when it is still the process started at `started`, then
-/// forgets it.
+/// forgets it. Through pidfds (`children::end_group_led`): never by the bare pid, which a
+/// program of the user's may have taken since.
 fn kill_left(store: &Store, pid: u32, started: u64) {
-    if start_time(pid) == Some(started) {
-        signal_group(pid, libc::SIGKILL);
+    if crate::children::end_group_led(pid, started) {
         eprintln!("flottille daemon: killed the agent process {pid} that was left running");
     }
     let _ = store.remove_process(pid);
@@ -2567,7 +2921,8 @@ fn kill_left(store: &Store, pid: u32, started: u64) {
 /// session is kept (the next process resumes it, which keeps what it knew), and every agent with
 /// something queued is rung. A working agent's prompt was sent (it is working once its prompt is
 /// asked): it is in the session's history, so it is taken as sent, never sent again, and the
-/// agent is told its turn was cut. A starting agent's was not sent yet: it is given back.
+/// agent is told its turn was cut. Any other agent's was not sent yet (a starting one's, or one
+/// taken by a daemon killed before its process started): it is given back.
 pub fn settle_at_start(daemon: &Arc<Daemon>) {
     let agents = match daemon.read(Store::agents) {
         Ok(agents) => agents,
@@ -2585,9 +2940,7 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
                 None,
                 Some(("agent.released", json!({"reason": "restart"}))),
             );
-            if agent.state == AgentState::Starting {
-                let _ = daemon.write(|store| Ok(((), store.give_back(&agent.id)?)));
-            } else {
+            if agent.state == AgentState::Working {
                 let _ = daemon.read(|store| store.deliveries_taken(&agent.id));
                 deliveries::deliver(
                     daemon,
@@ -2599,6 +2952,9 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
                     approval::BETWEEN_TURNS,
                 );
             }
+        }
+        if !agent.state.is_final() && agent.state != AgentState::Working {
+            let _ = daemon.write(|store| Ok(((), store.give_back(&agent.id)?)));
         }
         if !agent.state.is_final()
             && daemon
@@ -2613,6 +2969,16 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nothing_is_started_for_a_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+
+        order(&daemon, "c0@aa", Order::Ring);
+
+        assert!(!daemon.agents.tasks.lock().unwrap().contains_key("c0@aa"));
+    }
 
     #[test]
     fn a_poisoned_saying_lock_still_keeps_the_pieces_after_it_masked() {
@@ -2678,11 +3044,21 @@ mod tests {
         let mut orphan = sleeper();
         let mut other = sleeper();
         store
-            .add_process(orphan.id(), start_time(orphan.id()).unwrap(), "a")
+            .add_process(
+                orphan.id(),
+                start_time(orphan.id()).unwrap(),
+                "a",
+                crate::children::boot(),
+            )
             .unwrap();
         // The pid of a process that started at another time: not the one Flottille started.
         store
-            .add_process(other.id(), start_time(other.id()).unwrap() + 1, "b")
+            .add_process(
+                other.id(),
+                start_time(other.id()).unwrap() + 1,
+                "b",
+                crate::children::boot(),
+            )
             .unwrap();
 
         kill_orphans(&store);
@@ -2696,6 +3072,79 @@ mod tests {
         assert!(store.processes().unwrap().is_empty());
         let _ = other.kill();
         let _ = other.wait();
+    }
+
+    /// The body of the function `name` in the daemon's code: from its signature to the closing
+    /// brace at the margin.
+    fn body_of(source: &'static str, name: &str) -> &'static str {
+        let from = source.find(name).unwrap_or_else(|| panic!("no {name}"));
+        let rest = &source[from..];
+        &rest[..rest.find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn an_orphan_agent_whose_pid_was_reused_is_not_signalled() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let store = Store::open_in_memory().unwrap();
+        // A leader and a member of its group, which no process that merely took the leader's pid
+        // owns: both are left alone when the record's start time is not theirs.
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let member: u32 = line.trim().parse().unwrap();
+        store
+            .add_process(
+                leader.id(),
+                start_time(leader.id()).unwrap() + 1,
+                "a",
+                crate::children::boot(),
+            )
+            .unwrap();
+
+        kill_orphans(&store);
+
+        assert!(
+            alive(leader.id()) && alive(member),
+            "a reused pid was signalled"
+        );
+        assert!(store.processes().unwrap().is_empty());
+        // The orphan is ended through a pidfd, never by its bare pid or its group's.
+        let source = include_str!("agents.rs");
+        let left = body_of(source, "fn kill_left(");
+        assert!(
+            !left.contains("signal_group") && !left.contains("killpg"),
+            "kill_left signals by bare pid:\n{left}"
+        );
+        let _ = leader.kill();
+        let _ = leader.wait();
+        // SAFETY: the member is the sleep this test started; its pid is held by the leader's group.
+        unsafe { libc::kill(member as i32, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn agent_records_of_another_boot_are_dropped_unsignalled() {
+        let store = Store::open_in_memory().unwrap();
+        // Everything of an agent's process left running, its start included, but its boot.
+        let mut process = sleeper();
+        let pid = process.id();
+        store
+            .add_process(pid, start_time(pid).unwrap(), "a", "another-boot")
+            .unwrap();
+
+        kill_orphans(&store);
+
+        assert!(alive(pid), "a process of another boot's record was killed");
+        assert!(store.processes().unwrap().is_empty());
+        let _ = process.kill();
+        let _ = process.wait();
     }
 
     #[test]

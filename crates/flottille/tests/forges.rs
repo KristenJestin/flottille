@@ -2,7 +2,7 @@
 //! through a fake `gh` (`crates/flottille-fake-gh`) on the daemon's `PATH`, in throwaway
 //! repositories whose `origin` looks like GitHub's. No test ever calls GitHub.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -386,6 +386,92 @@ fn gh_not_signed_in_is_said_and_nothing_else_is_asked_of_it() {
         "only its exit code is read"
     );
     assert_eq!(repository(&forge, "api")["pull_request"], Value::Null);
+}
+
+#[test]
+fn gh_that_cannot_be_checked_says_why_and_is_not_called_signed_out() {
+    let user = User::new().with_fake_gh();
+    fixture(&user);
+    // gh prints every failure of its API call (DNS, refused, 5xx, rate limit) in the shape of a bad
+    // token, with the real cause on its `- Error:` line and the account's login on the first.
+    user.gh_script(json!({
+        "user": {"login": "octocat"},
+        "status_fail": "error connecting to api.github.com\n  - Token: gho_inventedTokenOfATestOnly1234567890"
+    }));
+
+    let forge = forge(&user);
+
+    let problem = forge["problem"].as_str().expect("a problem is said");
+    assert!(problem.contains("gh could not be checked"), "{problem}");
+    assert!(
+        problem.contains("error connecting to api.github.com"),
+        "{problem}"
+    );
+    assert!(problem.contains("could not be refreshed"), "{problem}");
+    assert!(!problem.contains("not signed in"), "{problem}");
+    assert!(!problem.contains("gh auth login"), "{problem}");
+    assert!(!problem.contains("gho_inventedToken"), "{problem}");
+    assert!(
+        !problem.contains("octocat"),
+        "a login is never shown: {problem}"
+    );
+    assert_eq!(repository(&forge, "api")["pull_request"], Value::Null);
+}
+
+#[test]
+fn gh_that_answers_401_is_not_signed_in() {
+    let user = User::new().with_fake_gh();
+    fixture(&user);
+    user.gh_script(json!({
+        "status_fail": "HTTP 401: Bad credentials (https://api.github.com/graphql)"
+    }));
+
+    let forge = forge(&user);
+
+    let problem = forge["problem"].as_str().expect("a problem is said");
+    assert!(
+        problem.contains("gh is not signed in to github.com"),
+        "{problem}"
+    );
+    assert!(!problem.contains("could not be checked"), "{problem}");
+}
+
+#[test]
+fn a_gh_check_that_could_not_be_made_is_logged_with_its_reason() {
+    let user = User::new().with_fake_gh();
+    fixture(&user);
+    user.gh_script(json!({
+        "user": {"login": "octocat"},
+        "status_fail": "HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+    }));
+
+    forge(&user);
+
+    let log = std::fs::read_to_string(user.path("state/flottille/daemon.log")).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("flottille daemon: forges:"))
+        .unwrap_or_else(|| panic!("no line of the forges in {log}"));
+    assert!(line.contains("gh could not be checked"), "{line}");
+    assert!(line.contains("HTTP 502: Bad Gateway"), "{line}");
+    assert!(!line.contains("not signed in"), "{line}");
+    assert!(!line.contains("octocat"), "{line}");
+}
+
+#[test]
+fn gh_that_does_not_answer_is_could_not_check_with_no_answer_in_n_seconds() {
+    let user = User::new()
+        .with_fake_gh()
+        .with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "300");
+    fixture(&user);
+    user.gh_script(json!({"delay_ms": 5000}));
+
+    let forge = forge(&user);
+
+    let problem = forge["problem"].as_str().expect("a problem is said");
+    assert!(problem.contains("gh could not be checked"), "{problem}");
+    assert!(problem.contains("no answer in 1 s"), "{problem}");
+    assert!(!problem.contains("not signed in"), "{problem}");
 }
 
 #[test]
@@ -1049,6 +1135,30 @@ fn cloud_pipeline(build: u64, kind: &str, commit: &str, result: &str) -> Value {
         "state": {"name": "COMPLETED", "result": {"name": result}}})
 }
 
+/// `pipeline` in the `state` Bitbucket gives it as it ends or stops: `COMPLETED` with a result
+/// (`STOPPED` for one the user stopped), or `IN_PROGRESS` with a `stage` (`STOPPING`, `HALTED`,
+/// `PAUSED`), whatever its steps' statuses still say.
+fn in_state(mut pipeline: Value, state: Value) -> Value {
+    pipeline["state"] = state;
+    pipeline
+}
+
+/// A pull request pipeline the user stopped: finished, with the result `STOPPED`.
+fn stopped_pipeline(build: u64) -> Value {
+    in_state(
+        cloud_pipeline(build, "pull request", HEAD, "STOPPED"),
+        json!({"name": "COMPLETED", "result": {"name": "STOPPED"}}),
+    )
+}
+
+/// A pull request pipeline still `IN_PROGRESS`, in the `stage` named.
+fn staged_pipeline(build: u64, stage: &str) -> Value {
+    in_state(
+        cloud_pipeline(build, "pull request", HEAD, "SUCCESSFUL"),
+        json!({"name": "IN_PROGRESS", "stage": {"name": stage}}),
+    )
+}
+
 /// The commit status a step of pipeline `build` leaves on the head.
 fn step_status(build: u64, name: &str, state: &str) -> Value {
     json!({"state": state, "key": format!("{build}-{name}"), "name": name,
@@ -1174,7 +1284,11 @@ fn a_rerun_replaces_the_failed_run_in_the_count() {
         &now_text(),
         json!(statuses),
         json!([
-            cloud_pipeline(44, "rerun", HEAD, "SUCCESSFUL"),
+            // Still running, as its `INPROGRESS` status says (a finished one would settle it).
+            in_state(
+                cloud_pipeline(44, "rerun", HEAD, "SUCCESSFUL"),
+                json!({"name": "IN_PROGRESS", "stage": {"name": "RUNNING"}})
+            ),
             cloud_pipeline(41, "pull request", HEAD, "FAILED")
         ]),
     );
@@ -1183,6 +1297,163 @@ fn a_rerun_replaces_the_failed_run_in_the_count() {
         "checks: pending (test pending)",
         "{text}"
     );
+}
+
+/// The `checks:` line of a pull request whose build 603 went through and whose build 606, `latest`,
+/// has `statuses`.
+fn after_a_green_build(latest: Value, statuses: &[Value]) -> String {
+    let mut all = vec![step_status(603, "test", "SUCCESSFUL")];
+    all.extend_from_slice(statuses);
+    let text = shown_with(
+        &now_text(),
+        json!(all),
+        json!([
+            latest,
+            cloud_pipeline(603, "pull request", HEAD, "SUCCESSFUL")
+        ]),
+    );
+    checks_line(&text).to_owned()
+}
+
+#[test]
+fn an_inprogress_status_of_a_stopped_pipeline_is_not_pending() {
+    // Bitbucket left the status of the stopped #606 at `INPROGRESS`.
+    let line = after_a_green_build(
+        stopped_pipeline(606),
+        &[step_status(606, "test", "INPROGRESS")],
+    );
+
+    assert_eq!(line, "checks: passing (test passing)");
+}
+
+#[test]
+fn a_stopping_pipeline_is_not_running() {
+    let line = after_a_green_build(
+        staged_pipeline(606, "STOPPING"),
+        &[step_status(606, "test", "INPROGRESS")],
+    );
+
+    assert_eq!(line, "checks: passing (test passing)");
+}
+
+#[test]
+fn a_halted_pipeline_can_be_resumed_so_it_stays_pending() {
+    // Bitbucket's API says a halted pipeline can be resumed: it is not over, and the green build
+    // before it does not stand in its place.
+    let line = after_a_green_build(
+        staged_pipeline(606, "HALTED"),
+        &[step_status(606, "test", "INPROGRESS")],
+    );
+
+    assert_eq!(line, "checks: pending (test pending)");
+}
+
+#[test]
+fn a_stopped_rerun_does_not_hide_the_finished_build_before_it() {
+    // The earlier build's verdict stands, whichever it is: a stop is not one.
+    let line = after_a_green_build(
+        stopped_pipeline(606),
+        &[
+            step_status(606, "test", "SUCCESSFUL"),
+            step_status(606, "lint", "STOPPED"),
+        ],
+    );
+    assert_eq!(line, "checks: passing (test passing)");
+
+    let text = shown_with(
+        &now_text(),
+        json!([
+            step_status(603, "test", "FAILED"),
+            step_status(606, "test", "STOPPED")
+        ]),
+        json!([
+            stopped_pipeline(606),
+            cloud_pipeline(603, "pull request", HEAD, "FAILED")
+        ]),
+    );
+    assert_eq!(
+        checks_line(&text),
+        "checks: failing (test failing)",
+        "{text}"
+    );
+}
+
+#[test]
+fn a_lone_stopped_build_says_stopped_and_can_be_rerun() {
+    let text = shown_with(
+        &now_text(),
+        json!([
+            step_status(606, "test", "SUCCESSFUL"),
+            step_status(606, "lint", "INPROGRESS"),
+            step_status(606, "build", "STOPPED")
+        ]),
+        json!([stopped_pipeline(606)]),
+    );
+
+    assert_eq!(
+        checks_line(&text),
+        "checks: stopped (test passing, lint stopped, build stopped)",
+        "{text}"
+    );
+}
+
+#[test]
+fn a_stopped_build_with_a_failed_step_still_fails() {
+    // The user stopped the remaining parallel steps of #606 after `test` failed: the stop is not a
+    // verdict, the failed step is, and it is the latest build's.
+    for latest in [stopped_pipeline(606), staged_pipeline(606, "STOPPING")] {
+        let line = after_a_green_build(
+            latest,
+            &[
+                step_status(606, "test", "FAILED"),
+                step_status(606, "lint", "STOPPED"),
+            ],
+        );
+
+        assert_eq!(line, "checks: failing (test failing, lint stopped)");
+    }
+}
+
+#[test]
+fn a_failed_status_of_a_completed_successful_pipeline_stays_failing() {
+    // The override only replaces a status that still runs: a verdict is never rewritten.
+    let line = after_a_green_build(
+        cloud_pipeline(606, "pull request", HEAD, "SUCCESSFUL"),
+        &[step_status(606, "test", "FAILED")],
+    );
+
+    assert_eq!(line, "checks: failing (test failing)");
+}
+
+#[test]
+fn a_stopped_build_leaves_the_status_of_an_older_build_out_of_the_pipelines_as_it_is() {
+    // Build 20 is older than the newest 50 pipelines the repository lists: nothing explains its
+    // status, which is kept as it is and still blocks while it says it runs.
+    let text = shown_with(
+        &now_text(),
+        json!([
+            step_status(20, "deploy", "INPROGRESS"),
+            step_status(606, "test", "STOPPED")
+        ]),
+        json!([stopped_pipeline(606)]),
+    );
+
+    assert_eq!(
+        checks_line(&text),
+        "checks: pending (deploy pending, test stopped)",
+        "{text}"
+    );
+}
+
+#[test]
+fn a_paused_pipeline_stays_waiting() {
+    // A manual step waits: nothing is stopped, the run is not over.
+    let line = after_a_green_build(
+        staged_pipeline(606, "PAUSED"),
+        &[step_status(606, "test", "INPROGRESS")],
+    );
+
+    assert_eq!(line, "checks: pending (test pending)");
 }
 
 #[test]
@@ -1205,6 +1476,54 @@ fn a_failed_branch_pipeline_fails_the_pull_request_s_checks() {
     assert_eq!(
         checks_line(&text),
         "checks: failing (test passing, pullrequests failing, Jenkins passing)",
+        "{text}"
+    );
+}
+
+#[test]
+fn a_bitbucket_check_listed_twice_counts_once() {
+    // Another CI posts a status per run of the same check, under the one key: the latest counts,
+    // once, whichever the list says first.
+    let status = |state: &str, at: &str| {
+        json!({"state": state, "key": "jenkins", "name": "Jenkins", "url": "https://ci.example.com",
+            "created_on": at, "updated_on": at})
+    };
+    let text = shown_with(
+        &now_text(),
+        json!([
+            status("SUCCESSFUL", "2026-01-01T10:05:00Z"),
+            status("FAILED", "2026-01-01T10:01:00Z"),
+            status("SUCCESSFUL", "2026-01-01T10:05:00Z")
+        ]),
+        json!([]),
+    );
+
+    assert_eq!(
+        checks_line(&text),
+        "checks: passing (Jenkins passing)",
+        "{text}"
+    );
+}
+
+#[test]
+fn two_bitbucket_statuses_of_one_name_and_two_keys_are_two_checks() {
+    // Two jobs of another CI show the same name: a failed one is not hidden by a passing one.
+    let status = |key: &str, state: &str| {
+        json!({"state": state, "key": key, "name": "Jenkins", "url": "https://ci.example.com",
+            "created_on": "2026-01-01T10:05:00Z", "updated_on": "2026-01-01T10:05:00Z"})
+    };
+    let text = shown_with(
+        &now_text(),
+        json!([
+            status("jenkins-a", "FAILED"),
+            status("jenkins-b", "SUCCESSFUL")
+        ]),
+        json!([]),
+    );
+
+    assert_eq!(
+        checks_line(&text),
+        "checks: failing (Jenkins failing, Jenkins passing)",
         "{text}"
     );
 }

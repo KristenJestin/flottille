@@ -1,7 +1,7 @@
 //! The `project.*` methods: registering folders and keeping each project's configuration
 //! (`docs/protocol.md`, `docs/projects.md`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ use crate::{tree, workspaces};
 pub struct Failure {
     pub code: &'static str,
     pub message: String,
+    /// What the message says, as data a client draws (`ErrorBody::data`).
+    pub data: Option<Value>,
 }
 
 impl Failure {
@@ -37,7 +39,20 @@ impl Failure {
         Failure {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    pub fn with_data(self, data: Value) -> Failure {
+        Failure {
+            data: Some(data),
+            ..self
+        }
+    }
+
+    /// The daemon's answer to the request `id`.
+    pub fn answer(self, id: Option<String>) -> flottille_protocol::Message {
+        flottille_protocol::Message::error_with(id, self.code, self.message, self.data)
     }
 
     pub fn refused(message: impl Into<String>) -> Failure {
@@ -110,6 +125,10 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             let ProjectName { name } = serde_json::from_value(params)?;
             Ok(serde_json::to_value(load(projects, &name)?)?)
         }
+        "project.folders" => {
+            let asked: FoldersAsked = serde_json::from_value(params)?;
+            folders(projects, asked.path.as_deref())
+        }
         "project.detect" => {
             let plan = plan(projects, serde_json::from_value(params)?)?;
             Ok(json!({
@@ -170,7 +189,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
 
 /// How long a removal waits for the processes of the project's agents to be gone once they
 /// were stopped: each has its own grace, and they stop together.
-const RELEASE_WAIT: Duration = Duration::from_secs(15);
+fn release_wait() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_RELEASE_WAIT_MS", Duration::from_secs(15))
+}
 
 /// The refusal of anything that would start in a project being removed (an agent, a workspace,
 /// a command run) or edit its file.
@@ -186,9 +207,9 @@ pub fn refuse_removing(daemon: &Daemon, project: &str) -> std::result::Result<()
 /// The agents of the project that have not ended, the shallowest first.
 fn live_agents(daemon: &Daemon, project: &str) -> std::result::Result<Vec<Agent>, Failure> {
     let mut agents: Vec<Agent> = daemon
-        .read(Store::agents)?
+        .read(Store::live_agents)?
         .into_iter()
-        .filter(|agent| agent.project == project && !agent.state.is_final())
+        .filter(|agent| agent.project == project)
         .collect();
     agents.sort_by_key(|agent| agent.depth);
     Ok(agents)
@@ -217,14 +238,91 @@ fn run_json(run: &Run) -> Value {
     json!({"run": run.id, "name": run.name, "line": run.line, "agent": run.agent})
 }
 
+/// What a project whose file is gone still holds in the store: its live sessions (a child whose
+/// root ended is one too: removing the project stops it) and its workspaces. A project that
+/// holds neither is not left over: its ended sessions are history.
+struct Left {
+    name: String,
+    sessions: usize,
+    workspaces: usize,
+}
+
+/// The projects the store holds sessions or workspaces of, whose file is not there: what
+/// `project.remove` still removes (`docs/projects.md`, "Removing a project"). `known` are the
+/// names of the files there are, usable or not.
+fn left_over(daemon: &Daemon, known: &[String]) -> std::result::Result<Vec<Left>, Failure> {
+    let mut left: BTreeMap<String, Left> = BTreeMap::new();
+    let mut hold = |project: &str, session: bool| {
+        let held = left.entry(project.to_owned()).or_insert_with(|| Left {
+            name: project.to_owned(),
+            sessions: 0,
+            workspaces: 0,
+        });
+        match session {
+            true => held.sessions += 1,
+            false => held.workspaces += 1,
+        }
+    };
+    for agent in daemon.read(Store::live_agents)? {
+        if !known.contains(&agent.project) {
+            hold(&agent.project, true);
+        }
+    }
+    for workspace in daemon.read(|store| store.workspaces(None))? {
+        if !known.contains(&workspace.project) {
+            hold(&workspace.project, false);
+        }
+    }
+    Ok(left.into_values().collect())
+}
+
+/// Whether the project's file is there, for a project that can be removed: one with a file, or
+/// one without that still holds sessions or workspaces. Any other is refused as it was.
+fn removable(daemon: &Daemon, name: &str) -> std::result::Result<bool, Failure> {
+    match load_project(daemon, name) {
+        Ok(_) => Ok(true),
+        Err(failure) if failure.code == "not-found" => {
+            let left = left_over(daemon, &[])?;
+            match left.iter().any(|left| left.name == name) {
+                true => Ok(false),
+                false => Err(failure),
+            }
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+/// `project.list`: the projects, the files that cannot be used, and the `unconfigured` projects
+/// (no file, but sessions or workspaces left), each with how many it holds.
+pub fn list(daemon: &Daemon, params: Value) -> std::result::Result<Value, Failure> {
+    let mut listed = call(daemon, "project.list", params)?;
+    let names = |key: &str| -> Vec<String> {
+        listed[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let known: Vec<String> = names("projects")
+        .into_iter()
+        .chain(names("errors"))
+        .collect();
+    listed["unconfigured"] = left_over(daemon, &known)?
+        .into_iter()
+        .map(|left| json!({"name": left.name, "sessions": left.sessions, "workspaces": left.workspaces}))
+        .collect();
+    Ok(listed)
+}
+
 /// `project.removal`: what removing the project would do, asked before it is: its sessions and
 /// command runs still running, and each workspace with what removing it would lose.
 pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let ProjectName { name } = serde_json::from_value(params)?;
-    load_project(&daemon, &name)?;
+    removable(&daemon, &name)?;
     let sessions: Vec<Value> = live_agents(&daemon, &name)?
         .iter()
-        .filter(|agent| agent.parent.is_none())
+        .filter(|agent| agent.parent_here().is_none())
         .map(agent_json)
         .collect();
     let runs: Vec<Value> = running_runs(&daemon, &name)?.iter().map(run_json).collect();
@@ -257,7 +355,7 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
 /// checkouts of its repositories are never touched. Nothing starts in it meanwhile.
 pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let ProjectRemove { name, discard } = serde_json::from_value(params)?;
-    load_project(&daemon, &name)?;
+    let filed = removable(&daemon, &name)?;
     // Marked before anything is stopped: nothing may start between a stop and the mark.
     if !daemon
         .removing_projects
@@ -269,7 +367,7 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
             "project {name} is being removed already"
         )));
     }
-    let removed = remove_marked(&daemon, &name, discard.as_deref()).await;
+    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
     daemon.removing_projects.lock().unwrap().remove(&name);
     removed
 }
@@ -323,6 +421,7 @@ async fn remove_marked(
     daemon: &Arc<Daemon>,
     name: &str,
     discard: Option<&[ShownWorkspace]>,
+    filed: bool,
 ) -> std::result::Result<Value, Failure> {
     let mut done = Done::default();
     // Read before the agents stop, whose runs end with them: all are said stopped. None starts
@@ -351,7 +450,7 @@ async fn remove_marked(
         .into_iter()
         .filter(|agent| agent.project == name)
         .collect();
-    let deadline = Instant::now() + RELEASE_WAIT;
+    let deadline = Instant::now() + release_wait();
     loop {
         let stopping: Vec<&str> = all
             .iter()
@@ -449,10 +548,28 @@ async fn remove_marked(
     }
 
     let mut projects = daemon.projects.lock().unwrap();
-    if !projects.registry.remove(name)? {
-        return Err(done.partway(name, "its file is gone already"));
+    if filed {
+        if !projects.registry.remove(name)? {
+            return Err(done.partway(name, "its file is gone already"));
+        }
+    } else if projects.registry.file(name).exists() {
+        // A project whose file was gone at the start has no file to delete. One that came back
+        // during the wait (a `project add`, a file put back) is the user's new project: what was
+        // asked is done, the project and its file stay.
+        drop(projects);
+        return Ok(json!({
+            "removed": null,
+            "project_kept": format!(
+                "its file came back during the removal, so the project {name} and its file stay"
+            ),
+            "stopped": {"agents": done.agents, "runs": done.runs},
+            "workspaces": {"removed": done.removed, "kept": done.kept},
+        }));
     }
     projects.known.remove(name);
+    drop(projects);
+    let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
+    crate::drafts::forget_project(daemon, name, &sessions);
     emit(daemon, "project.removed", json!({"name": name}))?;
     Ok(json!({
         "removed": name,
@@ -558,15 +675,23 @@ async fn settings_of(project: &Project) -> Value {
             "disagrees": disagrees,
         }));
     }
+    // Why the user's SSH agent is lent to no push, which the settings say with what to do: the
+    // machine's, the same for every project.
+    let pushes_unlent = tokio::task::spawn_blocking(crate::pushed::unlent)
+        .await
+        .unwrap_or_else(|_| Some("the judgement of what ssh reads failed".into()));
     json!({
         "name": project.name,
         "folder": project.folder,
+        "pushes_unlifted": crate::pushed::unlifted(),
+        "pushes_unlent": pushes_unlent,
         "repositories": repositories,
         "tracker": project.tracker,
         "message_checks": project.message_checks,
         "branch_prefix": project.branch_prefix,
         "branch_format": project.branch_format,
         "pull_request_template": project.pull_requests.template,
+        "windows": project.windows,
         "obsolete": project.obsolete,
     })
 }
@@ -582,7 +707,8 @@ pub async fn settings(daemon: Arc<Daemon>, params: Value) -> std::result::Result
 pub async fn programs(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let ProjectName { name } = serde_json::from_value(params)?;
     let project = load_project(&daemon, &name)?;
-    Ok(crate::programs::of_project(&project).await)
+    let machine = crate::across::own_name(&daemon);
+    Ok(crate::programs::of_project(&project, machine).await)
 }
 
 /// Why `branch` cannot be the base of the repository at `path`, none when it can: it is a branch
@@ -619,9 +745,11 @@ async fn base_refusal(
                 format!("{path}: {branch} is not a branch of {path}, which has no remote {remote}")
             });
     }
-    match git::output(
+    match git::output_remote(
         &folder,
-        &["ls-remote", "--heads", "--end-of-options", remote],
+        remote,
+        "ls-remote",
+        &["--heads", "--end-of-options", remote],
         Class::Read,
     )
     .await
@@ -775,6 +903,15 @@ pub async fn set_settings(
         }
         if let Some(prefix) = &asked.branch_prefix {
             document.insert("branch_prefix", toml_edit::value(prefix.as_str()));
+        }
+        match asked.windows {
+            Some(true) => {
+                document.insert("windows", toml_edit::value(true));
+            }
+            Some(false) => {
+                document.remove("windows");
+            }
+            None => {}
         }
         match &asked.tracker {
             None => {
@@ -1237,6 +1374,17 @@ pub fn rewrite(
     name: &str,
     edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
+    rewrite_checked(daemon, name, edit, |_| Ok(()))
+}
+
+/// As [`rewrite`], with `check` given the edited project before anything is written: a refusal
+/// from it leaves the file as it was.
+pub fn rewrite_checked(
+    daemon: &Daemon,
+    name: &str,
+    edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
+    check: impl FnOnce(&Project) -> std::result::Result<(), Failure>,
+) -> std::result::Result<Project, Failure> {
     let mut projects = daemon.projects.lock().unwrap();
     let projects = &mut *projects;
     let project = load(projects, name)?;
@@ -1259,6 +1407,7 @@ pub fn rewrite(
         .registry
         .parse(name, &text)
         .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
+    check(&edited)?;
     crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
     announce_edits(daemon, projects)?;
     Ok(edited)
@@ -1560,6 +1709,322 @@ fn key_renamed(table: &mut toml_edit::Table, from: &str, to: &str) -> bool {
     true
 }
 
+/// The file of the project `name`, as it is written.
+pub fn text(daemon: &Daemon, name: &str) -> std::result::Result<String, Failure> {
+    let file = daemon.projects.lock().unwrap().registry.file(name);
+    std::fs::read_to_string(&file)
+        .map_err(|error| Failure::new("unavailable", format!("projects/{name}.toml: {error}")))
+}
+
+/// The project `name` as its file `text` says it.
+pub fn parsed(daemon: &Daemon, name: &str, text: &str) -> std::result::Result<Project, Failure> {
+    let projects = daemon.projects.lock().unwrap();
+    projects
+        .registry
+        .parse(name, text)
+        .map_err(|error| Failure::new("invalid-config", error.to_string()))
+}
+
+/// The settings of the project `name` that travel with a launch to another machine, as its file
+/// writes them (`docs/remote.md`, "What travels").
+pub fn travelling(daemon: &Daemon, name: &str) -> std::result::Result<Value, Failure> {
+    let text = text(daemon, name)?;
+    flottille_core::project::travelling(&text)
+        .map_err(|why| Failure::new("invalid-config", format!("projects/{name}.toml: {why}")))
+}
+
+/// Makes the project `name` for a launch of the machine `from` (its key, which its member's name
+/// is not: a name another member can take), in `folder`, with the repositories at `paths` (none
+/// of them there yet: they come from that machine), marked as made by Flottille, with none of
+/// that machine's settings yet: they are laid once the launch is allowed (`take_travelled`).
+pub fn make_travelled(
+    daemon: &Daemon,
+    name: &str,
+    folder: &Path,
+    paths: &[String],
+    from: &str,
+) -> std::result::Result<Project, Failure> {
+    let mut projects = daemon.projects.lock().unwrap();
+    let projects = &mut *projects;
+    let mut project = Project::new(name, folder.to_owned(), paths.to_vec(), &projects.data);
+    project.from_machine = Some(from.to_owned());
+    projects.registry.create(&project)?;
+    let project = load(projects, name)?;
+    announce_edits(daemon, projects)?;
+    eprintln!(
+        "flottille daemon: project {name} made in {} for a launch of {from}",
+        folder.display()
+    );
+    Ok(project)
+}
+
+/// The project `name` as its file `text` would be with `settings`, which came with a launch of
+/// the machine `from`, laid on it (`lay_travelled`), nothing written: what the gate classes
+/// before the launch is allowed. Refused when the result is not a configuration this machine can
+/// use.
+pub fn as_travelled(
+    daemon: &Daemon,
+    name: &str,
+    text: &str,
+    settings: &Value,
+    from: &str,
+) -> std::result::Result<Project, Failure> {
+    let came = came(name, settings, from)?;
+    let mut document: toml_edit::DocumentMut =
+        text.parse().map_err(|error: toml_edit::TomlError| {
+            Failure::new(
+                "invalid-config",
+                format!("projects/{name}.toml: {}", error.message()),
+            )
+        })?;
+    lay_travelled(name, &mut document, &came)?;
+    let projects = daemon.projects.lock().unwrap();
+    projects
+        .registry
+        .parse(name, &document.to_string())
+        .map_err(|error| Failure::refused(format!("the settings of {name} from {from}: {error}")))
+}
+
+/// The TOML of `settings` that came from `from` for the project `name`, refused when it holds a
+/// key that does not travel.
+fn came(
+    name: &str,
+    settings: &Value,
+    from: &str,
+) -> std::result::Result<toml_edit::DocumentMut, Failure> {
+    let refused =
+        |why: String| Failure::refused(format!("the settings of {name} from {from}: {why}"));
+    let text = flottille_core::project::travelled_toml(settings).map_err(refused)?;
+    text.parse()
+        .map_err(|error: toml_edit::TomlError| refused(error.message().to_owned()))
+}
+
+/// Lays `settings`, which came with a launch of the machine `from` (its key), in the file of the
+/// project `name`, which Flottille made for a launch of that very machine: each key that travels
+/// is replaced by the one that came (removed when none came), each repository's own keys too, a
+/// repository that came and the file lacks is added; every other key stays the machine's own.
+/// Laid only on the file `classed` was, which what the user or the judge allowed was said of, as
+/// a held write is done only while its words still hold; or when laying changes nothing. Refused,
+/// nothing written, for a project the user registered or one made for another machine, when an
+/// added repository leads where it may not (`refused_repository`), and when the result is not a
+/// configuration this machine can use.
+pub fn take_travelled(
+    daemon: &Daemon,
+    name: &str,
+    settings: &Value,
+    from: &str,
+    classed: Option<&str>,
+) -> std::result::Result<Project, Failure> {
+    let came = came(name, settings, from)?;
+    // Read before the file is: `rewrite` holds the projects.
+    let others = all(daemon);
+    rewrite(daemon, name, |project, document| {
+        match &project.from_machine {
+            None => {
+                return Err(Failure::refused(format!(
+                    "{name} was registered by the user here: it keeps its own settings"
+                )));
+            }
+            Some(owner) if owner != from => {
+                return Err(Failure::refused(format!(
+                    "{name} was made here for another machine's launches: it keeps that \
+                     machine's settings"
+                )));
+            }
+            Some(_) => {}
+        }
+        let was = document.to_string();
+        lay_travelled(name, document, &came)?;
+        if document.to_string() != was && classed != Some(was.as_str()) {
+            return Err(Failure::refused(format!(
+                "{name} changed here since the launch was allowed: what it allowed is no longer \
+                 what its settings would do; launch it again"
+            )));
+        }
+        let added = document
+            .get("repositories")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .into_iter()
+            .flat_map(toml_edit::ArrayOfTables::iter)
+            .filter_map(|table| table.get("path").and_then(toml_edit::Item::as_str))
+            .filter(|path| !project.repositories.iter().any(|r| r.path == *path));
+        for path in added {
+            if let Some(why) = refused_repository(&others, project, path) {
+                return Err(Failure::refused(why));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Why a repository a launch adds at `path` to `project` is refused, as one the user adds is
+/// (`add_repository`): a path out of its folder, a link leading out of it, or a repository of
+/// another project of `others`. Nothing there yet is not refused, unless a folder on its way
+/// leads out (`stays_inside`): its code comes from the launch's machine.
+pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> Option<String> {
+    if repository_path(path).as_deref() != Some(path) {
+        return Some(format!("{path} is not a folder of {}", project.name));
+    }
+    let folder = project.folder.join(path);
+    if std::fs::symlink_metadata(&folder).is_err() {
+        return (!stays_inside(&project.folder, path))
+            .then(|| format!("{path} leads outside the project folder"));
+    }
+    let Ok(inside) = leads_inside(&project.folder, path) else {
+        return Some(format!("{path} leads outside the project folder"));
+    };
+    let elsewhere = others
+        .iter()
+        .flat_map(|other| {
+            other
+                .repositories
+                .iter()
+                .filter(move |r| other.name != project.name || r.path != path)
+                .map(move |r| (other, checkout_folder(other, &r.path)))
+        })
+        .find(|(_, folder)| std::fs::canonicalize(folder).ok().as_ref() == Some(&inside));
+    elsewhere.map(|(other, _)| {
+        format!(
+            "{path} is a repository of the project {} already",
+            other.name
+        )
+    })
+}
+
+/// Whether what is made at `path` of the project folder `folder` lands inside it: the deepest
+/// part of the path that exists, links followed, is inside the project's folder. A path that is
+/// not there yet can lead out through a link in a middle folder.
+pub fn stays_inside(folder: &Path, path: &str) -> bool {
+    let Ok(root) = std::fs::canonicalize(folder) else {
+        // No project folder: nothing in it leads anywhere yet; a link that leads nowhere does not
+        // lead inside.
+        return std::fs::symlink_metadata(folder).is_err();
+    };
+    let mut deepest = folder.join(path);
+    while std::fs::symlink_metadata(&deepest).is_err() {
+        if !deepest.pop() {
+            return false;
+        }
+    }
+    std::fs::canonicalize(&deepest).is_ok_and(|at| at.starts_with(&root))
+}
+
+/// The folder of the repository at `path` of `project`, canonical, when it is inside the
+/// project's folder: an error when it leads out of it, through a link or otherwise.
+pub fn leads_inside(folder: &Path, path: &str) -> std::result::Result<PathBuf, ()> {
+    let inside = std::fs::canonicalize(folder.join(path)).map_err(|_| ())?;
+    let root = std::fs::canonicalize(folder).map_err(|_| ())?;
+    match inside.starts_with(&root) {
+        true => Ok(inside),
+        false => Err(()),
+    }
+}
+
+fn checkout_folder(project: &Project, path: &str) -> PathBuf {
+    match path {
+        "." => project.folder.clone(),
+        path => project.folder.join(path),
+    }
+}
+
+/// Each key that travels of `document` replaced by `came`'s, as `take_travelled` says.
+fn lay_travelled(
+    name: &str,
+    document: &mut toml_edit::DocumentMut,
+    came: &toml_edit::DocumentMut,
+) -> std::result::Result<(), Failure> {
+    use flottille_core::project::{TRAVELLING, TRAVELLING_REPOSITORY};
+    for key in TRAVELLING {
+        document.remove(key);
+        if let Some(item) = came.get(key) {
+            document.insert(key, item.clone());
+        }
+    }
+    let invalid = || {
+        Failure::new(
+            "invalid-config",
+            format!("projects/{name}.toml: repositories: must be a list of tables"),
+        )
+    };
+    let mut here = document
+        .remove("repositories")
+        .and_then(|item| item.into_array_of_tables().ok())
+        .ok_or_else(invalid)?;
+    let path_of = |table: &toml_edit::Table| {
+        table
+            .get("path")
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+    };
+    for repository in came
+        .get("repositories")
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .into_iter()
+        .flat_map(toml_edit::ArrayOfTables::iter)
+    {
+        let Some(path) = path_of(repository) else {
+            continue;
+        };
+        let at = here
+            .iter()
+            .position(|table| path_of(table).as_ref() == Some(&path));
+        let table = match at {
+            Some(at) => here.get_mut(at).expect("found"),
+            None => {
+                let mut added = toml_edit::Table::new();
+                added.insert("path", toml_edit::value(path.as_str()));
+                here.push(added);
+                here.get_mut(here.len() - 1).expect("added")
+            }
+        };
+        for key in TRAVELLING_REPOSITORY {
+            table.remove(key);
+            if let Some(item) = repository.get(key) {
+                table.insert(key, item.clone());
+            }
+        }
+    }
+    document.insert("repositories", toml_edit::Item::ArrayOfTables(here));
+    Ok(())
+}
+
+/// Removes the project `name` Flottille made in `folder` for a launch of `from` that did not
+/// start: its file and its folder, which hold nothing but what that launch sent. Only while it is
+/// still that machine's, and nothing else of this machine uses it: no agent, no workspace.
+pub fn unmake_travelled(
+    daemon: &Daemon,
+    name: &str,
+    folder: &Path,
+    from: &str,
+) -> std::result::Result<(), Failure> {
+    let mut projects = daemon.projects.lock().unwrap();
+    let projects = &mut *projects;
+    let project = load(projects, name)?;
+    if project.from_machine.as_deref() != Some(from) || project.folder != folder {
+        return Err(Failure::refused(format!(
+            "{name} is no longer the project made for {from}'s launch"
+        )));
+    }
+    if !live_agents(daemon, name)?.is_empty() || !workspaces_of(daemon, name)?.is_empty() {
+        return Err(Failure::refused(format!("{name} is in use")));
+    }
+    projects.registry.remove(name)?;
+    let removed = std::fs::remove_dir_all(folder);
+    announce_edits(daemon, projects)?;
+    if let Err(error) = removed
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(Failure::new(
+            "unavailable",
+            format!("{}: {error}", folder.display()),
+        ));
+    }
+    eprintln!(
+        "flottille daemon: project {name}, made for a launch of {from} that did not start, removed"
+    );
+    Ok(())
+}
+
 /// Every project whose file can be used, as the files say now.
 pub fn all(daemon: &Daemon) -> Vec<Project> {
     let projects = daemon.projects.lock().unwrap();
@@ -1590,6 +2055,25 @@ pub fn tools_changed(daemon: &Daemon) {
 pub fn exists(daemon: &Daemon, name: &str) -> bool {
     let projects = daemon.projects.lock().unwrap();
     matches!(projects.registry.load(name), Ok(Some(_)))
+}
+
+/// The names of the projects whose file can be used, as the files say now; `None` when the
+/// folder of the files cannot be read, which says nothing of any project.
+pub fn usable_names(daemon: &Daemon) -> Option<HashSet<String>> {
+    let projects = daemon.projects.lock().unwrap();
+    match projects.registry.load_all() {
+        Ok(loaded) => Some(
+            loaded
+                .projects
+                .into_iter()
+                .map(|project| project.name)
+                .collect(),
+        ),
+        Err(error) => {
+            eprintln!("flottille daemon: the projects: {error}");
+            None
+        }
+    }
 }
 
 /// The project as its file says now.
@@ -1645,8 +2129,81 @@ struct Plan {
     repositories: Vec<String>,
 }
 
+/// A folder typed as `~` or `~/…` is the home of the user the daemon runs for. `~other` is not
+/// expanded: it stays relative and is refused like any relative path.
+pub(crate) fn home_expanded(typed: &str) -> Option<PathBuf> {
+    let rest = typed.strip_prefix('~')?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(home.join(rest.trim_start_matches('/')))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FoldersAsked {
+    path: Option<String>,
+}
+
+/// The folders inside `path` (the home when none), for a client that picks where a project is
+/// added rather than typing it (`docs/remote.md`, "Paths are picked, not typed"): each with how
+/// many repositories it holds as `project.detect` finds them, and the project already registered
+/// there.
+fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value, Failure> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let folder = match path {
+        None => home
+            .clone()
+            .ok_or_else(|| Failure::refused("the daemon has no HOME to start from: give a path"))?,
+        Some(typed) => home_expanded(typed).unwrap_or_else(|| PathBuf::from(typed)),
+    };
+    if !folder.is_absolute() {
+        return Err(Failure::refused(format!(
+            "the folder must be an absolute path, not {}",
+            folder.display()
+        )));
+    }
+    let names = detect::folders(&folder).map_err(|error| {
+        Failure::refused(format!("{} cannot be read: {error}", folder.display()))
+    })?;
+    let project_of = |path: &Path| {
+        projects
+            .known
+            .values()
+            .find(|project| project.folder == path)
+            .map(|project| project.name.clone())
+    };
+    let shown = |path: &Path| match home.as_deref().map(|home| path.strip_prefix(home)) {
+        Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(Ok(rest)) => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    };
+    let listed: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let path = folder.join(name);
+            let found = detect::repositories(&path).unwrap_or_default();
+            json!({
+                "name": name,
+                "path": path,
+                "repository": found.first().is_some_and(|first| first == "."),
+                "repositories": found.len(),
+                "project": project_of(&path),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path": folder,
+        "shown": shown(&folder),
+        "parent": folder.parent(),
+        "folders": listed,
+    }))
+}
+
 fn plan(projects: &Projects, asked: ProjectFolder) -> std::result::Result<Plan, Failure> {
-    let typed = Path::new(&asked.folder);
+    let expanded = home_expanded(&asked.folder);
+    let typed = expanded.as_deref().unwrap_or(Path::new(&asked.folder));
     if !typed.is_absolute() {
         return Err(Failure::refused(format!(
             "the folder must be an absolute path, not {}",

@@ -3,8 +3,8 @@
 //! of the session's rail, with its state, unfolding to its pilot and passes. No window opens on a
 //! screen.
 
-mod common;
-mod guard;
+use crate::common;
+use crate::guard;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use common::mcp::Mcp;
 use flottille_window::Shell;
 use flottille_window::session::{RailRow, SessionPage};
 use flottille_window::shell::Selection;
+use flottille_window::state::{Mark, mark_id};
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::space;
@@ -176,10 +177,12 @@ fn present(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.update(|window, _| window.try_find(id.to_owned()).is_some())
 }
 
-/// Waits for the element to be drawn, then clicks it and lets the window settle: a click on an
-/// element not drawn yet is lost, or panics.
+/// Waits for the element to be drawn and for its entrance to end, then clicks it and lets the
+/// window settle: a click on an element not drawn yet is lost, or panics, and so is one on an
+/// element still unfolding (an optimised build draws it before the entrance is shown).
 fn click_when_drawn(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     until(shell, cx, &format!("{id} is drawn"), |cx| present(cx, id));
+    settle(cx);
     let id = id.to_owned();
     cx.update(|window, cx| window.click(id, cx));
     settle(cx);
@@ -311,7 +314,7 @@ fn chevron(pilot: &str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
+fn a_review_is_a_row_with_its_checks_under_it(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
 
@@ -322,8 +325,8 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert_eq!(rows[0], RailRow::Agent(session.clone()));
     assert_eq!(
         rows[1],
-        RailRow::Review {
-            pilot: pilot_id.clone(),
+        RailRow::Fold {
+            holder: pilot_id.clone(),
             count: 1,
             open: true
         }
@@ -338,6 +341,66 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert!(!said.contains("pass"), "{said}");
     // Unfolded while it runs: its check is under it.
     assert!(present(cx, &format!("rail-row-{check}")));
+}
+
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// The bounds of the turn of the kit's connector on the rail's row `row`.
+fn turn_bounds(cx: &mut VisualTestContext, row: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()));
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+/// The bounds of the shape the state icon of the rail's row `row` is drawn with.
+fn glyph_bounds(cx: &mut VisualTestContext, row: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let scope = format!("rail-mark-{row}");
+    cx.update(|window, _| {
+        let within = window.within(scope.clone());
+        [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| within.try_find(mark_id(mark)).map(|found| found.bounds()))
+        .unwrap_or_else(|| panic!("no icon drawn in {scope}"))
+    })
+}
+
+#[gpui_kit::test]
+fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    // The session, its review's pilot one level under it, and the check two levels under it.
+    let (_shell, cx, session, pilot, check, _) = review_rail(&user, cx);
+
+    for (parent, row) in [(&session, &pilot), (&pilot, &check)] {
+        let icon = glyph_bounds(cx, parent);
+        let turn = turn_bounds(cx, row);
+        let own = glyph_bounds(cx, row);
+        // The line of a turn is its left border; it meets the row at its bottom border.
+        let (x, y) = (turn.left() + px(0.5), turn.bottom() - px(0.5));
+        assert!(
+            near(x, icon.center().x) && near(turn.top(), icon.bottom()),
+            "from its own parent's drawn icon: {turn:?} {icon:?}"
+        );
+        assert!(
+            near(turn.right(), own.left()) && near(y, own.center().y),
+            "into its own drawn icon: {turn:?} {own:?}"
+        );
+    }
+    let upper = turn_bounds(cx, &pilot);
+    let lower = turn_bounds(cx, &check);
+    assert!(
+        near(lower.left() - upper.left(), space::LG),
+        "one indent further right: {upper:?} {lower:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -662,7 +725,13 @@ fn slash_review_in_the_composer_starts_a_review_and_sends_nothing(cx: &mut TestA
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&session), cx));
     until(&shell, cx, "the session's page", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     settle(cx);
 
@@ -795,9 +864,10 @@ fn the_usage_line_shows_while_review_is_off(cx: &mut TestAppContext) {
     let usage = label(cx, "review-usage").unwrap();
     assert!(usage.contains("/review"), "{usage}");
     assert!(usage.contains("flottille review <session>"), "{usage}");
-    // Both switches are off by default: the usage says the user's doors alone.
+    // The pull request's switch is off by default, the agents' on: the usage says the user's
+    // doors and the agents'.
     assert!(!usage.contains("pull request"), "{usage}");
-    assert!(!usage.contains("agent"), "{usage}");
+    assert!(usage.contains("agent may ask"), "{usage}");
     // Off, the page is that block alone.
     assert!(!present(cx, "review-checks"));
     assert!(!present(cx, "review-guidance-text"));
@@ -969,7 +1039,7 @@ const DOORS: [(&str, &str, &str); 2] = [
     (
         "agents_start",
         "Let agents start a review",
-        "Off, an agent cannot ask for a review of its own change: only you can.",
+        "Off, an agent cannot ask for a review: only you can.",
     ),
 ];
 
@@ -991,17 +1061,17 @@ fn door_value(user: &User, key: &str) -> Value {
 }
 
 #[gpui_kit::test]
-fn review_s_page_has_both_switches_off_by_default(cx: &mut TestAppContext) {
+fn review_s_page_has_the_pull_request_switch_off_and_agents_on_by_default(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx) = review_page(&user, true, cx);
 
-    // Each with its visible label and its help line, off.
-    for (key, name, line) in DOORS {
+    // Each with its visible label and its help line; agents may ask for a review by default.
+    for ((key, name, line), on) in DOORS.into_iter().zip([false, true]) {
         let switch = format!("review-door-{key}-switch");
         assert_eq!(label(cx, &format!("{switch}-label")).as_deref(), Some(name));
         assert_eq!(label(cx, &format!("{switch}-hint")).as_deref(), Some(line));
-        assert!(!is_on(cx, &switch), "{key} is off by default");
-        assert_eq!(door_value(&user, key), false);
+        assert_eq!(is_on(cx, &switch), on, "{key} by default");
+        assert_eq!(door_value(&user, key), on);
     }
     // They come before what a review checks.
     assert!(
@@ -1010,7 +1080,7 @@ fn review_s_page_has_both_switches_off_by_default(cx: &mut TestAppContext) {
     );
     let usage = label(cx, "review-usage").unwrap();
     assert!(
-        !usage.contains("pull request") && !usage.contains("agent"),
+        !usage.contains("pull request") && usage.contains("agent may ask"),
         "{usage}"
     );
 
@@ -1029,14 +1099,17 @@ fn review_s_page_has_both_switches_off_by_default(cx: &mut TestAppContext) {
     settle(cx);
     assert!(moved.get() > 0, "the switch moves");
     assert!(is_on(cx, "review-door-auto_on_pull_request-switch"));
-    assert!(!is_on(cx, "review-door-agents_start-switch"));
+    assert!(is_on(cx, "review-door-agents_start-switch"));
+    // Turned off, the agents' door leaves the usage line.
     cx.update(|window, cx| window.click("review-door-agents_start-switch", cx));
-    until(&shell, cx, "the daemon has agents on", |_| {
-        door_value(&user, "agents_start") == true
+    until(&shell, cx, "the daemon has agents off", |_| {
+        door_value(&user, "agents_start") == false
     });
-    until(&shell, cx, "the usage says the agents", |cx| {
-        label(cx, "review-usage").is_some_and(|usage| usage.contains("agent"))
+    until(&shell, cx, "the usage no longer says the agents", |cx| {
+        label(cx, "review-usage").is_some_and(|usage| !usage.contains("agent may ask"))
     });
+    settle(cx);
+    assert!(!is_on(cx, "review-door-agents_start-switch"));
     let usage = label(cx, "review-usage").unwrap();
     assert!(usage.contains("/review") && usage.contains("flottille review <session>"));
     at_rest(cx);
@@ -1047,23 +1120,23 @@ fn a_project_s_two_switches_carry_the_dot_and_go_back_to_settings(cx: &mut TestA
     let user = User::with_fake_agent();
     let (shell, cx) = project_page(&user, cx);
 
-    for (key, name, line) in DOORS {
+    for ((key, name, line), on) in DOORS.into_iter().zip([false, true]) {
         let switch = format!("project-review-door-{key}-switch");
         assert_eq!(label(cx, &format!("{switch}-label")).as_deref(), Some(name));
         assert_eq!(label(cx, &format!("{switch}-hint")).as_deref(), Some(line));
-        assert!(!is_on(cx, &switch), "{key}");
+        assert_eq!(is_on(cx, &switch), on, "{key}");
         assert!(!present(cx, &format!("project-review-door-{key}-set")));
     }
     cx.update(|window, cx| window.click("project-review-door-agents_start-switch", cx));
-    until(&shell, cx, "the project lets agents start", |_| {
-        review_listed(&user)["projects"][0]["settings"]["agents_start"] == true
+    until(&shell, cx, "the project keeps agents from starting", |_| {
+        review_listed(&user)["projects"][0]["settings"]["agents_start"] == false
     });
     until(&shell, cx, "the dot is shown", |cx| {
         settle(cx);
         present(cx, "project-review-door-agents_start-set")
     });
     assert!(!present(cx, "project-review-door-auto_on_pull_request-set"));
-    assert_eq!(door_value(&user, "agents_start"), false, "Settings' own");
+    assert_eq!(door_value(&user, "agents_start"), true, "Settings' own");
     cx.update(|window, cx| window.click("project-review-door-agents_start-reset", cx));
     until(
         &shell,
@@ -1333,8 +1406,19 @@ fn instructions_for_this_check_fold_under_each_check(cx: &mut TestAppContext) {
             Some("Instructions for this check"),
             "{key}"
         );
+        // The summary says "none" before the daemon has answered too: it is the editor that
+        // tells the instructions were read, and an edit made before that is not kept.
+        let editor = shell
+            .read_with(cx, |s, cx| {
+                s.extensions()
+                    .read(cx)
+                    .check_guidance("review", key)
+                    .cloned()
+            })
+            .unwrap();
         until(&shell, cx, "the instructions are read", |cx| {
-            label(cx, &format!("{fold}-summary")).as_deref() == Some("none")
+            editor.read_with(cx, |e, _| e.shown().is_some())
+                && label(cx, &format!("{fold}-summary")).as_deref() == Some("none")
         });
         assert!(
             bounds(cx, &fold).top() > bounds(cx, &format!("review-check-{key}-switch")).bottom(),
@@ -1369,6 +1453,8 @@ fn instructions_for_this_check_fold_under_each_check(cx: &mut TestAppContext) {
     field.update_in(cx, |field, window, cx| {
         field.set_value("Look at the retries of the login first.", window, cx)
     });
+    // What the edit set going is run before the frame that is counted, not after it.
+    cx.run_until_parked();
     assert!(step(cx) > 0, "Save unfolds");
     settle(cx);
     cx.update(|window, cx| window.click("review-bugs-guidance-save", cx));

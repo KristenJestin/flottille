@@ -61,7 +61,7 @@ pub struct Log {
 impl Log {
     /// The log of these folders, on when `developer.toml` says so.
     pub fn open(paths: &Paths) -> Log {
-        Log::at(file(paths), setting(paths).unwrap_or(false), LIMIT)
+        Log::at(file(paths), setting(paths).is_ok_and(|s| s.log), LIMIT)
     }
 
     fn at(file: PathBuf, on: bool, limit: u64) -> Log {
@@ -159,22 +159,38 @@ fn config(paths: &Paths) -> PathBuf {
     paths.config.join("developer.toml")
 }
 
-/// What `developer.toml` says of the log: off when there is no file.
-fn setting(paths: &Paths) -> Result<bool, String> {
+/// Whether the timings are recorded, as `developer.toml` says at the daemon's start
+/// (`docs/developer.md`, "Timings").
+pub fn timings(paths: &Paths) -> bool {
+    setting(paths).is_ok_and(|s| s.timings)
+}
+
+/// What `developer.toml` says: each switch off when the file does not name it.
+#[derive(Clone, Copy, Default)]
+struct Setting {
+    log: bool,
+    timings: bool,
+}
+
+fn setting(paths: &Paths) -> Result<Setting, String> {
     let text = match std::fs::read_to_string(config(paths)) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Setting::default()),
         Err(error) => return Err(format!("developer.toml: {error}")),
     };
     let document: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| format!("developer.toml: {}", e.message()))?;
-    match document.get("log") {
+    let switch = |key: &str| match document.get(key) {
         None => Ok(false),
-        Some(log) => log
+        Some(value) => value
             .as_bool()
-            .ok_or_else(|| "developer.toml: log: it is true or false".to_owned()),
-    }
+            .ok_or_else(|| format!("developer.toml: {key}: it is true or false")),
+    };
+    Ok(Setting {
+        log: switch("log")?,
+        timings: switch("timings")?,
+    })
 }
 
 /// Every text of `value` masked.
@@ -198,7 +214,14 @@ fn masked(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Set {
-    log: bool,
+    log: Option<bool>,
+    timings: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Since {
+    since: Option<u64>,
 }
 
 /// Answers a `developer.*` request of the user: `developer.show`, `developer.set`. No tool of an
@@ -206,21 +229,41 @@ struct Set {
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
     let paths = &daemon.paths;
     match method {
+        // The findings agents filed about Flottille itself (`docs/developer.md`, "The findings").
+        "developer.reports" | "developer.report_filed" | "developer.reports_export" => {
+            return crate::findings::call(daemon, method, params);
+        }
         // The file is the user's to edit by hand too: read again, it is what the log follows.
+        "developer.timings" => {
+            let Since { since } = serde_json::from_value(params)?;
+            return Ok(crate::timings::summary(daemon, since));
+        }
         "developer.show" => {
             let on = setting(paths).map_err(|e| Failure::new("invalid-config", e))?;
-            daemon.developer.set(on);
+            follow(daemon, on);
         }
         "developer.set" => {
-            let Set { log } = serde_json::from_value(params)?;
+            let set: Set = serde_json::from_value(params)?;
+            // A file that cannot be read is written anew: the switch is what repairs it.
+            let was = setting(paths).unwrap_or_default();
+            let on = Setting {
+                log: set.log.unwrap_or(was.log),
+                timings: set.timings.unwrap_or(was.timings),
+            };
             std::fs::create_dir_all(&paths.config).map_err(|e| {
                 Failure::new("unavailable", format!("{}: {e}", paths.config.display()))
             })?;
-            providers::write_in_place(&config(paths), &format!("log = {log}\n"))
-                .map_err(|e| Failure::new("unavailable", format!("developer.toml: {e}")))?;
-            daemon.developer.set(log);
+            providers::write_in_place(
+                &config(paths),
+                &format!("log = {}\ntimings = {}\n", on.log, on.timings),
+            )
+            .map_err(|e| Failure::new("unavailable", format!("developer.toml: {e}")))?;
+            follow(daemon, on);
             daemon
-                .emit("developer.changed", json!({"log": log}))
+                .emit(
+                    "developer.changed",
+                    json!({"log": on.log, "timings": on.timings}),
+                )
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?;
         }
         method => {
@@ -230,7 +273,22 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             ));
         }
     }
-    Ok(json!({"log": daemon.developer.on(), "file": file(paths)}))
+    Ok(json!({
+        "log": daemon.developer.on(),
+        "file": file(paths),
+        "timings": daemon.timings.on(),
+        "timings_file": crate::timings::file(paths),
+    }))
+}
+
+/// The daemon as `on` says: the log, and the timings.
+fn follow(daemon: &Daemon, on: Setting) {
+    let was = daemon.developer.on();
+    daemon.developer.set(on.log);
+    if was != on.log {
+        daemon.mcp.relist();
+    }
+    daemon.timings.set(on.timings);
 }
 
 #[cfg(test)]

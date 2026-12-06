@@ -31,7 +31,9 @@
 //! `site` (`example.atlassian.net` by default) is the `Site:` line `acli jira auth status` prints, none
 //! with `site_line: false`; `delay_ms` makes that command slow, as one waiting on a network, and
 //! `view_delay_ms` does the same for `workitem view`.
-//! `signed_in: false` makes `acli jira auth status` end with 1. `items` gives, by key, what
+//! `signed_in: false` makes `acli jira auth status` end with 1, saying it is not logged in;
+//! `status_fail` (`"✗ Error: Something went wrong"`) makes it end with 1 saying that text, as a
+//! check that could not reach the service does (#1315). `items` gives, by key, what
 //! `acli jira workitem view KEY --json` prints; a key with none ends with 1. `fail` makes the view
 //! of that key end with 1, saying its text. With `--fields a,b`, the view prints the work item's
 //! `key`, its `self` and only those of its `fields`, as the real one is assumed to: a read that
@@ -53,7 +55,8 @@
 //! holds one of its keys end with 1, saying that value: one query fails, the others answer.
 //!
 //! A JQL that names `currentUser()` is answered with the script's `mine_search`, none without:
-//! the work items of the signed-in user. A search whose `--fields` is `key` alone prints `null`
+//! the work items of the signed-in user. One that asks `assignee = currentUser()` alone (no
+//! `reporter`) is answered with the script's `assigned_search` when it has one. A search whose `--fields` is `key` alone prints `null`
 //! for each work item it finds, as the real one was seen to: `key` is no field of `fields`.
 //! Otherwise each work item is Jira's REST issue as a real site printed it: `key`, `id` and `self`
 //! at the top, the other parts (`changelog`, `names`, …) `null`; its `fields` are those of the
@@ -121,6 +124,11 @@
 //! delete --id N --yes` ends with 0 for a link that is there, 1 otherwise, and keeps the ids
 //! deleted in `unlinked.json`.
 //!
+//! `comment create` takes no `--visibility-role` nor `--visibility-group` (acli's reference gives
+//! them to `comment update` only) and ends with 1 on an unknown flag; its `--body-file` may hold a
+//! document, a mention in it kept as it is, and ends with 1 for a document Jira refuses (a
+//! `blockquote` that holds a `blockquote`, a `heading`, a `rule` or a `table`, for one).
+//!
 //! `comment update --key K --id I (--body | --body-file | --body-adf)` (the first two plain text,
 //! the last a document, refused when it is none) and `comment delete --key K --id I`
 //! change the comments a `comment create` added, which are numbered from 10100 (`id`, in the
@@ -144,17 +152,34 @@
 //! `*all` gives every field of the script, and a search's `sprint is not EMPTY` finds the work
 //! items with a field holding sprints (`[{"id", "name", "state", "boardId"}]`).
 //!
+//! Required fields (#1042): the script's `required` maps a project to its types, each to the
+//! fields it requires, `{"ABC": {"Bug": {"customfield_10100": {"name": "Severity", "allowed":
+//! ["Minor", "Major"]}}}}`. A `create` of such a type that does not carry each of them in the
+//! JSON's `additionalAttributes` (a creation by flags carries none) ends with 1 saying every
+//! missing one by name (`✗ Error: Severity is required (allowed values: Minor, Major)`). `workitem
+//! edit --from-json F --yes` reads `{"issues": [K, …], …}` from F (recorded under `files` as
+//! `json`) and ends with 0 saying `✓ Work item K updated` for each; a JSON with
+//! `additionalAttributes`, which only a creation reads, ends with 1 (`✗ Error: json: unknown field
+//! "additionalAttributes"`), as the real command does.
+//!
 //! A transition that ends with 0 moves the work item: a later `view` shows the status as the
 //! script spells it in `transitions` (kept in `moved.json`). Three more script keys, each a list
 //! of work item keys (`die` a map of key to `"before"` or `"after"`), play what a real `acli` does:
 //! `no_move` ends with 0 without moving, as a bulk command ignoring a refused transition may;
 //! `die` ends the process by a signal, before or after the move; `unreadable_after_move` makes
 //! a `view` end with 1 once the work item has moved.
+//!
+//! The sign-in (#1185): `jira auth login` and `jira auth logout` play the scripted sign-in every
+//! fake shares (`crates/flottille-fake-gh/src/sign_in.rs`), and `jira auth status` says what it
+//! left.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+
+#[path = "../../flottille-fake-gh/src/sign_in.rs"]
+mod sign_in;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -373,9 +398,29 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
             println!("acli version 1.3.2-stable");
             0
         }
+        // Its documented web sign-in (`acli jira auth login --web`), the browser on the same
+        // machine; the words it prints are assumed, `acli`'s source being closed.
+        // Without a terminal it cannot ask which site to sign in to (the picker "Select the site to
+        // login" of a terminal, seen on acli 1.3.39), so it ends with 1: `--site` answers it (#1529).
+        ["jira", "auth", "login", rest @ ..]
+            if !rest.iter().any(|arg| *arg == "--site" || *arg == "-s") =>
+        {
+            sign_in::record(dir, json!({"login": args, "pid": std::process::id()}));
+            eprintln!("Error: no terminal to ask the site to log in to: pass --site <site>");
+            sign_in::record(dir, json!({"ended": "refused"}));
+            1
+        }
+        ["jira", "auth", "login", ..] => sign_in::login(dir, script, args, |address, _| {
+            println!("Open this URL in your browser to authenticate: {address}");
+        }),
+        ["jira", "auth", "logout", ..] => sign_in::logout(dir, args),
         ["jira", "auth", "status", ..] => {
             wait(script);
-            if script["signed_in"] == false {
+            if let Some(why) = script["status_fail"].as_str() {
+                eprintln!("{why}");
+                return 1;
+            }
+            if !sign_in::signed_in(dir, script) {
                 eprintln!("✗ Not logged in. Run: acli jira auth login");
                 return 1;
             }
@@ -466,8 +511,16 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
                 .unwrap_or(usize::MAX);
             // The user's own: what the script says is theirs, none without.
             let theirs = rest.iter().any(|word| word.contains("currentUser()"));
-            let mut found: Vec<Value> = match &script[if theirs { "mine_search" } else { "search" }]
-            {
+            // Those assigned to the user alone, when the script says them apart.
+            let assigned = rest.iter().any(|word| {
+                word.contains("assignee = currentUser()") && !word.contains("reporter")
+            }) && script["assigned_search"].is_array();
+            let answered = match (assigned, theirs) {
+                (true, _) => "assigned_search",
+                (_, true) => "mine_search",
+                _ => "search",
+            };
+            let mut found: Vec<Value> = match &script[answered] {
                 Value::Array(items) => items.clone(),
                 _ if theirs => Vec::new(),
                 _ => {
@@ -523,6 +576,15 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
                 return 1;
             }
             let project = item["projectKey"].as_str().unwrap_or("X");
+            if let Some(refused) = missing_required(
+                script,
+                project,
+                item["type"].as_str().unwrap_or_default(),
+                &item["additionalAttributes"],
+            ) {
+                eprintln!("{refused}");
+                return 1;
+            }
             for held in item["additionalAttributes"]["fixVersions"]
                 .as_array()
                 .into_iter()
@@ -572,6 +634,15 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
                 eprintln!(
                     "✗ Error: the work item type {kind:?} is not valid for project {project}"
                 );
+                return 1;
+            }
+            if let Some(refused) = missing_required(
+                script,
+                project,
+                value(rest, "--type").unwrap_or_default(),
+                &Value::Null,
+            ) {
+                eprintln!("{refused}");
                 return 1;
             }
             let key = script["created"]
@@ -717,6 +788,18 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
             }
             done
         }
+        // As its reference lists them (#934): `comment create` has no visibility flag, only
+        // `comment update` does, so a comment is created with the project's default visibility.
+        ["jira", "workitem", "comment", "create", rest @ ..]
+            if rest.iter().any(|word| word.starts_with("--visibility-")) =>
+        {
+            let flag = rest
+                .iter()
+                .find(|w| w.starts_with("--visibility-"))
+                .unwrap();
+            eprintln!("Error: unknown flag: {flag}");
+            1
+        }
         ["jira", "workitem", "comment", "create", rest @ ..]
             if rest.contains(&"--body") || rest.contains(&"--body-file") =>
         {
@@ -725,10 +808,39 @@ fn answer(dir: &Path, script: &Value, args: &[String]) -> i32 {
                 Some(text) => Some(Value::from(text)),
                 None => value(rest, "--body-file").and_then(file_text),
             };
+            // A document is refused as Jira refuses it: a quote that holds a quote, a heading, a
+            // rule or a table (#934), among the rest.
+            if let Some(doc) = body.as_ref().filter(|body| body.is_object())
+                && let Err(why) = check(doc)
+            {
+                eprintln!("✗ Error: --body-file holds no Atlassian Document Format: {why}");
+                return 1;
+            }
             if let (0, Some(key), Some(body)) = (done, value(rest, "--key"), body) {
                 post(dir, key, body);
             }
             done
+        }
+        ["jira", "workitem", "edit", rest @ ..]
+            if rest.contains(&"--yes") && rest.contains(&"--from-json") =>
+        {
+            let Some(item) = value(rest, "--from-json").and_then(file_text) else {
+                return not_run(&words);
+            };
+            // As measured on the real command: its edit JSON is not a creation's.
+            if item.get("additionalAttributes").is_some() {
+                eprintln!("✗ Error: json: unknown field \"additionalAttributes\"");
+                return 1;
+            }
+            for key in item["issues"].as_array().into_iter().flatten() {
+                let key = key.as_str().unwrap_or_default();
+                if script["items"].get(key).is_none() && script["created"] != key {
+                    println!("✗ Failure: {key} can't be edited: work item does not exist");
+                    return 0;
+                }
+                println!("✓ Work item {key} updated");
+            }
+            0
         }
         ["jira", "workitem", "edit", rest @ ..] if rest.contains(&"--yes") => {
             // As the real bulk command does: it ends with 0 and says its failure on its output.
@@ -1280,6 +1392,36 @@ fn value<'a>(args: &[&'a str], flag: &str) -> Option<&'a str> {
 
 /// A write to the work item of `--key`: done when the script holds it, or it is the one a
 /// creation answers (`created`).
+/// Why a creation of `kind` in `project` is refused for the fields the script requires of that
+/// type and `attributes` (the JSON's `additionalAttributes`) lacks, every one said by name.
+fn missing_required(
+    script: &Value,
+    project: &str,
+    kind: &str,
+    attributes: &Value,
+) -> Option<String> {
+    let required = script["required"][project][kind].as_object()?;
+    let missing: Vec<String> = required
+        .iter()
+        .filter(|(id, _)| attributes.get(id.as_str()).is_none())
+        .map(|(id, field)| {
+            let name = field["name"].as_str().unwrap_or(id);
+            match field["allowed"].as_array() {
+                Some(allowed) => format!(
+                    "{name} is required (allowed values: {})",
+                    allowed
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                None => format!("{name} is required"),
+            }
+        })
+        .collect();
+    (!missing.is_empty()).then(|| format!("✗ Error: {}", missing.join("; ")))
+}
+
 fn known(script: &Value, args: &[&str]) -> i32 {
     match value(args, "--key") {
         Some(key) if script["items"].get(key).is_some() || script["created"] == key => {

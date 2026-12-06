@@ -32,6 +32,7 @@ use super::bounded::{ANSWER_LIMIT, Bounded, Cut, Lines};
 use super::{Declaration, Listing, Reach, State};
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
+use crate::pictures::{Pictures, Taken, kind_said, size_said};
 
 /// How long a call has before it is cancelled.
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -59,7 +60,7 @@ pub struct Live {
     servers: Mutex<HashMap<String, Arc<Server>>>,
     started: AtomicU64,
     /// The sign-in that waits for the browser, of each connection.
-    pub(super) signing: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    pub(super) signing: Mutex<HashMap<String, super::oauth::Signing>>,
     /// The tokens of a connection that could not be written to the vault after a refresh gave
     /// new ones: the old refresh token is spent, so these are the only good ones, kept here until
     /// the vault takes them.
@@ -82,6 +83,9 @@ struct Server {
     headless: Mutex<Option<String>>,
     /// The browser its server or a login started, which outlives them: closed when it stops.
     browser: Mutex<Option<super::adapters::Browser>>,
+    /// Its vault's runtime folder, made once and kept while the daemon runs: every browser of the
+    /// connection is confined with it, held by its inode, and may outlive any server or login.
+    vault: Mutex<Option<crate::display::Folder>>,
 }
 
 #[derive(Default)]
@@ -193,8 +197,11 @@ struct Running {
     cut: Cut,
     /// The runtime folder of its shown browser, removed when it stops, and its variables.
     display: Option<crate::display::Shown>,
-    /// Why its browser runs headless though the user shows it, when it cannot be shown.
+    /// Why its browser runs headless though a call asked to show it, when it cannot be shown.
     headless: Option<String>,
+    /// Whether a call asked to show its browser: the mode it was started for, which a call that
+    /// asks the other restarts it for.
+    headed: bool,
 }
 
 impl Running {
@@ -276,6 +283,26 @@ pub(super) async fn exclusively_shown<T, F: std::future::Future<Output = T>>(
 /// The browser `browser` may now run for the connection, to close when its server stops.
 pub(super) fn browser_started(daemon: &Daemon, name: &str, browser: super::adapters::Browser) {
     *server_of(daemon, name).browser.lock().unwrap() = Some(browser);
+}
+
+/// The connection's vault folder (`display::vault`): the one its browsers were confined with,
+/// made the first time.
+pub(super) fn vault_of(daemon: &Daemon, name: &str) -> Result<crate::display::Folder, String> {
+    let server = server_of(daemon, name);
+    let mut vault = server.vault.lock().unwrap();
+    if let Some(folder) = vault.as_ref() {
+        return Ok(folder.clone());
+    }
+    let folder = crate::display::vault(&daemon.paths, name)?;
+    *vault = Some(folder.clone());
+    Ok(folder)
+}
+
+/// The display folder of the browser that may run for the connection, while it is not closed.
+pub(super) fn browser_display(daemon: &Daemon, name: &str) -> Option<crate::display::Shown> {
+    let server = existing(daemon, name)?;
+    let browser = server.browser.lock().unwrap();
+    browser.as_ref()?.shown.clone()
 }
 
 /// Whether the connection's server runs.
@@ -531,7 +558,11 @@ fn cut_during_start(
 /// cut. The adapter is known only once the server said what it is: it is taken from the pin, and
 /// a server that turns out to be another (its first review, a version that moved) is started
 /// once more with the options of its own.
-async fn start(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<Running, String> {
+async fn start(
+    daemon: &Arc<Daemon>,
+    declaration: &Declaration,
+    headed: bool,
+) -> Result<Running, String> {
     // Declared before the check of its URL existed, or by hand: it fails alone until it is
     // edited.
     if let Some(why) = declaration.url_fault() {
@@ -541,7 +572,7 @@ async fn start(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<Runnin
         .pin
         .as_ref()
         .and_then(super::adapters::applying);
-    let running = start_with(daemon, declaration, pinned).await?;
+    let running = start_with(daemon, declaration, pinned, headed).await?;
     let found = super::adapters::applying(&running.listing);
     let same = match (pinned, found) {
         (Some(a), Some(b)) => std::ptr::eq(a, b),
@@ -552,7 +583,7 @@ async fn start(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<Runnin
         return Ok(running);
     }
     stop_running(running).await;
-    start_with(daemon, declaration, found).await
+    start_with(daemon, declaration, found, headed).await
 }
 
 /// `start`, with the options of `adapter`.
@@ -560,6 +591,7 @@ async fn start_with(
     daemon: &Arc<Daemon>,
     declaration: &Declaration,
     adapter: Option<&'static super::adapters::Adapter>,
+    headed: bool,
 ) -> Result<Running, String> {
     let start = daemon
         .extensions
@@ -578,34 +610,72 @@ async fn start_with(
     let cut = Cut::default();
     let (service, leader) = match &declaration.reach {
         Reach::Command(words) => {
+            // Before anything runs: with the adapter's options, or on a first start whose
+            // command names its program, since the server that answers is then the adapter's.
+            if let Some(why) = adapter
+                .or_else(|| super::adapters::named_by(words))
+                .and_then(|adapter| adapter.command_refused(words, &declaration.env))
+            {
+                return Err(why);
+            }
             let folder = super::adapters::folder(daemon, &declaration.name);
             flottille_core::paths::ensure_private_dir(&folder)
                 .map_err(|error| error.to_string())?;
+            // The folder of the connection's browser, its profile in it: given back to its server
+            // alone (`browsers.rs`).
+            let mut profile = None;
+            // The adapter's server gets its vault's folder, which its browser's plugin reaches.
+            let mut vault = None;
+            // And its browser's network, where it can be made.
+            let mut network = None;
             let options = match adapter {
-                Some(adapter) => {
-                    let sites = super::adapters::kept_to(daemon, adapter, declaration);
+                Some(_) => {
+                    let given = crate::browsers::folder(&daemon.paths, &declaration.name)?;
+                    let own = vault.insert(vault_of(daemon, &declaration.name)?);
+                    if let Some(program) = super::adapters::command_line(declaration) {
+                        // Without one it runs as before, its browser in the runs' network, and
+                        // login refuses: the gap is said (`flottille doctor`, the review).
+                        match super::adapters::network(daemon, &program, &folder, own).await {
+                            Ok(made) => network = Some(made),
+                            Err(why) => eprintln!(
+                                "flottille daemon: connection {}: its browser runs in the runs' \
+                                 network, and its login refuses to fill: {why}",
+                                declaration.name
+                            ),
+                        }
+                    }
                     (display, headless) =
-                        super::adapters::shown(daemon, declaration, &declaration.name);
-                    if let Some(browser) = super::adapters::browser(daemon, declaration) {
+                        super::adapters::shown(daemon, declaration, &declaration.name, headed);
+                    if let Some(browser) =
+                        super::adapters::browser(daemon, declaration, display.as_ref())
+                    {
                         browser_started(daemon, &declaration.name, browser);
                     }
-                    super::adapters::start_options(&folder, &sites, display.is_some())?
+                    let options = super::adapters::start_options(
+                        declaration,
+                        own,
+                        &given,
+                        display.is_some(),
+                    )?;
+                    profile = Some(given);
+                    options
                 }
                 None => Vec::new(),
             };
             let mut env = crate::runs::beside(daemon)?;
-            if adapter.is_some() {
-                super::adapters::display(
-                    &mut env,
-                    display.as_ref().map(|shown| &shown.env),
-                    &folder,
-                );
-            }
             // Every value it was given, masked in what it says whatever its variable is named.
             let mut given = Vec::new();
             for (name, secret) in secrets(daemon, &declaration.name, &declaration.env).await? {
                 given.push(secret.clone());
                 env.insert(OsString::from(name), OsString::from(secret));
+            }
+            // Last: the connection's own variables never move the browser's folders.
+            if let Some(vault) = &vault {
+                super::adapters::display(
+                    &mut env,
+                    display.as_ref().map(|shown| &shown.env),
+                    vault,
+                )?;
             }
             let mut command = tokio::process::Command::new(&words[0]);
             command
@@ -618,11 +688,22 @@ async fn start_with(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            let mut child = crate::children::spawn(crate::landlock::confined_but(
-                crate::children::in_own_session(&mut command),
-                display.as_ref().map(|shown| &shown.folder),
-            ))
-            .map_err(|error| format!("{}: {error}", words[0]))?;
+            let reached: Vec<&crate::display::Folder> = display
+                .as_ref()
+                .map(|shown| &shown.folder)
+                .into_iter()
+                .chain(vault.as_ref())
+                .collect();
+            if let Some(network) = &network {
+                network.entered(&mut command);
+            }
+            crate::children::in_own_session(&mut command);
+            match &profile {
+                Some(profile) => crate::landlock::confined_browser(&mut command, &reached, profile),
+                None => crate::landlock::confined_given(&mut command, &reached),
+            };
+            let mut child = crate::children::spawn(&mut command)
+                .map_err(|error| format!("{}: {error}", words[0]))?;
             let leader = child.id();
             let (Some(stdout), Some(stdin), Some(stderr)) =
                 (child.stdout.take(), child.stdin.take(), child.stderr.take())
@@ -751,6 +832,7 @@ async fn start_with(
                 cut: cut.clone(),
                 display,
                 headless,
+                headed,
             })
             .await;
             return Err(why);
@@ -781,6 +863,7 @@ async fn start_with(
         cut,
         display,
         headless,
+        headed,
     })
 }
 
@@ -965,6 +1048,18 @@ pub async fn stop(daemon: &Arc<Daemon>, name: &str) {
     }
 }
 
+/// The vault folder of the connection `name`, once it is removed and its browser closed
+/// (`stop`), removed with it: the next connection of its name gets one afresh.
+pub async fn vault_removed(daemon: &Arc<Daemon>, name: &str) {
+    let server = server_of(daemon, name);
+    // Under the turn: no login nor start of a server of its name makes anything there meanwhile.
+    let _turn = server.turn.lock().await;
+    server.vault.lock().unwrap().take();
+    let vault = daemon.paths.runtime.join("vault").join(name);
+    super::network::ended(&vault);
+    let _ = std::fs::remove_dir_all(vault);
+}
+
 /// The browser the server or a login of it started, closed: the next start applies the switch.
 async fn closed(daemon: &Daemon, server: &Server) {
     let browser = server.browser.lock().unwrap().take();
@@ -1051,7 +1146,14 @@ pub async fn review(daemon: &Arc<Daemon>, declaration: &Declaration) -> Result<L
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
     }
-    let running = match start(daemon, declaration).await {
+    // Its browser goes on in the mode that runs: no call asked for another.
+    let running = match start(
+        daemon,
+        declaration,
+        browser_display(daemon, &declaration.name).is_some(),
+    )
+    .await
+    {
         Ok(running) => running,
         Err(why) => {
             let why = not_started(&why, |why| {
@@ -1076,7 +1178,7 @@ pub async fn call(
     grant: &Grant,
     name: &str,
     action: &str,
-    arguments: Map<String, Value>,
+    mut arguments: Map<String, Value>,
 ) -> Outcome {
     let server = server_of(daemon, name);
     let mut turn = server.turn.lock().await;
@@ -1097,8 +1199,27 @@ pub async fn call(
     {
         stop_running(running).await;
     }
+    // The call that opens the browser says whether to show it; any other goes on in the mode that
+    // runs. The other mode restarts the server and closes the browser, so that the next one starts
+    // in the mode asked, on the same profile (`adapters::start_options`).
+    let current = turn.as_ref().map_or_else(
+        || browser_display(daemon, name).is_some(),
+        |running| running.headed,
+    );
+    let wanted =
+        super::adapters::applying(&pin).and_then(|adapter| adapter.headed(action, &arguments));
+    if let Some(wanted) = wanted
+        && wanted != current
+    {
+        if let Some(running) = turn.take() {
+            *server.leader.lock().unwrap() = None;
+            stop_running(running).await;
+        }
+        closed(daemon, &server).await;
+    }
+    let headed = wanted.unwrap_or(current);
     if turn.is_none() {
-        let running = match start(daemon, &declaration).await {
+        let running = match start(daemon, &declaration, headed).await {
             Ok(running) => running,
             Err(why) if super::row(daemon, name).signed_out.is_some() => {
                 drop(turn);
@@ -1109,6 +1230,13 @@ pub async fn call(
                 *server.failing.lock().unwrap() = Some(why.clone());
                 drop(turn);
                 super::changed_event(daemon, name, Some(&why));
+                // Flottille's own refusal, before anything ran: no word of the server's.
+                if super::adapters::is_start_refusal(&why) {
+                    return Outcome::Failed(format!(
+                        "the connection {name} did not start: Flottille refused to start it, \
+                         its server ran nothing. {why}"
+                    ));
+                }
                 return failed_framed(
                     &format!(
                         "the connection {name} did not start; what follows may be its server's own words"
@@ -1134,13 +1262,20 @@ pub async fn call(
         super::changed_event(daemon, name, None);
     }
     let running = turn.as_ref().expect("started");
+    // Asked to show the browser that could not be: the agent is told, not left to wait for a window.
+    let not_shown = running.headless.clone().filter(|_| wanted == Some(true));
+    // agent-browser's own `headed` is above its configuration: the server is told the mode that
+    // runs, so a browser that could not be shown opens the page headless instead of failing.
+    if wanted.is_some() && arguments.contains_key("headed") {
+        arguments.insert("headed".into(), json!(running.display.is_some()));
+    }
     let params = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
     // A cut that ended no call (an event stream that went on after it) is not this call's.
     running.cut.take();
     let answered = tokio::time::timeout(CALL_LIMIT, running.service.call_tool(params)).await;
     let now = super::now_of(daemon, name).map(|(_, _, state)| state);
     let stopping = !matches!(now, Some(State::Ready));
-    let outcome = match answered {
+    let mut outcome = match answered {
         Err(_) => {
             if let Some(running) = turn.take() {
                 *server.leader.lock().unwrap() = None;
@@ -1193,6 +1328,12 @@ pub async fn call(
             grant,
         ),
     };
+    if let (Outcome::Done(text), Some(why)) = (&mut outcome, not_shown) {
+        text.push_str(&format!(
+            "\nFlottille: the browser is not shown, it runs headless: {}",
+            crate::mcp::masked(&why, &grant.place)
+        ));
+    }
     if stopping && let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
@@ -1200,129 +1341,36 @@ pub async fn call(
     outcome
 }
 
-/// The most images of one result that reach the agent, the biggest one of them and all of them
-/// together, in bytes (`docs/extensions.md`, "Connections", "A result").
-const MAX_PICTURES: usize = 4;
-const MAX_PICTURE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_PICTURES_BYTES: usize = 5 * 1024 * 1024;
-
-/// Whether the agent's provider reads an image in the result of a tool.
-fn reads_tool_images(daemon: &Daemon, agent: &str) -> bool {
-    daemon
-        .read(|store| store.agent(agent))
-        .ok()
-        .flatten()
-        .and_then(|agent| crate::providers::of(&agent).ok())
-        .is_some_and(|provider| provider.takes_tool_images)
-}
-
-/// The images of one result, taken or left out, as the agent's folder and the caps say.
-struct Pictures<'a> {
-    daemon: &'a Daemon,
-    agent: &'a str,
-    /// Whether any image may be taken: not for an error, nor for an agent that cannot read one.
-    refused: Option<&'static str>,
-    taken: usize,
-    bytes: usize,
-}
-
-impl Pictures<'_> {
-    /// The line the text says of an image block: that it is attached, or why it is left out. The
-    /// image is stored as a message's picture is (a file of the agent's folder, never base64 in
-    /// the store or an event) and given to the call in progress.
-    fn line(&mut self, block: &Value) -> String {
-        use base64::Engine as _;
-        let mime = block["mimeType"].as_str().unwrap_or("of no type said");
-        let data = block["data"].as_str().unwrap_or_default();
-        let about = data.len() / 4 * 3;
-        let left_out =
-            |why: &str| format!("[an image ({mime}, about {about} bytes) left out: {why}]");
-        if let Some(why) = self.refused {
-            return left_out(why);
+/// The line the text says of an image block: that it is attached, or why it is left out.
+fn picture_line(pictures: &mut Pictures, block: &Value) -> String {
+    use base64::Engine as _;
+    let mime = block["mimeType"].as_str().unwrap_or("of no type said");
+    let data = block["data"].as_str().unwrap_or_default();
+    let about = data.len() / 4 * 3;
+    let decoded = || {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "its data is not base64".to_owned())
+    };
+    match pictures.take(mime, decoded) {
+        Err(why) => format!("[an image ({mime}, about {about} bytes) left out: {why}]"),
+        Ok(Taken {
+            scaled_from: Some(before),
+            mime: sent,
+            bytes,
+            size,
+        }) => {
+            let (width, height) = size.unwrap_or_default();
+            format!(
+                "[an image scaled from {} {} to {} {}, {width}×{height}, is attached]",
+                size_said(before.bytes),
+                kind_said(&before.mime),
+                size_said(bytes),
+                kind_said(sent),
+            )
         }
-        let Some((_, extension)) = crate::deliveries::IMAGE_TYPES
-            .iter()
-            .find(|(m, _)| *m == mime)
-        else {
-            return left_out("only png, jpeg, gif and webp are taken");
-        };
-        if self.taken >= MAX_PICTURES {
-            return left_out(&format!("a result carries {MAX_PICTURES} images at most"));
-        }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
-            return left_out("its data is not base64");
-        };
-        if bytes.is_empty() {
-            return left_out("it is empty");
-        }
-        // The type a server says is not checked by the provider's API, which refuses an image
-        // whose bytes are not its type and keeps it in the history, breaking every later turn.
-        if !flottille_core::images::is_picture(mime, &bytes) {
-            let kind = mime.strip_prefix("image/").unwrap_or(mime);
-            return left_out(&format!("its bytes are not those of a {kind}"));
-        }
-        // Scaled before the caps are looked at, as the pictures of a message are before they are
-        // stored: the answer's own size limit (`ANSWER_LIMIT`) is what bounds what is decoded.
-        let fitted = flottille_core::images::fit_under(mime, &bytes, MAX_PICTURE_BYTES);
-        let (bytes, extension, line) = match fitted {
-            Some(fitted) => {
-                let line = format!(
-                    "[an image scaled from {} {} to {} {}, {}×{}, is attached]",
-                    size_said(bytes.len()),
-                    kind_said(mime),
-                    size_said(fitted.bytes.len()),
-                    kind_said(fitted.mime),
-                    fitted.width,
-                    fitted.height
-                );
-                // A PNG that became a JPEG is stored as one: its name says what it is.
-                let extension = if fitted.mime == "image/jpeg" {
-                    "jpg"
-                } else {
-                    "png"
-                };
-                (fitted.bytes, extension, Some(line))
-            }
-            None => (bytes, *extension, None),
-        };
-        if bytes.len() > MAX_PICTURE_BYTES {
-            return left_out(&format!("over {} MiB", MAX_PICTURE_BYTES >> 20));
-        }
-        if self.bytes + bytes.len() > MAX_PICTURES_BYTES {
-            return left_out(&format!(
-                "over {} MiB for the images of one result",
-                MAX_PICTURES_BYTES >> 20
-            ));
-        }
-        let Some(name) = self.store(extension, &bytes) else {
-            return left_out("it could not be stored");
-        };
-        crate::mcp::picture_served(&name);
-        self.taken += 1;
-        self.bytes += bytes.len();
-        line.unwrap_or_else(|| format!("[an image ({mime}, {} bytes) is attached]", bytes.len()))
+        Ok(taken) => format!("[an image ({mime}, {} bytes) is attached]", taken.bytes),
     }
-
-    fn store(&self, extension: &str, bytes: &[u8]) -> Option<String> {
-        let folder = self.daemon.paths.images(self.agent);
-        flottille_core::paths::ensure_private_dir(&folder).ok()?;
-        let name = format!("{}.{extension}", flottille_core::agent::new_id().ok()?);
-        std::fs::write(folder.join(&name), bytes).ok()?;
-        Some(name)
-    }
-}
-
-/// A size as the line of a scaled image says it.
-fn size_said(bytes: usize) -> String {
-    match bytes {
-        1_000_000.. => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
-        _ => format!("{} KB", bytes / 1000),
-    }
-}
-
-/// The name of a type as a line says it: `image/png` is PNG.
-fn kind_said(mime: &str) -> String {
-    mime.strip_prefix("image/").unwrap_or(mime).to_uppercase()
 }
 
 /// A server's result as the agent reads it: its text blocks, masked, framed as a third party's
@@ -1337,23 +1385,13 @@ fn answer(
     grant: &Grant,
 ) -> Outcome {
     let failed = result["isError"] == true;
-    let mut pictures = Pictures {
-        daemon,
-        agent: &grant.agent,
-        refused: match failed {
-            true => Some("an error carries no image"),
-            false => (!reads_tool_images(daemon, &grant.agent))
-                .then_some("this agent's provider reads no image in the result of a tool"),
-        },
-        taken: 0,
-        bytes: 0,
-    };
+    let mut pictures = Pictures::of_result(daemon, &grant.agent, failed);
     let mut parts = Vec::new();
     for block in result["content"].as_array().into_iter().flatten() {
         let kind = block["type"].as_str().unwrap_or("unknown");
         match kind {
             "text" => parts.push(block["text"].as_str().unwrap_or_default().to_owned()),
-            "image" => parts.push(pictures.line(block)),
+            "image" => parts.push(picture_line(&mut pictures, block)),
             "audio" => {
                 let bytes = block["data"].as_str().map_or(0, |data| data.len() / 4 * 3);
                 parts.push(format!(

@@ -3,7 +3,11 @@
 //! and nothing else of the user's real `$XDG_RUNTIME_DIR`: not the session bus's address, nor the
 //! other sockets. What keeps it from the real folder itself is Landlock's (`landlock.rs`), which
 //! leaves this folder alone within its reach. A connection's browser uses it
-//! (`docs/extensions.md`), and a run that opens windows will.
+//! (`docs/extensions.md`), and so does a run of a project that lets its runs open windows
+//! (`docs/tools.md`). A connection's browser also gets a folder of its vault here, kept out of
+//! every run's reach as the rest of the runtime folder is: agent-browser's configuration and its
+//! daemon's socket, its login's token and the credential plugin's socket (`docs/extensions.md`,
+//! "Adapters").
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -19,24 +23,35 @@ use flottille_core::paths::Paths;
 #[derive(Clone, Debug)]
 pub struct Folder(std::sync::Arc<Made>);
 
+/// The folder, whether its owner is given X11's display (the session has no Wayland), and whether
+/// it is kept when its last handle is dropped (a vault's).
 #[derive(Debug)]
-struct Made(PathBuf);
+struct Made(PathBuf, bool, bool);
 
 impl Folder {
     pub fn path(&self) -> &Path {
         &self.0.0
     }
+
+    /// Its owner is given X11's display: Landlock leaves X11's sockets within its reach
+    /// (`landlock.rs`), which it keeps from every other program it confines.
+    pub fn x11(&self) -> bool {
+        self.0.1
+    }
 }
 
 impl Drop for Made {
     fn drop(&mut self) {
+        if self.2 {
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
 /// What a program that shows a window is given: its folder, kept while it runs, and the
 /// variables of its environment (`XDG_RUNTIME_DIR` is the folder, then `WAYLAND_DISPLAY`, or
-/// `DISPLAY` when the session has no Wayland).
+/// `DISPLAY` and `XAUTHORITY` when the session has no Wayland).
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub folder: Folder,
@@ -49,18 +64,64 @@ pub fn clean(paths: &Paths) {
     let _ = std::fs::remove_dir_all(paths.runtime.join("display"));
 }
 
+/// The folder `$XDG_RUNTIME_DIR/flottille/vault/<owner>` (mode 0700): where a connection's
+/// browser keeps what only it, its server and its login may reach: agent-browser's configuration
+/// and its daemon's socket, the login's token and the credential plugin's socket. Its browser is
+/// confined with it, held by its inode, and outlives the server, the login and the daemon itself:
+/// the folder is kept, never made again nor removed, so that the browser a daemon that died left
+/// is found by its socket and reaches its plugin (`connections::close_left_at_start`).
+pub fn vault(paths: &Paths, owner: &str) -> Result<Folder, String> {
+    let folder = paths.runtime.join("vault").join(named(owner)?);
+    // A link planted at its place is refused, never followed.
+    flottille_core::paths::ensure_private_dir(&folder).map_err(|error| error.to_string())?;
+    Ok(Folder(std::sync::Arc::new(Made(folder, false, true))))
+}
+
+/// `owner`, when it is a plain name: letters, digits, `-` and `_`.
+fn named(owner: &str) -> Result<&str, String> {
+    if owner.is_empty()
+        || !owner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("{owner:?} is no name for a display folder"));
+    }
+    Ok(owner)
+}
+
+/// The folder `owner` under `base`, made afresh.
+fn made(base: &Path, owner: &str, x11: bool) -> Result<Folder, String> {
+    let folder = base.join(named(owner)?);
+    // The folders above are made private and checked; the last one is made here and now, never
+    // taken over: one that is there (a link planted in it) fails the creation.
+    flottille_core::paths::ensure_private_dir(base).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|error| error.to_string())?;
+    Ok(Folder(std::sync::Arc::new(Made(folder, x11, false))))
+}
+
 /// The folder `$XDG_RUNTIME_DIR/flottille/display/<owner>` (mode 0700, made again if it was left),
 /// with the daemon's own session. `owner` is a connection's name or the like: letters, digits,
 /// `-` and `_`. The error says why nothing is shown, and the caller then runs without a display,
 /// never with the real folder.
 pub fn share(paths: &Paths, owner: &str) -> Result<Shown, String> {
-    share_with(
+    let mut shown = share_with(
         &paths.runtime.join("display"),
         owner,
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         std::env::var_os("WAYLAND_DISPLAY"),
         std::env::var_os("DISPLAY"),
-    )
+    )?;
+    // X11's key goes with its display alone: a run is given neither otherwise (`runs.rs`).
+    if shown.folder.x11()
+        && let Some(key) = std::env::var_os("XAUTHORITY")
+    {
+        shown.env.insert("XAUTHORITY".into(), key);
+    }
+    Ok(shown)
 }
 
 /// [`share`] under `base`, with the session given.
@@ -71,23 +132,8 @@ fn share_with(
     wayland: Option<OsString>,
     x11: Option<OsString>,
 ) -> Result<Shown, String> {
-    if owner.is_empty()
-        || !owner
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(format!("{owner:?} is no name for a display folder"));
-    }
-    let folder = base.join(owner);
-    // The folders above are made private and checked; the last one is made here and now, never
-    // taken over: one that is there (a link planted in it) fails the creation.
-    flottille_core::paths::ensure_private_dir(base).map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .map_err(|error| error.to_string())?;
-    let folder = Folder(std::sync::Arc::new(Made(folder)));
+    let given_x11 = wayland.is_none() && x11.is_some();
+    let folder = made(base, owner, given_x11)?;
     let mut env = BTreeMap::new();
     env.insert(
         "XDG_RUNTIME_DIR".into(),

@@ -4,7 +4,7 @@
 //! with a throwaway user and rmcp's client in place of the agent's own. No window opens on a
 //! screen.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -377,7 +377,7 @@ fn the_session_menu_offers_reload_tools(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, _| assert!(window.find("rail-agent-reload-tools").visible()));
     cx.update(|window, cx| window.click("rail-agent-reload-tools", cx));
@@ -459,8 +459,13 @@ fn a_reload_from_the_command_line_during_a_turn_says_it_reloads_after_this_turn(
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
     until(&shell, cx, "the page says it waits again", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
-            && reloads_after_turn(&shell, cx)
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        }) && reloads_after_turn(&shell, cx)
     });
     at_rest(cx);
     assert_eq!(

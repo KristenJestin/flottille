@@ -3,7 +3,7 @@
 //! removes them all. On GPUI's test platform in front of a real daemon, with a throwaway
 //! repository and temporary XDG folders. No window opens on a screen.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -150,7 +150,13 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
     );
     assert!(!checks.read_with(cx, |c, cx| c.savable(cx)));
     cx.update(|window, _| {
-        assert!(window.find("message-checks-text-desk").visible());
+        // The page says them on their row, with Edit: no field typed in place.
+        assert_eq!(
+            window.find("message-checks-value-desk").label(),
+            Some("lint-a {message}")
+        );
+        assert!(window.find("message-checks-edit-desk").visible());
+        assert!(window.try_find("message-checks-text-desk").is_none());
         assert_eq!(
             window.find("message-checks-field-desk-label").label(),
             Some("One command line per line")
@@ -161,7 +167,10 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
         );
     });
 
-    // Two lines, a blank one between them left out.
+    // Edit opens the dialog. Two lines, a blank one between them left out.
+    cx.update(|window, cx| window.click("message-checks-edit-desk", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("message-checks-dialog-desk-title").visible()));
     type_checks(&checks, "lint-a {message}\n\nlint-b --edit {message}\n", cx);
     assert!(checks.read_with(cx, |c, cx| c.savable(cx)));
     cx.update(|window, cx| window.click("message-checks-save-desk", cx));
@@ -174,13 +183,21 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
         "{}",
         file(&user)
     );
+    until(&shell, cx, "the toast says it is saved", |cx| {
+        toasts(&shell, cx).contains(&"Message checks saved".to_owned())
+    });
     assert!(toasts(&shell, cx).contains(&"Message checks saved".to_owned()));
     assert_eq!(
         checks.read_with(cx, |c, cx| c.typed(cx)),
         Some("lint-a {message}\nlint-b --edit {message}".to_owned())
     );
+    // Saved, the dialog closed.
+    assert!(!checks.read_with(cx, |c, _| c.is_open()));
 
     // A line that names no message is said under the field, and nothing is written.
+    settle(cx);
+    cx.update(|window, cx| window.click("message-checks-edit-desk", cx));
+    settle(cx);
     type_checks(&checks, "lint-c --strict", cx);
     cx.update(|window, cx| window.click("message-checks-save-desk", cx));
     until(&shell, cx, "the refusal is said", |cx| {
@@ -188,7 +205,7 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
     });
     settle(cx);
     cx.update(|window, _| {
-        let error = window.find("message-checks-field-desk-error");
+        let error = window.find("message-checks-input-field-desk-error");
         assert!(error.visible());
         assert!(
             error.label().unwrap().contains("{message}"),
@@ -197,6 +214,7 @@ fn the_settings_field_saves_the_message_checks(cx: &mut TestAppContext) {
         );
     });
     assert!(file(&user).contains("lint-b"), "{}", file(&user));
+    assert!(checks.read_with(cx, |c, _| c.is_open()), "the dialog stays");
     type_checks(&checks, "", cx);
 
     // None removes them.

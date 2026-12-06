@@ -16,7 +16,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -25,7 +25,6 @@ use crate::commands::{
     boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
 use crate::project::repository_label;
-use crate::shell::Shell;
 
 /// A step of `setup.list`, without the number the daemon adds; `None` for one this window cannot
 /// read.
@@ -290,7 +289,7 @@ struct Form {
 }
 
 pub struct SetupSection {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     listed: Option<Vec<SetupStep>>,
     /// The rows as drawn: a removed step folds away and a moved one slides before it settles.
@@ -313,7 +312,7 @@ pub struct SetupSection {
 }
 
 impl SetupSection {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -681,21 +680,25 @@ impl SetupSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let number = self.asked;
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("setup-removal", format!("Remove setup step {number}?"))
-            .sentence("New workspaces skip it from now on; the ones made already keep what it did.")
-            .action("Remove step")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                this.update(cx, |this, cx| this.remove(number, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "setup-removal",
+            format!("Remove setup step {number}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence("New workspaces skip it from now on; the ones made already keep what it did.")
+        .action("Remove step")
+        .on_confirm(move |_, cx| {
+            this.update(cx, |this, cx| this.remove(number, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, cx: &mut Context<Self>) -> Modal {
@@ -705,9 +708,8 @@ impl SetupSection {
             Some(number) => format!("Setup step {number}"),
             None => "New setup step".to_owned(),
         };
-        let modal = Modal::new("setup-modal", title)
+        let modal = crate::dialogs::modal("setup-modal", title, self.form.is_some(), cx)
             .sentence("Done for each new workspace, after the ones before it.")
-            .open(self.form.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });

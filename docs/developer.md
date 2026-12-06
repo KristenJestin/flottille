@@ -16,7 +16,72 @@ start and again on each `developer.show`.
 
 `$XDG_STATE_HOME/flottille/developer.log` (or `~/.local/state/flottille/developer.log`), readable by
 the user only. Past 10 MB it is moved to `developer.log.1`, replacing the one there, and a new log
-begins: the two hold the last 10 to 20 MB. Settings and `flottille developer show` say its path.
+begins: the two hold the last 10 to 20 MB. Settings and `flottille developer show` say its path. In Settings, **Open folder** beside the path
+opens that folder (Flottille's state folder: the log, its rotated copy, `daemon.log`, `findings.json`)
+with the system's default handler, and so does the **Open folder** of the toast that says where
+**Export findings** wrote its file. The folder is a path of the computer the window runs on, so
+the button is on this machine's own Developer mode only: another machine's page keeps its path
+as text.
+
+## The findings
+
+The agents Flottille runs hit Flottille's own bugs (a tool that answers wrong, a refusal that makes
+no sense, a step that hangs), and meet what works but costs them (five calls where one would do, an
+answer they must read twice, an argument a tool lacks, a tool they look for and do not find).
+Without a place to say it, they say it in a conversation where it is lost, or work around it and
+nothing is kept. While the developer mode is on, the `services` tool offers two more actions (a tool that
+offers actions already, every agent has it, and the gate lets these through in every mode; the
+choice is written in `docs/tools.md`, "Findings"): `report` files a finding about Flottille itself,
+`find_reports` searches the open ones. Off, the tool does not list them and a call of either is
+refused.
+
+- **Three kinds.** `bug` (the default): Flottille did something wrong. `friction`: it worked, but
+  at a cost the agent can say. `idea`: something missing that would have helped. For a friction and
+  an idea, what was expected is what the agent wished for, what happened is what it had to do
+  instead (the workaround, the calls it took), what it called stays what it called, and it names
+  the task it was doing, in one sentence, so that it is judged against a real need. An idea or a
+  friction comes from what the agent just did, never a wish list; one per need; never about the
+  project's code or the user's request.
+- **One finding per need, with its occurrences.** A finding is its kind, a title, what was expected,
+  and its occurrences: when, which session (the agent's id), what it called, what happened this
+  time, what differs from the others, and the task it was doing. The first report makes the finding
+  and its first occurrence; a later report that names the finding adds an occurrence (with its own
+  task for a friction or an idea; the kind stays the finding's). The finding shows its count, which
+  is how many times it was met, and its first and last time. Flottille matches nothing by itself:
+  the agent searches (`find_reports`, every word of its query in a title or any text of an open
+  finding) and judges whether its own is there.
+- **Kept in the store** (`findings`, `finding_occurrences`), not in the log: the log is rotated, the
+  findings are the maintainer's until the lead agent files them. A finding kept before the kinds is
+  a bug. At most 500 findings and 200
+  occurrences for one, so that an agent that loops does not fill it.
+- **Masked before they are stored**, with the path a tool's output takes (`mcp::masked`): the
+  daemon's secrets and those of the agent's place become `[masked]`, so neither the store nor the
+  export ever holds one.
+- **Exported, not filed by Flottille.** `flottille developer reports` lists them (`--json` prints
+  every finding, `--export` writes the open ones to `findings.json` in the state folder and says
+  where: a filed finding is the lead agent's no more), by kind (bugs first, then frictions, then
+  ideas; the open ones of a kind first), the Developer section of Settings lists them, each with
+  its kind as a chip, says how many are open, and has the same export button. `flottille developer
+  reports filed <id> <address>` marks a finding filed with its issue's address, and so does
+  **Mark filed…** in the finding's "⋯" in Settings (the same `developer.report_filed`, on the
+  machine whose findings these are): a filed finding is no longer searched, and a bug that comes
+  back after its issue is a new finding.
+- **What became of the issue.** A filed finding's row says "Filed as #1540" and, once Flottille
+  has read it, the state of the issue: `open`, `closed`, or `fixed in 0.4.5`. It is read through the
+  user's own `gh` when the page opens (`developer.report_issues`), kept for 30 s, and never holds
+  the page: a forge that cannot be reached, or an address that is not a GitHub issue's, leaves the
+  address alone (only an address `https://github.com/<owner>/<name>/issues/<n>` is asked of `gh`).
+  `fixed in` is said only when Flottille can tell for sure: the issue was closed by a pull request
+  that was merged, and the merge commit is in a **stable** release of that repository, the first
+  one that holds it, named only once every stable release before it is known not to; else it says
+  `closed`, never a guess. Betas and other pre-releases (and drafts) are left out on purpose: a
+  fix that only a beta holds says `closed` until a stable release ships it.
+
+The export is one JSON document, `{"findings": [...]}` (the file holds the open findings, `--json` all of them), each finding `{id, kind, title, expected,
+count, first_at, last_at, filed, occurrences: [{id, at, session, called, happened, differs,
+task}]}` (`kind` `"bug"`, `"friction"` or `"idea"`, times in milliseconds since the Unix epoch,
+`filed` the issue's address or `null`, `differs` and `task` a text or `null`). A reader ignores a field it does not know, and a field is never renamed. It holds nothing
+else: no credential, no path but what the agent wrote.
 
 ## What it never holds
 
@@ -110,9 +175,70 @@ that answered nothing. `agent` is `null`.
 | `tracker` | The Jira project's key. |
 | `listed` | How many work items the search of what changed found. |
 | `mine` | How many of them the search with `currentUser()` found. |
-| `nulls` | How many work items the two searches answered as `null`, left out. |
+| `assigned` | How many of them the search with `assignee = currentUser()` found. |
+| `nulls` | How many work items the three searches answered as `null`, left out. |
 | `cut` | Whether a search reached `bound`: the work items past it are not read. |
 | `bound` | How many work items a search reads at most, page after page. |
+
+## Timings
+
+When Flottille is slow (seconds to open a session, low CPU and memory), the time is spent waiting:
+on the daemon's lock, the store, another machine, a forge, or the window itself. **Record timings**
+(Settings › General › Developer mode, beside "Log what Flottille decides") says where. While it is
+on, the daemon appends one JSON line per measured step to `$XDG_STATE_HOME/flottille/timings.jsonl`
+and the window to `timings-window.jsonl` beside it; past 5 MB each writer moves its own file to
+`.1`. It is off by default (`timings = true` in `developer.toml` while on, `developer.set
+{timings}`, which writes a file that cannot be read anew); turned off, the next line is not
+written. Off, each place costs one atomic read; on, a request adds its parts up in atomics of its
+own, and a thread of its own writes the lines, never under a lock of the daemon's.
+
+The files are made to be sent back: **no line holds a text of the user's**, no message, path,
+title, project, ticket, id, command line, argument or secret. Only method and event names, the kind
+of client, counts, sizes and durations (milliseconds, to the tenth).
+
+The daemon writes:
+
+- `request`, per request answered: `method`; `client` (`window`, `cli`, `mcp`, read from the
+  subcommand of the client's program, or `remote` for another machine's); `hop` (below);
+  `lock_wait_ms` and `lock_held_ms` (the store's lock); `store_ms` and `store_accesses` (each read
+  or write of the store, which may run several queries); `machine_ms` (waiting on another
+  machine); `forge_ms` (`gh`, `bkt`); `bytes` (the answer's); `total_ms`; `failed`. What a request
+  does in a task it spawned, or on a thread of its own, is not added to its parts: it counts as
+  "at work in the daemon".
+- `event`, per event sent to a client: `name`, `bytes`.
+- `sample`, every 10 s: `connections`, `subscriptions`, `agents` (with a process), `store_bytes`,
+  `said` (what sessions said not written yet), `bus` (events not read yet by the slowest
+  subscriber).
+
+The window writes:
+
+- `action`, per action that opens something: `id`, `action` (`session`, `page`, `panel` (the
+  session's rail with its Agents, as a drawer, or a run's output), `settings`, `dialog`),
+  `first_frame_ms`, `requests`. Its first frame with content is the frame drawn once a session's
+  history is read, a page's skeleton gone, the panel or the dialog drawn, Settings drawn with what
+  it read of the daemon.
+- `round_trip`, per request: `action` (the id of the action opening then, or `null`), `method`,
+  `ms`.
+- `slow_frame`: `view` (`shell`, `main`, `conversation`, `settings`), `ms`: a view that took longer
+  than 50 ms to build its frame (its elements, not their layout and paint).
+- `event_wait`: `name`, `ms`, from the event's storing to the window's link handling it.
+
+Each window records on its own (several windows of one process each keep theirs) and follows this
+machine's daemon, whichever machine it shows: while another machine is shown, its requests are
+asked of this machine's daemon, which carries them, and they are written here.
+
+**Machines are one.** A request carried to another machine is written here with all its time as
+`machine_ms`, its `bytes` 0, and a `hop`: the start of the signed request's random nonce. The other
+machine writes its own line, `client` `remote`, under the same `hop`, in its own file: what it did
+with the time is read there, by running `flottille timings` on that machine.
+
+**`flottille timings [--since 10m] [--json]`** (`developer.timings`) reads both files and says the
+slowest actions and methods (count, p50, p95, max), the lock waits and the store time, how many
+requests went to another machine and how long they spent there, and where the time goes: for the
+slowest action, the method whose round trips weigh most in it and the part of that method's time
+that weighs most ("72 % of the wait to open a session is `agent.tree` waiting for the lock"). The
+same summary is under the switch, with **Copy summary** to paste it in a message, and the file's
+path. It only measures: what it finds gets its own issue.
 
 ## Reading it
 

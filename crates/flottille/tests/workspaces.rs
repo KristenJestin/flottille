@@ -1,7 +1,7 @@
 //! The scenarios of workspaces, asked of the daemon over its socket, with throwaway repositories,
 //! local bare remotes and temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -516,6 +516,33 @@ fn the_command_line_says_in_one_line_where_a_repository_without_remote_started()
         text.contains("  lib: main, no remote origin: started from the local main\n"),
         "{text}"
     );
+}
+
+#[test]
+fn the_command_line_says_each_step_s_time_and_the_total() {
+    let fixture = Fixture::new(false);
+    let slow = fixture.script("slow.sh", "sleep 0.3\n");
+    fixture.configure(&format!(
+        "[[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n",
+        slow.display()
+    ));
+    fixture.create(json!({"repositories": ["lib"]})).unwrap();
+    fixture.settled("login");
+
+    let output = fixture.user.run(&["workspace", "show", "app", "login"]);
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("s to reach origin)"),
+        "the fetch of the repository: {text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("slow.sh") && line.contains(" · ")),
+        "the step's time: {text}"
+    );
+    assert!(text.contains("\nReady in "), "the total: {text}");
 }
 
 #[test]
@@ -1196,7 +1223,11 @@ fn a_setup_line_cannot_read_the_user_s_runtime_folder() {
 
     assert_eq!(fixture.settled("login")["state"], "ready");
     let read = std::fs::read_to_string(&out).unwrap();
-    assert!(read.contains("Permission denied"), "{read}");
+    // Denied by Landlock, or not there at all where the setup's namespace empties the folder.
+    assert!(
+        read.contains("Permission denied") || read.contains("No such file or directory"),
+        "{read}"
+    );
     assert!(!read.contains("kept from setups"), "{read}");
     assert!(read.contains("open to setups"), "{read}");
 }
@@ -3318,6 +3349,136 @@ fn a_relative_folder_is_refused_naming_the_field() {
     assert!(!text.contains("workspaces_root"), "{text}");
 }
 
+/// A folder nothing can be made in, made writable again when dropped so that the temporary
+/// folder can be removed.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(path: PathBuf) -> ReadOnly {
+        std::fs::create_dir_all(&path).unwrap();
+        set_mode(&path, 0o555);
+        ReadOnly(path)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        set_mode(&self.0, 0o755);
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A read-only folder is written by root all the same: such a test says so and stops there.
+fn as_root_the_folder_would_be_written() -> bool {
+    // SAFETY: getuid has no precondition and cannot fail.
+    let root = unsafe { libc::getuid() } == 0;
+    if root {
+        eprintln!("skipped: running as root, which writes in a read-only folder");
+    }
+    root
+}
+
+#[test]
+fn a_workspaces_folder_the_daemon_cannot_make_is_refused() {
+    if as_root_the_folder_would_be_written() {
+        return;
+    }
+    let fixture = Fixture::new(false);
+    following_the_default(&fixture);
+    let blocked = ReadOnly::new(fixture.user.path("srv/nowhere"));
+    let file = fixture.user.path("config/flottille/workspaces.toml");
+
+    let (code, message) = set_default(
+        &fixture,
+        json!({"place": "own", "path": format!("{}/<project>", blocked.0.display())}),
+    )
+    .unwrap_err();
+    assert_eq!(code, "refused");
+    assert_eq!(
+        message,
+        format!("{}/app: permission denied", blocked.0.display())
+    );
+    assert!(!file.exists(), "a folder that cannot be made is never kept");
+    assert!(
+        std::fs::read_dir(&blocked.0).unwrap().next().is_none(),
+        "the probe leaves nothing behind"
+    );
+
+    // A project's own folder is checked the same way, and its file is left as it was.
+    let before = std::fs::read_to_string(fixture.user.project_file("app")).unwrap();
+    let (code, message) = set_default(
+        &fixture,
+        json!({"project": "app", "own": format!("{}/<project>", blocked.0.display())}),
+    )
+    .unwrap_err();
+    assert_eq!(code, "refused");
+    assert_eq!(
+        message,
+        format!("{}/app: permission denied", blocked.0.display())
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.user.project_file("app")).unwrap(),
+        before
+    );
+
+    // The daemon goes on, and a folder it can make is kept, the probe removed.
+    let usable = fixture.user.path("Worktrees");
+    let shown = set_default(
+        &fixture,
+        json!({"place": "own", "path": format!("{}/<project>", usable.display())}),
+    )
+    .unwrap();
+    assert_eq!(shown["place"], "own");
+    assert!(file.is_file());
+    assert!(
+        !usable.exists(),
+        "what the probe made is removed: {}",
+        usable.display()
+    );
+}
+
+#[test]
+fn a_workspace_in_a_folder_that_became_unusable_fails_saying_why() {
+    if as_root_the_folder_would_be_written() {
+        return;
+    }
+    let fixture = Fixture::new(false);
+    following_the_default(&fixture);
+    let parent = fixture.user.path("srv/worktrees");
+    std::fs::create_dir_all(&parent).unwrap();
+    set_default(
+        &fixture,
+        json!({"place": "own", "path": format!("{}/<project>", parent.display())}),
+    )
+    .unwrap();
+    let blocked = ReadOnly::new(parent);
+
+    let (code, message) = fixture.create(json!({})).unwrap_err();
+
+    assert_eq!(code, "refused");
+    assert_eq!(
+        message,
+        format!("{}/app: permission denied", blocked.0.display())
+    );
+    let listed = fixture
+        .user
+        .call("workspace.list", json!({"project": "app"}))
+        .unwrap();
+    assert_eq!(
+        listed["workspaces"],
+        json!([]),
+        "no workspace is recorded: {listed}"
+    );
+    // The daemon goes on: the folder usable again, the same call works.
+    set_mode(&blocked.0, 0o755);
+    fixture.create(json!({})).unwrap();
+    assert_eq!(fixture.settled("login")["state"], "ready");
+}
+
 #[test]
 fn a_project_s_own_folder_wins_over_the_default() {
     let fixture = Fixture::new(false);
@@ -3783,12 +3944,12 @@ fn holding_removals() -> (User, PathBuf, PathBuf) {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    (user.with_env("PATH", &path), held, release)
+    // The daemon's own git is the one found at its start, not the `PATH`'s first.
+    (
+        user.with_env("FLOTTILLE_TEST_GIT", script.to_str().unwrap()),
+        held,
+        release,
+    )
 }
 
 /// Runs `during` while the user's removal of `login` is held mid-way, then lets it end: it must
@@ -3857,4 +4018,313 @@ fn a_refusal_during_a_removal_says_it_is_being_removed() {
         );
         assert!(!message.contains("being prepared"), "{message}");
     }
+}
+
+/// How long each part of a workspace's making took, as `workspace.show` gives it: the fetches of
+/// its repositories, then its steps (`docs/workspaces.md`, "How long it took").
+fn timed(workspace: &Value) -> Vec<(String, u64)> {
+    let mut parts = Vec::new();
+    for repository in workspace["repositories"].as_array().unwrap() {
+        if let Some(took) = repository["base"]["fetch"]["duration_ms"].as_u64() {
+            parts.push((format!("fetch {}", repository["path"]), took));
+        }
+    }
+    for step in workspace["steps"].as_array().unwrap() {
+        if let Some(took) = step["duration_ms"].as_u64() {
+            parts.push((format!("{} {}", step["kind"], step["position"]), took));
+        }
+    }
+    parts
+}
+
+#[test]
+fn each_setup_step_says_how_long_it_took() {
+    let fixture = Fixture::new(false);
+    let slow = fixture.script("slow.sh", "sleep 0.4\n");
+    let fast = fixture.script("fast.sh", "exit 0\n");
+    let broken = fixture.script("broken.sh", "sleep 0.2\nexit 3\n");
+    fixture.configure(&format!(
+        "[[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n",
+        fast.display(),
+        slow.display(),
+        broken.display(),
+        fast.display()
+    ));
+    fixture.create(json!({"repositories": ["lib"]})).unwrap();
+
+    let workspace = fixture.settled("login");
+
+    assert_eq!(workspace["state"], "failed", "{workspace}");
+    let steps = workspace["steps"].as_array().unwrap();
+    for done in &steps[..2] {
+        assert_eq!(done["state"], "done");
+        assert!(done["duration_ms"].is_u64(), "a step done is timed: {done}");
+        assert!(
+            done["started_at"].is_u64(),
+            "and says when it started: {done}"
+        );
+    }
+    assert!(
+        steps[2]["duration_ms"].as_u64().unwrap() >= 400,
+        "a step that sleeps lasts at least that long: {}",
+        steps[2]
+    );
+    assert_eq!(steps[3]["state"], "failed");
+    assert!(
+        steps[3]["duration_ms"].as_u64().unwrap() >= 200,
+        "a failed step is timed too: {}",
+        steps[3]
+    );
+    assert!(
+        steps[4].get("duration_ms").is_none(),
+        "a step that never ran has no duration: {}",
+        steps[4]
+    );
+
+    let watch = fixture.user.watch(&["--after", "0"]);
+    let done = loop {
+        let event = watch.next_event();
+        if event["name"] == "workspace.step_done" && event["data"]["position"] == 2 {
+            break event;
+        }
+    };
+    assert_eq!(
+        done["data"]["duration_ms"], steps[2]["duration_ms"],
+        "the event says it as the show does"
+    );
+}
+
+#[test]
+fn the_worktree_and_the_fetch_are_timed_per_repository() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    fixture.create(json!({})).unwrap();
+
+    let workspace = fixture.settled("login");
+
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    let repositories = workspace["repositories"].as_array().unwrap();
+    assert_eq!(repositories.len(), 3);
+    for repository in repositories {
+        let fetch = &repository["base"]["fetch"];
+        assert!(fetch["duration_ms"].is_u64(), "{repository}");
+        assert!(fetch["started_at"].is_u64(), "{repository}");
+        assert_eq!(fetch["outcome"], "fetched", "{repository}");
+    }
+    for step in workspace["steps"].as_array().unwrap() {
+        assert_eq!(step["kind"], "worktree");
+        assert!(
+            step["duration_ms"].is_u64(),
+            "each repository's worktree is timed: {step}"
+        );
+    }
+}
+
+#[test]
+fn a_fetch_that_failed_says_so_and_an_offline_creation_has_none() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    // `web` cannot reach its remote: the creation goes on from the tracking ref, as it always did.
+    std::fs::remove_dir_all(fixture.remote("web")).unwrap();
+    fixture.create(json!({})).unwrap();
+    let workspace = fixture.settled("login");
+    let by_path = |path: &str| {
+        workspace["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|repository| repository["path"] == path)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_path("web")["base"]["fetch"]["outcome"], "failed");
+    assert!(by_path("web")["base"]["fetch"]["duration_ms"].is_u64());
+    assert_eq!(by_path("api")["base"]["fetch"]["outcome"], "fetched");
+
+    fixture
+        .create(json!({"name": "offline", "repositories": ["api"], "offline": true}))
+        .unwrap();
+    let offline = fixture.settled("offline");
+    assert!(
+        offline["repositories"][0]["base"].get("fetch").is_none(),
+        "nothing was fetched, so nothing is timed: {offline}"
+    );
+}
+
+#[test]
+fn a_failed_fetch_is_said_to_have_failed_never_to_have_reached_the_remote() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    std::fs::remove_dir_all(fixture.remote("web")).unwrap();
+    fixture.create(json!({"repositories": ["web"]})).unwrap();
+    let workspace = fixture.settled("login");
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+
+    let output = fixture.user.run(&["workspace", "show", "app", "login"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("web:"))
+        .unwrap_or_else(|| panic!("the repository's line: {text}"));
+    assert!(line.contains("(failed after "), "{line}");
+    assert!(!line.contains("to reach"), "{line}");
+
+    let watch = fixture.user.watch(&["--after", "0"]);
+    let ready = loop {
+        let event = watch.next_event();
+        if event["name"] == "workspace.ready" {
+            break event;
+        }
+    };
+    let slowest = ready["data"]["slowest"].as_array().unwrap();
+    let reach = slowest
+        .iter()
+        .find(|part| part["kind"] == "fetch")
+        .unwrap_or_else(|| panic!("the failed reach is timed: {ready}"));
+    assert_eq!(reach["outcome"], "failed", "{reach}");
+    assert!(
+        !reach["doing"].as_str().unwrap().contains("git fetch"),
+        "a listing that failed is not a fetch: {reach}"
+    );
+}
+
+#[test]
+fn workspace_show_gives_the_total_from_request_to_ready() {
+    let fixture = Fixture::new(false);
+    let slow = fixture.script("slow.sh", "sleep 0.4\n");
+    fixture.configure(&format!(
+        "[[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n",
+        slow.display()
+    ));
+
+    fixture.create(json!({"repositories": ["lib"]})).unwrap();
+    let during = fixture.show("login").unwrap();
+    let workspace = fixture.settled("login");
+
+    assert_eq!(during["total_ms"], json!(null), "{during}");
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    let total = workspace["total_ms"].as_u64().unwrap();
+    let parts: u64 = timed(&workspace).iter().map(|(_, took)| took).sum();
+    assert!(
+        total >= 400,
+        "the total holds the step that sleeps: {total}"
+    );
+    assert!(
+        total >= parts,
+        "the total holds every part: {total} < {parts}"
+    );
+    assert_eq!(
+        total,
+        workspace["ready_at"].as_u64().unwrap() - workspace["created_at"].as_u64().unwrap(),
+        "from the request (the workspace's creation) to its readiness"
+    );
+}
+
+#[test]
+fn the_ready_event_names_the_slowest_steps() {
+    let fixture = Fixture::new(false);
+    let long = fixture.script("long.sh", "sleep 1.2\n");
+    let middle = fixture.script("middle.sh", "sleep 0.8\n");
+    let short = fixture.script("short.sh", "sleep 0.5\n");
+    let none = fixture.script("none.sh", "exit 0\n");
+    fixture.configure(&format!(
+        "[[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n\
+         [[setup]]\nrun = \"sh {}\"\nrepository = \"lib\"\n",
+        middle.display(),
+        none.display(),
+        long.display(),
+        short.display()
+    ));
+    fixture.create(json!({"repositories": ["lib"]})).unwrap();
+    let workspace = fixture.settled("login");
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+
+    let watch = fixture.user.watch(&["--after", "0"]);
+    let ready = loop {
+        let event = watch.next_event();
+        if event["name"] == "workspace.ready" {
+            break event;
+        }
+    };
+
+    let data = &ready["data"];
+    assert!(data["total_ms"].as_u64().unwrap() >= 2500, "{data}");
+    assert!(
+        data["total_ms"].as_u64().unwrap() <= workspace["total_ms"].as_u64().unwrap(),
+        "the event is said before the show: {data}"
+    );
+    let slowest = data["slowest"].as_array().unwrap();
+    assert_eq!(slowest.len(), 3, "{data}");
+    let took: Vec<u64> = slowest
+        .iter()
+        .map(|part| part["duration_ms"].as_u64().unwrap())
+        .collect();
+    assert!(
+        took.windows(2).all(|pair| pair[0] >= pair[1]),
+        "slowest first: {took:?}"
+    );
+    // The three the show's own durations make the slowest, whatever the machine's load.
+    let mut every: Vec<u64> = timed(&workspace)
+        .into_iter()
+        .map(|(_, took)| took)
+        .collect();
+    every.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(took, every[..3], "{data}");
+    assert_eq!(slowest[0]["kind"], "run", "{data}");
+    assert_eq!(
+        slowest[0]["position"], 3,
+        "the line that sleeps longest: {data}"
+    );
+    assert!(
+        slowest[0]["doing"].as_str().unwrap().contains("long.sh"),
+        "{data}"
+    );
+}
+
+#[test]
+fn the_daemon_runs_no_git_a_run_planted_in_its_path() {
+    let user = User::new();
+    // A folder of the user's first in the daemon's `PATH`, as `~/.local/bin` often is.
+    let bin = user.path("home/.local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let fixture = Fixture::of(user.with_env("PATH", &path), false);
+    fixture.configure("");
+    fixture.user.call("daemon.status", json!({})).unwrap();
+    // Written by a run once the daemon runs.
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let planted = bin.join("git");
+    std::fs::write(
+        &planted,
+        format!(
+            "#!/bin/sh\necho ran >> '{}'\nexec '{real}' \"$@\"\n",
+            fixture.user.path("planted-git-ran").display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    fixture.create(json!({})).unwrap();
+    let workspace = fixture.settled("login");
+
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    assert!(
+        !fixture.user.path("planted-git-ran").exists(),
+        "the planted git ran"
+    );
 }

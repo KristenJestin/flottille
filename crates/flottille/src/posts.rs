@@ -349,6 +349,57 @@ pub(crate) fn record_body(
     );
 }
 
+/// A change an agent's tool made to the item `key` and the forge or the tracker took: a
+/// transition, an assignment, a closing, a merge. `what` is how a round tells it from what it
+/// finds (`who::Made`): `state:closed`, `state:open`, `merged`, `status:<name>`,
+/// `assignees:+<login>`, `assignees:-<login>`. Not a text: the record keeps none.
+pub(crate) fn record_change(
+    daemon: &Daemon,
+    (project, source, repository, key): (&str, &str, &str, &str),
+    agent: &str,
+    what: &str,
+) {
+    record(
+        daemon,
+        Post {
+            kind: "change".into(),
+            fingerprint: Some(what.to_lowercase()),
+            agent: Some(agent.to_owned()),
+            ..post(project, source, repository, key, "change", None, "")
+        },
+    );
+}
+
+/// What agents wrote to one item through their tools, with each agent as the user names it: its
+/// session's title, else its id.
+pub(crate) fn changes_of(
+    daemon: &Daemon,
+    project: &str,
+    source: &str,
+    repository: &str,
+    key: &str,
+) -> Vec<crate::who::Made> {
+    Known::of(daemon, project, source, repository, key)
+        .0
+        .into_iter()
+        .filter(|post| post.kind == "change")
+        .filter_map(|post| {
+            let id = post.agent?;
+            let title = daemon
+                .read(|store| store.agent(&id))
+                .ok()
+                .flatten()
+                .and_then(|agent| agent.title)
+                .filter(|title| !title.trim().is_empty());
+            Some(crate::who::Made {
+                what: post.fingerprint?,
+                agent: forge::masked(&title.unwrap_or(id)),
+                at: post.posted_at,
+            })
+        })
+        .collect()
+}
+
 /// The wish that the pull request `key` loses its source branch when it is merged, which GitHub
 /// has no flag for (`docs/tools.md`, "The forge"). Not a post of text: the record keeps no text.
 /// It is also kept under the branch's name, which is all a merge's card knows of the pull request
@@ -409,6 +460,7 @@ fn post(
         comment_id,
         fingerprint: Some(fingerprint(text)),
         posted_at: now_ms(),
+        agent: None,
     }
 }
 

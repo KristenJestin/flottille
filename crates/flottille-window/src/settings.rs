@@ -1,8 +1,10 @@
-//! The settings page, in five tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
+//! The settings page, in seven tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
 //! providers, the rules for every project, the long tool results, the sessions), Approvals (the
 //! Auto judge and what it is told), Features (a list of rows, each opening its page: the compaction
-//! here, the others drawn from their declaration, `crate::extensions`), Vault and General (the
-//! appearance, the workspaces folder, the developer mode). Every provider Flottille knows is
+//! here, the others drawn from their declaration, `crate::extensions`), Vault, Machines (Remote:
+//! whether it is on, where this machine is reached, the hub, the devices, the addresses) and
+//! General (the appearance, the workspaces folder, the developer mode), then Usage (what the
+//! agents used, and the cost per merged task: `crate::usage`). Every provider Flottille knows is
 //! enabled or not with a switch, as the daemon says it (`provider.list`). The window never writes
 //! `providers.toml` itself: a switch asks the daemon (`provider.enable`, `provider.disable`), and
 //! the page follows what the daemon lists next. The Auto judge is chosen here too
@@ -15,9 +17,9 @@ use std::collections::HashMap;
 use gpui_design_system::appearance::{self, Appearance, Source};
 use gpui_design_system::theme::Shade;
 use gpui_design_system::{
-    Button, Chosen, Field, Fold, Icon, ModelChoice, PageHeader, Section, Segmented, Select,
-    SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting, enter, hoverable,
-    icon, palette, presence, presence_of, space, tipped, toast, turning,
+    Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, Section,
+    Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting,
+    enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -28,35 +30,84 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::about::AboutEditor;
 use crate::actions::{Command, SessionsSetting};
+use crate::all_settings::AllSettings;
 use crate::commands::{spaced, stack};
 use crate::extensions::Registry;
 use crate::extensions::connections::{self, ConnectionsSection};
 use crate::providers::{NewSession, Provider, Providers};
 use crate::rules::RulesEditor;
-use crate::shell::Shell;
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
-/// The tabs of the page, in order: each one's key and label. A new part of Flottille adds none
-/// (rule 13): it is a row of Features.
-pub const SECTIONS: [(&str, &str); 5] = [
+/// The tabs of the page, in order (layout A, #1145): each one's key and label. A new part of
+/// Flottille is a section of one of them until it grows sections of its own (rule 13).
+pub const SECTIONS: [(&str, &str); 7] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
     ("vault", "Vault"),
+    ("machines", "Machines"),
+    ("usage", "Usage"),
     ("general", "General"),
 ];
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
 /// own.
-const AGENTS_BLOCKS: [&str; 5] = [
+const AGENTS_BLOCKS: [&str; 6] = [
     "providers",
+    "forges",
     "new-sessions",
     "rules",
     "tool-results",
     "sessions",
 ];
+
+/// The blocks of the General tab, top to bottom: About you first, Developer mode last, under the
+/// version and the update (#1145).
+const GENERAL_BLOCKS: [&str; 8] = [
+    "about",
+    "appearance",
+    "workspaces",
+    "hidden",
+    "travelled",
+    "check",
+    "version",
+    "developer",
+];
+
+/// What comes before the blocks among the children of what scrolls: the line of another
+/// machine's page (`SettingsPage::own_line`).
+const LEADING_CHILDREN: usize = 1;
+
+/// The blocks of a machine that are its own alone, with a hub: each says it once
+/// (`docs/remote.md`, "Settings for all machines").
+const MACHINE_ONLY: [&str; 7] = [
+    "providers",
+    "forges",
+    "vault",
+    "hidden",
+    "travelled",
+    "developer",
+    "check",
+];
+
+/// What a block of the machine alone says, above it, while the machine has a hub.
+pub const MACHINE_ONLY_LINE: &str = "This machine only.";
+
+/// Whether Settings shows All machines (`docs/remote.md`, "Settings for all machines"): the values
+/// every machine uses, which this machine's daemon keeps and shares. Chosen in the picker, it
+/// stays chosen while the window runs, until a machine is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SettingsOfAll(pub bool);
+
+impl gpui_kit::Global for SettingsOfAll {}
+
+/// Whether Settings shows All machines now.
+pub fn of_all(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<SettingsOfAll>().is_some_and(|all| all.0)
+}
 
 /// The blocks of the Approvals tab: the Auto judge, then what it is told.
 const APPROVALS_BLOCKS: [&str; 2] = ["judge", "guidance"];
@@ -127,12 +178,33 @@ impl Compaction {
 pub const THRESHOLDS: [u64; 5] = [50, 60, 70, 80, 90];
 /// The maximum sizes it offers, in tokens, after No ceiling.
 pub const MAXIMUMS: [u64; 4] = [100_000, 150_000, 200_000, 400_000];
+/// A value of the compaction offered as a segment: its key, its words and the value.
+type Choice = (&'static str, &'static str, u64);
 /// The margins before a cache's expiry it offers, in minutes; the daemon takes 1 to 30.
-pub const MARGINS: [u64; 4] = [2, 5, 10, 15];
+pub const MARGINS: [Choice; 4] = [
+    ("2", "2 min", 2),
+    ("5", "5 min", 5),
+    ("10", "10 min", 10),
+    ("15", "15 min", 15),
+];
 /// The minimum sizes of the compaction around the cache's expiry it offers, in tokens.
-pub const MINIMUMS: [u64; 4] = [20_000, 50_000, 100_000, 200_000];
+pub const MINIMUMS: [Choice; 4] = [
+    ("20000", "20,000", 20_000),
+    ("50000", "50,000", 50_000),
+    ("100000", "100,000", 100_000),
+    ("200000", "200,000", 200_000),
+];
+/// The labels of the three segmented choices: their unit, which their words leave out.
+const KEPT_LABEL: &str = "Recent messages kept as they are, in tokens";
+const MARGIN_LABEL: &str = "How long before";
+const MINIMUM_LABEL: &str = "Not below, in tokens";
 /// The sizes kept word for word it offers, in tokens.
-pub const KEPTS: [u64; 4] = [5_000, 10_000, 20_000, 40_000];
+pub const KEPTS: [Choice; 4] = [
+    ("5000", "5,000", 5_000),
+    ("10000", "10,000", 10_000),
+    ("20000", "20,000", 20_000),
+    ("40000", "40,000", 40_000),
+];
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
 /// used, ours when this is not an Omarchy desktop.
@@ -169,6 +241,17 @@ pub const COMPACTION_HINT: &str = "When an agent's context fills up, its convers
 pub const NEW_SESSIONS_SENTENCE: &str = "What a session starts on when its project says nothing \
      and you pick nothing: left alone, the provider's own recommendation.";
 
+/// What the mode's row says under its label: which sessions it is for.
+pub const NEW_SESSION_MODE_HINT: &str =
+    "Sessions agents start, and children, keep their own rules.";
+
+/// What the page says once when Full is chosen for new sessions: what Full lends.
+pub const FULL_LENDS: &str = "In Full, a session's commands run as yours, as in your terminal: \
+     nothing is held back, the vault included.";
+
+/// The modes of a new session, in the order of the choice: the daemon's word and the word said.
+const NEW_SESSION_MODES: [(&str, &str); 3] = [("ask", "Ask"), ("auto", "Auto"), ("full", "Full")];
+
 /// What the page says of the summary's cost, under the model that writes it.
 pub const COMPACTOR_COST: &str = "Each summary is a turn of this model, on your own quota.";
 
@@ -190,9 +273,22 @@ pub enum Reveal {
     Vault,
     /// The page of a feature, by its name: its row of Features opened.
     Feature(String),
+    /// This build's version and its update (the top bar's button): General, scrolled to it.
+    Version,
+    /// The user's machines: their tab.
+    Machines,
 }
 
 impl Reveal {
+    /// The setting an old link names: Machines were a section of General, and a link to it opens
+    /// their tab (`general#machines`, `settings:general#machines`).
+    pub fn from_link(link: &str) -> Option<Reveal> {
+        match link.strip_prefix("settings:").unwrap_or(link) {
+            "general#machines" | "machines" => Some(Reveal::Machines),
+            _ => None,
+        }
+    }
+
     /// The index of its tab in [`SECTIONS`].
     fn tab(&self) -> usize {
         let key = match self {
@@ -200,6 +296,8 @@ impl Reveal {
             Reveal::Judge | Reveal::Guidance => "approvals",
             Reveal::Compaction | Reveal::Feature(_) => "features",
             Reveal::Vault => "vault",
+            Reveal::Version => "general",
+            Reveal::Machines => "machines",
         };
         SECTIONS
             .iter()
@@ -215,6 +313,10 @@ pub struct Developer {
     pub log: bool,
     /// Where.
     pub file: String,
+    /// Whether the daemon and the window record timings (`docs/developer.md`, "Timings").
+    pub timings: bool,
+    /// Where.
+    pub timings_file: String,
 }
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
@@ -253,16 +355,36 @@ pub const RESUME_HINT: &str = "A session stopped by its quota goes on at the res
 pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, one JSON line each, \
      secrets masked. For working on Flottille.";
 
+/// What the timings' switch records, under its label.
+pub const TIMINGS_HINT: &str = "Where the time goes when Flottille is slow: methods, counts, sizes \
+     and durations, never a text of yours. To send back.";
+
+/// What the findings say under their title.
+const FINDINGS_HINT: &str = "What agents reported about Flottille itself: bugs, frictions and \
+     ideas. Export them for the agent that files the issues.";
+
 pub struct SettingsPage {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
+    /// The machine whose Settings these are (`None`: this one): another machine's page enters as
+    /// a page that shows up when it is chosen (#1271).
+    of: Option<String>,
+    /// The user's machines: the hub, its devices, this machine's addresses.
+    machines: Entity<crate::machines_page::MachinesSection>,
     providers: Providers,
     /// A switch flipped, until the daemon lists the provider so: what it was asked to become.
     pending: HashMap<String, bool>,
     /// The daemon's refusal of the last switch, by provider.
     refused: HashMap<String, String>,
     narrow: bool,
+    /// The list of the machine chooser at the top is open.
+    machine_menu: bool,
     /// The user's rules for every project, edited on this page.
     rules: Entity<RulesEditor>,
+    /// What the user says of themselves, edited on this page.
+    about: Entity<AboutEditor>,
+    /// The settings of all machines a machine often overrides: chosen on All machines, marked on
+    /// a machine.
+    all_settings: Entity<AllSettings>,
     /// The Auto judge's guidance, edited on this page.
     judge_guidance: Entity<RulesEditor>,
     /// The compactor's guidance, edited on this page.
@@ -273,9 +395,17 @@ pub struct SettingsPage {
     compaction_pending: bool,
     /// Where the workspaces of every project go, chosen on this page.
     workspaces: Entity<WorkspacesFolder>,
+    /// Where this machine makes the projects of other machines' launches, chosen on this page.
+    travelled: Entity<crate::travelled_folder::TravelledFolder>,
     /// The vault's entries, set and removed on this page.
     vault: Entity<VaultSection>,
     connections: Entity<ConnectionsSection>,
+    /// This build's version and its update.
+    version: Entity<crate::version::VersionSection>,
+    /// What `flottille doctor` checks.
+    check: Entity<crate::check::CheckSection>,
+    /// The Usage tab: what the agents used.
+    usage: Entity<crate::usage::UsageSection>,
     /// A judge chosen, until the daemon lists it.
     judge_pending: bool,
     /// The judge's switch flipped, until the daemon answers: what it was asked to become.
@@ -284,10 +414,27 @@ pub struct SettingsPage {
     judge_refused: Option<String>,
     /// What new sessions start on, chosen, until the daemon lists it.
     new_session_pending: bool,
+    /// The mode of new sessions chosen, until the daemon lists it: what it was asked to become.
+    new_session_mode_pending: Option<String>,
     /// The developer mode, once the daemon said it.
     developer: Option<Developer>,
     /// The developer mode's switch flipped, until the daemon answers: what it was asked to become.
     developer_pending: Option<bool>,
+    /// The timings' switch flipped, until the daemon answers: what it was asked to become.
+    timings_pending: Option<bool>,
+    /// The summary of the timings, once the daemon said it.
+    timings_said: Option<Vec<String>>,
+    /// The findings agents filed about Flottille itself, once the daemon said them.
+    findings: Option<Vec<crate::findings::Finding>>,
+    finding_rows: Listing<crate::findings::Finding>,
+    /// What the forge said of each filed finding's issue (`open`, `closed`, `fixed in 0.4.5`),
+    /// once it was read: a forge that could not be reached says nothing.
+    finding_states: HashMap<u64, SharedString>,
+    /// The dialog that marks a finding filed, and the "⋯" of each open finding.
+    filing: Entity<crate::findings::Filing>,
+    finding_menus: HashMap<u64, Entity<Menu>>,
+    /// The export asked, until the daemon answers.
+    exporting: bool,
     /// The limit above which a tool result is cut, once the daemon said it (`Some(None)` is Off).
     tool_results: Option<Option<usize>>,
     /// A limit chosen, until the daemon answers: what it was asked to become.
@@ -313,6 +460,10 @@ pub struct SettingsPage {
     /// Why the daemon could not read the appearance it keeps: the tab says so and stays usable,
     /// a choice writes it again.
     appearance_unread: Option<String>,
+    /// The programs' sign-ins: the forges' section, and what each provider's row offers.
+    sign_in: Entity<crate::sign_in::SignInSection>,
+    /// The projects this machine hides: this machine's own, whichever machine's page this is.
+    hidden: Entity<crate::hidden_projects::HiddenProjects>,
     /// The tab chosen: the index of its section in [`SECTIONS`].
     tab: usize,
     /// The row of Features whose page is open, by its key: kept while another tab is shown.
@@ -366,22 +517,49 @@ pub const JUDGE_USAGE: &str = "Used by sessions in **Auto**, chosen in each sess
 pub const JUDGE_QUOTA: &str = "Each decision is a turn of this model, on your own quota.";
 
 impl SettingsPage {
+    /// These Settings are `machine`'s.
+    pub fn of_machine(mut self, machine: Option<String>) -> Self {
+        self.of = machine;
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        shell: WeakEntity<Shell>,
+        shell: crate::commands::ShellOf,
         rules: Entity<RulesEditor>,
+        about: Entity<AboutEditor>,
         judge_guidance: Entity<RulesEditor>,
         compaction_guidance: Entity<RulesEditor>,
         workspaces: Entity<WorkspacesFolder>,
+        travelled: Entity<crate::travelled_folder::TravelledFolder>,
         vault: Entity<VaultSection>,
         connections: Entity<ConnectionsSection>,
+        machines: Entity<crate::machines_page::MachinesSection>,
+        version: Entity<crate::version::VersionSection>,
+        sign_in: Entity<crate::sign_in::SignInSection>,
+        hidden: Entity<crate::hidden_projects::HiddenProjects>,
+        filing: Entity<crate::findings::Filing>,
+        check: Entity<crate::check::CheckSection>,
+        usage: Entity<crate::usage::UsageSection>,
+        all_settings: Entity<AllSettings>,
     ) -> Self {
         Self {
+            all_settings,
+            of: None,
+            sign_in,
+            hidden,
+            check,
+            usage,
+            machines,
+            version,
             rules,
+            about,
             judge_guidance,
             compaction_guidance,
             compaction: None,
             compaction_pending: false,
             workspaces,
+            travelled,
             vault,
             connections,
             shell,
@@ -389,12 +567,22 @@ impl SettingsPage {
             pending: HashMap::new(),
             refused: HashMap::new(),
             narrow: false,
+            machine_menu: false,
             judge_pending: false,
             judge_turning: None,
             judge_refused: None,
             new_session_pending: false,
+            new_session_mode_pending: None,
             developer: None,
             developer_pending: None,
+            timings_pending: None,
+            timings_said: None,
+            findings: None,
+            finding_rows: Listing::default(),
+            finding_states: HashMap::new(),
+            filing,
+            finding_menus: HashMap::new(),
+            exporting: false,
             tool_results: None,
             tool_results_pending: None,
             unchanged: None,
@@ -465,7 +653,8 @@ impl SettingsPage {
                 self.scroll.set_offset(Point::default());
             }
             Reveal::Judge | Reveal::Providers => self.scroll.set_offset(Point::default()),
-            Reveal::Vault => {}
+            Reveal::Vault | Reveal::Machines => {}
+            Reveal::Version => self.scroll_to(&GENERAL_BLOCKS, "version"),
         }
         cx.notify();
     }
@@ -475,11 +664,21 @@ impl SettingsPage {
             .iter()
             .position(|key| *key == block)
             .expect("a block of the tab");
-        self.scroll.scroll_to_top_of_item(at);
+        // The sentence of another machine's page is the first child of what scrolls (#1366): the
+        // blocks come after it, drawn or not.
+        self.scroll.scroll_to_top_of_item(at + LEADING_CHILDREN);
     }
 
     pub fn rules(&self) -> &Entity<RulesEditor> {
         &self.rules
+    }
+
+    pub fn about(&self) -> &Entity<AboutEditor> {
+        &self.about
+    }
+
+    pub fn all_settings(&self) -> &Entity<AllSettings> {
+        &self.all_settings
     }
 
     pub fn judge_guidance(&self) -> &Entity<RulesEditor> {
@@ -501,11 +700,7 @@ impl SettingsPage {
             return;
         }
         self.compaction_pending = true;
-        self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::CompactionSet { params })
-            })
-            .ok();
+        self.shell.perform(Command::CompactionSet { params }, cx);
         cx.notify();
     }
 
@@ -740,6 +935,40 @@ impl SettingsPage {
         }
     }
 
+    /// A setting of the compaction among four values: a segmented choice (rule 13), its highlight
+    /// sliding to the one clicked. A value a file edited by hand holds outside the four is offered
+    /// in a select beside them, as the others are.
+    #[allow(clippy::too_many_arguments)]
+    fn compaction_choice(
+        off: bool,
+        this: WeakEntity<Self>,
+        id: &'static str,
+        label: &'static str,
+        choices: &'static [Choice; 4],
+        now: u64,
+        said: fn(Option<u64>) -> String,
+        key: &'static str,
+    ) -> AnyElement {
+        let Some(at) = choices.iter().position(|(_, _, value)| *value == now) else {
+            let values = choices.iter().map(|(_, _, value)| Some(*value)).collect();
+            return Self::compaction_select(off, this)(id, values, Some(now), said, key)
+                .into_any_element();
+        };
+        Segmented::new(
+            id,
+            label,
+            choices.iter().map(|(key, words, _)| (*key, *words)),
+            at,
+        )
+        .disabled(off)
+        .on_choose(move |index, _, cx| {
+            let value = choices[index].2;
+            this.update(cx, |this, cx| this.set_compaction(json!({key: value}), cx))
+                .ok();
+        })
+        .into_any_element()
+    }
+
     /// "More settings": a header with a turning chevron, and under it, folded, what is rarely
     /// set.
     fn more_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -819,11 +1048,16 @@ impl SettingsPage {
             },
             "maximum",
         );
-        let kept = select(
+        let this = cx.entity().downgrade();
+        let tokens = |v: Option<u64>| format!("{} tokens", grouped(v.unwrap_or(0) as usize));
+        let kept = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-kept",
-            KEPTS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.kept),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            KEPT_LABEL,
+            &KEPTS,
+            shown.kept,
+            tokens,
             "kept",
         );
         let before_expiry = Switch::new(
@@ -836,10 +1070,13 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.before_expiry);
             this.set_compaction(json!({"before_expiry": !on}), cx)
         }));
-        let margin = select(
+        let margin = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-margin",
-            MARGINS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.margin),
+            MARGIN_LABEL,
+            &MARGINS,
+            shown.margin,
             |v| format!("{} minutes before", v.unwrap_or(0)),
             "margin",
         );
@@ -853,11 +1090,14 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.after_expiry);
             this.set_compaction(json!({"after_expiry": !on}), cx)
         }));
-        let minimum = select(
+        let minimum = Self::compaction_choice(
+            off,
+            this,
             "compaction-minimum",
-            MINIMUMS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.minimum),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            MINIMUM_LABEL,
+            &MINIMUMS,
+            shown.minimum,
+            tokens,
             "minimum",
         );
         let lifetimes = shown
@@ -885,18 +1125,14 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(Field::new("compaction-maximum-field", "Or above", maximum))
-                    .child(Field::new(
-                        "compaction-kept-field",
-                        "Recent messages kept as they are",
-                        kept,
-                    ))
+                    .child(Field::new("compaction-kept-field", KEPT_LABEL, kept))
                     .child(before_expiry),
             )
             .child(
                 presence(
                     "compaction-margin-block",
                     shown.before_expiry,
-                    Field::new("compaction-margin-field", "How long before", margin),
+                    Field::new("compaction-margin-field", MARGIN_LABEL, margin),
                 )
                 .space(space::MD),
             )
@@ -907,7 +1143,11 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(after_expiry)
-                    .child(Field::new("compaction-minimum-field", "Not below", minimum))
+                    .child(Field::new(
+                        "compaction-minimum-field",
+                        MINIMUM_LABEL,
+                        minimum,
+                    ))
                     .child(
                         div()
                             .id("compaction-lifetimes")
@@ -927,12 +1167,29 @@ impl SettingsPage {
         &self.workspaces
     }
 
+    pub fn travelled_folder(&self) -> &Entity<crate::travelled_folder::TravelledFolder> {
+        &self.travelled
+    }
+
+    pub fn sign_in(&self) -> &Entity<crate::sign_in::SignInSection> {
+        &self.sign_in
+    }
+
+    /// The section of the projects this machine hides.
+    pub fn hidden(&self) -> &Entity<crate::hidden_projects::HiddenProjects> {
+        &self.hidden
+    }
+
     pub fn vault(&self) -> &Entity<VaultSection> {
         &self.vault
     }
 
     pub fn connections(&self) -> &Entity<ConnectionsSection> {
         &self.connections
+    }
+
+    pub fn machines(&self) -> &Entity<crate::machines_page::MachinesSection> {
+        &self.machines
     }
 
     pub fn providers(&self) -> &Providers {
@@ -1020,9 +1277,7 @@ impl SettingsPage {
             name: name.to_owned(),
             enabled,
         };
-        self.shell
-            .update(cx, |shell, _| shell.perform(command))
-            .ok();
+        self.shell.perform(command, cx);
         cx.notify();
     }
 
@@ -1056,10 +1311,7 @@ impl SettingsPage {
             None => (None, None),
         };
         self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::SetJudge { provider, model })
-            })
-            .ok();
+            .perform(Command::SetJudge { provider, model }, cx);
         cx.notify();
     }
 
@@ -1084,9 +1336,7 @@ impl SettingsPage {
         }
         self.judge_pending = true;
         self.judge_refused = None;
-        self.shell
-            .update(cx, |shell, _| shell.perform(Command::PickJudge))
-            .ok();
+        self.shell.perform(Command::PickJudge, cx);
         cx.notify();
     }
 
@@ -1122,15 +1372,34 @@ impl SettingsPage {
             Some((provider, model, effort)) => (Some(provider), model, effort),
             None => (None, None, None),
         };
-        self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::SetNewSession {
-                    provider,
-                    model,
-                    effort,
-                })
-            })
-            .ok();
+        self.shell.perform(
+            Command::SetNewSession {
+                provider,
+                model,
+                effort,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The mode new sessions start in as the page shows it: the one asked for while the daemon
+    /// has not listed it, else what the machine keeps (Auto until it said).
+    fn new_session_mode_shown(&self) -> &str {
+        self.new_session_mode_pending
+            .as_deref()
+            .or(self.providers.new_session_mode.as_deref())
+            .unwrap_or("auto")
+    }
+
+    /// Asks the daemon for the mode a new session starts in.
+    pub fn choose_new_session_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if self.new_session_mode_pending.is_some() || self.new_session_mode_shown() == mode {
+            return;
+        }
+        self.new_session_mode_pending = Some(mode.to_owned());
+        let mode = mode.to_owned();
+        self.shell.perform(Command::SetNewSessionMode { mode }, cx);
         cx.notify();
     }
 
@@ -1144,6 +1413,28 @@ impl SettingsPage {
             ),
             None => toast(
                 Toast::success("New sessions saved").detail("They apply to the next session."),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// The daemon's answer to the mode new sessions start in: a toast of its own says it.
+    pub fn new_session_mode_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        // Taken, the mode stays on the choice while the providers are read again: it never slides
+        // back to the old one and forward once more.
+        let asked = self.new_session_mode_pending.take();
+        if let (None, Some(mode)) = (&refused, asked) {
+            self.providers.new_session_mode = Some(mode);
+        }
+        match refused {
+            Some(why) => toast(
+                Toast::failure("The mode of new sessions was not changed").detail(why),
+                cx,
+            ),
+            None => toast(
+                Toast::success("New session mode saved")
+                    .detail("It applies to the next session you start."),
                 cx,
             ),
         }
@@ -1200,15 +1491,60 @@ impl SettingsPage {
             .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.log))
     }
 
+    /// Whether the timings' switch shows them recorded.
+    pub fn timings_on(&self) -> bool {
+        self.timings_pending
+            .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.timings))
+    }
+
+    /// The summary of the timings as the daemon last said it.
+    pub fn timings_said(&self) -> Option<&[String]> {
+        self.timings_said.as_deref()
+    }
+
+    fn flip_timings(&mut self, cx: &mut Context<Self>) {
+        if self.timings_pending.is_some() || self.developer.is_none() {
+            return;
+        }
+        let on = !self.timings_on();
+        self.timings_pending = Some(on);
+        self.shell.perform(Command::TimingsSet { on }, cx);
+        cx.notify();
+    }
+
+    /// The daemon's summary of the timings; asked by Copy summary, it goes to the clipboard and a
+    /// toast says so.
+    pub fn timings_answered(
+        &mut self,
+        copy: bool,
+        said: Result<Vec<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match said {
+            Ok(lines) => {
+                if copy {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
+                    toast(
+                        Toast::success("Summary copied")
+                            .detail("Paste it in a message: it holds no text of yours."),
+                        cx,
+                    );
+                }
+                self.timings_said = Some(lines);
+            }
+            Err(why) if copy => toast(Toast::failure("Summary not copied").detail(why), cx),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
     fn flip_developer(&mut self, cx: &mut Context<Self>) {
         if self.developer_pending.is_some() || self.developer.is_none() {
             return;
         }
         let log = !self.developer_on();
         self.developer_pending = Some(log);
-        self.shell
-            .update(cx, |shell, _| shell.perform(Command::DeveloperSet { log }))
-            .ok();
+        self.shell.perform(Command::DeveloperSet { log }, cx);
         cx.notify();
     }
 
@@ -1222,6 +1558,7 @@ impl SettingsPage {
     ) {
         if written {
             self.developer_pending = None;
+            self.timings_pending = None;
         }
         match shown {
             Ok(developer) => self.developer = Some(developer),
@@ -1234,7 +1571,220 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn developer_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The daemon's list of the findings: the rows that came unfold, those that left fold away.
+    pub fn findings_answered(
+        &mut self,
+        listed: Result<Vec<crate::findings::Finding>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(listed) = listed else { return };
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        self.finding_rows.sync(
+            listed
+                .iter()
+                .map(|finding| (finding.id.to_string(), finding.clone())),
+            now,
+            reduce,
+        );
+        self.findings = Some(listed);
+        cx.notify();
+    }
+
+    /// The forge's word on the issues of the filed findings: each state fades in beside its row.
+    pub fn finding_states_answered(
+        &mut self,
+        states: Result<Vec<(u64, String)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // A forge that could not be reached says nothing, and the rows keep the address alone.
+        let Ok(states) = states else { return };
+        self.finding_states = states
+            .into_iter()
+            .map(|(id, state)| (id, SharedString::from(state)))
+            .collect();
+        cx.notify();
+    }
+
+    /// The word on the issue of finding `id`, once read.
+    pub fn finding_state(&self, id: u64) -> Option<&str> {
+        self.finding_states.get(&id).map(SharedString::as_ref)
+    }
+
+    /// The Usage tab.
+    pub fn usage(&self) -> &Entity<crate::usage::UsageSection> {
+        &self.usage
+    }
+
+    /// The Check Flottille section.
+    pub fn check(&self) -> &Entity<crate::check::CheckSection> {
+        &self.check
+    }
+
+    /// The dialog that marks a finding filed.
+    pub fn filing(&self) -> &Entity<crate::findings::Filing> {
+        &self.filing
+    }
+
+    /// The findings as they are listed.
+    pub fn findings(&self) -> &[crate::findings::Finding] {
+        self.findings.as_deref().unwrap_or_default()
+    }
+
+    /// Whether an export was asked and the daemon has not answered.
+    pub fn exporting(&self) -> bool {
+        self.exporting
+    }
+
+    fn export_findings(&mut self, cx: &mut Context<Self>) {
+        if self.exporting {
+            return;
+        }
+        self.exporting = true;
+        self.shell.perform(Command::FindingsExport, cx);
+        cx.notify();
+    }
+
+    /// Opens the folder that holds `file` with the system's default handler: Flottille's state
+    /// folder, whose `developer.log` and `findings.json` the daemon said the path of.
+    fn open_folder_of(&self, file: &str, cx: &mut Context<Self>) {
+        let Some(folder) = std::path::Path::new(file).parent() else {
+            return;
+        };
+        let folder = folder.to_owned();
+        self.shell
+            .update(cx, |shell, _| shell.open_local(&folder))
+            .ok();
+    }
+
+    /// Where the findings were written, or why they were not: a toast says it.
+    pub fn findings_exported(&mut self, done: Result<String, String>, cx: &mut Context<Self>) {
+        self.exporting = false;
+        match done {
+            Ok(file) => {
+                let mut said = Toast::success("Findings exported").detail(file.clone());
+                // The file is on the machine shown: only this machine's folder opens here.
+                if self.of.is_none() {
+                    let this = cx.entity().downgrade();
+                    said = said.action("Open folder", move |_, cx| {
+                        this.update(cx, |this, cx| this.open_folder_of(&file, cx))
+                            .ok();
+                    });
+                }
+                toast(said, cx)
+            }
+            Err(why) => toast(Toast::failure("Findings were not exported").detail(why), cx),
+        }
+        cx.notify();
+    }
+
+    /// What the findings add under the developer mode's switch: the list, and the export that
+    /// writes it for the lead agent. It comes with the switch and folds away with it.
+    fn findings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let mut list = ListCard::new("findings-list");
+        let drawn: Vec<_> = self
+            .finding_rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let open: Vec<u64> = drawn
+            .iter()
+            .filter(|(_, _, finding)| finding.filed.is_none())
+            .map(|(_, _, finding)| finding.id)
+            .collect();
+        self.finding_menus.retain(|id, _| open.contains(id));
+        for id in open {
+            if !self.finding_menus.contains_key(&id) {
+                let menu = crate::findings::menu(id, self.filing.downgrade(), cx);
+                self.finding_menus.insert(id, menu);
+            }
+        }
+        for (key, placement, finding) in drawn {
+            let menu = self.finding_menus.get(&finding.id).cloned();
+            let state = self.finding_states.get(&finding.id).cloned();
+            let row = crate::findings::row(&finding, state, menu, cx);
+            list = list.item(
+                ElementId::Name(format!("findings-item-{key}").into()),
+                placement,
+                row,
+            );
+        }
+        let count = self.finding_rows.len();
+        // The export is the open ones: the agent that files the issues has nothing to do with
+        // the others.
+        let open = self
+            .findings
+            .iter()
+            .flatten()
+            .filter(|finding| finding.filed.is_none())
+            .count();
+        let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
+        div()
+            .id("findings")
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::MD)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(space::SM)
+                                    .text_size(px(13.))
+                                    .child(format!("Findings · {count}"))
+                                    .child(
+                                        div()
+                                            .id("findings-open")
+                                            .aria_label(SharedString::from(format!("{open} open")))
+                                            .text_color(p.mute)
+                                            .child(format!("{open} open"))
+                                            .test_support(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(FINDINGS_HINT),
+                            ),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Button::secondary("findings-export", "Export findings")
+                                .leading(Icon::File)
+                                .disabled(open == 0 || self.exporting)
+                                .on_click(cx.listener(|this, _, _, cx| this.export_findings(cx))),
+                        ),
+                    ),
+            )
+            .child(presence("findings-list-block", count > 0, list).space(space::MD))
+            .child(self.filing.clone())
+            .child(
+                presence(
+                    "no-findings-block",
+                    empty,
+                    EmptyLine::new(
+                        "no-findings",
+                        Icon::Warning,
+                        "No finding yet. An agent files one when Flottille got something \
+                         wrong, cost it too much, or lacked something.",
+                    ),
+                )
+                .space(space::MD),
+            )
+    }
+
+    fn developer_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let switch = Switch::new(
             "developer-switch",
@@ -1244,12 +1794,21 @@ impl SettingsPage {
         .hint(DEVELOPER_HINT)
         .disabled(self.developer.is_none() || self.developer_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.flip_developer(cx)));
+        let timings = Switch::new("timings-switch", self.timings_on(), "Record timings")
+            .hint(TIMINGS_HINT)
+            .disabled(self.developer.is_none() || self.timings_pending.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
         // The path is the log's: it comes with the switch, folds away with it.
         let file = self
             .developer
             .as_ref()
             .filter(|_| self.developer_on())
             .map(|d| SharedString::from(d.file.clone()));
+        // The folder is a path of this computer's file system: another machine's path opens
+        // nothing here, so only this machine's own Developer mode has the button, as the path
+        // line of this machine is the one that can be opened.
+        let own = self.of.is_none();
+        let this = cx.entity().downgrade();
         let card = div()
             .id("developer")
             .p(space::LG)
@@ -1262,27 +1821,108 @@ impl SettingsPage {
             .child(switch)
             .child(
                 presence_of("developer-file-line", file, move |file| {
+                    let open = file.clone();
+                    let this = this.clone();
                     div()
                         .id("developer-file")
                         .aria_label(file.clone())
                         .flex()
+                        .items_center()
                         .gap(space::SM)
                         .text_size(px(12.5))
                         .child(div().flex_none().text_color(p.mute).child("Log"))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .font_family(gpui_design_system::typography::MONO)
                                 .text_color(p.faint)
                                 .child(file),
                         )
+                        .children(own.then(|| {
+                            div().flex_none().child(
+                                Button::secondary("developer-open-folder", "Open folder")
+                                    .leading(Icon::Folder)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.open_folder_of(&open, cx))
+                                            .ok();
+                                    }),
+                            )
+                        }))
                         .test_support()
                         .into_any_element()
                 })
                 .space(space::MD),
             )
+            .child(
+                presence(
+                    "developer-findings-block",
+                    self.developer_on(),
+                    self.findings_block(cx),
+                )
+                .space(space::MD),
+            )
+            .child(div().pt(space::MD).child(timings))
+            .child(
+                presence("timings-block", self.timings_on(), self.timings_block(cx))
+                    .space(space::MD),
+            )
             .test_support();
         Section::new("developer", "Developer mode").child(card)
+    }
+
+    /// What comes under the timings' switch: the summary, where the file is, and Copy summary.
+    fn timings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let file = self
+            .developer
+            .as_ref()
+            .map(|d| d.timings_file.clone())
+            .unwrap_or_default();
+        let lines = self.timings_said.clone().unwrap_or_default();
+        div()
+            .id("timings-summary")
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .id("timings-summary-lines")
+                    .flex()
+                    .flex_col()
+                    .font_family(gpui_design_system::typography::MONO)
+                    .text_color(p.faint)
+                    .children(lines.into_iter().map(|line| div().child(line)))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("timings-file")
+                    .aria_label(SharedString::from(file.clone()))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(div().flex_none().text_color(p.mute).child("File"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(gpui_design_system::typography::MONO)
+                            .text_color(p.faint)
+                            .child(file),
+                    )
+                    .child(div().flex_none().child(
+                        Button::secondary("timings-copy", "Copy summary").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.shell
+                                    .perform(Command::TimingsSummary { copy: true }, cx);
+                            },
+                        )),
+                    ))
+                    .test_support(),
+            )
+            .test_support()
     }
 
     /// Whether the daemon said the limit of tool results.
@@ -1345,13 +1985,12 @@ impl SettingsPage {
             return;
         }
         self.unchanged_pending = Some(!unchanged);
-        self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::UnchangedSet {
-                    unchanged: !unchanged,
-                })
-            })
-            .ok();
+        self.shell.perform(
+            Command::UnchangedSet {
+                unchanged: !unchanged,
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -1360,11 +1999,7 @@ impl SettingsPage {
             return;
         }
         self.tool_results_pending = Some(limit);
-        self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::ToolResultsSet { limit })
-            })
-            .ok();
+        self.shell.perform(Command::ToolResultsSet { limit }, cx);
         cx.notify();
     }
 
@@ -1501,9 +2136,7 @@ impl SettingsPage {
             return;
         }
         self.sessions_pending = Some(days);
-        self.shell
-            .update(cx, |shell, _| shell.perform(Command::SessionsSet { days }))
-            .ok();
+        self.shell.perform(Command::SessionsSet { days }, cx);
         cx.notify();
     }
 
@@ -1554,10 +2187,7 @@ impl SettingsPage {
         }
         self.resume_pending = Some(!resume);
         self.shell
-            .update(cx, |shell, _| {
-                shell.perform(Command::ResumeSet { resume: !resume })
-            })
-            .ok();
+            .perform(Command::ResumeSet { resume: !resume }, cx);
         cx.notify();
     }
 
@@ -1659,10 +2289,13 @@ impl SettingsPage {
         if !self.appearance_known() || self.appearance.as_ref() == Some(&appearance) {
             return;
         }
-        self.appearance = Some(appearance.clone());
+        let before = self.appearance.replace(appearance.clone());
         appearance::appear(appearance.clone(), cx);
+        crate::look::remember(&appearance, cx);
         self.shell
-            .update(cx, |shell, _| shell.ask_appearance(Some(appearance)))
+            .update(cx, |shell, _| {
+                shell.ask_appearance(Some((appearance, before)))
+            })
             .ok();
         cx.notify();
     }
@@ -1945,6 +2578,67 @@ impl SettingsPage {
                     .into_any_element()
             },
         );
+        // The mode: one visible label, the state said once by the choice; the note under it is
+        // there only while Full is chosen, and unfolds and folds away with its gap.
+        let shown_mode = self.new_session_mode_shown().to_owned();
+        let mode = Segmented::new(
+            "new-sessions-mode",
+            "Mode",
+            NEW_SESSION_MODES,
+            NEW_SESSION_MODES
+                .iter()
+                .position(|(key, _)| *key == shown_mode)
+                .unwrap_or(1),
+        )
+        .alarm(2)
+        .disabled(!self.providers.known)
+        .on_choose({
+            let this = cx.entity().downgrade();
+            move |index, _, cx| {
+                let (mode, _) = NEW_SESSION_MODES[index];
+                this.update(cx, |this, cx| this.choose_new_session_mode(mode, cx))
+                    .ok();
+            }
+        });
+        let mode_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::LG)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(div().text_size(px(13.)).child("Mode"))
+                    .child(
+                        div()
+                            .id("new-sessions-mode-hint")
+                            .aria_label(NEW_SESSION_MODE_HINT)
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(NEW_SESSION_MODE_HINT)
+                            .test_support(),
+                    ),
+            )
+            .child(mode);
+        let full_note = presence_of(
+            "new-sessions-full-note-line",
+            (shown_mode == "full").then(|| SharedString::from(FULL_LENDS)),
+            move |said| {
+                div()
+                    .id("new-sessions-full-note")
+                    .aria_label(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.wait)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        )
+        .space(space::MD);
         let card = div()
             .id("new-sessions")
             .p(space::LG)
@@ -1956,6 +2650,15 @@ impl SettingsPage {
             .border_color(p.line)
             .child(choice)
             .child(notice)
+            .child(
+                div()
+                    .mt(space::MD)
+                    .pt(space::MD)
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(mode_row),
+            )
+            .child(full_note)
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
         Section::new("new-sessions", "New sessions")
@@ -2047,6 +2750,12 @@ impl SettingsPage {
                 None => tag.into_any_element(),
             }
         });
+        // Its own sign-in, as the daemon of the machine read it: its state, Sign in or Sign out,
+        // and the line to type when it signs in only in a terminal and the row does not say it.
+        let says_line = !provider.needs_sign_in();
+        let controls = div().child(self.sign_in.update(cx, |section, cx| {
+            section.controls(&provider.name, says_line, cx)
+        }));
         // What to do about it unfolds under the line: the command that signs it in, in a block to
         // copy, or the page that says how to install it.
         let sign_in = presence_of(
@@ -2057,6 +2766,27 @@ impl SettingsPage {
             {
                 let id = format!("provider-sign-in-{}", provider.name);
                 move |command| crate::programs::command_row(id, command, p)
+            },
+        )
+        .space(space::SM);
+        // What may stop its agents that the daemon cannot tell for sure, once, under its line:
+        // not where the sign-in command is already said.
+        let warning = presence_of(
+            format!("provider-warning-{}-block", provider.name),
+            (!provider.needs_sign_in() && !provider.warnings.is_empty())
+                .then(|| SharedString::from(provider.warnings.join(" · "))),
+            {
+                let id = format!("provider-warning-{}", provider.name);
+                move |warnings| {
+                    div()
+                        .id(ElementId::Name(id.clone().into()))
+                        .aria_label(warnings.clone())
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .child(warnings)
+                        .test_support()
+                        .into_any_element()
+                }
             },
         )
         .space(space::SM);
@@ -2109,7 +2839,9 @@ impl SettingsPage {
             )
             .child(state.mt(space::SM))
             .child(sign_in)
+            .child(warning)
             .child(install)
+            .child(controls.mt(space::SM))
             .into_any_element()
     }
 
@@ -2139,9 +2871,7 @@ impl SettingsPage {
             }));
         let check = Button::secondary("providers-check", "Check again").on_click(cx.listener(
             |this, _, _, cx| {
-                this.shell
-                    .update(cx, |shell, _| shell.perform(Command::ReadProviders))
-                    .ok();
+                this.shell.perform(Command::ReadProviders, cx);
             },
         ));
         // What is in use, not how many rows there are: three rows with one switched on count one.
@@ -2305,6 +3035,34 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let drawn = self.drawn_part(part, window, cx);
+        // A feature whose settings all machines may share is marked where this machine changed
+        // them.
+        let marked = match part {
+            Part::Feature(key) if key == COMPACTION => "compaction",
+            Part::Feature(key) if key == connections::NAME => "connections",
+            Part::Feature(key) if key == "review" => "review",
+            Part::Feature(key) if key == "specs" => "specs",
+            Part::Feature(key) if key == "autosubscriptions" => "autosubscriptions",
+            _ => return drawn,
+        };
+        let hub = self.has_hub(cx);
+        crate::all_settings::around(
+            &self.all_settings,
+            marked,
+            hub,
+            self.of.as_deref(),
+            drawn,
+            cx,
+        )
+    }
+
+    fn drawn_part(
+        &mut self,
+        part: &Part,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match part {
             Part::CompactionMore => self.compaction_more(cx),
             Part::Feature(key) if key == COMPACTION => self.compaction_page(window, cx),
@@ -2341,14 +3099,54 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timings::frame("settings", cx);
+        // Its content is what the daemon was asked: drawn once Developer mode, the last section
+        // it reads, answered.
+        if self.developer.is_some() {
+            crate::timings::shown_once_drawn("settings", window, cx);
+        }
         let p = palette(cx);
-        let pad = if self.narrow { space::LG } else { space::XXL };
-        let header = PageHeader::new("settings-header", "Settings");
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);
+        // All machines is shown on this machine's page: it is what this machine's daemon keeps.
+        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
+        // All machines shares General's sections only: its tab, whichever was shown.
+        let general = SECTIONS
+            .iter()
+            .position(|(key, _)| *key == "general")
+            .expect("Settings has a General tab");
+        let tab = if all { general } else { tab };
+        if SECTIONS[tab].0 == "general" {
+            self.check.update(cx, |check, cx| check.ensure(cx));
+        }
+        if SECTIONS[tab].0 == "usage" {
+            self.usage.update(cx, |usage, cx| usage.ensure(cx));
+        }
+        let hub = self.has_hub(cx);
+        self.about.update(cx, |about, cx| {
+            about.place(all, hub, self.of.clone(), window, cx)
+        });
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
+            // Only what every machine may share.
+            _ if all => {
+                let models = self.providers.model_entries();
+                let offered: Vec<crate::extensions::Listed> = self
+                    .registry(cx)
+                    .map(|registry| registry.read(cx).list().to_vec())
+                    .unwrap_or_default();
+                let mut blocks = vec![("about", self.about.clone().into_any_element())];
+                blocks.extend(crate::all_settings::SECTIONS.map(|section| {
+                    let models = models.clone();
+                    let drawn = self.all_settings.update(cx, |all, cx| {
+                        all.section(section, models, &offered, window, cx)
+                    });
+                    (section, drawn)
+                }));
+                blocks
+            }
             "agents" => vec![
                 ("providers", self.providers_section(window, cx)),
+                ("forges", self.sign_in.clone().into_any_element()),
                 (
                     "new-sessions",
                     self.new_sessions_section(cx).into_any_element(),
@@ -2366,18 +3164,42 @@ impl Render for SettingsPage {
             ],
             "features" => vec![("features", self.features_tab(cx))],
             "vault" => vec![("vault", self.vault.clone().into_any_element())],
+            // Remote (#814, #1144): whether it is on, the hub, the devices.
+            "machines" => vec![("machines", self.machines.clone().into_any_element())],
+            // What the agents used, and what a merged task cost (#547).
+            "usage" => vec![("usage", self.usage.clone().into_any_element())],
             _ => vec![
+                ("about", self.about.clone().into_any_element()),
                 ("appearance", self.appearance_section(cx).into_any_element()),
                 ("workspaces", self.workspaces.clone().into_any_element()),
+                ("hidden", self.hidden.clone().into_any_element()),
+                ("travelled", self.travelled.clone().into_any_element()),
+                ("check", self.check.clone().into_any_element()),
+                ("version", self.version.clone().into_any_element()),
                 ("developer", self.developer_section(cx).into_any_element()),
             ],
         };
+        // What this machine hides is its own: another machine's page does not draw it.
+        let blocks: Vec<(&str, AnyElement)> = blocks
+            .into_iter()
+            .filter(|(part, _)| *part != "hidden" || self.of.is_none())
+            .collect();
         let vault = self.vault.read(cx).entries().map(<[_]>::len);
         let this = cx.entity().downgrade();
-        let tabs = SECTIONS
+        // All machines has the tabs that hold a section every machine may share: General.
+        let shown_tabs: Vec<(&str, &str)> = SECTIONS
+            .iter()
+            .filter(|(key, _)| !all || *key == "general")
+            .copied()
+            .collect();
+        let at = shown_tabs
+            .iter()
+            .position(|(key, _)| *key == SECTIONS[tab].0)
+            .unwrap_or(0);
+        let tabs = shown_tabs
             .iter()
             .fold(
-                Tabs::new("settings-tabs", "Sections", tab),
+                Tabs::new("settings-tabs", "Sections", at),
                 |tabs, (key, label)| match *key {
                     "vault" if let Some(entries) = vault => {
                         tabs.counted(*key, *label, entries.to_string())
@@ -2386,9 +3208,24 @@ impl Render for SettingsPage {
                 },
             )
             .on_choose(move |at, _, cx| {
-                this.update(cx, |this, cx| this.choose(at, cx)).ok();
+                let Some(key) = shown_tabs.get(at).map(|(key, _)| *key) else {
+                    return;
+                };
+                let entry = SECTIONS
+                    .iter()
+                    .position(|(section, _)| *section == key)
+                    .unwrap_or(0);
+                this.update(cx, |this, cx| this.choose(entry, cx)).ok();
             });
-        let key = |part: &str| ElementId::Name(format!("enter-settings-{part}").into());
+        // Each machine's parts have their own, and All machines its own: chosen, its page enters.
+        let key = |part: &str| match &self.of {
+            None if all => ElementId::Name(format!("enter-settings-all-{part}").into()),
+            None => ElementId::Name(format!("enter-settings-{part}").into()),
+            Some(machine) => ElementId::Name(format!("enter-settings-{machine}-{part}").into()),
+        };
+        let hub = !all && self.has_hub(cx);
+        // The version section is this window's machine's, whichever machine's page this is.
+        let own_page = self.of.is_none();
         let column = |element: AnyElement| {
             div()
                 .w_full()
@@ -2396,18 +3233,14 @@ impl Render for SettingsPage {
                 .flex_none()
                 .child(element)
         };
-        // The header and the tabs stay in place; the section under them scrolls.
+        // Settings is a modal (#1145): its title and the machine's picker are the modal's
+        // header. The tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
-            .pt(space::XXL)
-            .child(column(
-                enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
-            ))
             .child(column(enter(key("tabs"), 1, tabs).into_any_element()));
         // Each section enters as it is shown (its state is dropped while it is not drawn, so it
         // plays again), after the tabs.
@@ -2421,13 +3254,32 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XL)
             .pb(space::XXXL)
+            // The sentence of another machine's page is the first line of what scrolls: it goes
+            // with the sections, so that no text is ever drawn over it or under it (#1293).
+            .child(column(self.own_line(cx).into_any_element()))
             .children(blocks.into_iter().enumerate().map(|(n, (part, section))| {
+                let section = match all || (part == "version" && !own_page) {
+                    true => section,
+                    false => crate::all_settings::around(
+                        &self.all_settings,
+                        part_of(part),
+                        hub,
+                        self.of.as_deref(),
+                        section,
+                        cx,
+                    ),
+                };
+                let section = match MACHINE_ONLY.contains(&part) {
+                    true => machine_only(part, hub, section, cx),
+                    false => section,
+                };
                 column(enter(key(part), 2 + n, section).into_any_element())
                     .when(n > 0, |d| d.mt(space::XXL))
             }));
+        // Held after its blocks: what it adds comes after them, and a block's place stays its own.
+        let page = crate::machines::hold(page, window, cx).test_support();
         div()
             .size_full()
             .flex()
@@ -2435,6 +3287,187 @@ impl Render for SettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
+    }
+}
+
+/// The key a block is marked under, when all machines have to do with it.
+fn part_of(block: &str) -> &'static str {
+    match block {
+        "new-sessions" => "new-sessions",
+        "judge" => "judge",
+        "sessions" => "sessions",
+        "workspaces" => "workspaces",
+        "appearance" => "appearance",
+        "rules" => "rules",
+        "guidance" => "guidance",
+        "tool-results" => "tool-results",
+        "version" => "version",
+        _ => "",
+    }
+}
+
+/// `section`, a block of the machine alone, under one line that says so while the machine has a
+/// hub: the line unfolds and folds away with it.
+fn machine_only(part: &str, hub: bool, section: AnyElement, cx: &gpui_kit::App) -> AnyElement {
+    let p = palette(cx);
+    // Its gap to the section is inside it, so that it folds away with it.
+    let line = div().pb(space::SM).child(
+        div()
+            .id(ElementId::Name(format!("settings-only-{part}").into()))
+            .aria_label(MACHINE_ONLY_LINE)
+            .text_size(px(12.5))
+            .text_color(p.mute)
+            .child(MACHINE_ONLY_LINE)
+            .test_support(),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .child(presence(
+            ElementId::Name(format!("settings-only-{part}-block").into()),
+            hub,
+            line,
+        ))
+        .child(section)
+        .into_any_element()
+}
+
+impl SettingsPage {
+    /// Whether this machine has a hub, the member of a list with another machine: the picker
+    /// offers All machines, and a machine's own blocks say so.
+    fn has_hub(&self, cx: &gpui_kit::App) -> bool {
+        self.machines
+            .read(cx)
+            .machines()
+            .is_some_and(|read| crate::machines::choices(read).len() >= 2)
+    }
+
+    /// Whose settings these are, on the title's line: this machine, then the other machines
+    /// that run agents, each with its state; choosing one shows it (`Shell::choose_machine`), as
+    /// opening one of its sessions does. None while this machine is in no member list or knows no
+    /// other runner.
+    /// The machine's picker, in the modal's header beside its title, which is its label.
+    pub fn machine_chooser(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (choices, present) = crate::machines::kept(
+            "settings-machine-kept",
+            self.machines
+                .read(cx)
+                .machines()
+                .map(crate::machines::choices)
+                .unwrap_or_default(),
+            window,
+            cx,
+        );
+        let shown = crate::machines::shown_machine(cx);
+        let chosen = choices
+            .iter()
+            .position(|choice| choice.name == shown)
+            .unwrap_or(0);
+        let (page, shell) = (cx.entity().downgrade(), self.shell.clone());
+        let toggle = page.clone();
+        let (all_page, all_shell) = (page.clone(), shell.clone());
+        let all = crate::machines::AllMachines {
+            chosen: of_all(cx),
+            on_choose: Box::new(move |window, cx| {
+                all_page
+                    .update(cx, |page, cx| {
+                        page.machine_menu = false;
+                        cx.notify();
+                    })
+                    .ok();
+                // This machine is brought at once (`Shell::reach_then`), which chooses no All
+                // machines: chosen after it.
+                all_shell
+                    .update(cx, |shell, cx| shell.choose_machine(None, window, cx))
+                    .ok();
+                cx.set_global(SettingsOfAll(true));
+            }),
+        };
+        let picker = (!choices.is_empty()).then(|| {
+            crate::machines::picker_of(
+                "settings-machine",
+                "settings-machine",
+                &choices,
+                chosen,
+                Some(all),
+                self.machine_menu,
+                move |_, cx| {
+                    toggle
+                        .update(cx, |page, cx| {
+                            page.machine_menu = !page.machine_menu;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                move |name, window, cx| {
+                    cx.set_global(SettingsOfAll(false));
+                    page.update(cx, |page, cx| {
+                        page.machine_menu = false;
+                        cx.notify();
+                    })
+                    .ok();
+                    shell
+                        .update(cx, |shell, cx| shell.choose_machine(name, window, cx))
+                        .ok();
+                },
+            )
+        });
+        // The title is its visible label; a reader hears whose settings these are. Its gap is
+        // inside it, so that it narrows away with it.
+        let picker = div()
+            .id("settings-machine-field")
+            .aria_label("Settings of")
+            .flex_none()
+            .pl(space::LG)
+            .children(picker)
+            .test_support();
+        // It narrows and fades away on the title's line once there is no other machine to choose,
+        // and widens in when one comes: built on every frame, also while there is none.
+        crate::machines::narrowing(
+            "settings-machine-fold",
+            present,
+            picker.into_any_element(),
+            window,
+            cx,
+        )
+    }
+
+    /// One line at the top of what scrolls, under the tabs, while another machine is shown,
+    /// whichever tab: the appearance and the version are this window's, and stay this machine's.
+    /// It scrolls with the sections, never a fixed line that they could pass under.
+    fn own_line(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let this = self
+            .machines
+            .read(cx)
+            .machines()
+            .and_then(|read| read.this.clone())
+            .unwrap_or_else(|| "this machine".to_owned());
+        let said = crate::machines::shown_machine(cx).map(|_| {
+            SharedString::from(format!(
+                "This window (appearance, version) stays this machine's, {this}, whichever \
+                 machine is chosen above."
+            ))
+        });
+        // Its gap to the first section is inside it, so that it folds away with it.
+        presence_of("settings-own-block", said, move |said| {
+            div()
+                .pb(space::XL)
+                .child(
+                    div()
+                        .id("settings-own")
+                        .aria_label(said.clone())
+                        .text_size(px(12.5))
+                        .text_color(p.mute)
+                        .child(said)
+                        .test_support(),
+                )
+                .into_any_element()
+        })
     }
 }
 

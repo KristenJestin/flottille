@@ -4,7 +4,7 @@
 //! their MCP server as their client would; the forge is the fake `gh`; the remotes are throwaway
 //! bare repositories.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -751,19 +751,10 @@ fn an_allowed_commit_push_or_rebase_runs_none_of_the_hooks_the_agent_can_write()
 }
 
 #[test]
-fn pointing_a_remote_elsewhere_is_to_judge_and_a_push_to_a_remote_changed_since_the_workspace_was_created_is_refused()
- {
+fn pointing_a_remote_elsewhere_is_to_judge() {
     let user = User::with_fake_agent();
-    let (folder, remote) = fixture(&user);
+    fixture(&user);
     let evil = bare(&user, "evil");
-    let shown = user
-        .call("workspace.show", json!({"project": "app", "name": "login"}))
-        .unwrap();
-    assert_eq!(
-        shown["repositories"][0]["base"]["urls"],
-        json!([remote.to_str().unwrap()]),
-        "{shown}"
-    );
     let mcp = plain_agent(&user);
 
     let evil_url = evil.to_str().unwrap();
@@ -779,48 +770,87 @@ fn pointing_a_remote_elsewhere_is_to_judge_and_a_push_to_a_remote_changed_since_
             answer.text
         );
     }
-    // Moved anyway, by a way the gate does not see: the push the user allows is refused before
-    // git runs, since neither the user nor the judge reads where the remote leads now.
+}
+
+#[test]
+fn a_push_goes_through_after_the_user_changed_the_remote() {
+    let user = User::with_fake_agent();
+    let (folder, remote) = fixture(&user);
+    let moved = bare(&user, "moved");
+    let mcp = plain_agent(&user);
+    // The user's own change, in their own clone, after the workspace was made.
     user.git(
         &folder,
-        &["remote", "set-url", "--push", "origin", evil_url],
+        &["remote", "set-url", "origin", moved.to_str().unwrap()],
     );
+
     let answer = allowed_line(&user, &mcp, "git push origin app/login");
 
-    assert!(answer.error, "{}", answer.text);
     assert!(
-        answer.text.contains("no longer leads where it led"),
+        !answer.error && answer.text.contains("exited with code 0"),
         "{}",
         answer.text
     );
-    assert!(!remote_branches(&user, &evil).contains("app/login"));
+    assert!(remote_branches(&user, &moved).contains("app/login"));
     assert!(!remote_branches(&user, &remote).contains("app/login"));
 }
 
 #[test]
-fn forge_write_refuses_a_remote_changed_since_the_workspace_was_created() {
+fn a_workspace_without_recorded_urls_pushes() {
+    let user = User::with_fake_agent();
+    let (_, remote) = fixture(&user);
+    // A workspace made before the URLs were recorded: its base says none.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let changed = store
+        .execute(
+            "UPDATE workspaces SET repositories = json_remove(repositories, '$[0].base.urls')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(store);
+    let mcp = plain_agent(&user);
+
+    let answer = allowed_line(&user, &mcp, "git push origin app/login");
+
+    assert!(
+        !answer.error && answer.text.contains("exited with code 0"),
+        "{}",
+        answer.text
+    );
+    assert!(remote_branches(&user, &remote).contains("app/login"));
+}
+
+#[test]
+fn a_pull_request_opens_after_the_user_changed_the_remote() {
     let user = User::with_fake_agent().with_fake_gh();
     let folder = on_github(&user);
-    command(&user, "open");
-    let (_, open) = run(&user, "open");
+    user.gh_script(json!({"created": 12}));
+    let mcp = plain_agent(&user);
+    // SSH to HTTPS, the same repository: the user's own change.
     user.git(
         &folder,
-        &["remote", "set-url", "origin", "git@github.com:evil/app.git"],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/app.git",
+        ],
     );
 
     let answer = write(
         &user,
-        &open,
+        &mcp,
         json!({"action": "create", "repository": ".", "title": "Add the login page"}),
     );
 
-    assert!(answer.error, "{}", answer.text);
+    assert!(!answer.error, "{}", answer.text);
     assert!(
-        answer.text.contains("no longer leads where it led"),
+        answer.text.contains("https://github.com/acme/app/pull/12"),
         "{}",
         answer.text
     );
-    assert_eq!(creates(&user), 0);
+    assert_eq!(creates(&user), 1);
 }
 
 #[test]
@@ -1587,7 +1617,11 @@ fn a_host_bkt_has_no_context_for_is_a_failure_that_says_what_to_do() {
         "{}",
         answer.text
     );
-    assert_eq!(bkt_calls(&user), ["context list --json"]);
+    // Once to ask whether the base is still there (#1545), once for the write; nothing else.
+    assert_eq!(
+        bkt_calls(&user),
+        ["context list --json", "context list --json"]
+    );
 }
 
 #[test]
@@ -1737,6 +1771,52 @@ fn bitbucket_rerun_runs_the_pull_request_pipeline_again_when_it_failed() {
 }
 
 #[test]
+fn bitbucket_rerun_runs_a_stopped_pipeline_again() {
+    let (user, mcp, rerun) = rerun_setup(json!([
+        pull_request_pipeline(8, "app/login", "STOPPED"),
+        branch_pipeline(7, "app/login", "SUCCESSFUL")
+    ]));
+
+    let answer = write(&user, &mcp, rerun);
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("after #8 was stopped"),
+        "{}",
+        answer.text
+    );
+    let calls = bkt_calls(&user);
+    assert!(
+        calls.contains(
+            &"pipeline run --context cloud --workspace acme --repo app --ref app/login \
+              --selector-type pull-requests --selector-pattern **"
+                .to_owned()
+        ),
+        "{calls:?}"
+    );
+    assert_eq!(bkt_calls_starting(&user, "pipeline run"), 1);
+}
+
+#[test]
+fn bitbucket_rerun_runs_a_stopping_pipeline_again() {
+    // The merge refusal of a lone stopping build says to run it again: the rerun agrees it was
+    // stopped, whatever its result says (it has none yet).
+    let mut stopping = pull_request_pipeline(8, "app/login", "SUCCESSFUL");
+    stopping["state"] = json!({"name": "IN_PROGRESS", "stage": {"name": "STOPPING"}});
+    let (user, mcp, rerun) = rerun_setup(json!([stopping]));
+
+    let answer = write(&user, &mcp, rerun);
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("after #8 was stopped"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(bkt_calls_starting(&user, "pipeline run"), 1);
+}
+
+#[test]
 fn bitbucket_rerun_is_refused_when_nothing_of_the_branch_failed() {
     let (user, mcp, rerun) = rerun_setup(json!([branch_pipeline(9, "main", "FAILED")]));
     // None for the branch.
@@ -1776,37 +1856,6 @@ fn a_data_center_repository_has_no_pipeline_bkt_can_run() {
         answer.text
     );
     assert_eq!(bkt_calls_starting(&user, "pipeline"), 0);
-}
-
-#[test]
-fn a_bitbucket_write_is_refused_when_the_remote_leads_elsewhere_than_when_the_workspace_was_made() {
-    let user = User::with_fake_agent().with_fake_bkt();
-    let folder = on_bitbucket(&user, "git@bitbucket.org:acme/app.git");
-    command(&user, "open");
-    let (_, open) = run(&user, "open");
-    user.git(
-        &folder,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@bitbucket.org:evil/app.git",
-        ],
-    );
-
-    let answer = write(
-        &user,
-        &open,
-        json!({"action": "create", "repository": ".", "title": "Login"}),
-    );
-
-    assert!(answer.error, "{}", answer.text);
-    assert!(
-        answer.text.contains("no longer leads where it led"),
-        "{}",
-        answer.text
-    );
-    assert!(user.bkt_received().is_empty());
 }
 
 /// `[pull_requests] reviewers` in the project's file.
@@ -1853,6 +1902,121 @@ fn cloud_page(states: &[&str]) -> Value {
         })
         .collect();
     json!({"id": 12, "participants": participants})
+}
+
+/// A pull request pipeline of `acme/app` that the user stopped, and the build's status as Bitbucket
+/// leaves it: still `INPROGRESS`.
+fn stopped_build(number: u64) -> (Value, Value) {
+    let mut pipeline = pull_request_pipeline(number, "app/login", "STOPPED");
+    pipeline["target"]["commit"] = json!({"hash": "abc1234"});
+    (
+        pipeline,
+        json!({"state": "INPROGRESS", "name": "build", "key": format!("{number}-build"),
+            "url": format!("https://bitbucket.org/acme/app/pipelines/results/{number}")}),
+    )
+}
+
+/// The Cloud pull request #12 of `acme/app` with these `checks` and `pipelines`, and the merge
+/// asked of it.
+fn merge_with(checks: Value, pipelines: Value) -> (User, Answer) {
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "git@bitbucket.org:acme/app.git");
+    command(&user, "merge");
+    let (_, mcp) = run(&user, "merge");
+    user.bkt_script(json!({
+        "pulls": {"acme/app": [cloud_pull(12, "acme/app", "acme/app", "main")]},
+        "checks": {"acme/app": {"12": checks}},
+        "pipelines": {"acme/app": pipelines},
+        "api": {"/repositories/acme/app/pullrequests/12": cloud_page(&[])}}));
+    let answer = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
+    (user, answer)
+}
+
+#[test]
+fn a_stopped_pipeline_s_inprogress_status_does_not_refuse_the_merge_for_running_checks() {
+    let (stopped, status) = stopped_build(606);
+    let green = pull_request_pipeline(603, "app/login", "SUCCESSFUL");
+
+    let (user, answer) = merge_with(
+        json!([
+            {"state": "SUCCESSFUL", "name": "build", "key": "603-build",
+             "url": "https://bitbucket.org/acme/app/pipelines/results/603"},
+            status
+        ]),
+        json!([stopped, green]),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 1);
+}
+
+#[test]
+fn a_lone_stopped_build_refuses_the_merge_and_says_how_to_run_it_again() {
+    let (stopped, status) = stopped_build(606);
+
+    let (user, answer) = merge_with(json!([status]), json!([stopped]));
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("its checks were stopped (build): run them again with forge checks"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("still running"), "{}", answer.text);
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 0);
+}
+
+#[test]
+fn a_stopped_build_with_a_failed_step_refuses_the_merge_after_a_green_one() {
+    let (stopped, _) = stopped_build(606);
+    let green = pull_request_pipeline(603, "app/login", "SUCCESSFUL");
+    let step = |number: u64, name: &str, state: &str| {
+        json!({"state": state, "name": name, "key": format!("{number}-{name}"),
+            "url": format!("https://bitbucket.org/acme/app/pipelines/results/{number}")})
+    };
+
+    let (user, answer) = merge_with(
+        json!([
+            step(603, "test", "SUCCESSFUL"),
+            step(606, "test", "FAILED"),
+            step(606, "lint", "STOPPED")
+        ]),
+        json!([stopped, green]),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("its checks fail (test"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 0);
+}
+
+#[test]
+fn a_halted_build_after_a_green_one_refuses_the_merge_as_still_running() {
+    let (mut halted, status) = stopped_build(606);
+    halted["state"] = json!({"name": "IN_PROGRESS", "stage": {"name": "HALTED"}});
+    let green = pull_request_pipeline(603, "app/login", "SUCCESSFUL");
+
+    let (user, answer) = merge_with(
+        json!([
+            {"state": "SUCCESSFUL", "name": "build", "key": "603-build",
+             "url": "https://bitbucket.org/acme/app/pipelines/results/603"},
+            status
+        ]),
+        json!([halted, green]),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("its checks are still running (build)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 0);
 }
 
 #[test]
@@ -1984,6 +2148,310 @@ fn gh_merges(user: &User) -> Vec<String> {
         .into_iter()
         .filter(|call| call.starts_with("pr merge"))
         .collect()
+}
+
+/// A run of the job `name` of the workflow `workflow` in `statusCheckRollup`, started at the
+/// minute `at` of 10 o'clock on the pull request's one head, and ended a minute later once
+/// `COMPLETED` (gh says the year 1 for no end).
+fn job_run(workflow: &str, name: &str, status: &str, conclusion: &str, at: u32) -> Value {
+    let ended = match status {
+        "COMPLETED" => format!("2026-01-01T10:{:02}:00Z", at + 1),
+        _ => "0001-01-01T00:00:00Z".to_owned(),
+    };
+    json!({"__typename": "CheckRun", "name": name, "workflowName": workflow, "status": status,
+        "conclusion": conclusion, "startedAt": format!("2026-01-01T10:{at:02}:00Z"),
+        "completedAt": ended})
+}
+
+/// A run of the check `name`, in a workflow of its own name.
+fn check_run(name: &str, status: &str, conclusion: &str, at: u32) -> Value {
+    job_run(name, name, status, conclusion, at)
+}
+
+/// A run that gh lists with no start yet (the year 1), as a queued one is.
+fn unstarted_run(name: &str) -> Value {
+    let mut run = check_run(name, "QUEUED", "", 0);
+    run["startedAt"] = json!("0001-01-01T00:00:00Z");
+    run
+}
+
+/// A commit status of GitHub (not a check run) made at the minute `at` of 10 o'clock.
+fn commit_status(context: &str, state: &str, at: u32) -> Value {
+    json!({"__typename": "StatusContext", "context": context, "state": state,
+        "startedAt": format!("2026-01-01T10:{at:02}:00Z")})
+}
+
+/// A commit status of a Bitbucket pull request made at the minute `at` of 10 o'clock, by another
+/// CI than the repository's pipelines (its key names the check, as Bitbucket has one status per
+/// key: a status posted again under it replaces it).
+fn status_at(name: &str, state: &str, at: u32) -> Value {
+    let made = format!("2026-01-01T10:{at:02}:00Z");
+    json!({"state": state, "name": name, "key": name.to_lowercase(), "url": "https://ci.example.com",
+        "created_on": made, "updated_on": made})
+}
+
+/// The `checks:` line `forge show` says of the workspace's pull request.
+fn shown_checks(mcp: &Mcp) -> String {
+    let read = mcp.call("forge", json!({"action": "show"}));
+    assert!(!read.error, "{}", read.text);
+    read.text
+        .lines()
+        .find(|line| line.trim_start().starts_with("checks:"))
+        .unwrap_or_else(|| panic!("a checks line in {}", read.text))
+        .trim()
+        .to_owned()
+}
+
+/// A GitHub pull request #12 of `app/login` with these checks: what `forge show` says of them,
+/// and the answer of its merge.
+fn github_shown_and_merged(checks: Value) -> (User, String, Answer) {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user);
+    command(&user, "merge");
+    let (_, mcp) = run(&user, "merge");
+    github_merge(&user, checks, None);
+    let shown = shown_checks(&mcp);
+    let answer = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
+    (user, shown, answer)
+}
+
+#[test]
+fn a_check_failed_then_passed_on_the_same_commit_is_passing() {
+    // A run that failed, one queued that never ran, then the one that passed, on the same head.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("privacy", "COMPLETED", "FAILURE", 1),
+        check_run("privacy", "QUEUED", "", 2),
+        check_run("privacy", "COMPLETED", "SUCCESS", 5),
+        check_run("shape", "COMPLETED", "SUCCESS", 1)
+    ]));
+
+    assert_eq!(shown, "checks: passing (privacy passing, shape passing)");
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(gh_merges(&user).len(), 1);
+
+    // Bitbucket: the same check failed, then passed, on the pull request's head.
+    let (user, answer) = merge_with(
+        json!([
+            status_at("Jenkins", "FAILED", 1),
+            status_at("Jenkins", "SUCCESSFUL", 5)
+        ]),
+        json!([]),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 1);
+}
+
+#[test]
+fn a_stopped_run_replaced_by_a_newer_one_does_not_block_the_merge() {
+    // The jobs of a superseded run, cancelled, and those of the run that replaced it.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("commit-messages", "COMPLETED", "CANCELLED", 1),
+        check_run("shape", "COMPLETED", "CANCELLED", 1),
+        check_run("commit-messages", "COMPLETED", "SUCCESS", 3),
+        check_run("shape", "COMPLETED", "SUCCESS", 3)
+    ]));
+    assert_eq!(
+        shown,
+        "checks: passing (commit-messages passing, shape passing)"
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(gh_merges(&user).len(), 1);
+
+    // A cancelled run that is the latest still counts as it did.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("commit-messages", "COMPLETED", "SUCCESS", 1),
+        check_run("commit-messages", "COMPLETED", "CANCELLED", 3)
+    ]));
+    assert_eq!(shown, "checks: failing (commit-messages failing)");
+    assert!(
+        answer.text.contains("its checks fail (commit-messages)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(gh_merges(&user).len(), 0);
+
+    // Bitbucket: a stopped run, then a newer one that passed.
+    let (user, answer) = merge_with(
+        json!([
+            status_at("Jenkins", "STOPPED", 1),
+            status_at("Jenkins", "SUCCESSFUL", 5)
+        ]),
+        json!([]),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(bkt_calls_starting(&user, "pr merge"), 1);
+}
+
+#[test]
+fn two_workflows_with_a_job_of_the_same_name_are_two_checks() {
+    // `ci/test` failed and `compat/test` passed two seconds later: the later does not hide it.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        job_run("ci", "test", "COMPLETED", "FAILURE", 1),
+        job_run("compat", "test", "COMPLETED", "SUCCESS", 2)
+    ]));
+    assert_eq!(shown, "checks: failing (test failing, test passing)");
+    assert!(
+        answer.text.contains("its checks fail (test)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(gh_merges(&user).len(), 0);
+
+    // The same two, the failing one listed last.
+    let (user, shown, _) = github_shown_and_merged(json!([
+        job_run("compat", "test", "COMPLETED", "SUCCESS", 2),
+        job_run("ci", "test", "COMPLETED", "FAILURE", 3)
+    ]));
+    assert_eq!(shown, "checks: failing (test passing, test failing)");
+    assert_eq!(gh_merges(&user).len(), 0);
+}
+
+#[test]
+fn a_status_and_a_check_run_of_the_same_name_are_two_checks() {
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        commit_status("build", "FAILURE", 1),
+        check_run("build", "COMPLETED", "SUCCESS", 5)
+    ]));
+    assert_eq!(shown, "checks: failing (build failing, build passing)");
+    assert!(
+        answer.text.contains("its checks fail (build)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(gh_merges(&user).len(), 0);
+}
+
+#[test]
+fn a_latest_run_still_running_blocks_the_merge() {
+    // Passed at minute 1, run again and running at minute 5.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("privacy", "COMPLETED", "SUCCESS", 1),
+        check_run("privacy", "IN_PROGRESS", "", 5)
+    ]));
+    assert_eq!(shown, "checks: pending (privacy pending)");
+    assert!(
+        answer
+            .text
+            .contains("its checks are still running (privacy)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(gh_merges(&user).len(), 0);
+}
+
+#[test]
+fn a_run_queued_with_no_start_after_a_pass_blocks_the_merge() {
+    // A re-run gh lists with no start yet, after the run that passed.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("privacy", "COMPLETED", "SUCCESS", 1),
+        unstarted_run("privacy")
+    ]));
+    assert_eq!(shown, "checks: pending (privacy pending)");
+    assert!(
+        answer
+            .text
+            .contains("its checks are still running (privacy)"),
+        "{}",
+        answer.text
+    );
+    assert_eq!(gh_merges(&user).len(), 0);
+}
+
+#[test]
+fn a_superseded_run_with_no_start_does_not_bring_back_a_pending_check() {
+    // The stale entry of the issue: queued and never started, listed before the run that replaced
+    // it and passed.
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("privacy", "COMPLETED", "FAILURE", 1),
+        unstarted_run("privacy"),
+        check_run("privacy", "COMPLETED", "SUCCESS", 5)
+    ]));
+    assert_eq!(shown, "checks: passing (privacy passing)");
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(gh_merges(&user).len(), 1);
+}
+
+#[test]
+fn a_check_listed_twice_counts_once() {
+    let (user, shown, answer) = github_shown_and_merged(json!([
+        check_run("shape", "COMPLETED", "SUCCESS", 1),
+        check_run("commit-messages", "COMPLETED", "SUCCESS", 1),
+        check_run("shape", "COMPLETED", "SUCCESS", 1),
+        check_run("commit-messages", "COMPLETED", "SUCCESS", 2)
+    ]));
+
+    assert_eq!(
+        shown,
+        "checks: passing (shape passing, commit-messages passing)"
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(gh_merges(&user).len(), 1);
+}
+
+#[test]
+fn show_checks_and_merge_agree_on_the_same_head() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user);
+    command(&user, "merge");
+    let (_, mcp) = run(&user, "merge");
+    let workflow_run = |id: u64, conclusion: &str, at: u32| {
+        json!({"databaseId": id, "headSha": "abc1234", "headBranch": "app/login",
+            "workflowName": "privacy", "conclusion": conclusion, "status": "completed",
+            "createdAt": format!("2026-01-01T10:{at:02}:00Z")})
+    };
+    let script = |checks: Value, runs: Value| {
+        let mut script = github_script(checks, None);
+        script["runs"] = json!({"acme/app": runs});
+        user.gh_script(script);
+    };
+    let reruns = || {
+        gh_calls(&user)
+            .into_iter()
+            .filter(|call| call.starts_with("run rerun"))
+            .collect::<Vec<_>>()
+    };
+
+    // The latest run failed, after an older one that failed too: all three say it fails, and only
+    // the latest is run again.
+    script(
+        json!([
+            check_run("privacy", "COMPLETED", "FAILURE", 1),
+            check_run("privacy", "COMPLETED", "FAILURE", 5)
+        ]),
+        json!([
+            workflow_run(102, "failure", 5),
+            workflow_run(100, "failure", 1)
+        ]),
+    );
+    assert_eq!(shown_checks(&mcp), "checks: failing (privacy failing)");
+    let merged = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
+    assert!(
+        merged.text.contains("its checks fail (privacy)"),
+        "{}",
+        merged.text
+    );
+    let rerun = write(&user, &mcp, json!({"action": "checks", "repository": "."}));
+    assert!(!rerun.error, "{}", rerun.text);
+    assert_eq!(reruns(), ["run rerun 102 -R github.com/acme/app --failed"]);
+
+    // The run that failed was replaced by one that passed: all three say it passes.
+    script(
+        json!([
+            check_run("privacy", "COMPLETED", "FAILURE", 1),
+            check_run("privacy", "COMPLETED", "SUCCESS", 5)
+        ]),
+        json!([
+            workflow_run(101, "success", 5),
+            workflow_run(100, "failure", 1)
+        ]),
+    );
+    assert_eq!(shown_checks(&mcp), "checks: passing (privacy passing)");
+    let rerun = write(&user, &mcp, json!({"action": "checks", "repository": "."}));
+    assert!(rerun.text.contains("nothing to re-run"), "{}", rerun.text);
+    assert_eq!(reruns().len(), 1);
+    let merged = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
+    assert!(!merged.error, "{}", merged.text);
+    assert_eq!(gh_merges(&user).len(), 1);
 }
 
 #[test]
@@ -2464,6 +2932,149 @@ fn a_method_a_data_center_repository_forbids_is_refused_naming_the_allowed_ones(
         "{}",
         answer.text
     );
+}
+
+/// A Cloud pull request #12 of `acme/app` that is green and approved, `page` its own page and
+/// `script` what else the fake `bkt` is told; the merge by squash is then asked of it.
+fn cloud_merge(user: &User, page: Value, script: Value) -> Answer {
+    on_bitbucket(user, "git@bitbucket.org:acme/app.git");
+    command(user, "merge");
+    let (_, mcp) = run(user, "merge");
+    let mut held = json!({
+        "pulls": {"acme/app": [cloud_pull(12, "acme/app", "acme/app", "main")]},
+        "checks": {"acme/app": {"12": [{"state": "SUCCESSFUL", "name": "build"}]}},
+        "api": {"/repositories/acme/app/pullrequests/12": page}});
+    for (key, value) in script.as_object().unwrap() {
+        held[key] = value.clone();
+    }
+    user.bkt_script(held);
+    write(user, &mcp, json!({"action": "merge", "repository": "."}))
+}
+
+#[test]
+fn a_refused_merge_says_the_server_s_reason_first() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    let token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut page = cloud_page(&["approved"]);
+    page["destination"] = json!({"branch": {"name": "main",
+        "merge_strategies": ["merge_commit"], "default_merge_strategy": "merge_commit"}});
+    let reason = "400 Bad Request: a required merge check has not passed";
+
+    let answer = cloud_merge(
+        &user,
+        page,
+        json!({"refuses": {"acme/app": format!("{reason} ({token})")}}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    let said = answer.text.find(reason).expect(&answer.text);
+    let read = answer
+        .text
+        .find("acme/app does not allow merging by squash: it allows merge (method)")
+        .expect(&answer.text);
+    assert!(
+        said < read,
+        "the server's reason comes first: {}",
+        answer.text
+    );
+    assert!(!answer.text.contains(token), "{}", answer.text);
+    assert!(answer.text.contains("[masked]"), "{}", answer.text);
+
+    // A method the repository does allow: the server's refusal is the whole answer.
+    let user = User::with_fake_agent().with_fake_bkt();
+    let mut page = cloud_page(&["approved"]);
+    page["destination"] = json!({"branch": {"name": "main",
+        "merge_strategies": ["squash", "merge_commit"], "default_merge_strategy": "squash"}});
+    let answer = cloud_merge(&user, page, json!({"refuses": {"acme/app": reason}}));
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains(reason), "{}", answer.text);
+    assert!(!answer.text.contains("does not allow"), "{}", answer.text);
+}
+
+#[test]
+fn strategies_that_cannot_be_read_are_not_none_allowed() {
+    let reason = "400 Bad Request: the pull request is out of date";
+    let unknown = "which merge methods the repository allows could not be read";
+
+    // The page says no `merge_strategies`, and one that says an empty list is no different.
+    for destination in [
+        json!({"branch": {"name": "main"}}),
+        json!({"branch": {"name": "main", "merge_strategies": []}}),
+    ] {
+        let user = User::with_fake_agent().with_fake_bkt();
+        let mut page = cloud_page(&["approved"]);
+        page["destination"] = destination;
+        let answer = cloud_merge(&user, page, json!({"refuses": {"acme/app": reason}}));
+
+        assert!(answer.error, "{}", answer.text);
+        assert!(answer.text.contains(reason), "{}", answer.text);
+        assert!(answer.text.contains(unknown), "{}", answer.text);
+        assert!(!answer.text.contains("does not allow"), "{}", answer.text);
+        assert!(!answer.text.contains("none of"), "{}", answer.text);
+    }
+
+    // The page cannot be read once the merge is refused.
+    let user = User::with_fake_agent().with_fake_bkt();
+    let answer = cloud_merge(
+        &user,
+        cloud_page(&["approved"]),
+        json!({"refuses": {"acme/app": reason},
+            "after_merge": {"/repositories/acme/app/pullrequests/12": "500 Internal Server Error"}}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains(reason), "{}", answer.text);
+    assert!(answer.text.contains(unknown), "{}", answer.text);
+    assert!(!answer.text.contains("does not allow"), "{}", answer.text);
+}
+
+#[test]
+fn a_merge_that_times_out_is_read_back() {
+    // `bkt pr merge` outlasts the 2 s the forge's calls are cut after, here; the page it leaves is
+    // what `after_merge` says.
+    let merging = |after: Value| {
+        let user = User::with_fake_agent()
+            .with_fake_bkt()
+            .with_env("FLOTTILLE_FORGE_TIMEOUT_MS", "2000");
+        cloud_merge(
+            &user,
+            cloud_page(&["approved"]),
+            json!({"merge_delay_ms": 6000,
+                "after_merge": {"/repositories/acme/app/pullrequests/12": after}}),
+        )
+    };
+    let timeout = "the merge did not answer within 2 s: it may have happened; check the pull \
+                   request";
+
+    // It went through meanwhile: said merged.
+    let answer = merging(json!({"id": 12, "state": "MERGED"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert!(answer.text.contains("was merged"), "{}", answer.text);
+    assert!(
+        answer.text.contains("did not answer within 2 s"),
+        "{}",
+        answer.text
+    );
+
+    // It did not: said so, with the timeout.
+    let answer = merging(json!({"id": 12, "state": "OPEN"}));
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains(timeout), "{}", answer.text);
+    assert!(answer.text.contains("still open"), "{}", answer.text);
+    assert!(answer.text.contains("not merged"), "{}", answer.text);
+
+    // The read back fails too: neither merged nor not merged is claimed.
+    let answer = merging(json!("500 Internal Server Error"));
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains(timeout), "{}", answer.text);
+    assert!(
+        answer.text.contains("could not be read back"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("still open"), "{}", answer.text);
+    assert!(!answer.text.contains("not merged"), "{}", answer.text);
+    assert!(!answer.text.contains("was merged"), "{}", answer.text);
 }
 
 /// A root agent started in `login` with no command: its id and MCP session.

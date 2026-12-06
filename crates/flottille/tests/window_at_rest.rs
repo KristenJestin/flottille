@@ -2,19 +2,20 @@
 //! moving, the window draws no frame and asks for none, on GPUI's test platform in front of a
 //! real daemon whose agents are the fake ACP agent. No window opens on a screen.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
+use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 /// A user whose fake agent answers "ok", with the project `app` over a throwaway repository and
@@ -114,6 +115,14 @@ fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     }
 }
 
+/// Lets the pulse of a wait for the user end (`PULSE_SPAN`): it moves, by design, while the wait
+/// is new and draws no animation frame, so `settle` does not wait for it; the window's clock is
+/// moved past it, and the page settles on the still dot.
+fn past_the_pulse(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    step(shell, PULSE_SPAN, cx);
+    settle(shell, cx);
+}
+
 /// What the window drew and asked for over ten seconds of its clock (and a few of the daemon's):
 /// the frames drawn, the animation frames asked.
 fn frames_at_rest(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (u64, usize) {
@@ -123,7 +132,6 @@ fn frames_at_rest(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (u64, us
     while gone < Duration::from_secs(10) {
         asked += step(shell, Duration::from_millis(16), cx);
         gone += Duration::from_millis(16);
-        std::thread::sleep(Duration::from_millis(5));
     }
     let drawn = cx.update(|window, _| window.layout_stats().frames);
     (drawn, asked)
@@ -228,6 +236,73 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_the_project_page(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_prepared_workspace_s_page_with_its_time_to_ready(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    // A step that takes a little time, so that the workspace has a total to say.
+    let script = user.path("tools/slow.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "sleep 0.3\n").unwrap();
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&format!("\n[[setup]]\nrun = \"sh {}\"\n", script.display()));
+    std::fs::write(file, text).unwrap();
+    user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "login"}),
+    )
+    .unwrap();
+    eventually("the workspace is ready", || {
+        user.call("workspace.show", json!({"project": "app", "name": "login"}))
+            .unwrap()["state"]
+            == "ready"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    let said = |id: &str, cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| {
+            window
+                .try_find(id)
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+    };
+    until(&shell, cx, "the place says how long it took", |cx| {
+        said("place-total-login", cx).is_some()
+    });
+    settle(&shell, cx);
+
+    assert!(
+        said("place-total-login", cx).is_some_and(|total| total.starts_with("ready in ")),
+        "{:?}",
+        said("place-total-login", cx)
+    );
+    // It comes in through an entrance (with its separator), and its steps' times are one folded,
+    // labelled line away.
+    assert!(
+        said("place-total-enter-login", cx).is_some()
+            || cx.update(|window, _| window.try_find("place-total-enter-login").is_some()),
+        "the total enters"
+    );
+    assert_eq!(
+        said("place-times-login", cx).as_deref(),
+        Some("How long it took")
+    );
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_add_a_project_with_its_folder_detected(
     cx: &mut TestAppContext,
 ) {
@@ -323,7 +398,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_rules_and_message_checks(
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the message checks are shown", |cx| {
-        cx.update(|window, _| window.try_find("message-checks-text-app").is_some())
+        cx.update(|window, _| window.try_find("message-checks-value-app").is_some())
     });
     settle(&shell, cx);
 
@@ -360,7 +435,102 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_commit_checks_and_their_prop
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the proposals are shown", |cx| {
-        cx.update(|window, _| window.try_find("commit-checks-proposals-app-.").is_some())
+        cx.update(|window, _| window.try_find("commit-checks-proposed-app-.").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call("project.hide", json!({"name": "app"})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the hidden project is listed", |cx| {
+        cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    assert!(user.run(&["developer", "on"]).status.success());
+    idle_session(&user);
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    for kind in ["bug", "friction", "idea"] {
+        let answer = mcp.call(
+            "services",
+            json!({"action": "report", "kind": kind, "title": format!("A {kind} of Flottille"),
+                "task": "Reading the tickets.", "called": "tickets show",
+                "expected": "one call", "happened": "five calls"}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the findings are listed", |cx| {
+        cx.update(|window, _| window.try_find("finding-3-tag-0").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) {
+    // The session's turn is a row of the usage: the tab has a day, a model and a tuning to show.
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
+    until(&shell, cx, "the usage is read", |cx| {
+        cx.update(|window, _| {
+            window.try_find("usage-summary-cost-value").is_some()
+                && window.try_find("usage-tuning-none").is_some()
+        })
     });
     settle(&shell, cx);
 
@@ -439,7 +609,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_branch_format(cx: &mut TestA
     });
     cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
     until(&shell, cx, "the branch format is shown", |cx| {
-        cx.update(|window, _| window.try_find("branch-format-input-app").is_some())
+        cx.update(|window, _| window.try_find("branch-format-value-app").is_some())
     });
     settle(&shell, cx);
 
@@ -611,6 +781,64 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_the_notification_centre_open_and_closed(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    // The agent asks a question and ends its turn: one notification that needs the user.
+    user.fake_script(json!({"turns": [{"when": "hello", "do": [
+        {"mcp": {"tool": "ask_user", "arguments": {"question": "Which database?"}}},
+        {"say": "Waiting."}]}]}));
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    let unread = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.top().read(cx).count())
+    };
+    until(&shell, cx, "the bell counts the question", |cx| {
+        unread(&shell, cx) == 1
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "closed: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("bell", cx));
+    until(&shell, cx, "the panel lists the notification", |cx| {
+        cx.update(|window, _| window.try_find("bell-list").is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open, one unread: (frames drawn, frames asked)"
+    );
+
+    // Read, the row's fade ends and the panel stays still.
+    cx.update(|window, cx| window.click("bell-mark-all", cx));
+    until(&shell, cx, "nothing is unread", |cx| {
+        unread(&shell, cx) == 0
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open, all read: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("bell", cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "closed again: (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_settings(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
@@ -654,11 +882,14 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
     settle(&shell, cx);
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "agents");
 
-    // The five tabs, each shown by one of its parts.
+    // The other tabs, each shown by one of its parts.
     for (tab, shown) in [
         ("approvals", "judge-model"),
         ("features", "features-review"),
         ("vault", "vault-title"),
+        // Remote has a tab of its own: off, its notice and its button are all it shows.
+        ("machines", "remote-notice"),
+        ("general", "about-title"),
         ("general", "appearance-title"),
     ] {
         cx.update(|window, cx| window.click(format!("settings-tabs-{tab}"), cx));
@@ -754,6 +985,75 @@ fn the_window_draws_no_frame_at_rest_on_the_vault(cx: &mut TestAppContext) {
         (0, 0),
         "(frames drawn, frames asked)"
     );
+}
+
+/// #1185: the forges' section of Settings, Agents, and a program's sign-in dialog open on its
+/// address and its code.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_sign_in_dialog(cx: &mut TestAppContext) {
+    let user = User::new().with_sign_in_programs(&["gh"]);
+    user.sign_in_script("gh", json!({"signed_in": false}));
+    let (shell, cx) = window(&user, cx);
+    // Tall enough for the forges' section in Settings' modal.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "gh's row offers to sign in", |cx| {
+        cx.update(|window, _| window.try_find("sign-in-gh").is_some_and(|f| f.visible()))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked) on the section"
+    );
+    cx.update(|window, cx| window.click("sign-in-gh", cx));
+    until(&shell, cx, "the dialog shows the code", |cx| {
+        cx.update(|window, _| window.try_find("sign-in-code").is_some_and(|f| f.visible()))
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked) on the dialog"
+    );
+    cx.update(|window, cx| window.click("sign-in-modal-cancel", cx));
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_vault_form_opened_from_an_ask(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    // As the card of an ask opens it: for a connection's server, whose entry is every project's,
+    // the line under "Seen by agents of" says why.
+    let entry = flottille_window::vault::VaultEntry {
+        name: "notes-key".to_owned(),
+        bound: Some("connection:notes".to_owned()),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_asked_vault_entry(
+            entry,
+            "to read the notes".to_owned(),
+            None,
+            Some("notes".to_owned()),
+            window,
+            cx,
+        )
+    });
+    until(&shell, cx, "the form says why", |cx| {
+        cx.update(|window, _| window.try_find("vault-connection-note").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "opened");
+
+    // A refused Add: its error, at rest too.
+    cx.update(|window, cx| window.click("save-vault-entry", cx));
+    until(&shell, cx, "the refusal is said", |cx| {
+        cx.update(|window, _| window.try_find("vault-error").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "refused");
 }
 
 #[gpui_kit::test]
@@ -869,6 +1169,78 @@ fn the_services_page_is_still_at_rest(cx: &mut TestAppContext) {
         })
     });
     settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_service_dialog_with_chips(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    std::fs::create_dir_all(user.path("bin")).unwrap();
+    let server = user.path("bin/fake-server");
+    std::os::unix::fs::symlink(common::fake_server(), &server).unwrap();
+    let folder = user.path("home/tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    let service = |name: &str| {
+        format!(
+            "[services.{name}]\nfolder = \"{}\"\nline = \"{} --listen 0\"\n",
+            folder.display(),
+            server.display()
+        )
+    };
+    std::fs::write(
+        user.path("config/flottille/services.toml"),
+        ["mongo", "redis", "relay"].map(service).concat(),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("services", cx));
+    until(&shell, cx, "the services are listed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .services_page()
+                .is_some_and(|page| page.read(cx).services().is_some_and(|l| l.len() == 3))
+        })
+    });
+    settle(&shell, cx);
+
+    // The dialog opened and two needs chosen with the picker.
+    cx.update(|window, cx| window.click("add-service", cx));
+    settle(&shell, cx);
+    let search = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).services_page().unwrap().clone();
+        let form = page.read(cx).form().clone();
+        form.read(cx).needs_field().unwrap().clone()
+    });
+    for name in ["mongo", "redis"] {
+        cx.update(|window, cx| window.blur(cx));
+        settle(&shell, cx);
+        cx.update(|window, cx| {
+            let focus = search.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        settle(&shell, cx);
+        cx.update(|window, cx| window.click(format!("service-needs-item-{name}"), cx));
+        settle(&shell, cx);
+    }
+    // A click outside the menu closes it; no field keeps the caret, which would blink.
+    cx.update(|window, cx| window.click("service-modal-title", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.blur(cx));
+    settle(&shell, cx);
+    cx.update(|window, _| {
+        assert!(window.find("service-needs-chip-mongo").visible());
+        assert!(window.find("service-needs-chip-redis").visible());
+    });
 
     assert_eq!(
         frames_at_rest(&shell, cx),
@@ -1121,12 +1493,46 @@ fn the_window_draws_no_frame_at_rest_on_a_question_card_open_with_three_question
                     .is_some()
         })
     });
+    // The row of a session that needs the user pulses, by design, while the wait is new: the card
+    // is measured once the pulse is over.
+    past_the_pulse(&shell, cx);
+    let (frames, asked) = frames_at_rest(&shell, cx);
+    assert_eq!(asked, 0, "no animation frame asked");
+    assert_eq!(frames, 0, "the open card draws no frame at rest");
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_question_card_folded_to_its_header(
+    cx: &mut TestAppContext,
+) {
+    let (user, id, shell, cx) = asked_three(cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let seq = asked_seq(&user, &id);
+    until(&shell, cx, "the card of the questions is there", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(format!("ask-{seq}-question-0-option-1"))
+                .is_some()
+        })
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(format!("ask-{seq}-question-fold"), cx));
+    until(&shell, cx, "the card folds to its header", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(format!("ask-{seq}-question-0-option-1"))
+                .is_none()
+                && window
+                    .try_find(format!("ask-{seq}-question-fold"))
+                    .is_some()
+        })
+    });
     settle(&shell, cx);
     let (with_card, asked) = frames_at_rest(&shell, cx);
     assert_eq!(asked, 0, "no animation frame asked");
 
-    // The row of a session that needs the user pulses, by design, on every page: the card adds
-    // nothing to what the pulse alone draws.
+    // The row of a session that needs the user pulses, by design, on every page: the folded
+    // card adds nothing to what the pulse alone draws.
     shell.update_in(cx, |s, window, cx| {
         s.open(Selection::Project("app".into()), window, cx)
     });
@@ -1135,11 +1541,9 @@ fn the_window_draws_no_frame_at_rest_on_a_question_card_open_with_three_question
     });
     settle(&shell, cx);
     let (pulse, _) = frames_at_rest(&shell, cx);
-    // Two windows of the same length count the pulse a frame or two apart (where its first and
-    // last frames fall); a card that moved at rest would add a frame per tick, hundreds.
     assert!(
         with_card <= pulse + 5,
-        "the open card adds no frame to the pulse of the row: {with_card} against {pulse}"
+        "the folded card adds no frame to the pulse of the row: {with_card} against {pulse}"
     );
 }
 
@@ -1222,9 +1626,7 @@ fn led_by_lead(user: &User, mcp: &common::mcp::Mcp, title: &str) -> String {
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folded(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let lead = idle_session(&user);
     let (url, authorization) = common::mcp::server_of(&user, 0);
@@ -1232,10 +1634,47 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
     let first = led_by_lead(&user, &mcp, "Docs");
     let second = led_by_lead(&user, &mcp, "Tests");
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "both led sessions under their pilot", |cx| {
+    // The led sessions are in the pilot's Agents panel, no rows of the sidebar (#1537).
+    until(
+        &shell,
+        cx,
+        "the pilot's row and both led sessions known",
+        |cx| {
+            cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+                && common::known(&shell, &first, cx)
+                && common::known(&shell, &second, cx)
+        },
+    );
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_pilot_s_page_with_its_led_rows(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let lead = idle_session(&user);
+    let (url, authorization) = common::mcp::server_of(&user, 0);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let docs = led_by_lead(&user, &mcp, "Docs");
+    let tests = led_by_lead(&user, &mcp, "Tests");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    until(&shell, cx, "its Agents list both", |cx| {
         cx.update(|window, _| {
-            window.try_find(session_id(&first)).is_some()
-                && window.try_find(session_id(&second)).is_some()
+            [&docs, &tests].into_iter().all(|led| {
+                window
+                    .try_find(flottille_window::leads::led_row_id(led))
+                    .is_some()
+            })
         })
     });
     settle(&shell, cx);
@@ -1243,20 +1682,7 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "unfolded: (frames drawn, frames asked)"
-    );
-
-    // The pilot folds its led sessions away.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    until(&shell, cx, "the led rows folded away", |cx| {
-        cx.update(|window, _| window.try_find(session_id(&first)).is_none())
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "folded: (frames drawn, frames asked)"
+        "(frames drawn, frames asked)"
     );
 }
 
@@ -1265,8 +1691,11 @@ fn the_window_draws_no_frame_at_rest_on_a_spec_page_with_amendments(cx: &mut Tes
     let user = User::with_fake_agent()
         .with_fetcher()
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
-        // The development's workspace fetches from `origin`: it reaches no server.
-        .with_env("GIT_SSH_COMMAND", "false");
+        // The development's workspace fetches from `origin`: it reaches no server. The daemon's
+        // git runs the `ssh` it found, never the test's `GIT_SSH_COMMAND`, so that was the real
+        // one, which waited for example.com for the 30 s of a read; the fake one fails at once
+        // (no repository of that name in the user's `remotes`).
+        .with_fake_ssh(&[]);
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -1463,6 +1892,66 @@ fn the_window_draws_no_frame_at_rest_on_connections_page_and_its_review(cx: &mut
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the review");
 }
 
+/// #1015: the form of a URL connection with a plain header and a secret of each place, open.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_connection_form_with_secrets(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    for name in ["notes-plain", "notes-key", "notes-query"] {
+        user.call(
+            "vault.set",
+            json!({"name": name, "secret": "s3cret-at-rest"}),
+        )
+        .unwrap();
+    }
+    user.call(
+        "connection.add",
+        json!({"name": "remote", "about": "A notes server elsewhere.",
+        "url": "https://notes.example.com/mcp",
+        "headers": {"X-Plain": {"vault": "notes-plain"}},
+        "secrets": [
+            {"in": "header", "name": "Authorization", "prefix": "Bearer ", "entry": "notes-key"},
+            {"in": "query", "name": "workspace", "entry": "notes-query"},
+        ]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-features", cx));
+    until(&shell, cx, "Connections is a row", |cx| {
+        cx.update(|window, _| window.try_find("features-connections").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("features-connections", cx));
+    until(&shell, cx, "the server is listed", |cx| {
+        cx.update(|window, _| window.try_find("connection-remote").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("connection-more-remote", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("edit-connection-remote", cx));
+    until(&shell, cx, "its secrets are in the form", |cx| {
+        cx.update(|window, _| window.try_find("connection-secret-2-name").is_some())
+    });
+    settle(&shell, cx);
+    // The caret blinks in a field that has the focus: the form at rest has none.
+    cx.update(|window, cx| window.blur(cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
 /// #773 and #846: the composer holding a picture's chip and a command's, and a message that shows
 /// its chips in the conversation, at rest.
 #[gpui_kit::test]
@@ -1551,10 +2040,103 @@ fn the_window_draws_no_frame_at_rest_with_chips_in_the_composer_and_a_message(
     );
 }
 
+/// #1000: a message's pictures opened in the viewer, zoomed and back, at rest each time.
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_project_s_progress_with_a_milestone_unfolded(
+fn the_window_draws_no_frame_at_rest_on_the_picture_viewer_open_zoomed_and_back(
     cx: &mut TestAppContext,
 ) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"images": true}));
+    let id = idle_session(&user);
+    let pictures: Vec<_> = [(900, 600), (300, 200)]
+        .into_iter()
+        .map(|(w, h)| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(w, h, image::Rgb([200, 80, 40]))
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
+            json!({"mime": "image/png", "data": data})
+        })
+        .collect();
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "look at these", "images": pictures}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let message = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().and_then(|page| {
+                page.read(cx)
+                    .conversation()
+                    .read(cx)
+                    .blocks()
+                    .iter()
+                    .position(|b| {
+                        matches!(b, flottille_window::conversation::Block::Message { images, .. }
+                        if images.len() == 2)
+                    })
+            })
+        })
+    };
+    until(&shell, cx, "the message shows with its pictures", |cx| {
+        message(&shell, cx).is_some()
+    });
+    settle(&shell, cx);
+    let at = message(&shell, cx).unwrap();
+    cx.update(|window, cx| window.blur(cx));
+    cx.update(|window, cx| window.click(format!("row-{at}-image-0"), cx));
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("picture-modal").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open: (frames drawn, frames asked)"
+    );
+
+    cx.simulate_keystrokes("+ +");
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "zoomed: (frames drawn, frames asked)"
+    );
+
+    cx.simulate_keystrokes("right");
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "on the next picture: (frames drawn, frames asked)"
+    );
+
+    cx.simulate_keystrokes("0");
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "back to fit: (frames drawn, frames asked)"
+    );
+
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("picture-modal").is_none()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "closed: (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_project_page_s_progress_tab(cx: &mut TestAppContext) {
     let user = User::with_fake_agent().with_fake_gh();
     idle_session(&user);
     let folder = user.path("work/app");
@@ -1589,20 +2171,711 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_progress_with_a_milestone_un
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
     });
     shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::Progress("app".into()), window, cx)
+        s.open(Selection::Project("app".into()), window, cx)
     });
-    until(&shell, cx, "the progress is read", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .progress_page()
-                .is_some_and(|page| page.read(cx).is_read())
-        })
+    until(&shell, cx, "the Progress tab shows", |cx| {
+        cx.update(|window, _| window.try_find("project-tabs-progress").is_some())
+    });
+    cx.update(|window, cx| window.click("project-tabs-progress", cx));
+    until(&shell, cx, "the milestones show", |cx| {
+        cx.update(|window, _| window.try_find("progress-milestone-github-1").is_some())
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click("progress-milestone-github-1", cx));
     until(&shell, cx, "its tickets show", |cx| {
         cx.update(|window, _| window.try_find("progress-github-1-0-1").is_some())
+    });
+    cx.update(|window, cx| window.blur(cx));
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_session_page_with_a_pasted_text(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let log: String = (1..=120)
+        .map(|n| format!("2026-11-15 INFO request {n} served\n"))
+        .collect();
+    // The first message carries a pasted text: the conversation shows its chip.
+    let id = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "see [Pasted text 1: pasted-text.txt]",
+                "texts": [{"name": "pasted-text.txt", "text": log}]}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the first turn ends", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let message = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().and_then(|page| {
+                page.read(cx)
+                    .conversation()
+                    .read(cx)
+                    .blocks()
+                    .iter()
+                    .position(|b| {
+                        matches!(b, flottille_window::conversation::Block::Message { text, .. }
+                        if text.contains("read it at"))
+                    })
+            })
+        })
+    };
+    until(&shell, cx, "the message is shown", |cx| {
+        message(cx).is_some()
+    });
+    let at = message(cx).unwrap();
+    let chip =
+        gpui_kit::ElementId::NamedInteger(format!("row-{at}-message-tokens-token").into(), 0);
+    until(&shell, cx, "the message shows its chip", |cx| {
+        cx.update(|window, _| window.try_find(chip.clone()).is_some())
+    });
+    settle(&shell, cx);
+
+    // The viewer opened, then closed.
+    cx.update(|window, cx| window.click(chip.clone(), cx));
+    until(&shell, cx, "the text is opened", |cx| {
+        cx.update(|window, _| window.try_find("pasted-text-modal").is_some())
+    });
+    settle(&shell, cx);
+    cx.simulate_keystrokes("escape");
+    until(&shell, cx, "the viewer is closed", |cx| {
+        cx.update(|window, _| window.try_find("pasted-text-modal").is_none())
+    });
+    // A large paste in the reply field: a chip there too. Attached as a paste attaches it,
+    // without the field's focus, whose caret blinks.
+    let reply = shell
+        .read_with(cx, |s, _| s.reply_of(&id).cloned())
+        .expect("the session has a reply field");
+    reply.update_in(cx, |reply, _, cx| reply.attach_text(log, cx));
+    until(&shell, cx, "the reply holds the chip", |cx| {
+        reply.read_with(cx, |r, cx| {
+            r.tokens()
+                .read(cx)
+                .value(cx)
+                .iter()
+                .any(|piece| matches!(piece, gpui_design_system::Piece::Token(_)))
+        })
+    });
+    // The toast that says it once goes away on its own: the rest is after it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while shell.read_with(cx, |s, cx| s.toasts().read(cx).toasts().count() > 0) {
+        assert!(Instant::now() < deadline, "the toast never went");
+        step(&shell, Duration::from_millis(100), cx);
+    }
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_services_page_is_at_rest_with_the_stop_dialog_open_then_closed(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    std::fs::create_dir_all(user.path("bin")).unwrap();
+    let server = user.path("bin/fake-server");
+    std::os::unix::fs::symlink(common::fake_server(), &server).unwrap();
+    std::fs::write(
+        user.path("config/flottille/services.toml"),
+        format!(
+            "[services.db]\nline = \"{} --listen 0\"\nready = {{ line = \"listening on\" }}\n",
+            server.display()
+        ),
+    )
+    .unwrap();
+    // A task that runs and needs it: Stop asks first.
+    user.call(
+        "task.add",
+        json!({"project": "app", "name": "api", "line": format!("{} --listen 0", server.display()),
+            "serve": true, "needs": ["db"]}),
+    )
+    .unwrap();
+    user.call("task.run", json!({"project": "app", "name": "api"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("services", cx));
+    until(
+        &shell,
+        cx,
+        "db is listed, needed by the running api",
+        |cx| {
+            cx.update(|window, _| {
+                window
+                    .try_find("service-needed-db")
+                    .and_then(|found| found.label().map(str::to_owned))
+                    .is_some_and(|label| label.contains("api running"))
+            })
+        },
+    );
+    settle(&shell, cx);
+
+    cx.update(|window, cx| window.click("service-stop-db", cx));
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("service-stopping").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open: (frames drawn, frames asked)"
+    );
+    cx.update(|window, cx| window.click("service-stopping-cancel", cx));
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "closed: (frames drawn, frames asked)"
+    );
+}
+
+/// A project `app` with the connections extension on, a vault entry of its own, and a lead
+/// session whose turn ended (a session at work moves): the user, the lead's id and its MCP.
+fn lead_for_connections() -> (User, String, common::mcp::Mcp) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": "hippocampe-k3y-at-rest", "project": "app"}),
+    )
+    .unwrap();
+    let opened = user.received_requests("session/new").len();
+    let lead = user
+        .call("agent.run", json!({"project": "app", "message": "start"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    // Its turn ended, as in every scenario at rest: a session at work moves.
+    eventually("the first turn ends", || {
+        user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["state"] == "idle"
+    });
+    (user, lead, mcp)
+}
+
+/// The number of the request the daemon holds for the user, from the tool's answer.
+fn held_number(answer: &common::mcp::Answer) -> u64 {
+    answer
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap_or_else(|| panic!("not held: {}", answer.text))
+}
+
+/// Opens the session `lead` and waits for its request `number`'s card, then for the page to rest.
+fn open_with_request_card(
+    shell: &Entity<Shell>,
+    lead: &str,
+    number: u64,
+    cx: &mut VisualTestContext,
+) {
+    until(shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(lead)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(lead), cx));
+    until(shell, cx, "the request's card", |cx| {
+        cx.update(|window, _| window.try_find(format!("open-request-{number}")).is_some())
+    });
+    settle(shell, cx);
+    past_the_pulse(shell, cx);
+}
+
+/// #1036: a session page alone, its conversation shown, at rest.
+#[gpui_kit::test]
+fn a_session_page_at_rest_draws_no_frame(cx: &mut TestAppContext) {
+    let (user, lead, _mcp) = lead_for_connections();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    until(&shell, cx, "the conversation", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| !page.read(cx).conversation().read(cx).rows().is_empty())
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "(drawn, asked)");
+}
+
+/// #1036: a plain request (no entry to widen), pending, no dialog open: the card is shown and
+/// nothing moves.
+#[gpui_kit::test]
+fn a_session_with_a_pending_connection_request_draws_no_frame_at_rest(cx: &mut TestAppContext) {
+    let (user, lead, mcp) = lead_for_connections();
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "The user's notes.",
+            "url": "http://127.0.0.1:7468/mcp"}),
+    );
+    let number = held_number(&answer);
+    let (shell, cx) = window(&user, cx);
+    open_with_request_card(&shell, &lead, number, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "(drawn, asked)");
+}
+
+/// #1036: the reply box's caret blinks while its field has the focus and stops when it loses it:
+/// the focus leaves for the page, and the window rests. The window is active, as a window in use
+/// is: an inactive one is sent no focus event, and so no blur.
+#[gpui_kit::test]
+fn the_caret_stops_when_its_field_loses_the_focus(cx: &mut TestAppContext) {
+    let (user, lead, _mcp) = lead_for_connections();
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    until(&shell, cx, "the reply box", |cx| {
+        cx.update(|window, _| window.try_find("reply-field").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+    let (drawn, _) = frames_at_rest(&shell, cx);
+    assert!(drawn > 0, "the focused caret blinks");
+    let focus = shell.read_with(cx, |shell, _| shell.focus_handle());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the field lost the focus: (drawn, asked)"
+    );
+}
+
+/// #1019: an agent's request for a connection whose entry is one project's and has no address,
+/// its dialog open on the lines that offer to share and to bind it, at rest.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_connection_request_with_entries_to_widen(
+    cx: &mut TestAppContext,
+) {
+    let (user, lead, mcp) = lead_for_connections();
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "hippocampe", "about": "The user's memory.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "hippocampe-key"}]}),
+    );
+    let number = held_number(&answer);
+
+    let (shell, cx) = window(&user, cx);
+    open_with_request_card(&shell, &lead, number, cx);
+    cx.update(|window, cx| window.click(format!("open-request-{number}"), cx));
+    until(&shell, cx, "the lines to share and bind", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find("connection-request-share-hippocampe-key-action")
+                .is_some()
+                && window
+                    .try_find("connection-request-bind-hippocampe-key-action")
+                    .is_some()
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the dialog");
+}
+
+/// #1031: a session whose agent's accepted edit left a connection waiting for the user's review:
+/// the card of that review, open, then folded away once it is reviewed.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_session_with_the_card_of_a_connection_waiting_for_its_review(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    let opened = user.received_requests("session/new").len();
+    let id = idle_session(&user);
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    let fake =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    let script = user.path("notes-script.json");
+    let listing = |more: bool| {
+        let mut tools = vec![json!({"name": "search", "description": "Finds notes.",
+            "inputSchema": {"type": "object"}})];
+        if more {
+            tools.push(json!({"name": "link", "description": "Links two notes.",
+                "inputSchema": {"type": "object"}}));
+        }
+        json!({"server": {"name": "notes", "version": "1.0.0"}, "instructions": "Be brief.",
+            "tools": tools, "answers": {"search": {"text": "found"}}})
+        .to_string()
+    };
+    std::fs::write(&script, listing(false)).unwrap();
+    let command = format!("{} --script {}", fake.display(), script.display());
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "A notes server.",
+            "command": flottille_core::command::split_line(&command).unwrap()}),
+    )
+    .unwrap();
+    // The server now announces one more action: the agent's edit is held, and accepted.
+    std::fs::write(&script, listing(true)).unwrap();
+    let held = mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "notes", "command": format!("{command} --verbose")}),
+    );
+    let number: u64 = held
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_else(|| panic!("not held: {}", held.text))
+        .parse()
+        .unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1280.), px(1800.)));
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let card = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().and_then(|page| {
+                page.read(cx)
+                    .conversation()
+                    .read(cx)
+                    .blocks()
+                    .iter()
+                    .position(|block| {
+                        matches!(
+                            block,
+                            flottille_window::conversation::Block::ConnectionReview(_)
+                        )
+                    })
+            })
+        })
+    };
+    until(&shell, cx, "the card of the review", |cx| {
+        card(&shell, cx).is_some_and(|at| {
+            cx.update(|window, _| window.try_find(format!("row-{at}-review-open")).is_some())
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the card, open");
+
+    // Reviewed: the card folds away, and the window rests again.
+    user.call("connection.review", json!({"name": "notes"}))
+        .unwrap();
+    user.call("connection.accept", json!({"name": "notes"}))
+        .unwrap();
+    until(&shell, cx, "the card folds away", |cx| {
+        card(&shell, cx).is_some_and(|at| {
+            cx.update(|window, _| {
+                window
+                    .try_find(format!("row-{at}-review-open"))
+                    .is_none_or(|found| !found.visible())
+            })
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the card, folded away");
+}
+
+/// #1018: a dialog opens over the session it is asked from: the vault's form, from an agent's
+/// request for an entry, at rest with the session behind it.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_vault_form_over_a_session(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let id = idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the conversation", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| !page.read(cx).conversation().read(cx).rows().is_empty())
+        })
+    });
+    let entry = flottille_window::vault::VaultEntry {
+        name: "notes-key".to_owned(),
+        ..Default::default()
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.add_asked_vault_entry(
+            entry,
+            "to read the notes".to_owned(),
+            None,
+            None,
+            window,
+            cx,
+        )
+    });
+    until(&shell, cx, "the form is drawn", |cx| {
+        cx.update(|window, _| window.try_find("vault-modal").is_some_and(|f| f.visible()))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(id)),
+        "the form is over the session"
+    );
+    cx.update(|window, cx| window.blur(cx));
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "(drawn, asked)");
+}
+
+/// #1018: the connection's form, from Edit on an agent's request, over the session, at rest.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_connection_form_over_a_session(
+    cx: &mut TestAppContext,
+) {
+    let (user, lead, mcp) = lead_for_connections();
+    let answer = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "The user's notes.",
+            "url": "http://127.0.0.1:7468/mcp"}),
+    );
+    let number = held_number(&answer);
+    let (shell, cx) = window(&user, cx);
+    open_with_request_card(&shell, &lead, number, cx);
+    cx.update(|window, cx| window.click(format!("open-request-{number}"), cx));
+    until(&shell, cx, "the request's dialog", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find("connection-request-edit")
+                .is_some_and(|f| f.visible())
+        })
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("connection-request-edit", cx));
+    until(&shell, cx, "the form is drawn", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find("connection-modal")
+                .is_some_and(|f| f.visible())
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead)),
+        "the form is over the session"
+    );
+    cx.update(|window, cx| window.blur(cx));
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "(drawn, asked)");
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_session_whose_rail_holds_a_vault_ask(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent().with_fake_acli();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "ok"}]},
+        {"when": "log my time", "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "ask", "name": "hippocampe-key", "why": "to read the notes"}}},
+            {"say": "Asked."}]}
+    ]}));
+    let id = idle_session(&user);
+    // The tracker names an entry the vault lacks: the agent may ask for it.
+    user.git(
+        &user.path("work/app"),
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "jira", "site": "example.atlassian.net", "projects": ["ABC"],
+                "worklog_token": "hippocampe-key"}}),
+    )
+    .unwrap();
+    user.call("agent.send", json!({"agent": id, "message": "log my time"}))
+        .unwrap();
+    eventually("the ask is open", || {
+        !user.call("vault.asks", json!({})).unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let number = user.call("vault.asks", json!({})).unwrap()["asks"][0]["ask"]
+        .as_u64()
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    // The card of "Waiting for you", and the line that records it in the conversation.
+    until(&shell, cx, "the card is in the rail", |cx| {
+        cx.update(|window, _| window.try_find(format!("vault-ask-{number}-add")).is_some())
+    });
+    past_the_pulse(&shell, cx);
+    let (frames, asked) = frames_at_rest(&shell, cx);
+    assert_eq!(asked, 0, "no animation frame asked");
+    assert_eq!(frames, 0, "the card and the line draw no frame at rest");
+}
+
+#[gpui_kit::test]
+fn what_is_new_and_its_mark_are_still_at_rest(cx: &mut TestAppContext) {
+    let user = User::new();
+    let this = std::process::Command::new(env!("CARGO_BIN_EXE_flottille"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let this = String::from_utf8_lossy(&this.stdout)
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let folder = user.path("state/flottille");
+    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+        .create(&folder)
+        .unwrap();
+    std::fs::write(
+        folder.join("whats-new.json"),
+        json!({"version": this, "since": "0.4.0-beta.103", "seen": false, "notes": [{
+            "version": this, "published_at": "2026-11-10T10:00:00Z",
+            "body": "### Features\n\n- **gui**: a mark (#1)\n\n### Fixes\n\n- **cli**: a fix (#2)"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let found = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.try_find(id.to_owned()).is_some_and(|f| f.visible()))
+    };
+    until(&shell, cx, "the button appears", |cx| found(cx, "update"));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the top bar's button, (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("update", cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the popover, (frames drawn, frames asked)"
+    );
+    cx.update(|window, cx| window.click("update-whats-new", cx));
+    until(&shell, cx, "the page lists the changes", |cx| {
+        found(cx, "whats-new-change-1")
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the page, (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_version_section_with_a_download_s_bar_at_a_share(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the update is read", |cx| {
+        shell.read_with(cx, |s, cx| s.version().read(cx).shown().is_some())
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
+    });
+    settle(&shell, cx);
+    shell.update(cx, |shell, cx| {
+        let downloading = flottille_window::version::Shown::of(&json!({
+            "latest": "99.0.0",
+            "downloading": {"done": 69_700_000, "total": 93_100_000},
+        }));
+        shell
+            .version()
+            .update(cx, |section, cx| section.set_shown(downloading, cx))
+    });
+    until(&shell, cx, "the bar is shown", |cx| {
+        cx.update(|window, _| window.try_find("version-bar-1").is_some())
+    });
+    settle(&shell, cx);
+
+    // A bar at a share draws nothing more: its fill reached it and stays.
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_new_sessions_settings_with_full_chosen(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call("provider.set_new_session_mode", json!({"mode": "full"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the note of Full is shown", |cx| {
+        cx.update(|window, _| window.try_find("new-sessions-full-note").is_some())
     });
     settle(&shell, cx);
 
@@ -1610,5 +2883,250 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_progress_with_a_milestone_un
         frames_at_rest(&shell, cx),
         (0, 0),
         "(frames drawn, frames asked)"
+    );
+}
+
+/// #1330: Settings with a hub, a machine's About you holding a field of its own (its edge and its
+/// mark drawn), then All machines, each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    pc.user
+        .call("about.set", json!({"name": "Samuel"}))
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the name is this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("about-name-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "a machine's Settings: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("about-title").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines: (frames drawn, frames asked)"
+    );
+}
+
+/// #1462: a machine's Settings with a section it changed itself (its mark drawn), at rest once
+/// settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_section_a_machine_changed(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest",
+        "pc",
+        "settings.share",
+        json!({"values": {"sessions.end_inactive_days": "30"}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    pc.user.call("sessions.set", json!({"days": 3})).unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    until(&shell, cx, "the section is this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("shared-sessions-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "a section changed here: (frames drawn, frames asked)"
+    );
+}
+
+/// #1525: a machine's Agents with rules of its own over all machines' (their mark drawn), then All
+/// machines with its last sections (Review, Specs, the subscriptions, a default said under each
+/// value), each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest-rules",
+        "pc",
+        "settings.share",
+        json!({"values": {"rules": "Small commits, tests first."}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    pc.user
+        .call("rules.set", json!({"text": "Rules of this machine alone."}))
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    until(&shell, cx, "the rules are this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("shared-rules-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "rules changed here: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    until(&shell, cx, "All machines' last section is drawn", |cx| {
+        cx.update(|window, _| window.try_find("all-subscriptions-title").is_some())
+    });
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("all-specs-mode-default").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines' last sections: (frames drawn, frames asked)"
+    );
+}
+
+/// #1516: a connection of all machines on Connections' page (its tag drawn), then All machines
+/// saying which connection it does not offer, each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let shared = json!([{"name": "almanac", "about": "Notes of the team.",
+        "url": "https://almanac.invalid/mcp"}]);
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest-connections",
+        "pc",
+        "settings.share",
+        json!({"values": {"connections": shared.to_string()}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    // The entry's name only: no secret is anywhere in this test.
+    pc.user
+        .call(
+            "connection.add",
+            json!({"name": "tracker", "about": "Tickets.", "url": "https://tracker.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "entry": "tracker-token"}]}),
+        )
+        .unwrap();
+    pc.user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-features", cx));
+    until(&shell, cx, "Connections is a row", |cx| {
+        cx.update(|window, _| window.try_find("features-connections").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("features-connections", cx));
+    until(&shell, cx, "the shared connection says so", |cx| {
+        cx.update(|window, _| window.try_find("connection-from-all-almanac").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "Connections: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    until(&shell, cx, "what is not offered is said", |cx| {
+        cx.update(|window, _| window.try_find("all-connections-kept").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines: (frames drawn, frames asked)"
     );
 }

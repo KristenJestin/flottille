@@ -34,20 +34,26 @@ use crate::projects::{self, Failure};
 use crate::reads::{self, Reads};
 
 mod events;
+mod fields;
 mod links;
 mod milestones;
 mod people;
 pub mod progress;
+mod replies;
 mod sprints;
 mod versions;
 mod worklog;
+mod worklogs;
 
 pub(crate) use events::item_of;
 pub use events::{EVENTS, offer, reference_of, target_named};
 pub use links::checked as checked_links;
 pub use milestones::says as milestone_says;
+pub use replies::says as reply_says;
+pub use worklog::change_says as worklog_change_says;
 pub use worklog::says as worklog_says;
 pub use worklog::unset as worklog_unset;
+pub(crate) use worklogs::is_account;
 
 /// A call of `acli` is cut after this.
 const ACLI_TIME: Duration = Duration::from_secs(30);
@@ -98,6 +104,9 @@ pub struct Ticket {
     /// A GitHub issue's milestone, by its title, or a Jira work item's fix versions, by their
     /// names; none for an item in none.
     pub milestone: Option<String>,
+    /// A Jira work item's custom fields that hold a value, one line each (`tickets show`, `detail
+    /// full`); none for GitHub.
+    pub custom_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,9 +133,47 @@ pub struct Comment {
     /// A record of its id says an agent posted it: `comment_edit` and `comment_delete` take it.
     /// Words alone never say it, a person may write the same.
     pub own: bool,
+    /// Jira: the account id of its author, for a mention in a reply.
+    pub account: Option<String>,
+    /// Why a reply would quote the comment to people it is not for (restricted, an internal note,
+    /// hidden), when it would.
+    pub restricted: Option<String>,
+    /// Jira: the id of the comment it answers (`parentId`), when it is a reply in a thread; read
+    /// by `show` with `detail full` from Jira's REST API, which `acli`'s view is not known to give.
+    pub parent: Option<String>,
 }
 
 impl Comment {
+    /// Its line in `show`: `indent` for a reply under its comment, `answers` the id of the comment
+    /// it answers when that one is not shown above it.
+    fn line(&self, indent: &str, answers: Option<&str>) -> String {
+        if !self.agent {
+            crate::web::shown(&self.body, crate::web::Source::Link);
+        }
+        let at = self
+            .at
+            .as_deref()
+            .map_or(String::new(), |at| format!(", {at}"));
+        // The id of every comment: what `reply` takes, and `comment_edit` and `comment_delete`
+        // for one an agent posted.
+        // Jira's account id of its author goes with it: what a mention of them is written with.
+        let account = self.account.as_deref().map_or(String::new(), |account| {
+            format!(", author account {account}")
+        });
+        let id = match (&self.id, answers) {
+            (Some(id), Some(parent)) => {
+                format!(" [comment {id}{account}, a reply to {parent}]")
+            }
+            (Some(id), None) => format!(" [comment {id}{account}]"),
+            (None, _) => String::new(),
+        };
+        format!(
+            "{indent}- {}{id}{at}: {}\n",
+            self.by(),
+            self.body.replace('\n', &format!("\n{indent}    "))
+        )
+    }
+
     /// Its author, and that an agent posted it when one did.
     fn by(&self) -> String {
         match self.agent {
@@ -146,6 +193,9 @@ fn comment_of(author: String, at: Option<&str>, id: Option<String>, text: &str) 
         agent,
         id,
         own: false,
+        account: None,
+        restricted: None,
+        parent: None,
     }
 }
 
@@ -224,6 +274,15 @@ impl Ticket {
         } else {
             text.push_str(&format!("\nDescription:\n{}\n", self.description));
         }
+        if full && !self.custom_fields.is_empty() {
+            text.push_str(&format!(
+                "\nCustom fields ({}):\n",
+                self.custom_fields.len()
+            ));
+            for field in &self.custom_fields {
+                text.push_str(&format!("- {field}\n"));
+            }
+        }
         if !self.comments.is_empty() && !full {
             let older = self.older;
             text.push_str(&format!(
@@ -242,24 +301,27 @@ impl Ticket {
             if self.older > 0 {
                 text.push_str(&format!("  ({} older ones are not shown)\n", self.older));
             }
+            // Each reply under its parent, indented (Jira's threads are one level deep); a reply
+            // whose parent is not among the comments read stands where it is and says whom it
+            // answers.
+            let parent_of = |comment: &Comment| {
+                let parent = comment.parent.as_ref()?;
+                let found = self
+                    .comments
+                    .iter()
+                    .find(|c| c.id.as_ref() == Some(parent))?;
+                found.parent.is_none().then_some(found)
+            };
             for comment in &self.comments {
-                if !comment.agent {
-                    crate::web::shown(&comment.body, crate::web::Source::Link);
+                if parent_of(comment).is_some() {
+                    continue;
                 }
-                let at = comment
-                    .at
-                    .as_deref()
-                    .map_or(String::new(), |at| format!(", {at}"));
-                // The id of a comment an agent posted: what `comment_edit` and `comment_delete` take.
-                let id = match (&comment.id, comment.own) {
-                    (Some(id), true) => format!(" [comment {id}]"),
-                    _ => String::new(),
-                };
-                text.push_str(&format!(
-                    "- {}{id}{at}: {}\n",
-                    comment.by(),
-                    comment.body.replace('\n', "\n    ")
-                ));
+                text.push_str(&comment.line("", comment.parent.as_deref()));
+                for reply in self.comments.iter().filter(|reply| {
+                    parent_of(reply).is_some_and(|parent| std::ptr::eq(parent, comment))
+                }) {
+                    text.push_str(&reply.line("    ", None));
+                }
             }
         }
         if !self.links.is_empty() {
@@ -420,12 +482,14 @@ async fn read_issue(forge: &Forge, number: u64) -> Result<Ticket, String> {
         .into_iter()
         .flatten()
         .map(|comment| {
-            comment_of(
+            let mut read = comment_of(
                 said(&comment["author"]["login"]),
                 comment["createdAt"].as_str(),
                 comment["url"].as_str().and_then(crate::posts::comment_id),
                 &said(&comment["body"]),
-            )
+            );
+            read.restricted = replies::hidden(comment);
+            read
         })
         .collect();
     let body = said(&issue["body"]);
@@ -448,6 +512,7 @@ async fn read_issue(forge: &Forge, number: u64) -> Result<Ticket, String> {
         parent: None,
         sprint: None,
         milestone: Some(said(&issue["milestone"]["title"])).filter(|m| !m.is_empty()),
+        custom_fields: Vec::new(),
     })
 }
 
@@ -474,24 +539,27 @@ pub(crate) fn signed_in_site(status: &str) -> Option<String> {
 /// That `acli` is there, signed in, and to the tracker's site: nothing is asked of Jira
 /// otherwise. `nothing` says what was not done then: `read` or `written`.
 async fn jira_site(site: &str, nothing: &str) -> Result<(), String> {
-    let status = match acli(&["jira", "auth", "status"]).await {
-        Err(Gh::Missing) => {
-            return Err(
-                "Flottille cannot find acli, Atlassian's command line: install it \
-                 (https://developer.atlassian.com/cloud/acli/) and sign in with `acli jira auth \
-                 login` to read Jira tickets; the rest of Flottille works without it"
-                    .into(),
-            );
+    let ran = acli(&["jira", "auth", "status"]).await;
+    if matches!(ran, Err(Gh::Missing)) {
+        return Err(
+            "Flottille cannot find acli, Atlassian's command line: install it \
+             (https://developer.atlassian.com/cloud/acli/) and sign in with `acli jira auth \
+             login` to read Jira tickets; the rest of Flottille works without it"
+                .into(),
+        );
+    }
+    let status = match &ran {
+        Ok((true, stdout, _)) => stdout.clone(),
+        _ => {
+            return Err(match forge::auth_of("acli", ran) {
+                forge::Auth::Unchecked(why) => forge::unchecked("acli", &why, nothing == "written"),
+                forge::Auth::NotSignedIn | forge::Auth::SignedIn => {
+                    "acli is not signed in to Jira: run `acli jira auth login` to read Jira \
+                     tickets; the rest of Flottille works without it"
+                        .into()
+                }
+            });
         }
-        Err(Gh::Failed(why)) => return Err(format!("acli cannot run: {why}")),
-        Ok((false, _, _)) => {
-            return Err(
-                "acli is not signed in to Jira: run `acli jira auth login` to read Jira \
-                 tickets; the rest of Flottille works without it"
-                    .into(),
-            );
-        }
-        Ok((true, stdout, _)) => stdout,
     };
     match signed_in_site(&status) {
         Some(active) if active == site => {}
@@ -618,6 +686,7 @@ fn work_item(key: &str, item: &Value, site: &str) -> Ticket {
         }),
         sprint: sprints::said_in(fields),
         milestone: versions::said_in(fields),
+        custom_fields: fields::held_in(item),
     }
 }
 
@@ -629,12 +698,15 @@ fn work_item_comments(fields: &Value) -> Vec<Comment> {
         .into_iter()
         .flatten()
         .map(|comment| {
-            comment_of(
+            let mut read = comment_of(
                 said(&comment["author"]["displayName"]),
                 comment["created"].as_str(),
                 comment["id"].as_str().map(str::to_owned),
                 &masked(&attached_text(&comment["body"], fields)),
-            )
+            );
+            read.account = comment["author"]["accountId"].as_str().map(str::to_owned);
+            read.restricted = replies::restriction(comment);
+            read
         })
         .collect()
 }
@@ -740,11 +812,7 @@ pub(crate) async fn acli(args: &[&str]) -> Result<(bool, String, String), Gh> {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )),
         Ok(Err(error)) => Err(Gh::Failed(error.to_string())),
-        Err(_) => Err(Gh::Failed(format!(
-            "acli {} took more than {} s",
-            args[..2].join(" "),
-            ACLI_TIME.as_secs()
-        ))),
+        Err(_) => Err(Gh::Failed(forge::no_answer(ACLI_TIME))),
     }
 }
 
@@ -904,10 +972,14 @@ struct TicketsCall {
     other: Option<String>,
     #[serde(rename = "kind")]
     link_kind: Option<String>,
-    /// `comment_edit`, `comment_delete`: the id of a comment an agent posted.
+    /// `reply`: the id of a comment. `comment_edit`, `comment_delete`: one an agent posted.
     comment: Option<String>,
-    /// `create` on Jira: the open sprint to put the work item in, by its name or its id, and the
-    /// work item it goes under.
+    /// `create`, `edit` on Jira: any field of the work item, keyed by its id or system key and
+    /// valued as Jira takes it: a creation's JSON `additionalAttributes` for `acli`, an edit's `fields` of
+    /// Jira's REST API (`acli`'s edit JSON reads none).
+    fields: Option<serde_json::Map<String, Value>>,
+    /// `create` on Jira: the open sprint to put the work item in, by its name or its id; `create`
+    /// and `edit` on Jira: the work item it goes under.
     sprint: Option<String>,
     parent: Option<String>,
     /// `sprints`: the board whose sprints are listed, by its name or its id.
@@ -925,6 +997,13 @@ struct TicketsCall {
     /// its offset; the duration before now when left out).
     duration: Option<String>,
     started: Option<String>,
+    /// `worklog_edit`, `worklog_delete`: the id of a worklog of the token's own account, as
+    /// `worklogs` gives it. `worklog_edit` takes `duration`, `started` and the new text, `comment`.
+    worklog: Option<String>,
+    /// `worklogs`: the last day of the range (`from` is its first), and whose worklogs: an account
+    /// id, or a name found among the people; the token's own account when left out.
+    to: Option<String>,
+    author: Option<String>,
     /// A write at the user's gesture (`written_for_user`): its comment is recorded by the id the
     /// tracker gave, never by its words. Not a field of the tool: an agent cannot ask for it.
     #[serde(skip)]
@@ -951,6 +1030,11 @@ impl TicketsCall {
     /// The assignee named, none for `null`.
     fn assigned_to(&self) -> Option<&str> {
         self.assignment().flatten()
+    }
+
+    /// The fields given, none when left out or empty.
+    fn fields_given(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.fields.as_ref().filter(|fields| !fields.is_empty())
     }
 
     /// The milestone named, none when left out or blank.
@@ -1015,10 +1099,13 @@ fn assignable(who: &str) -> bool {
 }
 
 /// The writes of `tickets`.
-const WRITES: [&str; 13] = [
+const WRITES: [&str; 16] = [
     "log_time",
+    "worklog_edit",
+    "worklog_delete",
     "create",
     "comment",
+    "reply",
     "edit",
     "close",
     "reopen",
@@ -1063,15 +1150,59 @@ pub fn unwritable(project: &Project, args: &Value) -> Option<String> {
     if let Some(why) = links::unwritable(project, action, args) {
         return Some(why);
     }
+    let fields = args["fields"]
+        .as_object()
+        .filter(|fields| !fields.is_empty());
+    if fields.is_some() && !["create", "edit"].contains(&action) {
+        return Some(format!(
+            "refused: tickets {action} takes no fields: fields is for create and edit"
+        ));
+    }
     let tracker = project.tracker.as_ref()?;
+    if fields.is_some() && matches!(tracker, ProjectTracker::Github { .. }) {
+        return Some(format!(
+            "refused: tickets {action} on GitHub takes no fields: they are Jira's"
+        ));
+    }
+    // A fix version is set once: by the milestone, by taking it away, or by the fields.
+    if ["create", "edit"].contains(&action)
+        && fields.is_some_and(|fields| fields.contains_key("fixVersions"))
+    {
+        let other = if args["milestone"]
+            .as_str()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            Some("milestone")
+        } else {
+            (args["remove_milestone"] == true).then_some("remove_milestone")
+        };
+        if let Some(other) = other {
+            return Some(format!(
+                "refused: fields.fixVersions and {other} both set the fix version: give one of \
+                 them"
+            ));
+        }
+    }
     if let Some(Err(why)) = args["ticket"].as_str().map(|text| accepted(project, text)) {
         return Some(format!("refused: {why}"));
     }
     if let Some(why) = unplannable(project, tracker, action, args) {
         return Some(why);
     }
+    if let Some(why) = replies::unwritable(tracker, action, args) {
+        return Some(why);
+    }
     if action == "log_time" {
         return worklog::unwritable(tracker, args);
+    }
+    if matches!(action, "worklog_edit" | "worklog_delete") {
+        return worklog::unwritable_change(tracker, action, args);
+    }
+    if action == "edit"
+        && worklog::through_api(args)
+        && let Some(why) = worklog::unwritable_edit(tracker)
+    {
+        return Some(why);
     }
     let named = args["status"]
         .as_str()
@@ -1129,16 +1260,15 @@ fn unplannable(
     };
     let nothing = "; nothing was written";
     match (action, given("parent"), given("sprint")) {
-        ("edit", Some(_), _) if jira => Some(format!(
-            "refused: acli's workitem edit has no parent (only workitem create --parent has): \
-             changing the parent of an existing work item needs Jira's REST API, which Flottille \
-             does not call yet (#382); the user changes it in Jira{nothing}"
-        )),
         ("edit", _, Some(_)) if jira => Some(format!(
             "refused: acli's workitem edit takes no sprint (it sets no custom field): moving an \
              existing work item to a sprint needs Jira's REST API, which Flottille does not call \
              yet (#382); the user moves it on the board{nothing}"
         )),
+        // A parent is set through Jira's REST API, the work item it goes under a Jira key.
+        ("edit", Some(parent), None) if jira => accepted(project, parent)
+            .err()
+            .map(|why| format!("refused: parent: {why}")),
         ("create", parent, sprint) if !jira && (parent.is_some() || sprint.is_some()) => {
             Some(format!(
                 "refused: tickets create on GitHub takes no {}: GitHub issues have no sprint, \
@@ -1152,17 +1282,27 @@ fn unplannable(
             }
             let typed = given("type").is_some();
             // A GitHub issue's milestone is a flag of `gh`, with no type to give.
-            let placed = match (sprint.is_some(), jira && given("milestone").is_some()) {
-                (true, true) => "sprint and milestone",
-                (true, false) => "sprint",
-                (false, true) => "milestone",
-                (false, false) => return None,
-            };
+            let placed: Vec<&str> = [
+                ("sprint", sprint.is_some()),
+                ("milestone", jira && given("milestone").is_some()),
+                (
+                    "fields",
+                    jira && args["fields"].as_object().is_some_and(|f| !f.is_empty()),
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, present)| *present)
+            .map(|(name, _)| name)
+            .collect();
+            if placed.is_empty() {
+                return None;
+            }
             (!typed).then(|| {
                 format!(
-                    "refused: tickets create with {placed} needs type: acli creates a work item \
-                     in a sprint or a version from a JSON definition, which takes no default \
-                     type; types lists them"
+                    "refused: tickets create with {} needs type: acli creates a work item in a \
+                     sprint or a version, or with fields, from a JSON definition, which takes no \
+                     default type; types lists them",
+                    and_listed(&placed)
                 )
             })
         }
@@ -1266,6 +1406,20 @@ fn types_said(types: &[WorkItemType]) -> String {
     and_listed(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+/// What to do with a field a work item type requires: `fields` lists them with their ids (when the
+/// project has the vault entry it reads them with), and it is Jira's refusal that names one
+/// otherwise. An id, not a name: Jira's REST takes no other key.
+const REQUIRED_FIELDS: &str = "give each required field in fields, keyed by its Jira id \
+    (customfield_10042; a system field by its key: priority, components) and valued as Jira \
+    takes it (a select: {\"value\": \"Major\"}, a user: {\"accountId\": \"...\"}), the values \
+    the refusal says it allows; tickets fields lists a type's fields with their ids, or ask the \
+    user for an id or a value not known";
+
+/// Whether the words of a refusal say a field is missing.
+fn required_said(refusal: &str) -> bool {
+    refusal.to_ascii_lowercase().contains("required")
+}
+
 /// Why a creation `acli` refused is, when the type named is not one of the project's, that type:
 /// Jira's own words say little of it, so the project's types are read and said.
 async fn refused_for_its_type(site: &str, project: &str, kind: &str, refusal: String) -> String {
@@ -1298,7 +1452,9 @@ async fn types(project: &Project, asked: &TicketsCall) -> Outcome {
             match work_item_types(site, in_project).await {
                 Ok(types) => Outcome::Done(format!(
                     "The work item types of {in_project} on {site} are {}. Give one of them, \
-                     spelled so, as type to create.",
+                     spelled so, as type to create. A type may require fields: tickets fields \
+                     lists them with their ids (add a kind for one type's), and a creation \
+                     refused for one names it too: {REQUIRED_FIELDS}.",
                     types_said(&types)
                 )),
                 Err(why) => Outcome::Failed(why),
@@ -1355,13 +1511,14 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
         }
     }
     let outcome = match asked.action.as_str() {
-        "people" => people::people(&project, &asked).await,
+        "people" => people::people(daemon, &project, &asked).await,
         "list" | "search" => listed(daemon, &project, &asked).await,
         "show" => match show(daemon, place, &project, &asked).await {
             Outcome::Done(text) => Outcome::Done(text + &events::subscriptions_text(daemon, agent)),
             other => other,
         },
         "types" => types(&project, &asked).await,
+        "fields" => fields::fields(daemon, &project, &asked).await,
         "link_types" => links::types(&project).await,
         "sprints" => sprints::listed(&project, &asked).await,
         "milestones" => milestones::listed(&project, &asked).await,
@@ -1379,14 +1536,15 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
         "subscribe" => events::subscribe(daemon, agent, place, &project, &asked).await,
         "unsubscribe" => events::unsubscribe(daemon, agent, &project, &asked),
         "time_spent" => worklog::time_spent(daemon, agent),
+        "worklogs" => worklogs::worklogs(daemon, &project, &asked).await,
         "create" => {
             let created = create(daemon, &project, &asked).await;
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
             created
         }
-        "comment" | "edit" | "close" | "reopen" | "status" | "link" | "unlink" | "comment_edit"
-        | "comment_delete" | "log_time" => {
+        "comment" | "reply" | "edit" | "close" | "reopen" | "status" | "link" | "unlink"
+        | "comment_edit" | "comment_delete" | "log_time" | "worklog_edit" | "worklog_delete" => {
             let key = match key_of(daemon, place, &project, &asked) {
                 Ok(key) => key,
                 Err(refusal) => return refusal,
@@ -1394,14 +1552,21 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
             let written = match asked.action.as_str() {
                 "status" => status(daemon, &project, &asked, &key).await,
                 "log_time" => worklog::log_time(daemon, &project, &asked, &key).await,
+                "worklog_edit" | "worklog_delete" => {
+                    worklog::change(daemon, &project, &asked, &key).await
+                }
                 "link" | "unlink" => links::link(&project, &asked, &key).await,
                 "comment_edit" | "comment_delete" => {
                     links::comment(daemon, &project, &asked, &key).await
                 }
+                "reply" => replies::reply(daemon, &project, &asked, &key).await,
                 _ => write(daemon, &project, &asked, &key).await,
             };
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
+            if matches!(written, Outcome::Done(_)) {
+                record_changes(daemon, &project, agent, &asked, &key);
+            }
             written
         }
         action => Outcome::Refused(format!(
@@ -1412,6 +1577,51 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
     match outcome {
         Outcome::Done(text) => Outcome::Done(text + &found),
         other => other,
+    }
+}
+
+/// The changes a `tickets` call made, once the tracker took it, for the rounds to say they were an
+/// agent's (`posts::record_change`): a closing, a reopening, a status, and the assignees put on or
+/// taken off a GitHub issue. A Jira assignee is named by an account, which no event names back:
+/// that change stays the tracker's to say.
+fn record_changes(daemon: &Daemon, project: &Project, agent: &str, asked: &TicketsCall, key: &Key) {
+    let Some((repository, item)) = events::item_of(project, key) else {
+        return;
+    };
+    let source = match key {
+        Key::Issue(_) => "github",
+        Key::Jira(_) => "jira",
+    };
+    let mut whats = Vec::new();
+    match asked.action.as_str() {
+        "close" => whats.push(crate::who::CLOSED.to_owned()),
+        "reopen" => whats.push("state:open".to_owned()),
+        "status" => whats.extend(
+            asked
+                .status
+                .as_ref()
+                .map(|status| format!("status:{status}")),
+        ),
+        "edit" if source == "github" => {
+            let named = |list: &Option<Vec<String>>, sign: char| -> Vec<String> {
+                list.iter()
+                    .flatten()
+                    .map(|login| format!("assignees:{sign}{}", login.trim_start_matches('@')))
+                    .collect()
+            };
+            whats.extend(named(&asked.assignees, '+'));
+            whats.extend(named(&asked.remove_assignees, '-'));
+        }
+        _ => {}
+    }
+    let on = (
+        project.name.as_str(),
+        source,
+        repository.as_str(),
+        item.as_str(),
+    );
+    for what in whats {
+        crate::posts::record_change(daemon, on, agent, &what);
     }
 }
 
@@ -1656,8 +1866,37 @@ async fn listed(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outc
             "({nulls} answered by acli as null, with nothing of them, are left out)\n"
         ));
     }
+    // A worklog date alone matches the worklogs of anyone: the work items of others show too.
+    if let Some(jql) = asked_jql
+        && jql.to_lowercase().contains("worklogdate")
+        && !restricts_worklog_author(jql)
+    {
+        text.push_str(
+            "(the JQL uses worklogDate without a worklogAuthor = or in: it matched anyone's \
+             worklogs on those days, not only the user's; tickets worklogs gives the user's own \
+             time with its durations)\n",
+        );
+    }
     text.push_str("tickets {\"action\": \"show\", \"ticket\": …} reads one.");
     Outcome::Done(text)
+}
+
+/// Whether a JQL keeps to some worklog authors: `worklogAuthor` followed by `=` or `in`. Not `!=`
+/// nor `not in`, which leave everyone else's worklogs in.
+fn restricts_worklog_author(jql: &str) -> bool {
+    let lower = jql.to_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("worklogauthor") {
+        rest = &rest[at + "worklogauthor".len()..];
+        let after = rest.trim_start();
+        let word_end = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        if after.starts_with('=') || &after[..word_end] == "in" {
+            return true;
+        }
+    }
+    false
 }
 
 /// The tickets the items' rounds keep, as a list keeps them: by state, label and assignee, the
@@ -2148,11 +2387,23 @@ async fn show(
     // `detail: full` and `fresh` read again, and keep what they read for the next show.
     let (read, age) = read_or_kept(daemon, project, &key, full || asked.fresh).await;
     match read {
-        Ok(ticket) => {
+        Ok(mut ticket) => {
             if held.is_some() && age.is_none() {
                 events::remember(daemon, project, &key, &ticket);
             }
-            Outcome::Done(ticket.text(full, asked.ticket.as_deref(), age))
+            // The threads are Jira's REST read (its `parentId`): drawn when the project has its
+            // entry, and said when they could not be read.
+            let unthreaded = match full {
+                true => replies::threaded(daemon, project, &key, &mut ticket).await,
+                false => None,
+            };
+            let text = ticket.text(full, asked.ticket.as_deref(), age);
+            Outcome::Done(match unthreaded {
+                Some(why) => {
+                    format!("{text}\n(The replies are not told from the comments: {why})\n")
+                }
+                None => text,
+            })
         }
         Err(problem) => Outcome::Failed(format!(
             "the ticket {} could not be read: {problem}",
@@ -2181,6 +2432,7 @@ async fn create(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outc
     if let Some(tracker @ ProjectTracker::Jira { site, projects, .. }) = &project.tracker {
         return create_work_item(
             daemon,
+            project,
             (&project.name, tracker),
             (site, projects),
             title,
@@ -2192,7 +2444,7 @@ async fn create(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outc
         Ok(forge) => forge,
         Err(refusal) => return refusal,
     };
-    if let Err(problem) = forge::signed_in().await {
+    if let Err(problem) = forge::signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let milestone = match milestones::chosen(&forge, asked.milestone_named()).await {
@@ -2262,14 +2514,17 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             if flagged.iter().all(|(_, names)| names.is_empty())
                 && asked.milestone_named().is_none()
                 && !asked.remove_milestone
+                && asked.fields_given().is_none()
+                && asked.parent.as_deref().is_none_or(|parent| parent.trim().is_empty())
                 // `null` takes a Jira assignee away; GitHub's are `assignees`.
                 && !(matches!(key, Key::Jira(_)) && asked.assignment().is_some()) =>
         {
-            return Outcome::Refused(
-                "refused: tickets edit needs title, body, labels, assignees or milestone: what \
-                 changes"
-                    .into(),
-            );
+            // Fields are Jira's.
+            let what = match key {
+                Key::Jira(_) => "title, body, labels, assignees, milestone, parent or fields",
+                Key::Issue(_) => "title, body, labels, assignees or milestone",
+            };
+            return Outcome::Refused(format!("refused: tickets edit needs {what}: what changes"));
         }
         _ => {}
     }
@@ -2283,13 +2538,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             ("--labels", flagged[0].1.join(",")),
             ("--remove-labels", flagged[1].1.join(",")),
         ];
-        return write_work_item(daemon, on, site, asked, (body, title), &labels).await;
+        return write_work_item(daemon, project, on, site, asked, (body, title), &labels).await;
     };
     let forge = match issues_of(project).await {
         Ok(forge) => forge,
         Err(refusal) => return refusal,
     };
-    if let Err(problem) = forge::signed_in().await {
+    if let Err(problem) = forge::signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let milestone = match milestones::chosen(&forge, asked.milestone_named()).await {
@@ -2532,6 +2787,7 @@ fn work_item_fields<'a>(
 /// set right after, with `edit`.
 async fn create_work_item(
     daemon: &Daemon,
+    project_of: &Project,
     (name, tracker): (&str, &ProjectTracker),
     (site, projects): (&str, &[String]),
     title: &str,
@@ -2546,6 +2802,31 @@ async fn create_work_item(
     }
     let labels = named(&asked.labels);
     let body = asked.body.as_deref().filter(|b| !b.trim().is_empty());
+    // A description that mentions someone is set through Jira's REST API once `acli` has created
+    // the work item without it: that `acli` keeps a mention node is not confirmed. Its people are
+    // asked of the site now, before anything is created.
+    let mut mentioning = None;
+    if let Some(text) = body {
+        let mut document = crate::adf::from_markdown(text);
+        if !crate::adf::mentions(&document).is_empty() {
+            let jira = match replies::signed_in(
+                daemon,
+                project_of,
+                site,
+                replies::mention_use("create").unwrap_or_default(),
+            )
+            .await
+            {
+                Ok(jira) => jira,
+                Err(refused) => return refused,
+            };
+            if let Err(outcome) = replies::verified(&jira, &mut document).await {
+                return outcome;
+            }
+            mentioning = Some((jira, document));
+        }
+    }
+    let body = body.filter(|_| mentioning.is_none());
     let kind = asked.kind.as_deref().filter(|k| !k.trim().is_empty());
     let parent = asked
         .parent
@@ -2574,10 +2855,12 @@ async fn create_work_item(
     let joined;
     // A sprint and a version are fields `acli` sets only from a JSON definition, which takes no
     // assignee of `@me`: it is set right after.
-    let from_json = sprint.is_some() || version.is_some();
+    let fields = asked.fields_given();
+    let from_json = sprint.is_some() || version.is_some() || fields.is_some();
     match from_json {
         true => {
-            let mut attributes = serde_json::Map::new();
+            // The fields as given first: what the dedicated arguments set is theirs.
+            let mut attributes = fields.cloned().unwrap_or_default();
             if let Some(sprint) = &sprint {
                 let field = match sprints::field_of(site, projects).await {
                     Ok(field) => field,
@@ -2638,7 +2921,7 @@ async fn create_work_item(
                 Some(kind) => refused_for_its_type(site, project, kind, why.clone()).await,
                 None => why.clone(),
             };
-            return Outcome::Failed(match (assignee, explained == why, from_json) {
+            let said = match (assignee, explained == why, from_json) {
                 // Its assignee is one reason acli may refuse it: said, and never left out to try
                 // again, which is the user's to decide.
                 (Some(who), true, false) => format!(
@@ -2648,6 +2931,28 @@ async fn create_work_item(
                     Value::from(masked(who))
                 ),
                 _ => explained,
+            };
+            if !required_said(&why) {
+                return Outcome::Failed(said);
+            }
+            // The fields the type requires and `fields` lacks, by id: read with the project's
+            // entry when it has one.
+            let lacked = match kind {
+                Some(kind) => {
+                    fields::lacked(
+                        daemon,
+                        project_of,
+                        (site, project),
+                        kind,
+                        asked.fields_given(),
+                    )
+                    .await
+                }
+                None => None,
+            };
+            return Outcome::Failed(match lacked {
+                Some(lacked) => format!("{said}; nothing was created; {lacked}; {REQUIRED_FIELDS}"),
+                None => format!("{said}; nothing was created; {REQUIRED_FIELDS}"),
             });
         }
     };
@@ -2694,6 +2999,20 @@ async fn create_work_item(
     if let Some(body) = body {
         let posted = crate::adf::round_trip(body);
         crate::posts::record_body(daemon, (name, "jira", "", key.as_str()), &posted);
+    }
+    // The description with its mentions, set now that the work item exists.
+    let mut described = Ok(());
+    if let Some((jira, document)) = &mentioning {
+        described = jira
+            .put(
+                &format!("issue/{key}"),
+                &json!({"fields": {"description": document}}),
+            )
+            .await;
+        if described.is_ok() {
+            let posted = crate::adf::to_markdown(document);
+            crate::posts::record_body(daemon, (name, "jira", "", key.as_str()), &posted);
+        }
     }
     let mut placed = String::new();
     let mut version_said = String::new();
@@ -2762,15 +3081,22 @@ async fn create_work_item(
         (None, _) => {}
     }
     placed.push_str(&version_said);
-    Outcome::Done(format!(
+    let opened = format!(
         "The ticket {key} was opened in {project}{placed}: https://{site}/browse/{key}{unset}{after}"
-    ))
+    );
+    match described {
+        Ok(()) => Outcome::Done(opened),
+        Err(why) => Outcome::Failed(format!(
+            "{opened}; but its description, with the mentions, was not set: {why}: set it with edit"
+        )),
+    }
 }
 
 /// `tickets comment`, `edit`, `close`, `reopen` and `status` of a Jira work item, once `acli` is
 /// checked to be signed in to the tracker's site.
 async fn write_work_item(
     daemon: &Daemon,
+    project: &Project,
     on: (&str, &str, &str, &str),
     site: &str,
     asked: &TicketsCall,
@@ -2778,17 +3104,81 @@ async fn write_work_item(
     labels: &[(&str, String)],
 ) -> Outcome {
     let key = on.3;
-    if let Err(problem) = jira_site(site, "written").await {
+    let action = asked.action.as_str();
+    // Words that mention someone go through Jira's REST API with the project's entry: that `acli`
+    // keeps a mention node is not confirmed. A comment is posted so, with no call to `acli`; an
+    // edit sets the description so, and `acli` does the rest if there is any.
+    let mentioning = body
+        .map(crate::adf::from_markdown)
+        .filter(|document| !crate::adf::mentions(document).is_empty());
+    let mut description = None;
+    match (action, mentioning) {
+        ("comment", Some(document)) => {
+            return replies::comment_with_mentions(
+                daemon,
+                project,
+                on,
+                site,
+                (document, asked.by_id_only),
+            )
+            .await;
+        }
+        ("edit", Some(document)) => description = Some(document),
+        _ => {}
+    }
+    let acli_has_work = action != "edit"
+        || title.is_some()
+        || asked.assignment().is_some()
+        || labels.iter().any(|(_, names)| !names.is_empty())
+        || (body.is_some() && description.is_none());
+    if acli_has_work && let Err(problem) = jira_site(site, "written").await {
         return Outcome::Failed(problem);
     }
-    let action = asked.action.as_str();
+    let described = description.is_some();
     let mut args = vec!["jira", "workitem"];
     match action {
         "comment" => args.extend(["comment", "create", "--key", key]),
         "edit" => args.extend(["edit", "--key", key]),
         _ => return transition(site, key, asked).await,
     }
-    let file = match body.map(|body| AdfFile::of(daemon, body)).transpose() {
+    // The fields, the parent and the fix version go first, through Jira's REST API (`acli` takes
+    // none of them on an edit): a refusal of them leaves the rest unwritten.
+    let mut fielded = false;
+    let mut set = String::new();
+    if action == "edit" {
+        let mut through_api = match api_edit(project, asked, key).await {
+            Ok(through_api) => through_api,
+            Err(outcome) => return outcome,
+        };
+        if let Some(document) = description {
+            through_api
+                .get_or_insert_with(serde_json::Map::new)
+                .insert("description".into(), document);
+        }
+        if let Some(through_api) = through_api {
+            set = set_said(&through_api);
+            match edited_through_api(daemon, project, site, key, through_api).await {
+                Ok(Some(text)) => crate::posts::record_body(daemon, on, &text),
+                Ok(None) => {}
+                Err(refusal) => return Outcome::Failed(refusal),
+            }
+            fielded = true;
+        }
+    }
+    if fielded {
+        let more = title.is_some()
+            || (body.is_some() && !described)
+            || asked.assignment().is_some()
+            || labels.iter().any(|(_, names)| !names.is_empty());
+        if !more {
+            return Outcome::Done(format!("{key} was changed."));
+        }
+    }
+    let file = match body
+        .filter(|_| !described)
+        .map(|body| AdfFile::of(daemon, body))
+        .transpose()
+    {
         Ok(file) => file,
         Err(why) => return Outcome::Failed(why),
     };
@@ -2807,7 +3197,7 @@ async fn write_work_item(
     if action == "edit" {
         args.push("--yes");
     }
-    match acli_run(&args).await {
+    let outcome = match acli_run(&args).await {
         Ok(_) if action == "comment" => {
             if let Some(body) = body {
                 let posted = crate::adf::round_trip(body);
@@ -2837,13 +3227,122 @@ async fn write_work_item(
             ))
         }
         Ok(_) => {
-            if let (Some(body), "edit") = (body, action) {
+            if let (Some(body), "edit", false) = (body, action, described) {
                 crate::posts::record_body(daemon, on, &crate::adf::round_trip(body));
             }
             Outcome::Done(format!("{key} was changed."))
         }
         Err(why) => Outcome::Failed(why),
+    };
+    match outcome {
+        // What the API set stays set: said, so that the work item is not taken for untouched.
+        Outcome::Failed(why) if fielded => Outcome::Failed(format!(
+            "{why}; {set} before: they are changed, the rest is not"
+        )),
+        other => other,
     }
+}
+
+/// What a `PUT` of `fields` sets, for "was set before": the fields as given, the parent and the
+/// fix version, each said once.
+fn set_said(fields: &serde_json::Map<String, Value>) -> String {
+    let mut named = Vec::new();
+    if fields
+        .keys()
+        .any(|key| !["parent", "fixVersions", "description"].contains(&key.as_str()))
+    {
+        named.push("its fields");
+    }
+    if fields.contains_key("description") {
+        named.push("its description");
+    }
+    if fields.contains_key("parent") {
+        named.push("its parent");
+    }
+    if fields.contains_key("fixVersions") {
+        named.push("its fix version");
+    }
+    format!(
+        "{} {}",
+        and_listed(&named),
+        if named.len() > 1 {
+            "were set"
+        } else {
+            "was set"
+        }
+    )
+}
+
+/// What an edit of a Jira work item sets through the REST API, as its `fields`: the fields as
+/// given, the parent and the fix version (what the dedicated arguments set is theirs, as on a
+/// creation). None when the edit sets none of them. The version is found among those of the work
+/// item's project first: `Err` is the outcome, before anything is written: a refusal of what was
+/// asked, a failure of what was read to know it.
+async fn api_edit(
+    project: &Project,
+    asked: &TicketsCall,
+    key: &str,
+) -> Result<Option<serde_json::Map<String, Value>>, Outcome> {
+    let mut fields = asked.fields_given().cloned().unwrap_or_default();
+    if let Some(parent) = asked
+        .parent
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let parent = accepted(project, parent)
+            .map_err(|why| Outcome::Refused(format!("refused: parent: {why}")))?;
+        fields.insert("parent".into(), json!({"key": parent.text()}));
+    }
+    if let Some(named) = asked.milestone_named() {
+        let Some(ProjectTracker::Jira { site, .. }) = &project.tracker else {
+            return Ok(None);
+        };
+        let version = versions::chosen_among(site, key.split('-').next().unwrap_or(key), named)
+            .await
+            .map_err(|why| Outcome::Failed(format!("{why}; nothing was written")))?
+            .map_err(|why| Outcome::Refused(format!("refused: {why}; nothing was written")))?;
+        fields.insert("fixVersions".into(), json!([{"name": version.name}]));
+    } else if asked.remove_milestone {
+        fields.insert("fixVersions".into(), json!([]));
+    }
+    Ok((!fields.is_empty()).then_some(fields))
+}
+
+/// `PUT /rest/api/3/issue/<key>` with the project's tracker entry: the fields of a work item set
+/// as given, or why Jira did not set them. The daemon puts the secret; it goes to the tracker's
+/// site alone and is in no answer.
+/// A description among them is asked of the site first, as to its mentions: what it holds as
+/// words is given back, for the record of what an agent posted.
+async fn edited_through_api(
+    daemon: &Daemon,
+    project: &Project,
+    site: &str,
+    key: &str,
+    mut fields: serde_json::Map<String, Value>,
+) -> Result<Option<String>, String> {
+    let (jira, _, _) = worklogs::signed_in(
+        daemon,
+        project,
+        site,
+        worklog::no_entry_to(
+            "change a work item's fields or parent with",
+            "changes work items",
+        ),
+    )
+    .await
+    // Nothing was sent: a refusal before the request says it, and `put` says what it knows.
+    .map_err(|why| format!("{why}; nothing was written"))?;
+    let mut text = None;
+    if let Some(document) = fields.get_mut("description") {
+        replies::verified(&jira, document)
+            .await
+            .map_err(replies::text_of)?;
+        text = Some(crate::adf::to_markdown(document));
+    }
+    jira.put(&format!("issue/{key}"), &json!({"fields": fields}))
+        .await?;
+    Ok(text)
 }
 
 /// The id of the comment just posted with `text` on the work item `on`, from a read right after
@@ -3159,7 +3658,7 @@ async fn status(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &K
         Ok(forge) => forge,
         Err(refusal) => return refusal,
     };
-    if let Err(problem) = forge::signed_in().await {
+    if let Err(problem) = forge::signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let (repo, slug, number) = (forge.gh_repository(), forge.slug(), number.to_string());
@@ -3539,6 +4038,7 @@ fn listed_issue(repo: &str, repository: &str, issue: &Value) -> Option<crate::it
             .as_str()
             .and_then(crate::session_read::form),
         detailed: false,
+        merged_by: None,
     })
 }
 
@@ -3577,9 +4077,22 @@ async fn changed_work_items(
         .iter()
         .filter_map(|item| item["key"].as_str().map(masked))
         .collect();
+    // Those of the user's that are assigned to them, not only reported by them: one assigned to
+    // someone else blocks the session that waits on it (`blocked`).
+    let (assigned, assigned_nulls) = jira_search(
+        &format!("{query} AND assignee = currentUser() ORDER BY updated DESC"),
+        "key,summary",
+    )
+    .await
+    .map_err(|error| format!("{MINE_UNKNOWN}: {error}"))?;
+    let assigned: Vec<String> = assigned
+        .iter()
+        .filter_map(|item| item["key"].as_str().map(masked))
+        .collect();
     let cut = items.len() >= JIRA_ALL || mine.len() >= JIRA_ALL;
     let logged = json!({"tracker": key, "listed": items.len(), "mine": mine.len(),
-        "nulls": nulls + mine_nulls, "cut": cut, "bound": JIRA_ALL});
+        "assigned": assigned.len(), "nulls": nulls + mine_nulls + assigned_nulls, "cut": cut,
+        "bound": JIRA_ALL});
     let fetched = items
         .iter()
         // An item whose `self` names another site is not the tracker's (`list_work_items`).
@@ -3591,6 +4104,15 @@ async fn changed_work_items(
             let fields = &item["fields"];
             let key = masked(item["key"].as_str()?);
             let name = |value: &Value| Some(said(value)).filter(|name| !name.is_empty());
+            let mut details = json!({
+                "status": name(&fields["status"]["name"]),
+                "type": name(&fields["issuetype"]["name"]),
+                "priority": name(&fields["priority"]["name"]),
+                "category": name(&fields["status"]["statusCategory"]["key"]),
+            });
+            if mine.contains(&key) {
+                details["assigned_to_me"] = json!(assigned.contains(&key));
+            }
             Some(crate::items::Fetched {
                 item: flottille_core::item::Item {
                     project: String::new(),
@@ -3618,18 +4140,14 @@ async fn changed_work_items(
                         .collect(),
                     updated_at: fields["updated"].as_str().map(masked),
                     seen_at: 0,
-                    details: json!({
-                        "status": name(&fields["status"]["name"]),
-                        "type": name(&fields["issuetype"]["name"]),
-                        "priority": name(&fields["priority"]["name"]),
-                        "category": name(&fields["status"]["statusCategory"]["key"]),
-                    }),
+                    details,
                     checks: Vec::new(),
                 },
                 comments: Vec::new(),
                 reviews: Vec::new(),
                 created_at: fields["created"].as_str().and_then(crate::items::time_ms),
                 detailed: false,
+                merged_by: None,
             })
         })
         .collect();

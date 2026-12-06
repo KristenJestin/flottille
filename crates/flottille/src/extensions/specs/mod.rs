@@ -259,6 +259,23 @@ fn its_session(daemon: &Daemon, agent: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the agent is a session Specs started to write a spec (`its_session`, a development
+/// left out), read without a write lock: what the usage counts as `spec`.
+pub(super) fn writes_a_spec(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| {
+            store.read_space(EXTENSION.name, |tables| {
+                Ok(tables.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM ext_specs_specs WHERE writer = ?1 AND \
+                     writer_called = 0)",
+                    params![agent],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// The fact `agent.tree` gives of a session Specs started, while Specs is active in its project:
 /// the spec it writes or develops.
 fn spec_of_session(daemon: &Daemon, agent: &str) -> Option<Value> {
@@ -2587,8 +2604,11 @@ fn changes_said(data: &Value) -> String {
     };
     let mut said = Vec::new();
     for (key, change) in data["changes"].as_object().into_iter().flatten() {
+        let by = crate::who::said(&change["actor"], "tracker")
+            .map(|said| format!(", {said}"))
+            .unwrap_or_default();
         said.push(format!(
-            "Its {key} changed from {} to {}.",
+            "Its {key} changed from {} to {}{by}.",
             text(&change["from"]),
             text(&change["to"])
         ));

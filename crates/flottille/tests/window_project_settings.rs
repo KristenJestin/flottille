@@ -3,7 +3,7 @@
 //! Features tab a list that opens a page for each project-scoped feature. On GPUI's test platform
 //! in front of a real daemon in temporary folders. No window opens on a screen.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,8 +14,9 @@ use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
+use gpui_kit::base::input::Backspace;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The tabs, in order.
@@ -198,6 +199,174 @@ fn listed(user: &User, name: &str) -> Value {
         .unwrap()
 }
 
+/// Whether a project's settings modal is drawn open.
+fn project_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("project-settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+/// The project page shown, if one is.
+fn project_page_id(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui_kit::EntityId> {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .map(|page| page.entity_id())
+    })
+}
+
+#[gpui_kit::test]
+fn a_project_s_settings_open_as_a_modal(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        project_page_id(&shell, cx).is_some()
+    });
+    settle(cx);
+    let page = project_page_id(&shell, cx);
+
+    // The page's Settings: a modal over the project's page, which stays behind it.
+    click(cx, "project-settings");
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).project_settings_page().is_some()
+        })
+    });
+    settle(cx);
+    assert!(project_modal_open(cx), "a modal");
+    assert_eq!(
+        label(cx, "project-settings-dialog-title").as_deref(),
+        Some("app")
+    );
+    assert!(visible(cx, "project-settings-tabs-repositories"));
+    assert_eq!(
+        project_page_id(&shell, cx),
+        page,
+        "the project's page stays behind"
+    );
+
+    // Escape closes it, and the page is where it was.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!project_modal_open(cx));
+    assert!(shell.read_with(cx, |s, cx| {
+        s.main().read(cx).project_settings_page().is_none()
+    }));
+    assert_eq!(project_page_id(&shell, cx), page);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Project("app".into()))
+    );
+
+    // A click outside it closes it too.
+    click(cx, "project-settings");
+    settle(cx);
+    assert!(project_modal_open(cx));
+    cx.update(|window, cx| {
+        window.click_at(
+            "project-settings-dialog-scrim",
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        )
+    });
+    settle(cx);
+    assert!(!project_modal_open(cx), "a click outside closes it");
+}
+
+#[gpui_kit::test]
+fn a_modal_replacing_another_lets_it_leave_with_its_motion(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Project("app".into()), window, cx)
+    });
+    until(&shell, cx, "the project's page is shown", |cx| {
+        project_page_id(&shell, cx).is_some()
+    });
+    settle(cx);
+    let page = project_page_id(&shell, cx);
+    click(cx, "project-settings");
+    settle(cx);
+    assert!(project_modal_open(cx));
+
+    // A link of the project's settings opens Settings (a feature off there): the project's modal
+    // folds out with the kit's motion while Settings comes in, never gone in one frame.
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_at(
+            flottille_window::settings::Reveal::Feature("review".into()),
+            window,
+            cx,
+        )
+    });
+    run_for(Duration::from_millis(48), cx);
+    assert!(
+        present(cx, "project-settings-dialog"),
+        "the project's modal is still leaving"
+    );
+    assert!(present(cx, "settings-dialog"), "Settings is coming");
+    settle(cx);
+    assert!(!present(cx, "project-settings-dialog"), "it left");
+    assert!(visible(cx, "settings-dialog-title"));
+
+    // Escape closes Settings, back to the page under both: the project's page, as it was.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "settings-dialog-title"));
+    assert!(!project_modal_open(cx));
+    assert_eq!(project_page_id(&shell, cx), page);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Project("app".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's row is listed", |cx| {
+        present(cx, "project-app")
+    });
+    settle(cx);
+    cx.update(|window, cx| window.right_click("project-app", cx));
+    settle(cx);
+    // Settings… comes first, before Hide on this machine.
+    let (settings, hide) = cx.update(|window, _| {
+        (
+            window.find("project-open-settings-app").bounds(),
+            window.find("project-hide-app").bounds(),
+        )
+    });
+    assert!(settings.top() < hide.top(), "Settings… first");
+    assert_eq!(
+        label(cx, "project-open-settings-app-label").as_deref(),
+        Some("Settings…")
+    );
+    click(cx, "project-open-settings-app");
+    until(&shell, cx, "the project's settings are open", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_settings_page()
+                .is_some_and(|page| page.read(cx).name() == "app")
+        })
+    });
+    settle(cx);
+    assert!(project_modal_open(cx), "as a modal");
+}
+
 #[gpui_kit::test]
 fn project_settings_have_five_tabs_and_open_on_repositories(cx: &mut TestAppContext) {
     let user = user();
@@ -307,17 +476,19 @@ fn the_folder_offers_as_in_settings_with_the_folder_it_gives(cx: &mut TestAppCon
         Some("A folder for this project")
     );
 
-    // The field unfolds under the second choice only.
+    // The second choice opens its dialog: no field on the page.
     assert!(!visible(cx, "workspaces-path-app"));
     click(cx, "workspaces-choice-app-own");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
     assert!(visible(cx, "workspaces-path-app"));
-    // No Save at rest: it unfolds once what is typed differs.
-    assert!(
-        !present(cx, "workspaces-save-app"),
-        "Save only once changed"
+    // Closed with nothing saved, the choice goes back to what is kept.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-path-app"), "closed again");
+    assert_eq!(
+        folder.read_with(cx, |folder, _| folder.place()),
+        flottille_window::workspaces_folder::Place::Data
     );
-    click(cx, "workspaces-choice-app-data");
-    assert!(!visible(cx, "workspaces-path-app"), "folded away again");
 }
 
 #[gpui_kit::test]
@@ -990,5 +1161,232 @@ fn a_project_overrides_a_subject_and_goes_back_to_settings(cx: &mut TestAppConte
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,
         "nothing moves at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn the_project_settings_say_why_the_agent_is_not_lent(cx: &mut TestAppContext) {
+    // The account's `~/.ssh` is a link, which cannot be kept read-only to runs: the user's SSH
+    // agent is then lent to no push.
+    let user = user();
+    let home = user.path("home");
+    std::fs::create_dir_all(user.path("elsewhere")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(user.path("elsewhere"), home.join(".ssh")).unwrap();
+    project(&user, "app");
+    let settings = user
+        .call("project.settings", json!({"name": "app"}))
+        .unwrap();
+    let why = settings["pushes_unlent"].as_str().unwrap_or_default();
+    assert!(why.contains("is not a folder"), "{settings}");
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, "app", cx);
+
+    assert!(visible(cx, "project-settings-unlent"));
+    let said = label(cx, "project-settings-unlent").unwrap_or_default();
+    assert!(said.contains("over SSH are refused"), "{said}");
+    assert!(said.contains("is not a folder"), "the reason: {said}");
+    assert!(said.contains("flottille doctor"), "what to do: {said}");
+}
+
+#[gpui_kit::test]
+fn the_window_says_why_a_push_is_not_lifted_without_landlock(cx: &mut TestAppContext) {
+    // A kernel without Landlock, as a test build can play it: no push the gate lets through is
+    // run outside the sandbox, over SSH or not.
+    let user = user().with_env("FLOTTILLE_TEST_NO_LANDLOCK", "1");
+    project(&user, "app");
+    let settings = user
+        .call("project.settings", json!({"name": "app"}))
+        .unwrap();
+    let why = settings["pushes_unlifted"].as_str().unwrap_or_default();
+    assert!(why.contains("no Landlock"), "{settings}");
+    assert!(
+        why.contains("the folder a push runs from"),
+        "one sentence, no run of spaces: {why}"
+    );
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, "app", cx);
+
+    assert!(visible(cx, "project-settings-unlent"));
+    let said = label(cx, "project-settings-unlent").unwrap_or_default();
+    assert!(said.contains("No push an agent asks for"), "{said}");
+    assert!(
+        !said.contains("over SSH"),
+        "every push, not SSH's alone: {said}"
+    );
+    assert!(said.contains("no Landlock"), "the reason: {said}");
+    assert!(said.contains("terminal of your own"), "what to do: {said}");
+    assert!(said.contains("flottille doctor"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    tab(cx, "workspaces");
+    let folder = page.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the folder is read", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder().is_some())
+    });
+    settle(cx);
+
+    // A folder for this project is typed in a dialog over the project's settings, never on the
+    // page.
+    click(cx, "workspaces-choice-app-own");
+    assert!(
+        visible(cx, "workspaces-dialog-app-title"),
+        "the dialog opened"
+    );
+    assert!(
+        visible(cx, "workspaces-path-app"),
+        "its field is in the dialog"
+    );
+    assert!(
+        project_modal_open(cx),
+        "the project's settings stay behind it"
+    );
+    let trees = user.path("trees");
+    let typed = format!("{}/<project>", trees.display());
+    let made = format!("{}/app", trees.display());
+    let field = folder
+        .read_with(cx, |folder, _| folder.field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value(&typed, window, cx));
+    settle(cx);
+    click(cx, "workspaces-save-app");
+    until(&shell, cx, "the project's own folder is kept", |cx| {
+        folder.read_with(cx, |folder, _| folder.folder() == Some(made.as_str()))
+    });
+    settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    assert!(!present(cx, "workspaces-dialog-app-title"), "closed");
+    assert!(!present(cx, "workspaces-path-app"), "no field on the page");
+    assert_eq!(label(cx, "workspaces-own-app"), Some(typed.clone()));
+    click(cx, "workspaces-change-app");
+    assert!(visible(cx, "workspaces-dialog-app-title"));
+    // Escape closes the dialog first, and the project's settings stay open.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!present(cx, "workspaces-dialog-app-title"));
+    assert!(project_modal_open(cx));
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(
+        text.contains(&format!("workspaces_root = \"{typed}\"")),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, "app", cx);
+    // No text field is on the page of any tab: each is in a dialog. The rules editor is the one
+    // exception, a document edited in place (rule 13). Every text field is a tab stop that takes
+    // the input's actions: the focus goes round every stop of the window, and those within the
+    // settings' modal, which takes the focus as it opens, are counted.
+    let modal = cx
+        .update(|window, cx| window.focused(cx))
+        .expect("the settings' modal takes the focus");
+    for key in TABS.into_iter().chain(["vault"]) {
+        tab(cx, key);
+        let rules = page.read_with(cx, |page, cx| {
+            page.rules()
+                .read(cx)
+                .field()
+                .map(|field| field.read(cx).focus_handle(cx))
+        });
+        cx.update(|window, cx| window.focus(&modal, cx));
+        let mut seen = Vec::new();
+        let mut typed = 0;
+        for _ in 0..400 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let Some(focused) = cx.update(|window, cx| window.focused(cx)) else {
+                break;
+            };
+            if seen.contains(&focused) {
+                break;
+            }
+            seen.push(focused.clone());
+            let field = cx.update(|window, cx| {
+                modal.contains(&focused, window) && window.is_action_available(&Backspace, cx)
+            });
+            if field && rules.as_ref() != Some(&focused) {
+                typed += 1;
+            }
+        }
+        assert_eq!(typed, 0, "text fields typed in place on {key}");
+    }
+
+    // Each value shows on its row with Edit, which opens its dialog.
+    for (key, value, edit, dialog, field) in [
+        (
+            "workspaces",
+            "branch-prefix-value-app",
+            "branch-prefix-edit-app",
+            "branch-prefix-dialog-app-title",
+            "branch-prefix-input-app",
+        ),
+        (
+            "workspaces",
+            "branch-format-value-app",
+            "branch-format-edit-app",
+            "branch-format-dialog-app-title",
+            "branch-format-input-app",
+        ),
+        (
+            "instructions",
+            "message-checks-value-app",
+            "message-checks-edit-app",
+            "message-checks-dialog-app-title",
+            "message-checks-text-app",
+        ),
+        (
+            "instructions",
+            "commit-checks-pre-commit-value-app-.",
+            "commit-checks-pre-commit-edit-app-.",
+            "commit-checks-dialog-app-title",
+            "commit-checks-pre-commit-text-app-.",
+        ),
+        (
+            "instructions",
+            "pull-request-template-value-app",
+            "pull-request-template-edit-app",
+            "pull-request-template-dialog-app-title",
+            "pull-request-template-text-app",
+        ),
+    ] {
+        tab(cx, key);
+        assert!(visible(cx, value), "{value}");
+        click(cx, edit);
+        assert!(visible(cx, dialog), "{dialog}");
+        assert!(visible(cx, field), "{field}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!present(cx, dialog), "{dialog} closed");
+        assert!(project_modal_open(cx));
+    }
+
+    // The prefix is saved from its dialog, which closes, and the row says the new value.
+    tab(cx, "workspaces");
+    click(cx, "branch-prefix-edit-app");
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| field.set_value("team", window, cx));
+    settle(cx);
+    click(cx, "branch-prefix-save-app");
+    until(&shell, cx, "the daemon keeps the prefix", |cx| {
+        page.read_with(cx, |page, _| page.branch_prefix() == Some("team"))
+    });
+    settle(cx);
+    assert!(!present(cx, "branch-prefix-dialog-app-title"), "closed");
+    assert_eq!(
+        label(cx, "branch-prefix-value-app").as_deref(),
+        Some("team")
     );
 }

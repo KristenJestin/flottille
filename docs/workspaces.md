@@ -50,7 +50,9 @@ the same way, with `branch` (and `base`, as `--base` does): its card says the br
 the branch made. When the project has a branch format (`docs/projects.md`), a branch the workspace
 starts must match it, named or the default, or creation is refused naming the pattern; a branch
 every repository resumes is taken as it is. Creation is refused when the project has a workspace of that
-name, when the folder exists, or when the branch is checked out in a checkout of one of the
+name, when the folder exists, when the daemon cannot make the workspaces folder or write in it
+(`/srv/nowhere/app: permission denied`, checked before any fetch, nothing recorded; the session
+that asked says it), or when the branch is checked out in a checkout of one of the
 repositories, the main one or another worktree (`the branch feature/x is checked out in <folder>
 for web: …`, naming it).
 
@@ -141,7 +143,8 @@ stale cache once based a branch on `main` instead of `develop`: the line is ther
 taken without a fetch is never silent. Only a repository with none of its base branches, on the
 remote or of its own, is refused; when the branch is one chosen (`--base`, the agent's `base`), the
 refusal says so and names the base rule of the repository, the branches to choose from. What a
-pull request of the workspace targets by default is this base.
+pull request of the workspace targets by default is this base. It moves only when the forge says where the pull request goes
+(`docs/forges.md`, "A workspace's base").
 
 With `--offline`, nothing is fetched: the first branch of the rule that has a tracking ref is the
 base, as it is, and its age is said (from git's reflog of the tracking ref; unknown when git kept
@@ -175,6 +178,44 @@ URL; JWTs and the tokens of the usual forges, registries and providers). A works
 
 Copies and links are Flottille's own actions, done for the setup the user wrote; they never go
 through the agents' gate.
+
+### How long it took
+
+A workspace's making is a measure before it is anything else: every part of it is timed, and
+nothing is reordered, skipped, cached or made parallel because of it.
+
+- **Per repository, the fetch**: from the listing of the remote's branches to the end of the fetch
+  (`git ls-remote --heads`, then `git fetch`), kept in the repository's base as `fetch`: when it
+  started, how long it took and its outcome (`fetched`, or `failed` when the remote could not be
+  listed or fetched or held none of the base branches, the base's `note` then saying where it
+  started from). A creation `--offline`, or from a repository with no remote, reached nothing and
+  has none. It is taken before the workspace exists, so it is written with the workspace.
+- **Per step, its own time**: the `worktree` step of each repository (`git worktree add`), each
+  `copy`, `link`, `root_entries` and `run`, kept with the step's state in its `duration_ms`, with
+  `started_at` for when it began. It runs from the moment the step is marked `running`, so what it
+  waits for first (the services a task needs, the agent folders put back after) is part of what it
+  costs. A failed step is timed too; a step put back to pending forgets its duration with its
+  state, and is timed again when it runs again.
+- **The total, from the request to ready**: `total_ms` in `workspace.show`, from the workspace's
+  creation (`created_at` is the time of the request, before the fetches) to the end of its
+  preparation (`ready_at`). A preparation resumed after a failure counts the wait.
+
+The durations of the parts come from a monotonic clock (`Instant`), which a change of the machine's
+clock cannot bend; the timestamps beside them (`started_at`, `ended_at`, `created_at`, `ready_at`)
+are the wall clock's, and so is the total, which has to span a restart of the daemon.
+
+A fetch that failed is said to have failed (`failed after 3.0 s`), never to have reached the
+remote; the listing and the fetch are one measure, so a failure is not named for one of them.
+
+They are said where the steps are: `workspace show` (`pnpm install · 1 min 42 s`, and `Ready in
+2 min 10 s, from the request.`), the `workspace` tool's `show`, the `workspace.ready` event (the
+total and the three slowest parts, fetches included) and the window: the setup lines of a workspace
+being prepared say each step's time (one done its duration, one running its time so far, ticking
+only while it runs). Once it is ready, the setup block folds away and the line under its name says
+`ready in 4.2s`, which comes in with its separator as the last step ends; under it a folded line,
+`How long it took`, unfolds the fetch of each repository and every step, the checkouts included,
+each with its duration. The window says durations as it
+does elsewhere (`0.4s`, `38s`, `4m`).
 
 ### Resuming
 

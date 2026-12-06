@@ -2,10 +2,11 @@
 //! ([`SessionPage`]).
 
 use crate::state::Status;
-use gpui_design_system::{Type, palette, presence_of, space};
+use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
+    div, px,
 };
 
 use crate::composer::Composer;
@@ -30,7 +31,10 @@ pub enum Page {
     },
     Session {
         id: String,
+        /// The session's own title, which names it on its page beside the header.
         title: String,
+        /// What its page header says: its sidebar row's first line (#1661).
+        header: String,
         place: Place,
         /// The model the session's row reads.
         status: Entity<Status>,
@@ -47,10 +51,6 @@ pub enum Page {
     },
     /// The services of the machine.
     Services,
-    /// A project's progress: its milestones and their tickets.
-    Progress {
-        name: String,
-    },
 }
 
 pub struct MainArea {
@@ -67,8 +67,6 @@ pub struct MainArea {
     project_settings: Option<Entity<ProjectSettingsPage>>,
     /// The open spec's page.
     spec: Option<Entity<SpecPage>>,
-    /// The open project's Progress page.
-    progress: Option<Entity<ProgressPage>>,
     /// The services page, one for the window's life.
     services: Entity<ServicesPage>,
     /// Since when Flottille has not answered the window, in ms after the epoch: said in a banner
@@ -81,6 +79,20 @@ pub struct MainArea {
     restarted: bool,
     /// Whether Flottille was read once: until then, an empty page says nothing of the projects.
     read: bool,
+    /// Whether Flottille can be reached: when it cannot, the page does not wait for it.
+    reachable: bool,
+    /// A page of another machine waits for that machine's first read: its pane is a skeleton.
+    reading: bool,
+    /// The machine of the page shown does not answer: the page says so, nothing else does.
+    machine_silent: Option<String>,
+    /// Settings or a project's settings, open as a modal over the page, which stays (#1145).
+    modal: Option<Page>,
+    /// The last modal opened, drawn while it closes.
+    last_modal: Option<Page>,
+    /// The project's settings of the last modal, drawn while it closes.
+    last_project_settings: Option<Entity<ProjectSettingsPage>>,
+    /// The modal another one replaced, drawn while it folds out, with its project's settings.
+    leaving: Option<(Page, Option<Entity<ProjectSettingsPage>>)>,
 }
 
 impl MainArea {
@@ -99,12 +111,42 @@ impl MainArea {
             settings,
             project_settings: None,
             spec: None,
-            progress: None,
             services,
             not_answering: None,
             restarting: false,
             restarted: false,
             read: false,
+            reachable: true,
+            reading: false,
+            machine_silent: None,
+            modal: None,
+            last_modal: None,
+            last_project_settings: None,
+            leaving: None,
+        }
+    }
+
+    /// The Settings of the machine whose pages are in front: each machine has its own.
+    pub fn set_settings(&mut self, settings: Entity<SettingsPage>, cx: &mut Context<Self>) {
+        if self.settings != settings {
+            self.settings = settings;
+            cx.notify();
+        }
+    }
+
+    /// Whether the page shown waits for its machine's first read.
+    pub fn set_reading(&mut self, reading: bool, cx: &mut Context<Self>) {
+        if self.reading != reading {
+            self.reading = reading;
+            cx.notify();
+        }
+    }
+
+    /// What the page shown says of its machine that does not answer, `None` once it does.
+    pub fn set_machine_silent(&mut self, said: Option<String>, cx: &mut Context<Self>) {
+        if self.machine_silent != said {
+            self.machine_silent = said;
+            cx.notify();
         }
     }
 
@@ -116,6 +158,20 @@ impl MainArea {
             self.not_answering = since;
             cx.notify();
         }
+    }
+
+    /// Whether the link reaches Flottille: until it has been read, the page shows a skeleton
+    /// while it does, and the "reconnecting" of the top bar speaks for it when it does not.
+    pub fn set_reachable(&mut self, reachable: bool, cx: &mut Context<Self>) {
+        if self.reachable != reachable {
+            self.reachable = reachable;
+            cx.notify();
+        }
+    }
+
+    /// Whether Flottille was read once.
+    pub fn read(&self) -> bool {
+        self.read
     }
 
     pub fn restarting(&self) -> bool {
@@ -153,9 +209,9 @@ impl MainArea {
         }
     }
 
-    /// The Progress page, when it is the one shown.
-    pub fn progress_page(&self) -> Option<&Entity<ProgressPage>> {
-        self.progress.as_ref()
+    /// The Progress page of the project page's Progress tab, while that tab is the one shown.
+    pub fn progress_page(&self, cx: &gpui_kit::App) -> Option<Entity<ProgressPage>> {
+        self.project.as_ref()?.read(cx).progress().cloned()
     }
 
     /// The services page, when it is the one shown.
@@ -163,13 +219,28 @@ impl MainArea {
         (self.page == Page::Services).then_some(&self.services)
     }
 
-    /// The settings page, when it is the one shown.
+    /// Settings, while their modal is open.
     pub fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
-        (self.page == Page::Settings).then_some(&self.settings)
+        matches!(self.modal, Some(Page::Settings)).then_some(&self.settings)
     }
 
+    /// What is shown: the modal open, else the page.
     pub fn page(&self) -> &Page {
+        self.modal.as_ref().unwrap_or(&self.page)
+    }
+
+    /// The page under the modal, or the page shown when none is open.
+    pub fn page_behind(&self) -> &Page {
         &self.page
+    }
+
+    /// Closes the modal open: the page behind it is where it was.
+    pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        if self.modal.take().is_some() {
+            self.project_settings = None;
+            cx.set_global(crate::machines::UnderModal(false));
+            cx.notify();
+        }
     }
 
     /// The project's settings page, when it is the one shown.
@@ -195,21 +266,66 @@ impl MainArea {
         project_settings: Option<Entity<ProjectSettingsPage>>,
         cx: &mut Context<Self>,
     ) {
+        crate::timings::opened(
+            match &page {
+                Page::Session { .. } => "session",
+                Page::Settings | Page::ProjectSettings { .. } => "settings",
+                _ => "page",
+            },
+            cx,
+        );
         self.project_settings = match &page {
             Page::ProjectSettings { .. } => project_settings,
             _ => None,
         };
+        if !matches!(page, Page::ProjectSettings { .. }) {
+            self.forget_project_settings_once_folded(cx);
+        }
         if let Some(settings) = &self.project_settings {
             let narrow = self.layout == Layout::Narrow;
             settings.update(cx, |page, cx| page.set_narrow(narrow, cx));
         }
+        // Settings and a project's settings are a modal over the page, which stays as it is.
+        if matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
+            // Another kind of modal replaces the one open: that one folds out as it closes. A
+            // project's settings in place of another's are the same modal, its content swapped.
+            if let Some(open) = &self.modal
+                && std::mem::discriminant(open) != std::mem::discriminant(&page)
+            {
+                self.leaving = Some((open.clone(), self.last_project_settings.clone()));
+            } else if self.leaving.as_ref().is_some_and(|(leaving, _)| {
+                std::mem::discriminant(leaving) == std::mem::discriminant(&page)
+            }) {
+                // The same modal again: never drawn twice, open and closing (one view, one
+                // motion of its id).
+                self.leaving = None;
+            }
+            if self.project_settings.is_some() {
+                self.last_project_settings = self.project_settings.clone();
+            }
+            self.modal = Some(page.clone());
+            self.last_modal = Some(page);
+            cx.set_global(crate::machines::UnderModal(true));
+            cx.notify();
+            return;
+        }
+        self.modal = None;
+        cx.set_global(crate::machines::UnderModal(false));
         // Another project's page is a new one: its content enters, the old one is gone.
         self.project = match (&page, forms) {
             (Page::Project { name }, Some((composer, new_workspace))) => {
+                // The page is of its forms' machine: another's project of the same name is
+                // another page (#1271).
+                let shell = new_workspace.read(cx).shell().clone();
                 match self.project.take() {
-                    Some(open) if open.read(cx).name() == name => Some(open),
+                    Some(open)
+                        if open.read(cx).name() == name
+                            && open.read(cx).machine() == shell.machine() =>
+                    {
+                        Some(open)
+                    }
                     _ => {
-                        let (shell, name) = (self.shell.clone(), name.clone());
+                        let name = name.clone();
                         let narrow = self.layout == Layout::Narrow;
                         Some(cx.new(|cx| {
                             let mut page =
@@ -224,25 +340,6 @@ impl MainArea {
         };
         self.session = match &page {
             Page::Session { .. } => session,
-            _ => None,
-        };
-        // Another project's progress is a new page, read when it opens.
-        self.progress = match &page {
-            Page::Progress { name } => match self.progress.take() {
-                Some(open) if open.read(cx).project() == name => Some(open),
-                _ => {
-                    let (shell, name) = (self.shell.clone(), name.clone());
-                    let narrow = self.layout == Layout::Narrow;
-                    let made = cx.new(|cx| {
-                        let mut page = ProgressPage::new(shell, name, cx);
-                        page.set_narrow(narrow, cx);
-                        page
-                    });
-                    let reading = made.clone();
-                    cx.defer(move |cx| reading.update(cx, |page, cx| page.read(cx)));
-                    Some(made)
-                }
-            },
             _ => None,
         };
         if let Some(spec) = &self.spec {
@@ -276,17 +373,28 @@ impl MainArea {
             if let Some(page) = &self.spec {
                 page.update(cx, |page, cx| page.set_narrow(layout == Layout::Narrow, cx));
             }
-            if let Some(page) = &self.progress {
-                page.update(cx, |page, cx| page.set_narrow(layout == Layout::Narrow, cx));
-            }
             cx.notify();
         }
     }
 }
 
 impl Render for MainArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        // Another machine that is off is said as such, greyed: no restart of this one is offered.
+        let holding = crate::machines::held(cx);
+        let not_answering = self
+            .not_answering
+            .filter(|_| !holding.as_ref().is_some_and(|holding| holding.offline));
+        let waiting = (!self.read || self.reading)
+            && self.reachable
+            && not_answering.is_none()
+            && self.machine_silent.is_none();
+        let _frame = crate::timings::frame("main", cx);
+        if !waiting {
+            crate::timings::shown_once_drawn("page", window, cx);
+        }
+        let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
             .size_full()
@@ -297,8 +405,11 @@ impl Render for MainArea {
             .text_color(p.text);
         let page = div().flex_1().min_h_0().relative();
         let page = match &self.page {
-            // Nothing read yet: what there is is not known.
-            Page::Empty if !self.read => page,
+            // Nothing read yet of the page's machine: what there is is not known (#1579).
+            Page::Empty if !self.read || self.reading => page,
+            // Under a modal opened before any page, nothing is said of the projects: the modal is
+            // what was asked.
+            Page::Empty if self.modal.is_some() => page,
             Page::Empty => page.child(
                 div()
                     .size_full()
@@ -322,25 +433,163 @@ impl Render for MainArea {
             ),
             Page::Project { .. } => page.children(self.project.clone()),
             Page::Session { .. } => page.children(self.session.clone()),
-            Page::Settings => page.child(self.settings.clone()),
+            // A modal, never the page under it.
+            Page::Settings | Page::ProjectSettings { .. } => page,
             Page::Services => page.child(self.services.clone()),
-            Page::ProjectSettings { .. } => page.children(self.project_settings.clone()),
             Page::Spec { .. } => page.children(self.spec.clone()),
-            Page::Progress { .. } => page.children(self.progress.clone()),
+        };
+        let page = page.children(veil);
+        let modal = self.modal_layer(window, cx);
+        // A project's settings' own dialogs, after their modal: over it, under the host's.
+        let dialogs = match &self.last_project_settings {
+            Some(settings) if matches!(self.last_modal, Some(Page::ProjectSettings { .. })) => {
+                settings.update(cx, |page, cx| page.dialogs(window, cx))
+            }
+            _ => Vec::new(),
         };
         root.flex()
             .flex_col()
-            .child(self.not_answering_banner(cx))
+            .child(self.not_answering_banner(not_answering, cx))
+            .child(held_line(holding.map(|holding| holding.line), cx))
+            .child(silent_line(self.machine_silent.clone(), cx))
             .child(page)
+            .children(modal)
+            .children(dialogs)
+    }
+}
+
+impl MainArea {
+    /// A project's settings left are kept while their modal folds out, then let go: what they
+    /// hold goes with them, a dialog left open in them too, which would otherwise hold this
+    /// machine's update back for ever (`dialogs`), never drawn again.
+    fn forget_project_settings_once_folded(&mut self, cx: &mut Context<Self>) {
+        if self.last_project_settings.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(gpui_design_system::motion::PANEL * 2)
+                .await;
+            this.update(cx, |this, cx| {
+                if matches!(this.modal, Some(Page::ProjectSettings { .. })) {
+                    return;
+                }
+                this.last_project_settings = None;
+                if matches!(this.last_modal, Some(Page::ProjectSettings { .. })) {
+                    this.last_modal = None;
+                }
+                match &mut this.leaving {
+                    Some((Page::ProjectSettings { .. }, _)) => this.leaving = None,
+                    Some((_, settings)) => *settings = None,
+                    None => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Settings or a project's settings as the kit's modal over the page: it opens and closes
+    /// with the kit's motion (the scrim fades, the dialog fades and rises), and Escape, its close
+    /// button and a click outside close it. The dialogs of its edits are the window's host's,
+    /// drawn after it: they stack over it, and Escape closes the top one first.
+    fn modal_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Modal> {
+        // A modal another one replaced folds out under it with the kit's motion (#1145).
+        let shown_kind = self.last_modal.as_ref().map(std::mem::discriminant);
+        let leaving = self
+            .leaving
+            .clone()
+            .filter(|(page, _)| Some(std::mem::discriminant(page)) != shown_kind)
+            .and_then(|(page, settings)| self.draw_modal(page, settings, false, window, cx));
+        let open = self.modal.is_some();
+        let shown = self.last_modal.clone().and_then(|page| {
+            let settings = self.last_project_settings.clone();
+            self.draw_modal(page, settings, open, window, cx)
+        });
+        leaving.into_iter().chain(shown).collect()
+    }
+
+    /// The modal of `page`, Settings or the project's settings `settings`, open or closing.
+    fn draw_modal(
+        &mut self,
+        page: Page,
+        settings: Option<Entity<ProjectSettingsPage>>,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Modal> {
+        let viewport = window.viewport_size();
+        // The window stays in sight around it.
+        let width = (viewport.width - px(96.)).min(px(1040.)).max(px(240.));
+        let height = (viewport.height - px(200.)).max(px(240.));
+        let shell = self.shell.clone();
+        // Deferred: Escape reaches it from the window's root, inside the shell's own update. A
+        // modal leaving closes nothing more.
+        let close = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            if !open {
+                return;
+            }
+            let shell = shell.clone();
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_modal(window, cx))
+                    .ok();
+            });
+        };
+        let body = |id: &'static str, view: gpui_kit::AnyView| {
+            div()
+                .id(id)
+                .w(width)
+                .h(height)
+                .flex()
+                .flex_col()
+                .child(view)
+        };
+        match page {
+            Page::ProjectSettings { name } => {
+                let page = settings?;
+                let (path, actions) = page.update(cx, |page, cx| page.modal_header(window, cx));
+                let modal = Modal::new("project-settings-dialog", name)
+                    .fitting()
+                    .open(open)
+                    .on_close(close)
+                    .under_title(Some(path));
+                Some(
+                    actions
+                        .into_iter()
+                        .fold(modal, |modal, action| modal.action(action))
+                        .child(body("project-settings-modal-body", page.into())),
+                )
+            }
+            _ => {
+                let chooser = self
+                    .settings
+                    .update(cx, |page, cx| page.machine_chooser(window, cx));
+                let modal = Modal::new("settings-dialog", "Settings")
+                    .fitting()
+                    .open(open)
+                    .on_close(close);
+                let modal = match chooser {
+                    Some(chooser) => modal.action(chooser),
+                    None => modal,
+                };
+                Some(modal.child(body("settings-modal-body", self.settings.clone().into())))
+            }
+        }
     }
 }
 
 impl MainArea {
     /// The banner above the page while Flottille does not answer: it unfolds and fades in, and
     /// folds away and fades out, with its last words, once it answers again.
-    fn not_answering_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn not_answering_banner(
+        &self,
+        not_answering: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = palette(cx);
-        let said = self.not_answering.map(|since| {
+        let said = not_answering.map(|since| {
             format!(
                 "It has not answered since {}. Restarting it cuts the turns under way.",
                 crate::session::clock(since)
@@ -349,7 +598,7 @@ impl MainArea {
         });
         // Folding away, it says what it said when Flottille answered again, and is no longer
         // clicked.
-        let leaving = self.not_answering.is_none();
+        let leaving = not_answering.is_none();
         let restarting = self.restarting || leaving && self.restarted;
         let disabled = self.restarting || leaving;
         let shell = self.shell.clone();
@@ -403,4 +652,54 @@ impl MainArea {
                 .into_any_element()
         })
     }
+}
+
+/// The line above a page of another machine that does not answer: it unfolds and fades in, and
+/// folds away with its words once that machine is heard, or another page is shown.
+fn silent_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElement {
+    let p = palette(cx);
+    presence_of(
+        "machine-not-answering-block",
+        line.map(SharedString::from),
+        move |line| {
+            div()
+                .id("machine-not-answering")
+                .aria_label(line.clone())
+                .px(space::LG)
+                .py(space::SM)
+                .bg(p.wait_bg)
+                .border_b_1()
+                .border_color(p.wait_line)
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .child(line)
+                .test_support()
+                .into_any_element()
+        },
+    )
+}
+
+/// The line above a page of the machine in front while it takes no change
+/// ([`crate::machines::Held`]): it unfolds and fades in, and folds away with its words.
+fn held_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElement {
+    let p = palette(cx);
+    presence_of(
+        "page-held-block",
+        line.map(SharedString::from),
+        move |line| {
+            div()
+                .id("page-held")
+                .aria_label(line.clone())
+                .px(space::LG)
+                .py(space::SM)
+                .bg(p.wait_bg)
+                .border_b_1()
+                .border_color(p.wait_line)
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .child(line)
+                .test_support()
+                .into_any_element()
+        },
+    )
 }

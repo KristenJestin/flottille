@@ -1,4 +1,4 @@
-//! A key as bytes and as text: what the member list and the invitation carry. A key travels in
+//! A key as bytes and as text: what the member list and the pair code carry. A key travels in
 //! hexadecimal, and one that is not a point of the curve, or a weak one, is refused when it is
 //! read. Also the text a person reads in them: the characters that show nothing.
 
@@ -60,6 +60,27 @@ pub(crate) fn from_hex_text<'de, D: Deserializer<'de>, const N: usize>(
     let text = String::deserialize(deserializer)?;
     from_hex(&text)
         .ok_or_else(|| serde::de::Error::custom(format!("{what} is {N} bytes in hexadecimal")))
+}
+
+/// `text` as Flottille shows what another machine or the hub said: its first `limit` characters,
+/// a control or format character as `\u{fffd}`, so that it can neither forge lines of a log nor
+/// drive a terminal.
+pub(crate) fn shown(text: &str, limit: usize) -> String {
+    let mut shown: String = text
+        .chars()
+        .take(limit)
+        .map(|c| {
+            if c.is_control() || invisible(c) {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if text.chars().nth(limit).is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// Whether `c` is a format character (Unicode's category `Cf`, as of Unicode 15.1): it shows

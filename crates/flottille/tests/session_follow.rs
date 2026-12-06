@@ -2,7 +2,7 @@
 //! talk to each other"): the pilot of a led session is woken when a turn of it asks or reports,
 //! and when it ends, and two sessions that write to each other without the user pause. The fake
 //! ACP agent, temporary folders, no real agent.
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 
@@ -147,8 +147,8 @@ fn ask(question: &str) -> Value {
     json!({"mcp": {"tool": "ask", "arguments": {"question": question}}})
 }
 
-/// What the agents play: a led session asks at each turn of its own, so that each wakes its
-/// pilot (a plain turn's end wakes nobody); the lead's own turns ask nothing.
+/// What the agents play: a led session asks at each turn of its own, so that each wake says it
+/// asked its pilot; the lead's own turns ask nothing.
 fn asking() -> Value {
     json!({"turns": [
         {"when": "Fix the login.", "do": [ask("Which scope?"), {"say": "I asked."}]},
@@ -212,6 +212,48 @@ fn a_led_session_wakes_its_pilot_at_each_question_with_its_last_message() {
     let woken = wakes(&user, &lead).remove(0);
     assert!(woken.contains("Logout covered."), "{woken}");
     assert!(!woken.contains("Should the logout"), "{woken}");
+}
+
+#[test]
+fn a_lead_is_woken_when_its_led_session_ends_a_turn_without_asking() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Login fixed, nothing left to ask."}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+
+    let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", "led");
+
+    assert!(!answer.error, "{}", answer.text);
+    let (session, _) = session.unwrap();
+    eventually("the session's turn", || turns(&user, &session) == 1);
+    eventually("the wake", || wakes(&user, &lead).len() == 1);
+    let woken = wakes(&user, &lead).remove(0);
+    for word in [
+        "\"Login\"",
+        session.as_str(),
+        "ended a turn",
+        "Login fixed, nothing left to ask.",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+    assert!(!woken.contains("asked you"), "{woken}");
+    assert!(!woken.contains("it reported"), "{woken}");
+}
+
+#[test]
+fn a_lead_is_woken_once_when_the_turn_asks_and_ends() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [ask("Scope?"), {"say": "Should the logout be covered too?"}]}
+    ]}));
+    let (lead, _, _, _) = followed(&user, "Fix the login.");
+
+    settle();
+
+    let woken = wakes(&user, &lead);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains("asked you"), "{}", woken[0]);
 }
 
 #[test]
@@ -774,4 +816,1027 @@ fn unsubscribe_takes_the_followed_session_s_title() {
         "{}",
         unknown.text
     );
+}
+
+/// A call of the tool `tool` with `arguments`, in a turn of the fake agent.
+fn call(tool: &str, arguments: Value) -> Value {
+    json!({"mcp": {"tool": tool, "arguments": arguments}})
+}
+
+/// Connections on: a root may then propose entries, and so has the tool `vault` to ask for one
+/// though its project sees no entry yet.
+fn with_vault(user: &User) {
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+}
+
+/// The led session asks the user for the vault entry `staging-login`.
+fn vault_ask() -> Value {
+    call(
+        "vault",
+        json!({"action": "ask", "name": "staging-login", "why": "to sign in to staging"}),
+    )
+}
+
+/// The requests for a vault entry that wait for the user.
+fn vault_asks(user: &User) -> Vec<Value> {
+    user.call("vault.asks", json!({})).unwrap()["asks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The requests of `agent` held for the user.
+fn held_for_the_user(user: &User, agent: &str) -> Vec<Value> {
+    user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|request| request["agent"] == agent)
+        .cloned()
+        .collect()
+}
+
+/// The deliveries of `kind` stored for `agent`, newest first: their body and their id.
+fn delivered_with_id(user: &User, agent: &str, kind: &str) -> Vec<(String, String)> {
+    store(user)
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| (delivery.body, delivery.id))
+        .collect()
+}
+
+/// The delivery `id` rings nobody: it waits, queued, for what wakes `agent` next, and is played
+/// in that prompt beside it, never alone. The session told of the answer plays a turn, whose end
+/// wakes the lead: that wake takes it.
+fn taken_with_the_next_wake(user: &User, agent: &str, id: &str) {
+    let delivery = store(user).delivery(id).unwrap().unwrap();
+    assert_eq!(delivery.urgency, "between-turns", "{}", delivery.body);
+    eventually("the next wake takes it", || {
+        store(user).delivery(id).unwrap().unwrap().state == "sent"
+    });
+    let prompts = store(user)
+        .last_agent_events(agent, "agent.prompted", 64)
+        .unwrap();
+    let with = prompts
+        .iter()
+        .find(|prompt| {
+            prompt.data["deliveries"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|i| i == id))
+        })
+        .unwrap_or_else(|| panic!("no prompt took {id}"));
+    let ids = with.data["deliveries"].as_array().unwrap();
+    assert!(ids.len() > 1, "played alone: {ids:?}");
+}
+
+/// The kind of the delivery that tells a lead how the user answered its led session's request.
+const ANSWERED: &str = "session-request-answered";
+
+#[test]
+fn a_lead_is_woken_with_the_question_its_led_session_asks_its_number_and_its_text() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [ask("Which scope?"), {"say": "I asked."}]}
+    ]}));
+
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+
+    let number = store(&user)
+        .last_agent_events(&session, "agent.asked", 1)
+        .unwrap()[0]
+        .seq;
+    let woken = wakes(&user, &lead).remove(0);
+    for word in [
+        "asked you",
+        &format!("Its question to you (#{number}):"),
+        "Which scope?",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+}
+
+#[test]
+fn a_lead_is_woken_with_the_vault_entry_its_led_session_asks_its_number_and_its_reason() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [vault_ask(),
+            {"say": "Waiting for the user's answer on the vault entry."}]}
+    ]}));
+
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+
+    let asks = vault_asks(&user);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0]["agent"], session.as_str());
+    let number = asks[0]["ask"].as_u64().unwrap();
+    let woken = wakes(&user, &lead).remove(0);
+    for word in [
+        "ended a turn: it waits for the user.",
+        "It waits for the user",
+        &format!("request #{number}, a vault entry asked: staging-login: to sign in to staging"),
+        "Waiting for the user's answer on the vault entry.",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+}
+
+#[test]
+fn a_lead_is_woken_with_the_call_of_its_led_session_held_for_approval_its_number_and_its_reasons() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
+            {"say": "Waiting for the user's approval."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Read the env."}),
+    )
+    .unwrap();
+
+    eventually("the second wake", || wakes(&user, &lead).len() == 2);
+    let held = held_for_the_user(&user, &session);
+    assert_eq!(held.len(), 1, "{held:?}");
+    let number = held[0]["number"].as_u64().unwrap();
+    let reason = held[0]["reasons"][0].as_str().unwrap().to_owned();
+    let woken = wakes(&user, &lead).remove(0);
+    for word in [
+        "ended a turn: it waits for the user.",
+        &format!("request #{number}, a call held for approval: fs_read"),
+        reason.as_str(),
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+}
+
+#[test]
+fn a_lead_is_woken_with_the_connection_its_led_session_asks_its_number_and_its_reason() {
+    let user = User::with_fake_agent();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            call("connections", json!({"action": "add", "name": "notes", "about": "Notes.",
+                "url": "https://notes.example.com/mcp"})),
+            {"say": "Waiting for the user to accept the connection."}]}
+    ]}));
+
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+
+    let held = held_for_the_user(&user, &session);
+    assert_eq!(held.len(), 1, "{held:?}");
+    let number = held[0]["number"].as_u64().unwrap();
+    let woken = wakes(&user, &lead).remove(0);
+    for word in [
+        "ended a turn: it waits for the user.",
+        &format!("request #{number}, a connection asked"),
+        "Add the connection notes",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+}
+
+#[test]
+fn a_session_with_no_lead_wakes_nobody_with_its_requests() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    on_github(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [vault_ask(), {"say": "Waiting for you."}]}
+    ]}));
+
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its turn", || turns(&user, &id) == 1);
+    assert_eq!(vault_asks(&user).len(), 1);
+    settle();
+    for agent in agents(&user) {
+        let agent = agent["id"].as_str().unwrap();
+        assert!(wakes(&user, agent).is_empty(), "{agent} was woken");
+        assert!(delivered(&user, agent, ANSWERED).is_empty(), "{agent}");
+    }
+}
+
+#[test]
+fn a_turn_that_wrote_to_its_starter_and_waits_for_the_user_wakes_it_with_the_request() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    let (lead, mcp) = lead(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            call("session_send", json!({"session": lead, "text": "I need a login."})),
+            vault_ask(),
+            {"say": "Waiting for the vault entry."}]}
+    ]}));
+
+    let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", "led");
+
+    assert!(!answer.error, "{}", answer.text);
+    eventually("the wake", || wakes(&user, &lead).len() == 1);
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(
+        woken.contains("a vault entry asked: staging-login"),
+        "{woken}"
+    );
+    settle();
+    assert_eq!(wakes(&user, &lead).len(), 1);
+    drop(session);
+}
+
+#[test]
+fn each_request_is_said_once_in_the_turn_that_asked_it() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [vault_ask(), {"say": "Waiting."}]},
+        {"when": "Go on.", "do": [{"say": "Still waiting."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    eventually("the second wake", || wakes(&user, &lead).len() == 2);
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(!woken.contains("staging-login"), "{woken}");
+}
+
+#[test]
+fn the_lead_is_told_on_its_next_wake_when_the_user_dismisses_the_vault_entry() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [vault_ask(), {"say": "Waiting."}]}
+    ]}));
+    let (lead, _, _, _) = followed(&user, "Fix the login.");
+    let number = vault_asks(&user)[0]["ask"].as_u64().unwrap();
+
+    eventually("the lead took its first wake", || turns(&user, &lead) == 2);
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    let (body, id) = delivered_with_id(&user, &lead, ANSWERED).remove(0);
+    for word in [
+        "\"Login\"",
+        &format!("request #{number}"),
+        "staging-login",
+        "dismissed",
+    ] {
+        assert!(body.contains(word), "{word}: {body}");
+    }
+    taken_with_the_next_wake(&user, &lead, &id);
+}
+
+#[test]
+fn the_lead_is_told_on_its_next_wake_when_the_user_denies_a_held_call() {
+    let user = User::with_fake_agent();
+    user.call(
+        "extension.set",
+        json!({"name": "connections", "enabled": true}),
+    )
+    .unwrap();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            call("connections", json!({"action": "add", "name": "notes", "about": "Notes.",
+                "url": "https://notes.example.com/mcp"})),
+            {"say": "Waiting."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+    let number = held_for_the_user(&user, &session)[0]["number"]
+        .as_u64()
+        .unwrap();
+
+    eventually("the lead took its first wake", || turns(&user, &lead) == 2);
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    let (body, id) = delivered_with_id(&user, &lead, ANSWERED).remove(0);
+    for word in ["\"Login\"", &format!("request #{number}"), "denied"] {
+        assert!(body.contains(word), "{word}: {body}");
+    }
+    taken_with_the_next_wake(&user, &lead, &id);
+}
+
+#[test]
+fn the_following_lists_what_its_session_waits_for_the_user() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [vault_ask(), {"say": "Waiting."}]}
+    ]}));
+    let (lead, _, _, _) = followed(&user, "Fix the login.");
+    let number = vault_asks(&user)[0]["ask"].as_u64().unwrap();
+
+    let following = subscriptions(&user, &lead).remove(0);
+
+    assert_eq!(
+        following["waits"],
+        json!([{"kind": "vault", "number": number,
+            "what": "a vault entry asked: staging-login: to sign in to staging"}]),
+        "{following}"
+    );
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+    let following = subscriptions(&user, &lead).remove(0);
+    assert_eq!(following["waits"], json!([]), "{following}");
+}
+
+/// A second project `other` over its own throwaway repository.
+fn other_project(user: &User) {
+    let folder = user.path("work/other");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "other\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "other"}))
+        .unwrap();
+}
+
+#[test]
+fn a_lead_is_not_told_the_user_set_an_entry_its_led_session_s_project_cannot_see() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    other_project(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [vault_ask(), {"say": "Waiting."}]}
+    ]}));
+    let (lead, _, _, _) = followed(&user, "Fix the login.");
+    let number = vault_asks(&user)[0]["ask"].as_u64().unwrap();
+
+    // The user saves the entry for another project: the session's project does not see it.
+    user.call(
+        "vault.set",
+        json!({"name": "staging-login", "secret": "st4ging-s3cret-value", "project": "other"}),
+    )
+    .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    let (body, _) = delivered_with_id(&user, &lead, ANSWERED).remove(0);
+    assert!(body.contains(&format!("request #{number}")), "{body}");
+    assert!(body.contains("answered it"), "{body}");
+    assert!(!body.contains("set it"), "{body}");
+}
+
+#[test]
+fn the_answers_to_a_vault_ask_and_to_a_connection_are_told_apart_by_their_kind() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            vault_ask(),
+            call("connections", json!({"action": "add", "name": "notes", "about": "Notes.",
+                "url": "https://notes.example.com/mcp"})),
+            {"say": "Waiting."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+    let vault = vault_asks(&user)[0]["ask"].as_u64().unwrap();
+    let connection = held_for_the_user(&user, &session)[0]["number"]
+        .as_u64()
+        .unwrap();
+    eventually("the lead took its first wake", || turns(&user, &lead) == 2);
+
+    user.call("vault.ask_dismiss", json!({"ask": vault}))
+        .unwrap();
+    // The write-own path: the user saves the connection's form with values of their own.
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "The notes of the user.",
+            "url": "https://notes.example.com/mcp", "request": connection}),
+    )
+    .unwrap();
+
+    eventually("the lead is told of both", || {
+        delivered(&user, &lead, ANSWERED).len() == 2
+    });
+    let told = delivered_with_id(&user, &lead, ANSWERED);
+    let of = |kind: &str, number: u64| {
+        told.iter()
+            .find(|(_, id)| id.ends_with(&format!("-{kind}-{number}")))
+            .unwrap_or_else(|| panic!("no answer of a {kind} #{number}: {told:?}"))
+            .0
+            .clone()
+    };
+    let body = of("vault", vault);
+    assert!(body.contains(&format!("vault request #{vault}")), "{body}");
+    assert!(body.contains("dismissed"), "{body}");
+    let body = of("connection", connection);
+    assert!(
+        body.contains(&format!("connection request #{connection}")),
+        "{body}"
+    );
+    assert!(body.contains("wrote values of their own"), "{body}");
+}
+
+#[test]
+fn the_lead_is_told_on_its_next_wake_when_the_user_allows_a_held_call() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
+            {"say": "Waiting for the user's approval."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Read the env."}),
+    )
+    .unwrap();
+    eventually("the second wake", || wakes(&user, &lead).len() == 2);
+    let number = held_for_the_user(&user, &session)[0]["number"]
+        .as_u64()
+        .unwrap();
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    let (body, id) = delivered_with_id(&user, &lead, ANSWERED).remove(0);
+    assert!(body.contains(&format!("call request #{number}")), "{body}");
+    assert!(body.contains("allowed it"), "{body}");
+    assert!(id.ends_with(&format!("-call-{number}")), "{id}");
+}
+
+#[test]
+fn a_secret_in_a_vault_reason_or_in_a_calls_reasons_is_masked_in_the_wake() {
+    const TOKEN: &str = "ghp_fakefakefakefakefakefakefakefake0001";
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            call("vault", json!({"action": "ask", "name": "staging-login",
+                "why": format!("to sign in with {TOKEN}")})),
+            call("connections", json!({"action": "add", "name": "notes",
+                "about": format!("Notes of {TOKEN}."), "url": "https://notes.example.com/mcp"})),
+            {"say": "Waiting."}]}
+    ]}));
+
+    let (lead, _, _, _) = followed(&user, "Fix the login.");
+
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(
+        woken.contains("a vault entry asked: staging-login"),
+        "{woken}"
+    );
+    assert!(woken.contains("a connection asked"), "{woken}");
+    assert!(!woken.contains("ghp_fake"), "{woken}");
+}
+
+#[test]
+fn the_answer_of_a_vault_ask_names_the_sessions_that_joined_it() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "First.", "do": [vault_ask(), {"say": "Waiting."}]},
+        {"when": "Second.", "do": [vault_ask(), {"say": "Waiting too."}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+    let (first, _) = launch(&user, &mcp, "One", "First.", "led");
+    assert!(!first.error, "{}", first.text);
+    eventually("the first ask", || vault_asks(&user).len() == 1);
+    let (second, session) = launch(&user, &mcp, "Two", "Second.", "led");
+    assert!(!second.error, "{}", second.text);
+    let (joiner, _) = session.unwrap();
+    eventually("the second joined it", || {
+        vault_asks(&user)[0]["joined"] == json!([joiner])
+    });
+    let ask = &vault_asks(&user)[0];
+    let (number, asker) = (
+        ask["ask"].as_u64().unwrap(),
+        ask["agent"].as_str().unwrap().to_owned(),
+    );
+
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    let answered = store(&user)
+        .last_agent_events(&asker, "vault.ask_answered", 1)
+        .unwrap();
+    assert_eq!(answered[0].data["joined"], json!([joiner]), "{answered:?}");
+    drop(lead);
+}
+
+/// A followed session, in Ask, whose child "Reader" asked to read `.env`: a call the gate held for
+/// the session, which forwarded it to the user. The lead's id, the session's id, the child's id
+/// and the request's number.
+fn forwarded_by_a_child(user: &User) -> (String, String, String, u64) {
+    user.fake_script(json!({"turns": [
+        {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
+            {"say": "Waiting for my parent."}]},
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    let (lead, _, session, second) = followed(user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    let (answer, child) = launch(user, &second, "Reader", "Read the env.", "child");
+    assert!(!answer.error, "{}", answer.text);
+    let (child, _) = child.unwrap();
+    let number = std::cell::Cell::new(0);
+    eventually("the child's call held by its parent", || {
+        let held = store(user).pending_requests(&session).unwrap();
+        held.iter()
+            .find(|request| request.agent == child)
+            .map(|request| number.set(request.number))
+            .is_some()
+    });
+    let number = number.get();
+    let forwarded = second.call(
+        "approval_answer",
+        json!({"request_id": number, "decision": "forward", "why": "the user decides"}),
+    );
+    assert!(!forwarded.error, "{}", forwarded.text);
+    (lead, session, child, number)
+}
+
+#[test]
+fn a_request_a_led_session_s_child_forwards_is_said_to_its_lead() {
+    let user = User::with_fake_agent();
+    let (lead, session, child, number) = forwarded_by_a_child(&user);
+    let said = format!("request #{number},");
+    let wakes_saying = || {
+        wakes(&user, &lead)
+            .into_iter()
+            .filter(|wake| wake.contains(&said))
+            .collect::<Vec<_>>()
+    };
+
+    // The session at rest: its next turn's wake says what its child waits for.
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    eventually("a wake says the child's request", || {
+        !wakes_saying().is_empty()
+    });
+    let woken = wakes_saying().remove(0);
+    for word in [
+        "ended a turn: it waits for the user.",
+        "\"Reader\"",
+        child.as_str(),
+        "a call held for approval: fs_read",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+    let following = subscriptions(&user, &lead).remove(0);
+    let waits = following["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 1, "{following}");
+    assert_eq!(waits[0]["number"], number, "{following}");
+    assert_eq!(waits[0]["by"], child.as_str(), "{following}");
+    assert!(
+        waits[0]["what"].as_str().unwrap().contains("\"Reader\""),
+        "{following}"
+    );
+
+    // Said once: a later turn does not say it again.
+    let before = turns(&user, &session);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("the next turn", || turns(&user, &session) > before);
+    settle();
+    assert_eq!(wakes_saying().len(), 1, "{:?}", wakes(&user, &lead));
+}
+
+#[test]
+fn the_answer_to_a_child_s_request_is_told_to_the_lead_once() {
+    let user = User::with_fake_agent();
+    let (lead, _, child, number) = forwarded_by_a_child(&user);
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    settle();
+    let told = delivered(&user, &lead, ANSWERED);
+    assert_eq!(told.len(), 1, "{told:?}");
+    for word in [
+        "\"Login\"",
+        "\"Reader\"",
+        child.as_str(),
+        &format!("request #{number}"),
+        "allowed",
+    ] {
+        assert!(told[0].contains(word), "{word}: {}", told[0]);
+    }
+}
+
+/// Whether `agent` is in a turn.
+fn working(user: &User, agent: &str) -> bool {
+    agents(user)
+        .iter()
+        .any(|a| a["id"] == agent && a["state"] == "working")
+}
+
+/// The wakes of `lead` that say `request #<number>,`.
+fn wakes_saying(user: &User, lead: &str, number: u64) -> Vec<String> {
+    let said = format!("request #{number},");
+    wakes(user, lead)
+        .into_iter()
+        .filter(|wake| wake.contains(&said))
+        .collect()
+}
+
+/// A followed session in Ask, in a turn that holds until the fake agents are released (and
+/// then does `then`), whose child "Reader" asked to read `.env` during that turn, the session
+/// forwarding it to the user: the lead's id, the session's id, the child's id and the request's
+/// number.
+fn forwarded_during_a_turn(user: &User, then: Value) -> (String, String, String, u64) {
+    let mut held = vec![json!({"hold": "release"})];
+    held.extend(then.as_array().cloned().unwrap_or_default());
+    user.fake_script(json!({"turns": [
+        {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
+            {"say": "Waiting for my parent."}]},
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Wait here.", "do": held},
+        {"when": "Use the median.", "do": [{"say": "Using it."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    let (lead, _, session, second) = followed(user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Wait here."}),
+    )
+    .unwrap();
+    eventually("its held turn", || working(user, &session));
+    let (answer, child) = launch(user, &second, "Reader", "Read the env.", "child");
+    assert!(!answer.error, "{}", answer.text);
+    let (child, _) = child.unwrap();
+    let number = std::cell::Cell::new(0);
+    eventually("the child's call held by its parent", || {
+        let held = store(user).pending_requests(&session).unwrap();
+        held.iter()
+            .find(|request| request.agent == child)
+            .map(|request| number.set(request.number))
+            .is_some()
+    });
+    let number = number.get();
+    let forwarded = second.call(
+        "approval_answer",
+        json!({"request_id": number, "decision": "forward", "why": "the user decides"}),
+    );
+    assert!(!forwarded.error, "{}", forwarded.text);
+    assert!(working(user, &session), "the turn ended before the forward");
+    (lead, session, child, number)
+}
+
+#[test]
+fn a_child_s_request_forwarded_during_a_turn_cancelled_for_a_delivery_is_said_in_the_next_wake() {
+    let user = User::with_fake_agent();
+    let (lead, session, child, number) = forwarded_during_a_turn(&user, json!([]));
+
+    // What the 30 s fallback does to a turn that took no note: it is cancelled, and the delivery
+    // is sent as the next prompt.
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Use the median."}),
+    )
+    .unwrap();
+    user.call("agent.cancel", json!({"agent": session}))
+        .unwrap();
+
+    eventually("a wake says the child's request", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+    let woken = wakes_saying(&user, &lead, number).remove(0);
+    assert!(woken.contains(child.as_str()), "{woken}");
+    settle();
+    assert_eq!(wakes_saying(&user, &lead, number).len(), 1);
+}
+
+#[test]
+fn a_child_s_request_forwarded_during_a_turn_its_process_died_in_is_said_in_the_next_wake() {
+    let user = User::with_fake_agent();
+    let (lead, session, child, number) = forwarded_during_a_turn(&user, json!([{"die": 3}]));
+
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the turn cut by the death", || {
+        store(&user)
+            .last_agent_events(&session, "agent.turn_ended", 16)
+            .unwrap()
+            .iter()
+            .any(|end| end.data["stop_reason"] == "interrupted")
+    });
+    eventually("the session at rest", || !working(&user, &session));
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    eventually("a wake says the child's request", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+    let woken = wakes_saying(&user, &lead, number).remove(0);
+    assert!(woken.contains(child.as_str()), "{woken}");
+}
+
+#[test]
+fn a_request_a_led_session_makes_in_a_turn_cancelled_for_a_delivery_is_said_in_the_next_wake() {
+    let user = User::with_fake_agent();
+    with_vault(&user);
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Wait here.", "do": [vault_ask(), {"hold": "release"}]},
+        {"when": "Use the median.", "do": [{"say": "Using it."}]}
+    ]}));
+    let (lead, _, session, _) = followed(&user, "Fix the login.");
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Wait here."}),
+    )
+    .unwrap();
+    eventually("its ask", || vault_asks(&user).len() == 1);
+    let number = vault_asks(&user)[0]["ask"].as_u64().unwrap();
+
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Use the median."}),
+    )
+    .unwrap();
+    user.call("agent.cancel", json!({"agent": session}))
+        .unwrap();
+
+    eventually("a wake says the request", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+    let woken = wakes_saying(&user, &lead, number).remove(0);
+    assert!(
+        woken.contains("a vault entry asked: staging-login"),
+        "{woken}"
+    );
+}
+
+#[test]
+fn a_child_s_call_held_before_the_previous_turn_end_and_forwarded_after_it_is_said() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Read the env.", "do": [call("fs_read", json!({"path": ".env"})),
+            {"say": "Waiting for my parent."}]},
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    let (lead, _, session, second) = followed(&user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    let (answer, child) = launch(&user, &second, "Reader", "Read the env.", "child");
+    assert!(!answer.error, "{}", answer.text);
+    let (child, _) = child.unwrap();
+    let number = std::cell::Cell::new(0);
+    eventually("the child's call held by its parent", || {
+        let held = store(&user).pending_requests(&session).unwrap();
+        held.iter()
+            .find(|request| request.agent == child)
+            .map(|request| number.set(request.number))
+            .is_some()
+    });
+    let number = number.get();
+    // A turn of the session ends while the call is still its own to answer.
+    let before = turns(&user, &session);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("that turn", || turns(&user, &session) > before);
+
+    let forwarded = second.call(
+        "approval_answer",
+        json!({"request_id": number, "decision": "forward", "why": "the user decides"}),
+    );
+    assert!(!forwarded.error, "{}", forwarded.text);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    eventually("a wake says the child's request", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+}
+
+/// A followed session whose child "Reader" asked the user for the vault entry `staging-login`
+/// (the project sees another entry, so the child has the tool): the lead's id, the session's id,
+/// the child's id and the ask's number.
+fn asked_by_a_child(user: &User, session_asks: bool) -> (String, String, String, u64) {
+    with_vault(user);
+    let first = match session_asks {
+        true => json!([vault_ask(), {"say": "Ready."}]),
+        false => json!([{"say": "Ready."}]),
+    };
+    user.fake_script(json!({"turns": [
+        {"when": "Ask the vault.", "do": [vault_ask(), {"say": "Waiting for the user."}]},
+        {"when": "Fix the login.", "do": first},
+        {"when": "Go on.", "do": [{"say": "Going on."}]},
+        {"when": "Join the ask.", "do": [vault_ask(), {"say": "Joined."}]}
+    ]}));
+    let (lead, _, session, second) = followed(user, "Fix the login.");
+    user.call(
+        "vault.set",
+        json!({"name": "deploy-key", "secret": "d3ploy-fake-value", "project": "app"}),
+    )
+    .unwrap();
+    let (answer, child) = launch(user, &second, "Reader", "Ask the vault.", "child");
+    assert!(!answer.error, "{}", answer.text);
+    let (child, _) = child.unwrap();
+    eventually("the child's ask", || {
+        vault_asks(user).iter().any(|ask| {
+            ask["agent"] == child.as_str()
+                || ask["joined"]
+                    .as_array()
+                    .is_some_and(|joined| joined.iter().any(|j| j == child.as_str()))
+        })
+    });
+    let number = vault_asks(user)[0]["ask"].as_u64().unwrap();
+    (lead, session, child, number)
+}
+
+#[test]
+fn a_vault_entry_a_led_session_s_child_asks_is_said_to_its_lead_and_its_answer_told() {
+    let user = User::with_fake_agent();
+    let (lead, session, child, number) = asked_by_a_child(&user, false);
+
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    eventually("a wake says the child's ask", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+    let woken = wakes_saying(&user, &lead, number).remove(0);
+    for word in [
+        "\"Reader\"",
+        child.as_str(),
+        "a vault entry asked: staging-login: to sign in to staging",
+    ] {
+        assert!(woken.contains(word), "{word}: {woken}");
+    }
+    let following = subscriptions(&user, &lead).remove(0);
+    let waits = following["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 1, "{following}");
+    assert_eq!(waits[0]["by"], child.as_str(), "{following}");
+
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    settle();
+    let told = delivered(&user, &lead, ANSWERED);
+    assert_eq!(told.len(), 1, "{told:?}");
+    for word in [
+        &format!("vault request #{number} of its child \"Reader\""),
+        "staging-login",
+        "dismissed it",
+    ] {
+        assert!(told[0].contains(word), "{word}: {}", told[0]);
+    }
+}
+
+#[test]
+fn a_lead_is_told_only_answered_when_the_entry_a_child_asked_is_one_its_project_cannot_see() {
+    let user = User::with_fake_agent();
+    other_project(&user);
+    let (lead, _, _, number) = asked_by_a_child(&user, false);
+
+    // The user saves the entry for another project: the child's project does not see it.
+    user.call(
+        "vault.set",
+        json!({"name": "staging-login", "secret": "st4ging-s3cret-value", "project": "other"}),
+    )
+    .unwrap();
+
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    let told = delivered(&user, &lead, ANSWERED).remove(0);
+    assert!(told.contains(&format!("request #{number}")), "{told}");
+    assert!(told.contains("answered it"), "{told}");
+    assert!(!told.contains("set it"), "{told}");
+}
+
+#[test]
+fn an_ask_a_led_session_and_its_child_both_joined_waits_once() {
+    let user = User::with_fake_agent();
+    let (lead, session, _, number) = asked_by_a_child(&user, true);
+
+    let following = subscriptions(&user, &lead).remove(0);
+
+    let waits = following["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 1, "{following}");
+    assert_eq!(waits[0]["number"], number, "{following}");
+    assert!(waits[0].get("by").is_none(), "{following}");
+    user.call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+    eventually("the lead is told", || {
+        !delivered(&user, &lead, ANSWERED).is_empty()
+    });
+    settle();
+    assert_eq!(delivered(&user, &lead, ANSWERED).len(), 1);
+    drop(session);
+}
+
+/// A followed session in Ask whose second turn makes `count` calls held for the user, each
+/// reading a file of its own: the lead's id and the requests' numbers, oldest first.
+fn many_held(user: &User, count: usize) -> (String, Vec<u64>) {
+    let mut calls: Vec<Value> = (0..count)
+        .map(|i| call("fs_read", json!({"path": format!(".env.{i}")})))
+        .collect();
+    calls.push(json!({"say": "Waiting for the user's approvals."}));
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Ready."}]},
+        {"when": "Read them all.", "do": calls}
+    ]}));
+    let (lead, _, session, _) = followed(user, "Fix the login.");
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Read them all."}),
+    )
+    .unwrap();
+    eventually("the second wake", || wakes(user, &lead).len() == 2);
+    let mut numbers: Vec<u64> = held_for_the_user(user, &session)
+        .iter()
+        .map(|request| request["number"].as_u64().unwrap())
+        .collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers.len(), count, "{numbers:?}");
+    (lead, numbers)
+}
+
+#[test]
+fn a_request_followed_by_more_than_64_others_before_a_wake_is_said_in_it() {
+    let user = User::with_fake_agent();
+    let (lead, numbers) = many_held(&user, 70);
+
+    assert_eq!(wakes_saying(&user, &lead, numbers[0]).len(), 1);
+}
+
+#[test]
+fn the_requests_past_4000_characters_in_a_wake_are_counted() {
+    let user = User::with_fake_agent();
+    let (lead, numbers) = many_held(&user, 70);
+
+    let woken = wakes(&user, &lead).remove(0);
+    let listed = numbers
+        .iter()
+        .filter(|number| woken.contains(&format!("request #{number},")))
+        .count();
+    assert!(listed < numbers.len(), "every request listed: {woken}");
+    let more = format!(
+        "[{} more requests; session_read reads them]",
+        numbers.len() - listed
+    );
+    assert!(woken.contains(&more), "{more}: {woken}");
+}
+
+#[test]
+fn an_ask_a_child_made_and_its_session_joined_later_is_said_once() {
+    let user = User::with_fake_agent();
+    let (lead, session, _, number) = asked_by_a_child(&user, false);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("a wake says the child's ask", || {
+        !wakes_saying(&user, &lead, number).is_empty()
+    });
+    let before = wakes(&user, &lead).len();
+
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Join the ask."}),
+    )
+    .unwrap();
+
+    eventually("the next wake", || wakes(&user, &lead).len() > before);
+    assert!(
+        vault_asks(&user)[0]["joined"]
+            .as_array()
+            .is_some_and(|joined| !joined.is_empty()),
+        "{:?}",
+        vault_asks(&user)
+    );
+    assert_eq!(wakes_saying(&user, &lead, number).len(), 1);
 }

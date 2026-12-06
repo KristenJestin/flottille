@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flottille_link::{
-    Action, DeviceKey, Keyring, KeyringError, MemberList, Members, NONCES_PER_DEVICE, Request,
-    Requests, Role, Signature,
+    Action, CLOSES_SERVED_MOST, ClosesServed, DeviceKey, Keyring, KeyringError, MemberList,
+    Members, NONCES_PER_DEVICE, Request, Requests, Role, Signature, kept_close, runs_agents,
 };
 use flottille_protocol::{Class, METHODS};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ fn key(n: u8) -> DeviceKey {
 /// The root `pc`, a runner; a controller `pixel`; a viewer `tablet`.
 fn three() -> (DeviceKey, DeviceKey, DeviceKey, MemberList) {
     let (pc, pixel, tablet) = (key(1), key(2), key(3));
-    let mut list = MemberList::start("pc", &pc);
+    let mut list = MemberList::start("pc", &pc).unwrap();
     for (device, name, role) in [
         (&pixel, "pixel", Role::Controller),
         (&tablet, "tablet", Role::Viewer),
@@ -56,8 +56,9 @@ fn three() -> (DeviceKey, DeviceKey, DeviceKey, MemberList) {
     (pc, pixel, tablet, list)
 }
 
+/// The list's members, its hub's key that of no member: the list was made before pair mode.
 fn members(list: &MemberList) -> Members {
-    list.check(&key(1).public()).unwrap()
+    list.check(&key(1).public(), &key(9).public()).unwrap()
 }
 
 /// A fixed moment, the time of the tests.
@@ -344,7 +345,7 @@ fn a_viewer_may_read_but_not_drive_and_the_refusal_says_which_role_may() {
     let text = signed(&tablet, "approval.approve", json!({"request": 3}), 0);
     assert_eq!(
         refused(&mut requests, &text, &members, 0),
-        "refused: tablet may only view: a controller or a runner may call approval.approve"
+        "refused: tablet may only view: a controller or a runner may answer a request"
     );
 
     for driver in [&pc, &pixel] {
@@ -382,20 +383,29 @@ fn every_method_of_the_catalogue_has_a_class() {
     let mut requests = Requests::new(time(0));
     for (method, class) in METHODS {
         let text = signed(&pixel, method, Value::Null, 0);
-        assert!(
-            requests.check(&text, "pc", &members, time(0)).is_ok(),
-            "a controller may call {method}"
-        );
+        let controlled = requests.check(&text, "pc", &members, time(0));
         let text = signed(&tablet, method, Value::Null, 0);
         let viewed = requests.check(&text, "pc", &members, time(0));
+        if *class == Class::Local {
+            let local =
+                format!("refused: {method} is answered only on its own machine, never over a link");
+            assert_eq!(controlled.unwrap_err().to_string(), local);
+            assert_eq!(viewed.unwrap_err().to_string(), local);
+            continue;
+        }
+        assert!(controlled.is_ok(), "a controller may call {method}");
         match class {
             Class::Read => assert!(viewed.is_ok(), "a viewer may call {method}"),
-            Class::Drive => assert_eq!(
-                viewed.unwrap_err().to_string(),
-                format!(
-                    "refused: tablet may only view: a controller or a runner may call {method}"
-                )
-            ),
+            Class::Local => unreachable!("checked above"),
+            Class::Drive => {
+                let refusal = viewed.unwrap_err().to_string();
+                assert!(
+                    refusal.starts_with(
+                        "refused: tablet may only view: a controller or a runner may "
+                    ),
+                    "{method}: {refusal}"
+                );
+            }
         }
     }
 }
@@ -503,4 +513,179 @@ fn a_refusal_shows_no_control_character_nor_a_long_text() {
         sentence.starts_with("refused: this is not a signed request"),
         "{sentence}"
     );
+}
+
+#[test]
+fn remote_pair_is_answered_only_on_its_own_machine() {
+    let (_, pixel, _, list) = three();
+    let members = members(&list);
+    let mut requests = Requests::new(time(0));
+    let text = signed(&pixel, "remote.pair", json!({"code": "0123"}), 0);
+    let refused = requests
+        .check(&text, "pc", &members, time(0))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("remote.pair is answered only on its own machine"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_refusal_says_which_role_allows_it() {
+    let (_, _, tablet, list) = three();
+    let members = members(&list);
+    let mut requests = Requests::new(time(0));
+    for (method, deed) in [
+        ("approval.approve", "answer a request"),
+        ("approval.deny", "answer a request"),
+        ("agent.answer", "answer a question"),
+        ("agent.send", "send a message"),
+        ("agent.start", "start a session"),
+        ("agent.run", "start a session"),
+        ("agent.stop", "stop a session"),
+        ("agent.cancel", "stop a turn"),
+        ("agent.mode", "switch the mode"),
+        ("remote.change", "remove, rename or restyle a device"),
+        // A method with no words of its own is named.
+        ("project.add", "call project.add"),
+    ] {
+        let text = signed(&tablet, method, Value::Null, 0);
+        assert_eq!(
+            refused(&mut requests, &text, &members, 0),
+            format!("refused: tablet may only view: a controller or a runner may {deed}"),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn a_launch_on_a_machine_that_is_no_runner_is_refused() {
+    let (pc, pixel, _, list) = three();
+    let members = members(&list);
+    let mut requests = Requests::new(time(0));
+    // `pixel` and `tablet` checking a launch of the user's: their member runs no agent.
+    for (machine, role) in [("pixel", "controller"), ("tablet", "viewer")] {
+        let request = Request::sign(
+            &pc,
+            "7",
+            machine,
+            "agent.start",
+            &json!({"project": "app"}),
+            time(0),
+        )
+        .unwrap();
+        let text = serde_json::to_string(&request).unwrap();
+        let why = format!("refused: {machine} is a {role}: it runs no agent, a runner does");
+        assert_eq!(
+            requests
+                .check(&text, machine, &members, time(0))
+                .unwrap_err()
+                .to_string(),
+            why
+        );
+        // The same sentence for the machine that carries it, before it is sent.
+        assert_eq!(
+            runs_agents(&members, machine, "agent.start")
+                .unwrap_err()
+                .to_string(),
+            why
+        );
+        // What starts no session is served there.
+        assert!(runs_agents(&members, machine, "agent.list").is_ok());
+    }
+    // A runner takes it, and a name that is no member's is the carrier's to say.
+    assert!(runs_agents(&members, "pc", "agent.start").is_ok());
+    assert!(runs_agents(&members, "nowhere", "agent.start").is_ok());
+    let text = signed(&pixel, "agent.start", json!({"project": "app"}), 0);
+    assert!(requests.check(&text, "pc", &members, time(0)).is_ok());
+}
+
+#[test]
+fn every_method_that_starts_an_agent_is_refused_on_a_machine_that_is_no_runner() {
+    let (_, _, _, list) = three();
+    let members = members(&list);
+    for method in [
+        "agent.resume",
+        "agent.quota_resume",
+        "spec.new",
+        "spec.from_ticket",
+        "spec.develop",
+        "review.start",
+    ] {
+        assert_eq!(
+            runs_agents(&members, "pixel", method)
+                .unwrap_err()
+                .to_string(),
+            "refused: pixel is a controller: it runs no agent, a runner does",
+            "{method}"
+        );
+        assert!(runs_agents(&members, "pc", method).is_ok(), "{method}");
+    }
+    // A command of the project's runs no agent.
+    assert!(runs_agents(&members, "pixel", "task.run").is_ok());
+}
+
+/// `text` as the request it is.
+fn request_of(text: &str) -> Request {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_close_kept_while_its_machine_was_off_is_taken_from_a_member_that_may_stop() {
+    let (pc, pixel, tablet, list) = three();
+    let members = members(&list);
+    let close = |key: &DeviceKey| request_of(&signed(key, "agent.stop", json!({"agent": "a1"}), 0));
+    let day = 24 * 60 * MINUTE;
+
+    // Hours later, it is still the user's close.
+    let first = close(&pixel);
+    let (member, agent) = kept_close(&first, "pc", &members, time(2 * day)).unwrap();
+    assert_eq!((member.name.as_str(), agent.as_str()), ("pixel", "a1"));
+    assert!(kept_close(&close(&pc), "pc", &members, time(MINUTE)).is_ok());
+
+    // Served once: the same close played again, by the outbox after a lost answer or by a member
+    // that saw it signed, is answered and does nothing.
+    let mut served = ClosesServed::default();
+    assert!(served.serve(&first, time(2 * day)));
+    assert!(!served.serve(&first, time(2 * day + MINUTE)));
+    assert!(served.serve(&close(&pixel), time(2 * day)), "another close");
+    // A close whose service failed for now is served again when it is sent again.
+    let retried = close(&pixel);
+    assert!(served.serve(&retried, time(2 * day)));
+    served.release(&retried);
+    assert!(served.serve(&retried, time(2 * day)));
+    // Remembered for its 30 days, never longer, and bounded: the oldest leave first.
+    assert!(
+        served.serve(&first, time(33 * day)),
+        "forgotten after 30 days"
+    );
+    let mut full = ClosesServed::default();
+    let oldest = close(&pixel);
+    assert!(full.serve(&oldest, time(0)));
+    for _ in 0..CLOSES_SERVED_MOST {
+        assert!(full.serve(&close(&pixel), time(0)));
+    }
+    assert!(full.serve(&oldest, time(0)), "the oldest was let go");
+
+    let refusal = |request: &Request, machine: &str, at: u64| {
+        kept_close(request, machine, &members, time(at))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(refusal(&close(&tablet), "pc", MINUTE).contains("may only view"));
+    assert!(refusal(&close(&pixel), "server", MINUTE).contains("not for server"));
+    let send = request_of(&signed(&pixel, "agent.send", json!({"agent": "a1"}), 0));
+    assert!(refusal(&send, "pc", MINUTE).contains("not agent.stop"));
+    let none = request_of(&signed(&pixel, "agent.stop", json!({}), 0));
+    assert!(refusal(&none, "pc", MINUTE).contains("names no session"));
+    assert!(refusal(&close(&key(9)), "pc", MINUTE).contains("not signed by a member"));
+    assert!(refusal(&close(&pixel), "pc", 30 * day + MINUTE).contains("older than thirty days"));
+    let ahead = request_of(&signed(
+        &pixel,
+        "agent.stop",
+        json!({"agent": "a1"}),
+        10 * MINUTE,
+    ));
+    assert!(refusal(&ahead, "pc", 0).contains("ahead"));
 }

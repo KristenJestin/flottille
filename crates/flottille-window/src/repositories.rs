@@ -11,13 +11,12 @@
 
 use flottille_core::declared::RepositoryForge;
 use gpui_design_system::{Confirm, Toast, toast};
-use gpui_kit::{App, Context, IntoElement, Render, SharedString, WeakEntity, Window};
+use gpui_kit::{App, Context, IntoElement, Render, SharedString, Window};
 use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::project::repository_label;
-use crate::shell::Shell;
 
 /// A repository of the project as the daemon reads its checkout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,7 +116,7 @@ enum Busy {
 }
 
 pub struct ProjectRepositories {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     read: Option<Repositories>,
     /// The repository whose Remove waits for its confirmation.
@@ -135,7 +134,7 @@ pub struct ProjectRepositories {
 }
 
 impl ProjectRepositories {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -308,9 +307,11 @@ impl ProjectRepositories {
         let path = self.asked.clone();
         let label = repository_label(&self.project, &path);
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new(
+        crate::dialogs::confirm(
             "repository-removal",
             format!("Remove {label} from the project?"),
+            self.confirming.is_some(),
+            cx,
         )
         .sentence(
             "New workspaces no longer take it. The repository itself is not touched, nor the \
@@ -318,7 +319,6 @@ impl ProjectRepositories {
              Add puts it back.",
         )
         .action("Remove repository")
-        .open(self.confirming.is_some())
         .on_confirm(move |_, cx| {
             let path = path.clone();
             this.update(cx, |this, cx| this.remove(&path, cx)).ok();

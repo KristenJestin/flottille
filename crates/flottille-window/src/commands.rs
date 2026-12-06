@@ -43,12 +43,77 @@ impl CommandInfo {
     }
 }
 
-/// Asks the daemon through the shell, once the update running now is over: the shell hands its
-/// answers to these views while it is itself being updated, and a view cannot update it then.
-pub(crate) fn perform_later(shell: &WeakEntity<Shell>, command: Command, cx: &mut App) {
-    let shell = shell.clone();
+/// Sends `command` the way the entity was given when it was made (`asks`: its machine's actions,
+/// #1271), or, given none, through the shell.
+pub(crate) fn ask(
+    shell: &WeakEntity<Shell>,
+    asks: &Option<crate::actions::Actions>,
+    command: Command,
+    cx: &mut App,
+) {
+    match asks {
+        Some(asks) => asks.send(command),
+        None => {
+            shell.update(cx, |shell, _| shell.perform(command)).ok();
+        }
+    }
+}
+
+/// The shell, as the pages of one machine (`None`: this one) ask it: what they send goes to
+/// that machine, whichever is in front when they send it. A section, a dialog, a toast's action
+/// or a timer of a machine's pages holds it from the moment it is made, so nothing they do later
+/// is addressed by the machine shown then (#1271).
+#[derive(Clone)]
+pub struct ShellOf {
+    shell: WeakEntity<Shell>,
+    machine: Option<String>,
+}
+
+impl ShellOf {
+    /// The shell as the pages of `machine` (`None`: this one) ask it.
+    pub fn on(shell: WeakEntity<Shell>, machine: Option<String>) -> Self {
+        Self { shell, machine }
+    }
+
+    /// The machine these pages are of (`None`: this one).
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
+    }
+
+    /// Asks the daemon of its machine now: from a click, a timer or a dialog, never while the
+    /// shell is being updated ([`perform_later`] then).
+    pub(crate) fn perform(&self, command: Command, cx: &mut App) {
+        let machine = self.machine.as_deref();
+        self.shell
+            .update(cx, |shell, _| shell.perform_on(machine, command))
+            .ok();
+    }
+}
+
+/// This machine's pages: a section made outside any machine's pages (a test's) is this one's.
+impl From<WeakEntity<Shell>> for ShellOf {
+    fn from(shell: WeakEntity<Shell>) -> Self {
+        Self::on(shell, None)
+    }
+}
+
+impl std::ops::Deref for ShellOf {
+    type Target = WeakEntity<Shell>;
+
+    fn deref(&self) -> &WeakEntity<Shell> {
+        &self.shell
+    }
+}
+
+/// Asks the daemon of the machine `shell` is of, once the update running now is over: the shell
+/// hands its answers to these views while it is itself being updated, and a view cannot update it
+/// then.
+pub(crate) fn perform_later(shell: &ShellOf, command: Command, cx: &mut App) {
+    let (shell, machine) = (shell.shell.clone(), shell.machine.clone());
     cx.defer(move |cx| {
-        shell.update(cx, |shell, _| shell.perform(command)).ok();
+        shell
+            .update(cx, |shell, _| shell.perform_on(machine.as_deref(), command))
+            .ok();
     });
 }
 
@@ -71,6 +136,16 @@ pub(crate) fn boxed(
     field: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
+    boxed_edged(id, field, palette(cx).line2, cx)
+}
+
+/// [`boxed`], its edge in `edge`: a field whose edge says something of its value.
+pub(crate) fn boxed_edged(
+    id: impl Into<ElementId>,
+    field: impl IntoElement,
+    edge: gpui_kit::Hsla,
+    cx: &App,
+) -> impl IntoElement {
     let p = palette(cx);
     div()
         .id(id)
@@ -80,7 +155,7 @@ pub(crate) fn boxed(
         .rounded(px(8.))
         .bg(p.field)
         .border_1()
-        .border_color(p.line2)
+        .border_color(edge)
         .flex()
         .items_center()
         .mono(12.5)
@@ -107,6 +182,28 @@ pub(crate) fn problem_line(
             .into_any_element()
     })
     .space(above)
+}
+
+/// The line of a long form that says once what is above it is required and what is below can stay
+/// empty: "Optional", its words, a rule to the end. It is drawn with what is there, and says the
+/// same in its label.
+pub(crate) fn optional_line(id: &'static str, cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    div()
+        .id(id)
+        .aria_label("Optional: everything below can stay empty")
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .child(div().mono(11.).text_color(p.faint).child("Optional"))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child("everything below can stay empty"),
+        )
+        .child(div().flex_1().h(px(1.)).bg(p.line))
+        .test_support()
 }
 
 /// A column whose children each hold the space above them themselves: a block with
@@ -192,7 +289,7 @@ enum Writing {
 }
 
 pub struct CommandsSection {
-    shell: WeakEntity<Shell>,
+    shell: ShellOf,
     project: String,
     listed: Option<Vec<CommandInfo>>,
     /// The rows as drawn: a removed command folds away before it is gone.
@@ -219,7 +316,7 @@ pub struct CommandsSection {
 }
 
 impl CommandsSection {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -610,24 +707,28 @@ impl CommandsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("command-removal", format!("Remove the command {name}?"))
-            .sentence(format!(
-                "Typing /{name} in a composer sends it as text from now on."
-            ))
-            .action("Remove command")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "command-removal",
+            format!("Remove the command {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(format!(
+            "Typing /{name} in a composer sends it as text from now on."
+        ))
+        .action("Remove command")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
@@ -638,9 +739,8 @@ impl CommandsSection {
             Form::Editing(Some(name)) => format!("Command /{name}"),
             _ => "New command".to_owned(),
         };
-        let modal = Modal::new("command-modal", title)
-            .open(open)
-            .on_close(move |_, cx| {
+        let modal =
+            crate::dialogs::modal("command-modal", title, open, cx).on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
         let error = problem_line("command-error", self.form_error.clone(), space::LG, cx);

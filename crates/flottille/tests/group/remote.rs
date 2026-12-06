@@ -1,0 +1,99 @@
+//! The test binary `group_remote`: connections, the vault, MCP and everything that reaches another machine.
+//!
+//! Each test file stays in `tests/` and is a module of this binary, so a test is named
+//! `<file>::<test>` and `cargo test -p flottille --test group_remote <file>::` runs one file
+//! (`AGENTS.md`, "Adding a test file", says how a new one joins a group).
+
+#[path = "../common/mod.rs"]
+mod common;
+#[path = "../remote/mod.rs"]
+mod remote;
+
+#[path = "../about_all_machines.rs"]
+mod about_all_machines;
+#[path = "../connection_requests.rs"]
+mod connection_requests;
+#[path = "../connection_secrets.rs"]
+mod connection_secrets;
+#[path = "../connection_share.rs"]
+mod connection_share;
+#[path = "../connections.rs"]
+mod connections;
+#[path = "../mcp.rs"]
+mod mcp;
+#[path = "../remote_asks.rs"]
+mod remote_asks;
+#[path = "../remote_child.rs"]
+mod remote_child;
+#[path = "../remote_close.rs"]
+mod remote_close;
+#[path = "../remote_code.rs"]
+mod remote_code;
+#[path = "../remote_deliveries.rs"]
+mod remote_deliveries;
+#[path = "../remote_files.rs"]
+mod remote_files;
+#[path = "../remote_ghosts.rs"]
+mod remote_ghosts;
+#[path = "../remote_hub.rs"]
+mod remote_hub;
+#[path = "../remote_hub_only.rs"]
+mod remote_hub_only;
+#[path = "../remote_keys.rs"]
+mod remote_keys;
+#[path = "../remote_launch.rs"]
+mod remote_launch;
+#[path = "../remote_led.rs"]
+mod remote_led;
+#[path = "../remote_link.rs"]
+mod remote_link;
+#[path = "../remote_listed_state.rs"]
+mod remote_listed_state;
+#[path = "../remote_phone.rs"]
+mod remote_phone;
+#[path = "../remote_project_needs.rs"]
+mod remote_project_needs;
+#[path = "../remote_project_travels.rs"]
+mod remote_project_travels;
+#[path = "../remote_relay.rs"]
+mod remote_relay;
+#[path = "../remote_removal.rs"]
+mod remote_removal;
+#[path = "../remote_requests.rs"]
+mod remote_requests;
+#[path = "../remote_session_tools.rs"]
+mod remote_session_tools;
+#[path = "../remote_sessions.rs"]
+mod remote_sessions;
+#[path = "../remote_settings.rs"]
+mod remote_settings;
+#[path = "../remote_stand_in_deliveries.rs"]
+mod remote_stand_in_deliveries;
+#[path = "../remote_tunnels.rs"]
+mod remote_tunnels;
+#[path = "../remote_uploads.rs"]
+mod remote_uploads;
+#[path = "../shared_settings.rs"]
+mod shared_settings;
+#[path = "../shared_settings_often.rs"]
+mod shared_settings_often;
+#[path = "../shared_values.rs"]
+mod shared_values;
+#[path = "../ssh_agent.rs"]
+mod ssh_agent;
+#[path = "../ssh_files.rs"]
+mod ssh_files;
+#[path = "../tree_parity.rs"]
+mod tree_parity;
+#[path = "../vault.rs"]
+mod vault;
+#[path = "../vault_ask.rs"]
+mod vault_ask;
+#[path = "../vault_propose.rs"]
+mod vault_propose;
+#[path = "../vault_share.rs"]
+mod vault_share;
+#[path = "../web.rs"]
+mod web;
+#[path = "../web_entries.rs"]
+mod web_entries;

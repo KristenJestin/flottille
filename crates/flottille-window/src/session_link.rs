@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_protocol::Event;
-use futures::channel::mpsc::UnboundedSender;
 use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
-use crate::conversation::one_line;
+use crate::conversation::{VaultAsk, one_line};
+use crate::exceptions::ExceptionRow;
 use crate::leaves::LeaveRow;
-use crate::link::{Conn, Connect, Update, quiet_wait};
+use crate::link::{Conn, Connect, Update, Updates, quiet_wait};
 use crate::model::OpenQuestion;
 use crate::runs::{CommandOutput, CommandRow};
 use crate::subscriptions::SubscriptionRow;
@@ -80,6 +80,18 @@ pub struct TreeAgent {
     pub quota: Option<Quota>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
     pub extensions: Value,
+    /// The agent that leads it, for a session an agent leads.
+    pub led_by: Option<String>,
+    /// A session an agent of the tree leads: its launcher's child in this tree, a lasting launch.
+    pub lasting: bool,
+    /// The short text of the question it asked its launcher, while it waits on it.
+    pub asks: Option<String>,
+    /// Those questions, with their answers to choose: the user may answer them too.
+    pub launcher_questions: Vec<OpenQuestion>,
+    /// The most urgent mark of what is under it, its own included (`attention`).
+    pub attention: Option<crate::state::AgentState>,
+    /// The ticket of its place, for a lasting launch's row: its key.
+    pub workspace: Option<String>,
 }
 
 /// A root's wait for its quota's reset.
@@ -186,8 +198,54 @@ impl TreeAgent {
             extensions: entry["extensions"].clone(),
             compacting: agent["compacting"] == true,
             quota: Quota::of(&agent["quota"]),
+            led_by: text(&agent["led_by"]),
+            lasting: false,
+            asks: text(&entry["asks"]),
+            launcher_questions: OpenQuestion::of_entry(
+                &json!({"questions": entry["launcher_questions"]}),
+            ),
+            workspace: text(&agent["workspace"]),
+            attention: match entry["attention"]["state"].as_str() {
+                Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
+                Some("running") => Some(crate::state::AgentState::Running),
+                Some("waiting") => Some(crate::state::AgentState::Waiting),
+                _ => None,
+            },
         }
     }
+}
+
+/// The agents of a tree as `agent.tree` lists them. A session an agent of the tree leads (a
+/// lasting launch) is that agent's child here, as a one-shot child is: one row shape, one tree
+/// (#1537).
+pub fn tree_of(entries: &Value) -> Vec<TreeAgent> {
+    let mut tree: Vec<TreeAgent> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(TreeAgent::of)
+        .collect();
+    let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+    for agent in tree.iter_mut().skip(1) {
+        if agent.parent.is_none()
+            && let Some(launcher) = agent.led_by.clone().filter(|by| ids.contains(by))
+        {
+            agent.parent = Some(launcher);
+            agent.lasting = true;
+        }
+    }
+    // Its depth in this tree, each agent one under its launcher: the tree lists a launcher before
+    // what it launched.
+    let mut depths: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for agent in &mut tree {
+        if let Some(parent) = &agent.parent
+            && let Some(depth) = depths.get(parent)
+        {
+            agent.depth = depth + 1;
+        }
+        depths.insert(agent.id.clone(), agent.depth);
+    }
+    tree
 }
 
 /// A request the user holds, asked by an agent of the session.
@@ -214,6 +272,24 @@ pub struct Request {
     pub created_at: u64,
     /// `deny`, `once` once decided, `cancelled` when nobody answered it.
     pub decision: Option<String>,
+    /// A held launch's files to share before it is allowed (its `needs`).
+    pub needs: Option<crate::waiting::Needs>,
+    /// The fields of About you an agent proposes for all machines (`project set_about {all}`),
+    /// which Allow signs as `about.share` before it allows the request.
+    pub shares_about: Option<Vec<(String, String)>>,
+}
+
+/// The fields of a `project {action: set_about, all: true}`, as the request carries them whole.
+fn shares_about(tool: &Value, call: &Value) -> Option<Vec<(String, String)>> {
+    if *tool != "project" || call["action"] != "set_about" || call["all"] != true {
+        return None;
+    }
+    Some(
+        ["name", "pronouns", "notes"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), call[key].as_str()?.to_owned())))
+            .collect(),
+    )
 }
 
 impl Request {
@@ -257,6 +333,8 @@ impl Request {
                 Some("cancelled") => Some("cancelled".into()),
                 _ => request["decision"].as_str().map(str::to_owned),
             },
+            needs: crate::waiting::Needs::of(&request["call"]["needs"]),
+            shares_about: shares_about(&request["tool"], &request["call"]),
         }
     }
 
@@ -278,64 +356,10 @@ impl Request {
         }
     }
 
-    /// What is asked, in a few words: `Run npm test`, `Read .env`.
+    /// What is asked, in a few words: `Run npm test`, `Read .env`: the words the daemon's
+    /// notification says too.
     pub fn asked(&self) -> String {
-        let field = |name: &str| self.call[name].as_str().map(str::to_owned);
-        match (self.tool.as_str(), field("line"), field("path")) {
-            ("run", Some(line), _) => format!("Run {line}"),
-            ("run", None, _) => match field("task") {
-                Some(name) => format!("Run {name}"),
-                None => format!("run {}", one_line(&self.call)),
-            },
-            ("fs_read" | "fs_list" | "search", _, Some(path)) => format!("Read {path}"),
-            ("fs_write" | "fs_edit", _, Some(path)) => format!("Write {path}"),
-            ("tasks" | "skills" | "commands" | "setup" | "project", _, _) => {
-                let name = field("name").unwrap_or_default();
-                let what = match self.tool.as_str() {
-                    "skills" => "skill",
-                    "tasks" => "task",
-                    _ => "command",
-                };
-                let number = self.call["number"].as_u64().unwrap_or_default();
-                match field("action").as_deref() {
-                    Some("set_settings") => "Change the project's settings".into(),
-                    Some("add") if self.tool == "setup" => "Add a setup step".into(),
-                    Some("edit") if self.tool == "setup" => format!("Edit setup step {number}"),
-                    Some("remove") if self.tool == "setup" => {
-                        format!("Remove setup step {number}")
-                    }
-                    Some("move") => format!("Move setup step {number}"),
-                    Some("add") => format!("Add the {what} {name}"),
-                    Some("edit") => format!("Edit the {what} {name}"),
-                    Some("remove") => format!("Remove the {what} {name}"),
-                    _ => format!("{} {}", self.tool, one_line(&self.call)),
-                }
-            }
-            ("workspace", _, _) => {
-                let name = field("name").unwrap_or_else(|| "its own workspace".into());
-                match field("action").as_deref() {
-                    Some("create") => format!("Create the workspace {name}"),
-                    Some("prepare") => format!("Resume the preparation of {name}"),
-                    Some("link_ticket") => format!("Link {name} to a ticket"),
-                    _ => format!("workspace {}", one_line(&self.call)),
-                }
-            }
-            (tool, _, _) if tool.starts_with(CONNECTION) => {
-                let name = &tool[CONNECTION.len()..];
-                let action = field("action").unwrap_or_else(|| "an action".into());
-                format!("Call {action} on the connection {name}")
-            }
-            ("web", _, _) => match (field("url"), field("query")) {
-                (Some(url), _) => format!("Read {url}"),
-                (None, Some(query)) => format!("Search the web for {query}"),
-                _ => format!("web {}", one_line(&self.call)),
-            },
-            ("agent_launch", _, _) if field("new_workspace").is_some() => format!(
-                "Launch a child in a new workspace {}",
-                field("new_workspace").unwrap_or_default()
-            ),
-            (tool, _, _) => format!("{tool} {}", one_line(&self.call)),
-        }
+        flottille_core::notification::asked(&self.tool, &self.call)
     }
 }
 
@@ -347,7 +371,7 @@ pub struct PullRequest {
     pub number: u64,
     /// `open`, `draft`, `merged` or `closed`.
     pub state: String,
-    /// Its checks as one mark: `passing`, `failing` or `pending`; none without checks.
+    /// Its checks as one mark: `passing`, `failing`, `pending` or `stopped`; none without checks.
     pub mark: Option<String>,
     pub url: String,
 }
@@ -440,6 +464,8 @@ pub struct PlaceFacts {
     /// is on (the project folder).
     pub repositories: Vec<(String, RepositoryFacts)>,
     pub branch: Option<String>,
+    /// The workspace's own folder (a workspace).
+    pub folder: Option<String>,
     pub bases: Vec<String>,
     /// Each repository's pull request (a workspace).
     pub pulls: Vec<PullRequest>,
@@ -488,6 +514,9 @@ pub enum RepositoryFacts {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
+    /// What this machine keeps of a session of another machine, its ghost, as that machine last
+    /// showed it: no word of that machine now.
+    Ghost(Vec<SessionUpdate>),
     Tree(Vec<TreeAgent>),
     /// The last pages of the shown agent's stored conversation, oldest first, once per link;
     /// `earlier` when older events were left out.
@@ -497,11 +526,22 @@ pub enum SessionUpdate {
     },
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
+    /// The page of the shown agent's events before those shown, oldest first
+    /// ([`SessionLink::earlier`]); `earlier` when older ones remain.
+    Earlier {
+        events: Vec<Event>,
+        earlier: bool,
+    },
+    /// The page asked by [`SessionLink::earlier`] could not be read, with why.
+    EarlierFailed(String),
     /// An event of the shown agent, as it comes.
     Live(Event),
     /// The requests an agent of the session asked that reached the user, pending or decided,
     /// oldest first.
     Requests(Vec<Request>),
+    /// The requests for a vault entry that wait for the user, those an agent of the session asked,
+    /// oldest first.
+    VaultAsks(Vec<VaultAsk>),
     /// A request of the session was decided (`deny`, `once`, `tree`) or cancelled (`cancelled`).
     Decided {
         number: u64,
@@ -525,6 +565,9 @@ pub enum SessionUpdate {
     /// The leaves that let the root write to another session, or another to write to it
     /// (`leave.list`).
     Leaves(Vec<LeaveRow>),
+    /// The exceptions of the root's tree: rules of the gate the user lifted for it or one of its
+    /// sub-agents (`exception.list`).
+    Exceptions(Vec<ExceptionRow>),
     /// The root's session refused a model or an effort the user changed to, with why.
     OptionsRefused(String),
 }
@@ -543,6 +586,9 @@ pub struct SessionLink {
     stream: Arc<Mutex<Option<UnixStream>>>,
     /// The command whose output the link reads, about once a second.
     watched: Arc<Mutex<Option<String>>>,
+    connect: Connect,
+    updates: Updates,
+    shown: String,
 }
 
 impl SessionLink {
@@ -555,6 +601,44 @@ impl SessionLink {
     pub fn watch(&self, run: Option<String>) {
         *self.watched.lock().unwrap() = run;
     }
+
+    /// Reads the page of the shown agent's events numbered before `before`, the oldest shown,
+    /// and sends it as [`SessionUpdate::Earlier`]. It is read beside the link, whose own
+    /// connection waits on the events: the link goes on, and nothing read is read again.
+    pub fn earlier(&self, before: u64) {
+        let (connect, updates) = (self.connect.clone(), self.updates.clone());
+        let (token, stop, shown) = (self.token, self.stop.clone(), self.shown.clone());
+        let read = move || {
+            let mut conn =
+                Conn::new(connect().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            read_page(&mut conn, &shown, before)
+        };
+        std::thread::Builder::new()
+            .name("flottille-earlier".into())
+            .spawn(move || {
+                let update = match read() {
+                    Ok((events, earlier)) => SessionUpdate::Earlier { events, earlier },
+                    Err(why) => SessionUpdate::EarlierFailed(why),
+                };
+                if !stop.load(Ordering::SeqCst) {
+                    let _ = updates.unbounded_send(Update::Session { token, update });
+                }
+            })
+            .expect("a thread for an earlier page");
+    }
+}
+
+/// The page of `agent`'s events numbered before `before`, oldest first, as the daemon pages
+/// them; whether older ones remain.
+fn read_page(conn: &mut Conn, agent: &str, before: u64) -> Result<(Vec<Event>, bool), String> {
+    let shown = conn.request("agent.show", json!({"agent": agent, "before": before}))?;
+    let page = shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| serde_json::from_value(e.clone()).ok())
+        .collect();
+    Ok((page, shown["more"] == true))
 }
 
 impl Drop for SessionLink {
@@ -593,6 +677,9 @@ const TREE_EVENTS: &[&str] = &[
     // A request for a vault entry, and its answer, which folds its card away.
     "vault.asked",
     "vault.ask_answered",
+    // A connection waits for the user's review after an accepted request, and is reviewed.
+    "connection.review_waits",
+    "connection.review_done",
     // The rail's gauge of each agent's context.
     "agent.usage",
     // The line that says the session runs an older list of tools.
@@ -625,32 +712,98 @@ const COMMANDS_EVERY: Duration = Duration::from_secs(1);
 /// breaks sooner (a request that keeps failing) waits longer each time.
 const HEALTHY: Duration = Duration::from_secs(10);
 
+/// Whether the event is a request of a session a following follows, or of an agent below it,
+/// asked or answered: it changes what the following says the session waits for (#1305, #1496).
+/// `followed` holds those sessions and every agent below them. An ask answered names the sessions
+/// that joined it, which wait on it as the one that asked.
+fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -> bool {
+    let of = |agent: &Value| agent.as_str().is_some_and(|agent| followed.contains(agent));
+    (name.starts_with("approval.")
+        || matches!(
+            name,
+            "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
+        ))
+        && (of(&data["agent"])
+            || data["joined"]
+                .as_array()
+                .is_some_and(|joined| joined.iter().any(of)))
+}
+
+/// Where the ghost of a session of another machine is read (`docs/remote.md`, "Machines are
+/// one"): this machine's own daemon, which keeps it, and that machine's name.
+#[derive(Clone)]
+pub struct Ghosted {
+    pub local: Connect,
+    pub machine: String,
+}
+
 /// Starts the link of the session of `root`, showing the last `pages` pages of `shown`'s
-/// conversation.
+/// conversation. A session of another machine whose ghost this machine keeps (`ghost`) shows it
+/// first, read from this machine's daemon, then follows that machine from where its ghost stops.
 pub fn spawn(
     connect: Connect,
-    updates: UnboundedSender<Update>,
+    updates: impl Into<Updates>,
     root: String,
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
 ) -> SessionLink {
-    let token = TOKENS.fetch_add(1, Ordering::Relaxed);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stream = Arc::new(Mutex::new(None));
-    let watched = Arc::new(Mutex::new(None));
+    let updates = updates.into();
     let link = Link {
-        connect,
-        updates,
-        token,
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
         root,
-        shown,
+        shown: shown.clone(),
         place,
         pages: pages.max(1),
-        stop: stop.clone(),
-        stream: stream.clone(),
-        watched: watched.clone(),
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: false,
     };
+    start(link, connect, updates, shown)
+}
+
+/// A link that follows the conversation of the session `agent` alone, and its tree for its state:
+/// an agent a session launched on another machine, read there and shown in its launcher's page
+/// (#1537). `ghost` is where that machine's ghost of it is read first.
+pub fn spawn_conversation(
+    connect: Connect,
+    updates: impl Into<Updates>,
+    agent: String,
+    ghost: Option<Ghosted>,
+) -> SessionLink {
+    let updates = updates.into();
+    let link = Link {
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
+        root: agent.clone(),
+        shown: agent.clone(),
+        place: Where {
+            project: String::new(),
+            workspace: None,
+        },
+        pages: 1,
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: true,
+    };
+    start(link, connect, updates, agent)
+}
+
+fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> SessionLink {
+    let (token, stop, stream, watched) = (
+        link.token,
+        link.stop.clone(),
+        link.stream.clone(),
+        link.watched.clone(),
+    );
     std::thread::Builder::new()
         .name("flottille-session".into())
         .spawn(move || link.run())
@@ -660,20 +813,26 @@ pub fn spawn(
         stop,
         stream,
         watched,
+        connect,
+        updates,
+        shown,
     }
 }
 
 struct Link {
     connect: Connect,
-    updates: UnboundedSender<Update>,
+    updates: Updates,
     token: u64,
     root: String,
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     watched: Arc<Mutex<Option<String>>>,
+    /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
+    conversation_only: bool,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -701,6 +860,7 @@ struct Stale {
     commands: bool,
     subscriptions: bool,
     leaves: bool,
+    exceptions: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -736,6 +896,12 @@ impl Link {
     fn run(self) {
         let mut retry = FIRST_RETRY;
         let mut resume = Resume::default();
+        // Its ghost first, from this machine: nothing waits for the link to the session's own.
+        if self.shown == self.root
+            && let Some(ghost) = &self.ghost
+        {
+            self.read_ghost(ghost, &mut resume);
+        }
         while !self.stopped() {
             let began = Instant::now();
             let broke = match (self.connect)().and_then(|s| Ok((s.try_clone()?, s))) {
@@ -771,7 +937,9 @@ impl Link {
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
         let mut tree = self.read_tree(&mut conn)?;
-        self.read_requests(&mut conn)?;
+        if !self.conversation_only {
+            self.read_requests(&mut conn, &tree)?;
+        }
         if !resume.read {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
@@ -779,10 +947,14 @@ impl Link {
             }
             resume.read = true;
         }
+        if self.conversation_only {
+            return self.follow_conversation(&mut conn, tree, resume);
+        }
         // The runs and the subscriptions never wait for the place, whose forge and tracker are
         // reads of seconds.
-        self.read_subscriptions(&mut conn)?;
+        let mut followed = self.read_subscriptions(&mut conn)?;
         self.read_leaves(&mut conn)?;
+        self.read_exceptions(&mut conn)?;
         let mut running = self.read_commands(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -805,16 +977,19 @@ impl Link {
                     tree = self.read_tree(&mut conn)?;
                 }
                 if stale.requests {
-                    self.read_requests(&mut conn)?;
+                    self.read_requests(&mut conn, &tree)?;
                 }
                 if stale.place {
                     self.read_place(&mut conn, &mut resume.known)?;
                 }
                 if stale.subscriptions {
-                    self.read_subscriptions(&mut conn)?;
+                    followed = self.read_subscriptions(&mut conn)?;
                 }
                 if stale.leaves {
                     self.read_leaves(&mut conn)?;
+                }
+                if stale.exceptions {
+                    self.read_exceptions(&mut conn)?;
                 }
                 let due = running && Instant::now() >= next_commands;
                 if stale.commands || due {
@@ -857,6 +1032,17 @@ impl Link {
                 stale.leaves = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
+            // A request of a session the tree follows, asked or answered, changes what its
+            // following says the session waits for (#1305).
+            if request_of_a_followed(name, data, &followed) {
+                stale.subscriptions = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            // The tree's exceptions are listed, and each goes with the end of its session.
+            if name.starts_with("exception.") || matches!(name, "agent.ended" | "agent.failed") {
+                stale.exceptions = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
             // A following that pauses or resumes is the follower's subscription.
             let following = name.starts_with("session.following_");
             let agent = match following {
@@ -866,13 +1052,26 @@ impl Link {
             let ours = tree.contains(agent)
                 || (name == "agent.created"
                     && data["parent"].as_str().is_some_and(|p| tree.contains(p)));
+            // An agent that joins a followed session's tree: its requests are the following's to say.
+            if name == "agent.created"
+                && data["parent"]
+                    .as_str()
+                    .is_some_and(|p| followed.contains(p))
+            {
+                followed.insert(agent.to_owned());
+            }
             if !ours {
                 continue;
             }
             if name == "agent.created" {
                 tree.insert(agent.to_owned());
             }
-            let approval = name.starts_with("approval.");
+            // A request for a vault entry asked or answered moves the rail's cards as a request does.
+            let approval = name.starts_with("approval.")
+                || matches!(
+                    name,
+                    "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
+                );
             // A subscription opened or ended changes the list, and whether the agent waits.
             let subscription = name.starts_with("subscription.") || following;
             stale.subscriptions |= subscription;
@@ -906,6 +1105,101 @@ impl Link {
         }
     }
 
+    /// Follows the shown agent's conversation and its tree's states alone, until the connection
+    /// breaks (an error) or the link is stopped (`Ok`).
+    fn follow_conversation(
+        &self,
+        conn: &mut Conn,
+        mut tree: HashSet<String>,
+        resume: &mut Resume,
+    ) -> Result<(), String> {
+        let mut stale = None;
+        loop {
+            if self.stopped() {
+                return Ok(());
+            }
+            let wait = quiet_wait(stale).unwrap_or(COMMANDS_EVERY);
+            let Some(event) = conn.next_event(Some(wait))? else {
+                if stale.take().is_some() {
+                    tree = self.read_tree(conn)?;
+                }
+                continue;
+            };
+            resume.last = Some(event.seq);
+            let agent = event.data["agent"].as_str().unwrap_or_default();
+            if !tree.contains(agent) {
+                continue;
+            }
+            if TREE_EVENTS.contains(&event.name.as_str()) {
+                stale.get_or_insert_with(Instant::now);
+            }
+            if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The ghost this machine keeps of the session, sent as the session's own machine would
+    /// have answered it: its tree, its waits, its conversation. The link to that machine then
+    /// resumes its events after the ghost's last one, and reads no conversation again. A ghost
+    /// that cannot be read, or holds no event yet, changes nothing: the session is read there.
+    fn read_ghost(&self, ghost: &Ghosted, resume: &mut Resume) {
+        let Ok(stream) = (ghost.local)() else {
+            return;
+        };
+        let Ok(mut conn) = Conn::new(stream) else {
+            return;
+        };
+        let kept = conn.ask(
+            "remote.ghost",
+            json!({"machine": ghost.machine, "session": self.root}),
+        );
+        let Ok(Ok(kept)) = kept else {
+            return;
+        };
+        let Some(last) = kept["last"].as_u64() else {
+            return;
+        };
+        let view = &kept["view"];
+        let tree = tree_of(&view["tree"]);
+        let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+        let requests = view["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Request::of)
+            .collect();
+        let asks = view["asks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|ask| {
+                ask["agent"]
+                    .as_str()
+                    .is_some_and(|agent| ids.contains(agent))
+            })
+            .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
+            .collect();
+        let events: Vec<Event> = kept["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|event| serde_json::from_value(event.clone()).ok())
+            .collect();
+        let mut shown = Vec::new();
+        if !tree.is_empty() {
+            shown.push(SessionUpdate::Tree(tree));
+        }
+        shown.push(SessionUpdate::Requests(requests));
+        shown.push(SessionUpdate::VaultAsks(asks));
+        let earlier = kept["more"] == true;
+        shown.push(SessionUpdate::History { events, earlier });
+        if self.send(SessionUpdate::Ghost(shown)) {
+            resume.last = Some(last);
+            resume.read = true;
+        }
+    }
+
     /// The last pages of the shown agent's events up to `after`, oldest first, as the daemon
     /// pages them; whether older ones remain.
     fn read_history(&self, conn: &mut Conn, after: u64) -> Result<(Vec<Event>, bool), String> {
@@ -913,15 +1207,8 @@ impl Link {
         let mut before = after.saturating_add(1);
         let mut earlier = false;
         for _ in 0..self.pages {
-            let shown =
-                conn.request("agent.show", json!({"agent": self.shown, "before": before}))?;
-            let page: Vec<Event> = shown["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| serde_json::from_value(e.clone()).ok())
-                .collect();
-            earlier = shown["more"] == true;
+            let (page, more) = read_page(conn, &self.shown, before)?;
+            earlier = more;
             before = page.first().map_or(before, |e| e.seq);
             events.splice(0..0, page);
             if !earlier {
@@ -934,18 +1221,13 @@ impl Link {
     /// The tree, sent; the ids of its agents.
     fn read_tree(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("agent.tree", json!({"agent": self.root}))?;
-        let agents: Vec<TreeAgent> = answer["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(TreeAgent::of)
-            .collect();
+        let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
         self.send(SessionUpdate::Tree(agents));
         Ok(ids)
     }
 
-    fn read_requests(&self, conn: &mut Conn) -> Result<(), String> {
+    fn read_requests(&self, conn: &mut Conn, tree: &HashSet<String>) -> Result<(), String> {
         let answer = conn.request("approval.list", json!({"tree": self.root}))?;
         let requests = answer["requests"]
             .as_array()
@@ -954,6 +1236,20 @@ impl Link {
             .map(Request::of)
             .collect();
         self.send(SessionUpdate::Requests(requests));
+        // The requests for a vault entry wait for the user too; the daemon lists every open one.
+        let answer = conn.request("vault.asks", json!({}))?;
+        let asks = answer["asks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|ask| {
+                ask["agent"]
+                    .as_str()
+                    .is_some_and(|agent| tree.contains(agent))
+            })
+            .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
+            .collect();
+        self.send(SessionUpdate::VaultAsks(asks));
         Ok(())
     }
 
@@ -971,17 +1267,30 @@ impl Link {
         Ok(running)
     }
 
-    /// The subscriptions of the session's tree, sent.
-    fn read_subscriptions(&self, conn: &mut Conn) -> Result<(), String> {
+    /// The subscriptions of the session's tree, sent; the sessions its followings follow, and
+    /// every agent below them, whose requests the followings say too.
+    fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("subscription.list", json!({"tree": self.root}))?;
-        let rows = answer["subscriptions"]
+        let listed = answer["subscriptions"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .map(SubscriptionRow::of)
+            .cloned()
+            .unwrap_or_default();
+        let sessions: HashSet<String> = listed
+            .iter()
+            .filter(|s| s["source"] == "session")
+            .filter_map(|s| s["target"]["session"].as_str().map(str::to_owned))
             .collect();
+        let rows = listed.iter().map(SubscriptionRow::of).collect();
         self.send(SessionUpdate::Subscriptions(rows));
-        Ok(())
+        // A session that ended since is its own tree; its following goes with it.
+        let mut followed = sessions.clone();
+        for session in &sessions {
+            if let Ok(tree) = conn.ask("agent.tree", json!({"agent": session}))? {
+                let below = tree["agents"].as_array().into_iter().flatten();
+                followed.extend(below.filter_map(|a| a["agent"]["id"].as_str().map(str::to_owned)));
+            }
+        }
+        Ok(followed)
     }
 
     /// The leaves that name the session's root, sent.
@@ -994,6 +1303,22 @@ impl Link {
             .map(LeaveRow::of)
             .collect();
         self.send(SessionUpdate::Leaves(rows));
+        Ok(())
+    }
+
+    /// The exceptions of the session's tree, its root's and its sub-agents', sent.
+    fn read_exceptions(&self, conn: &mut Conn) -> Result<(), String> {
+        let answer = conn.request(
+            "exception.list",
+            json!({"session": self.root, "tree": true}),
+        )?;
+        let rows = answer["exceptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(ExceptionRow::of)
+            .collect();
+        self.send(SessionUpdate::Exceptions(rows));
         Ok(())
     }
 
@@ -1085,6 +1410,7 @@ impl Link {
             statuses: RepositoryStatus::of_workspace(&shown),
             repositories,
             branch: shown["branch"].as_str().map(str::to_owned),
+            folder: shown["folder"].as_str().map(str::to_owned),
             bases,
             pulls: forge.pulls,
             forge_problem: forge.problem,
@@ -1124,5 +1450,52 @@ impl Link {
             self.send(SessionUpdate::PlaceTicket(read));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ask_answered_touches_the_following_of_a_session_that_only_joined_it() {
+        let followed = HashSet::from(["led".to_owned()]);
+        let answered = json!({"agent": "asker", "ask": 7, "joined": ["led"]});
+        assert!(request_of_a_followed(
+            "vault.ask_answered",
+            &answered,
+            &followed
+        ));
+        let elsewhere = json!({"agent": "asker", "ask": 7, "joined": ["other"]});
+        assert!(!request_of_a_followed(
+            "vault.ask_answered",
+            &elsewhere,
+            &followed
+        ));
+        let own = json!({"agent": "led", "ask": 7});
+        assert!(request_of_a_followed("vault.ask_answered", &own, &followed));
+    }
+
+    #[test]
+    fn a_request_of_an_agent_below_a_followed_session_touches_the_following_and_no_other() {
+        let followed = HashSet::from(["led".to_owned(), "child".to_owned()]);
+        let child = json!({"agent": "child", "number": 3, "held_by": "user"});
+        assert!(request_of_a_followed(
+            "approval.forwarded",
+            &child,
+            &followed
+        ));
+        assert!(request_of_a_followed("approval.decided", &child, &followed));
+        let unrelated = json!({"agent": "elsewhere", "number": 4, "held_by": "user"});
+        assert!(!request_of_a_followed(
+            "approval.forwarded",
+            &unrelated,
+            &followed
+        ));
+        assert!(!request_of_a_followed(
+            "agent.turn_ended",
+            &child,
+            &followed
+        ));
     }
 }

@@ -25,9 +25,11 @@ is English only.
 ```
 cargo build
 cargo test
-# before one test binary alone (cargo test -p flottille --test <name>), build the fakes it spawns:
+# before one test binary alone (cargo test -p flottille --test <group> [<file>::]), build the fakes it spawns:
 cargo build -p flottille-fake-acli -p flottille-fake-agent -p flottille-fake-bkt -p flottille-fake-claude \
   -p flottille-fake-codex -p flottille-fake-gh -p flottille-fake-mcp -p flottille-fake-pnpm -p flottille-fake-server
+cargo test -p flottille --test group_window_session window_conversation::   # one test file
+cargo nextest run -p flottille -E 'binary(group_window_session) & test(/^window_conversation::/)'
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 tools/commit-message.sh --range origin/dev..HEAD
@@ -115,12 +117,52 @@ tags. A component that is missing or must change is added there first: a pull re
 then the bump of that tag here, in the pull request that needs it (`docs/reference/gpui.md`, "The
 stack"). Nothing of Flottille goes into the kit, and no component is drawn here instead.
 
+## A command comes with its place in the window (non-negotiable)
+
+**Everything the command line does has its place in the window**, unless it is a script's
+business alone. A pull request that adds a `flottille <command>` (a heading of `docs/cli.md`)
+adds, in the same pull request, its place in the window: the screen, dialog or menu entry that
+calls the same daemon method, or a line of `crates/flottille/tests/window_parity.rs` saying why it is
+for scripts only (what starts the daemon or the window, what a process pipes: a short list, each
+with its reason). The test `every_cli_command_has_its_place_in_the_window` refuses a command that
+has neither. A place needs its animations and its test as any window change does.
+
+## Machines are one (non-negotiable)
+
+**There is no distinction between the user's machines.** The maintainer has said it many times,
+and each remote pull request still added a rule of its own for another machine. An agent, a
+session or the user acting on another machine does exactly what they would do on their own:
+
+- a device the hub paired as a `runner` is the user, with the user's powers: the hub is the
+  trust, the pairing the only check between machines. A `controller` or a `viewer` stays bounded
+  by its role;
+- every action is sent to the machine of its target and runs there **through the very code it
+  runs through locally**: no closed list of what may cross, no second path, no rule of its own;
+- there, the caller is a full stand-in: its tree's mode (Full follows the tree, with no signed
+  switch), the parent of what it launched, all its tools. No leave is asked that one machine
+  would not ask;
+- each machine keeps a local ghost of every session of another machine it shows, which only
+  reflects; a close follows the whole tree across machines;
+- a session an agent launched belongs to its launcher (its Agents panel, on any machine); the
+  sidebar holds the user's sessions only.
+
+The rule, whole, opens `docs/remote.md` ("Machines are one"). **A pull request, or an issue, that
+adds a rule of its own for another machine is sent back by the review**, whatever it fixes: a
+refusal, a leave, a mode, a list of what may cross, a row or a word that the same session on one
+machine would not have. A machine changes only where it runs: it can be off (what waits for it
+waits on the machine that sends it), and the hub stays the trust. What the rule replaces in the
+design is marked there "Replaced by the rule (#1517)", kept until the code follows.
+
 ## Agents and safety (non-negotiable)
 
 - **Bare mode is the product.** An agent Flottille runs has no built-in tool, no user setting,
   no skill, no plugin and no MCP server but Flottille's. A change that lets an agent run a shell,
   start its own sub-agents or reach anything the gate does not see is a defect, whatever it
-  enables.
+  enables. **Full is the user's own terminal:** in a session the user put in Full, a command the
+  agent runs is confined in no way and nothing is held back from it (their keys, SSH agent,
+  sign-ins and keyring, Flottille's vault and device key included), and Flottille says so. Bare
+  mode holds, the sandbox does not: the agent still has only Flottille's tools, `run` stays the
+  only way, and the gate still refuses shell syntax and a launcher on a line.
 - **No tool call waits for a human.** A call held for approval is answered at once; the result
   comes later as a delivery.
 - **Commands run without a shell**, always: shell syntax is refused, never quoted around.
@@ -131,7 +173,10 @@ stack"). Nothing of Flottille goes into the kit, and no component is drawn here 
   the OS keyring, never in a file of Flottille's nor the store. A secret is write-only: no method,
   client, tool, event, log or error ever returns it, agents see the entries' metadata only, a tool
   that needs one is given the entry's name and the daemon uses the secret itself, and every value
-  is masked. Tests use the in-memory keyring their configuration chooses, never the real one.
+  is masked. A command an agent runs in Full reaches the keyring as the user does, the vault and
+  the device key included (`docs/vault.md`): what Flottille returns stays write-only, what code
+  run in Full reads does not. Tests use the in-memory keyring their configuration chooses, never
+  the real one.
 - Flottille runs the agent CLIs the user installed and signed in to. It provides no login of its
   own.
 
@@ -146,6 +191,32 @@ stack"). Nothing of Flottille goes into the kit, and no component is drawn here 
 - **Never open a window on the user's screens.** The window is tested with GPUI's test platform;
   a real window only in a headless nested compositor (`docs/reference/gpui.md`).
 - A test that fails only under load is rerun alone before the failure is called real.
+
+### Adding a test file
+
+The integration tests of `crates/flottille/tests/` link as **nine binaries**, not one per file
+(each link of the crate is tens of seconds and gigabytes). A test file stays a file of `tests/`,
+and is a module of one **group**: the `main` of the group in `tests/group/<group>.rs`. To add
+`tests/<file>.rs`:
+
+1. Write it with `use crate::common;` (and `use crate::guard;`, `use crate::kit_common;` when it
+   needs them), never `mod common;`: the group declares them once.
+2. Add two lines to the group that fits, in the alphabetical order of its files:
+   `#[path = "../<file>.rs"]` and `mod <file>;`. A test file no group declares is never built
+   (`autotests = false`), and the fast check selects nothing for it.
+
+The groups: `group_agents` (the agents and their providers), `group_sessions` (sessions and their
+tree), `group_forges` (forges, workspaces, services), `group_tickets` (tickets, specs, projects),
+`group_remote` (connections, vault, MCP, remote), `group_daemon` (the daemon, its protocol, the
+CLI, the release and CI files), and the window's `group_window_session` (a conversation),
+`group_window_shell` (the shell, settings, composer) and `group_window_work` (items, specs,
+reviews). Pick by what the file tests; a group that grows far beyond the others' build time is
+split in a pull request of its own. A test is named `<file>::<test>`: to run one file,
+`cargo test -p flottille --test group_<name> <file>::`.
+
+Under `cargo test` the tests of a group share a process: a test never sets an environment
+variable, changes the working folder or leaves a `static` that another test reads. (Nextest runs
+each test in a process of its own, which hides such a test: CI is not what finds it.)
 
 ## How the work is organised
 
@@ -187,6 +258,15 @@ stack"). Nothing of Flottille goes into the kit, and no component is drawn here 
   `android`, `site`.
 - **Pull requests into `dev` are merged by squash only.** The title is a plain Angular subject.
   The description is written in the first person as the maintainer and ends with `Closes #<n>`.
+- **A pull request the user can see carries a `Note:` line** in its description, at the start of its
+  line: `Note: <one sentence, capitalised, what the user can do now>` (`Note: Drive another machine
+  from the window, each action signed.`). A fix says what no longer goes wrong (`Note: A device can
+  be removed while the hub is slow.`). It is written in the user's words: short, concrete, no crate,
+  scope or protocol name, no pull request number. `tools/changelog.sh` builds the release's body from
+  these lines and the "What's new" page says them (`docs/releases.md`, "What's new"). A pull request
+  with no `Note:` line (ci, refactor, test, docs, chore, or invisible) is not on the page. The
+  `shape` check warns, without failing, when a `feat` or `fix` touching the product has none; the
+  pull request template has the place.
 - **`main` gets no squash and no merge commit**: the release pull request `dev → main` is opened
   for review, and the `Release` workflow, not the merge button, closes it by moving `main`
   forward to a commit of `dev` (`docs/releases.md`, "Releasing").
@@ -221,3 +301,8 @@ stack"). Nothing of Flottille goes into the kit, and no component is drawn here 
 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`, plus the
 manual checks the issue asks for, and report the real output. If something fails, say so;
 don't claim green.
+
+A pull request's CI runs a fast check: the test binaries whose files it changes and those listed
+on a line `Tests: <binary or file> …` of its description (`docs/releases.md`, "What CI checks").
+List there each binary you ran that CI would not pick up by itself; the whole suite runs on `dev`
+after the merge.

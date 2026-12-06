@@ -20,9 +20,9 @@ use flottille_core::ansi;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{MODAL, Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, Modal, Palette, Skeleton, Toast, Type, awaiting, changing,
-    fade, fold_frame, hoverable, icon, palette, presence, section_label, space, tipped,
-    tipped_when_cut, toast, turning,
+    Button, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing, fade,
+    fold_frame, hoverable, icon, palette, presence, section_label, space, tipped, tipped_when_cut,
+    toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,11 +33,12 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::conversation::{CommandCard, Ending};
+use crate::conversation::{CommandCard, Ending, Stopper};
 use crate::services::ServicesPage;
 use crate::session::{SessionPage, THE_CONVERSATION, seconds};
 use crate::shell::now_ms;
 use crate::tasks::ProjectTasks;
+use crate::tunnels::TunnelLines;
 
 /// Where a list of commands and its panel are: a session's rail, a project page, which lists
 /// the tasks the user ran there, or the services page, which shows a service's run.
@@ -67,27 +68,6 @@ impl From<WeakEntity<ProjectTasks>> for Owner {
 }
 
 impl Owner {
-    /// Opens a run's address with the system's default handler.
-    fn open_link(&self, url: &str, cx: &mut App) {
-        match self {
-            Owner::Session(page) => {
-                if let Some(page) = page.upgrade() {
-                    page.read(cx).open_link(url);
-                }
-            }
-            Owner::Project(tasks) => {
-                if let Some(tasks) = tasks.upgrade() {
-                    tasks.read(cx).open_link(url, cx);
-                }
-            }
-            Owner::Services(page) => {
-                if let Some(page) = page.upgrade() {
-                    page.read(cx).open_link(url, cx);
-                }
-            }
-        }
-    }
-
     fn open(&self, run: &str, cx: &mut App) {
         match self {
             Owner::Session(page) => page.update(cx, |page, cx| page.open_command(run, cx)).ok(),
@@ -175,6 +155,11 @@ pub struct CommandRow {
     pub url: Option<String>,
     /// A service's run: the daemon's, of no agent and no project; `name` is the service's.
     pub service: bool,
+    /// The services it needs that stopped while it runs.
+    pub needs_stopped: Vec<String>,
+    /// Who stopped it, for one stopped or interrupted (`agent`, `user`, `session`, `workspace`,
+    /// `daemon`).
+    pub stopped_by: Option<String>,
 }
 
 /// What the drawer follows: a command, or a step of a workspace's setup.
@@ -222,6 +207,13 @@ impl CommandRow {
             ready: value["ready"].as_str().map(str::to_owned),
             url: value["url"].as_str().map(str::to_owned),
             service: value["project"] == "" && value["agent"] == "",
+            needs_stopped: value["needs_stopped"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+            stopped_by: value["stopped_by"].as_str().map(str::to_owned),
         }
     }
 
@@ -256,6 +248,8 @@ impl CommandRow {
             ready: None,
             url: None,
             service: false,
+            needs_stopped: Vec::new(),
+            stopped_by: None,
         }
     }
 
@@ -286,7 +280,7 @@ impl CommandRow {
             ("running", ..) => Ending::Running,
             ("exited", Some(code), _) => Ending::Exited(code),
             ("exited", None, signal) => Ending::Killed(signal.unwrap_or_default()),
-            ("stopped", ..) => Ending::Stopped,
+            ("stopped", ..) => Ending::Stopped(Stopper::of(self.stopped_by.as_deref())),
             _ => Ending::Interrupted,
         }
     }
@@ -347,7 +341,7 @@ pub fn mark_of(ending: Ending, p: &Palette) -> (Icon, Hsla, String) {
         Ending::Running => (Icon::Running, p.run),
         Ending::Exited(0) => (Icon::Check, p.ok),
         Ending::Exited(_) | Ending::Killed(_) => (Icon::Close, p.fail),
-        Ending::Stopped => (Icon::Stopped, p.faint),
+        Ending::Stopped(_) => (Icon::Stopped, p.faint),
         Ending::Interrupted => (Icon::Interrupted, p.faint),
     };
     (mark, ink, ending.said())
@@ -451,7 +445,10 @@ pub fn card(
                 .text_color(color)
                 .aria_label(SharedString::from(said.clone()))
                 .child(icon(mark).size(px(12.)).text_color(color))
-                .child(SharedString::from(said))
+                // From running to how it ended, and who stopped it: the words cross-fade.
+                .child(changing(id("exit-said"), said, |said| {
+                    div().child(said).into_any_element()
+                }))
                 .test_support(),
         )
         .children(card.seconds.map(|seconds_taken| {
@@ -693,6 +690,11 @@ pub fn ready_mark(
         .into_any_element()
 }
 
+/// What a run's row says of the services it needs that stopped: `needs auth, stopped`.
+fn needs_said(stopped: &[String]) -> String {
+    format!("needs {}, stopped", stopped.join(", "))
+}
+
 /// An address as a row shows it: its host and path, without its scheme.
 pub fn address_shown(url: &str) -> String {
     let rest = url
@@ -781,6 +783,8 @@ pub struct CommandList {
     tasks: Vec<String>,
     /// Run a task's button and the list it opens, made again when the tasks change.
     picker: Option<Entity<Menu>>,
+    /// The tunnels held to the runs, each said under its run.
+    tunnels: TunnelLines,
     renders: usize,
 }
 
@@ -802,6 +806,7 @@ impl CommandList {
             ticker: None,
             tasks: Vec::new(),
             picker: None,
+            tunnels: TunnelLines::default(),
             renders: 0,
         }
     }
@@ -962,12 +967,12 @@ impl CommandList {
         let address = row.address().map(str::to_owned);
         let link = match &row.url {
             Some(url) => {
-                let owner = self.page.clone();
+                let run = run.clone();
                 address_link(
                     id("link"),
                     url,
                     11.,
-                    move |url, cx| owner.open_link(url, cx),
+                    move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                     window,
                     cx,
                 )
@@ -993,6 +998,7 @@ impl CommandList {
                 cx,
             )
         };
+        let tunnels = self.tunnels.of_run(&row.run, p);
         let stop = (!ended).then(|| {
             let (page, run) = (self.page.clone(), run.clone());
             Button::icon(id("stop"), glyphs::STOP, "Stop").on_click(move |_, _, cx| {
@@ -1087,11 +1093,25 @@ impl CommandList {
                     // A server's address takes the place of its last line, which its output
                     // still shows; a run that wrote nothing has no line to show, not an empty one.
                     .child(presence(id("link-presence"), address.is_some(), link))
+                    // What it needs that stopped, while it runs: it goes on without it.
+                    .child(presence(
+                        id("needs-presence"),
+                        !ended && !row.needs_stopped.is_empty(),
+                        div()
+                            .id(id("needs"))
+                            .mono(11.)
+                            .text_color(p.wait)
+                            .aria_label(SharedString::from(needs_said(&row.needs_stopped)))
+                            .child(SharedString::from(needs_said(&row.needs_stopped)))
+                            .test_support(),
+                    ))
                     .child(presence(
                         id("last-presence"),
                         address.is_none() && !last.is_empty(),
                         line(id("last"), last, window, cx),
-                    )),
+                    ))
+                    // The tunnels held to it, one line each, unfolding as one opens.
+                    .children(tunnels),
             )
             .children(stop)
             .opacity(if ended { 0.75 } else { 1.0 });
@@ -1113,6 +1133,7 @@ impl Render for CommandList {
         let reduce = cx.reduce_motion();
         self.running.sync(running, at, reduce);
         self.ended.sync(ended, at, reduce);
+        self.tunnels.sync(cx);
         let ended_count = self.ended.len();
         if ended_count > 0 {
             self.ended_said = ended_count;
@@ -1241,8 +1262,16 @@ impl Render for CommandList {
                 move |_| body,
             ))
             .test_support();
-        // Before the first listing the section is a skeleton: a run's row, which folds away when
-        // the session ran nothing.
+        // Before the first listing the section is a skeleton: a run's row, its mark, its line and
+        // what it says under it, each bar of its text's size in a line of its height; it folds
+        // away when the session ran nothing.
+        let bar = |id: &'static str, width: f32, size: f32| {
+            div()
+                .h(px((size * 1.4).round()))
+                .flex()
+                .items_center()
+                .child(Skeleton::new(id).w(px(width)).h(px(size)))
+        };
         let waiting = div()
             .id("rail-runs-skeleton")
             .flex()
@@ -1252,17 +1281,29 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div().h(px(32.)).flex().items_center().child(
-                    Skeleton::new("rail-runs-skeleton-title")
-                        .w(px(40.))
-                        .h(px(10.)),
-                ),
+                div()
+                    .h(px(32.))
+                    .px(space::SM)
+                    .flex()
+                    .items_center()
+                    .child(bar("rail-runs-skeleton-title", 40., 11.)),
             )
             .child(
                 div()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .child(Skeleton::new("rail-runs-skeleton-row").h(px(40.))),
+                    .id("rail-runs-skeleton-row")
+                    .p(space::SM)
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .child(bar("rail-runs-skeleton-mark", 14., 14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(bar("rail-runs-skeleton-line", 150., 12.5))
+                            .child(bar("rail-runs-skeleton-meta", 90., 11.)),
+                    )
+                    .test_support(),
             )
             .test_support();
         awaiting(
@@ -1730,6 +1771,7 @@ impl CommandPanel {
 impl Render for CommandPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.run.is_some() && !self.focused && !self.expanded {
@@ -1784,12 +1826,12 @@ impl Render for CommandPanel {
             row.url
                 .as_deref()
                 .map(|url| {
-                    let owner = owner.clone();
+                    let run = row.run.clone();
                     address_link(
                         ElementId::Name(id.to_owned().into()),
                         url,
                         size,
-                        move |url, cx| owner.open_link(url, cx),
+                        move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                         window,
                         cx,
                     )
@@ -1975,10 +2017,11 @@ impl Render for CommandPanel {
             key: if running { "Started" } else { "Ended" },
             value: when,
         });
+        // Of another machine's page, the run is that machine's: "this PC" would be this one.
         facts.push(Fact {
             id: "machine",
             key: "Machine",
-            value: "this PC".to_owned(),
+            value: crate::machines::shown_machine(cx).unwrap_or_else(|| "this PC".to_owned()),
         });
         let command = Fact {
             id: "command",
@@ -2039,15 +2082,19 @@ impl Render for CommandPanel {
                 .is_some_and(|at_close| at.saturating_duration_since(at_close) < MODAL * 2);
         let modal = {
             let panel = cx.entity().downgrade();
-            let mut modal = Modal::new("run-modal", SharedString::from(row.line.clone()))
-                .sentence(sub)
-                .under_title(Some(modal_link))
-                .large()
-                .takes_focus()
-                .open(self.expanded)
-                .on_close(move |_, cx| {
-                    panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
-                });
+            let mut modal = crate::dialogs::modal(
+                "run-modal",
+                SharedString::from(row.line.clone()),
+                self.expanded,
+                cx,
+            )
+            .sentence(sub)
+            .under_title(Some(modal_link))
+            .large()
+            .takes_focus()
+            .on_close(move |_, cx| {
+                panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
+            });
             if showing {
                 let (restart, stop) = actions("run-modal");
                 let output = self.output_box(true, at, reduce, &p, copy("run-modal-copy"));
@@ -2132,7 +2179,26 @@ mod tests {
             ready: None,
             url: None,
             service: false,
+            needs_stopped: Vec::new(),
+            stopped_by: None,
         }
+    }
+
+    #[test]
+    fn a_stopped_command_says_who_stopped_it() {
+        for (by, said) in [
+            ("agent", "stopped by the agent"),
+            ("user", "stopped by you"),
+            ("session", "stopped when its session ended"),
+            ("workspace", "stopped when its workspace was removed"),
+        ] {
+            let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "stopped",
+                "stopped_by": by}));
+            assert_eq!(row.ending().said(), said, "{by}");
+        }
+        let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "interrupted",
+            "stopped_by": "daemon"}));
+        assert_eq!(row.ending().said(), "interrupted when Flottille stopped");
     }
 
     #[test]
