@@ -224,6 +224,7 @@ fn all_machines_offers_the_guidance_and_the_rest(cx: &mut TestAppContext) {
         "all-review-passes-security",
         "all-tool-results-limit-box",
         "all-tool_results-unchanged-true",
+        "all-tool_results-filters-false",
         "all-appearance-shade-light",
         "all-specs-mode-ticket",
         "all-specs-language-box",
