@@ -226,17 +226,17 @@ class BlockedTest {
     @Test
     fun the_wait_on_the_session_s_screen_folds_away_when_it_ends() {
         val phone = opened(maya)
-        val height = node("blocked").size.height
+        val height = node("blocked-fold").size.height
 
         rule.mainClock.autoAdvance = false
         phone.state.value = phone.state.value.copy(projects = listOf(Project("alpha", listOf(session("a1", 100)))))
         rule.mainClock.advanceTimeByFrame()
         rule.mainClock.advanceTimeBy(120)
         // Midway it folds: still there, smaller.
-        val midway = node("blocked").size.height
+        val midway = node("blocked-fold").size.height
         assertTrue("folding: $height, then $midway", midway in 1 until height)
         rule.mainClock.advanceTimeBy(1000)
-        assertTrue(!exists("blocked"))
+        assertTrue(!exists("blocked") && !exists("blocked-fold"))
     }
 
     @Test
