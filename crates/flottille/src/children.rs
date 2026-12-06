@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use crate::agents::start_time;
@@ -119,56 +119,164 @@ pub async fn end_session(leader: u32) {
     let _ = tokio::task::spawn_blocking(move || end_session_now(leader)).await;
 }
 
-/// `end_session`, on the calling thread. Each process is signalled through a pidfd opened before
-/// its session is read again, so a process that took the pid of one that ended meanwhile is
-/// never signalled. Again while one is found, up to `ROUNDS` times, after a pause that grows: a
-/// process may start another as it is killed, and a killed one takes a moment to leave.
+/// The variable the daemon sets, to the run's id, in the environment of each run, service and
+/// probe line it records (`run_processes`): what its processes inherit, and what tells them from
+/// another's once their session's leader is gone.
+pub const MARKER: &str = "FLOTTILLE_RUN";
+
+/// This boot's id (`/proc/sys/kernel/random/boot_id`), empty when it cannot be read: a pid and a
+/// start time say nothing of a process of another boot.
+pub fn boot() -> &'static str {
+    static BOOT: OnceLock<String> = OnceLock::new();
+    BOOT.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map(|id| id.trim().to_owned())
+            .unwrap_or_default()
+    })
+}
+
+/// Whether `pid` carries the marker of the run `run` (`MARKER`) and started at `at` or later:
+/// started by what that run started. One whose environment cannot be read does not.
+pub fn marked(pid: u32, run: &str, at: u64) -> bool {
+    if !stat(pid).is_some_and(|stat| stat.started >= at) {
+        return false;
+    }
+    let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
+        return false;
+    };
+    let wanted = format!("{MARKER}={run}");
+    environ
+        .split(|byte| *byte == 0)
+        .any(|entry| entry == wanted.as_bytes())
+}
+
+/// `end_session`, on the calling thread.
 pub fn end_session_now(leader: u32) {
+    end_session_where(leader, |_| true);
+}
+
+/// Kills each process of the session `leader` started that `ours` says is ours, and only those:
+/// whether any was. Each process is signalled through a pidfd opened before its session is read
+/// again and `ours` asked, so a process that took the pid of one that ended meanwhile is never
+/// signalled: what is read of it is the newcomer's, and the pidfd's signal reaches nobody. Again
+/// while one is found, up to `ROUNDS` times, after a pause that grows: a process may start
+/// another as it is killed, and a killed one takes a moment to leave.
+pub fn end_session_where(leader: u32, ours: impl Fn(u32) -> bool) -> bool {
+    end_where(Scope::Session, leader, ours)
+}
+
+/// What `leader` leads, and what `end_where` reads of each process to tell it is in it.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// The session of a `setsid` leader (`in_own_session`).
+    Session,
+    /// The process group of a `process_group(0)` leader: an agent's.
+    Group,
+}
+
+/// `end_session_where`, for the session or the group `leader` leads.
+fn end_where(scope: Scope, leader: u32, ours: impl Fn(u32) -> bool) -> bool {
+    let mut any = false;
     for round in 0..ROUNDS {
         if round > 0 {
             std::thread::sleep(Duration::from_millis(2 * round as u64));
         }
         let mut found = false;
         for pid in processes() {
-            if !in_session(pid, leader) {
+            if !led(pid, scope, leader) {
                 continue;
             }
-            // SAFETY: pidfd_open takes a pid and flags and returns a descriptor or -1.
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-            if fd < 0 {
-                let error = io::Error::last_os_error();
-                // One that ended meanwhile is no failure; anything else (a kernel before 5.3, a
-                // seccomp filter) is, and no process is ever signalled by its bare pid instead.
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    PIDFD_FAILED.call_once(|| {
-                        eprintln!(
-                            "flottille daemon: cannot open a pidfd ({error}): what a run leaves \
-                             outside its process group is not ended with it"
-                        );
-                    });
-                }
+            let Some(fd) = pidfd(pid) else {
                 continue;
-            }
-            let fd = fd as libc::c_int;
-            if in_session(pid, leader) {
+            };
+            if led(pid, scope, leader) && ours(pid) {
                 found = true;
-                // SAFETY: the descriptor is the pidfd just opened; no siginfo is passed.
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_pidfd_send_signal,
-                        fd,
-                        libc::SIGKILL,
-                        std::ptr::null::<libc::siginfo_t>(),
-                        0,
-                    );
-                }
+                any = true;
+                kill_through(fd);
             }
             // SAFETY: the descriptor is ours and closed once.
             unsafe { libc::close(fd) };
         }
         if !found {
-            return;
+            return any;
         }
+    }
+    any
+}
+
+/// Ends the session `leader` leads, and its process groups, when `leader` is still the process
+/// that started at `at`: whether it was. The leader is signalled through a pidfd opened before
+/// its start is read, so a process that took its pid meanwhile is never signalled; then the
+/// session's members, each through its own (`end_session_now`). Without a pidfd, nothing is.
+pub fn end_session_led(leader: u32, at: u64) -> bool {
+    let Some(fd) = pidfd(leader) else {
+        return false;
+    };
+    let same = start_time(leader) == Some(at);
+    if same {
+        kill_through(fd);
+    }
+    // SAFETY: the descriptor is ours and closed once.
+    unsafe { libc::close(fd) };
+    if same {
+        end_session_now(leader);
+    }
+    same
+}
+
+/// Ends the process group `leader` leads (an agent's: `process_group(0)`, not a session), when
+/// `leader` is still the process that started at `at`: whether it was. As `end_session_led`: the
+/// leader through a pidfd opened before its start is read, then the group's members, each through
+/// its own. Without a pidfd, nothing is signalled, and never a group by its bare number: it may
+/// be empty by then, and its number a stranger's.
+pub fn end_group_led(leader: u32, at: u64) -> bool {
+    let Some(fd) = pidfd(leader) else {
+        return false;
+    };
+    let same = start_time(leader) == Some(at);
+    if same {
+        kill_through(fd);
+    }
+    // SAFETY: the descriptor is ours and closed once.
+    unsafe { libc::close(fd) };
+    if same {
+        end_where(Scope::Group, leader, |_| true);
+    }
+    same
+}
+
+/// A pidfd of `pid`, `None` when it ended or none can be opened.
+fn pidfd(pid: u32) -> Option<libc::c_int> {
+    // SAFETY: pidfd_open takes a pid and flags and returns a descriptor or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        // One that ended meanwhile is no failure; anything else (a kernel before 5.3, a seccomp
+        // filter) is, and no process is ever signalled by its bare pid instead.
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            PIDFD_FAILED.call_once(|| {
+                eprintln!(
+                    "flottille daemon: cannot open a pidfd ({error}): no process is signalled by \
+                     its bare pid, so the whole run is left running when it ends"
+                );
+            });
+        }
+        return None;
+    }
+    Some(fd as libc::c_int)
+}
+
+/// SIGKILL to the process of the pidfd: to nobody once it ended, whoever took its pid since.
+fn kill_through(fd: libc::c_int) {
+    // SAFETY: the descriptor is an open pidfd; no siginfo is passed.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd,
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        );
     }
 }
 
@@ -180,7 +288,27 @@ static PIDFD_FAILED: Once = Once::new();
 
 /// Whether the process runs in the session `leader` leads; one that ended runs nothing.
 fn in_session(pid: u32, leader: u32) -> bool {
-    stat(pid).is_some_and(|stat| stat.session == leader && !matches!(stat.state, 'Z' | 'X'))
+    led(pid, Scope::Session, leader)
+}
+
+/// Whether the process runs in what `leader` leads; one that ended runs nothing.
+fn led(pid: u32, scope: Scope, leader: u32) -> bool {
+    stat(pid).is_some_and(|stat| {
+        let number = match scope {
+            Scope::Session => stat.session,
+            Scope::Group => stat.group,
+        };
+        number == leader && !matches!(stat.state, 'Z' | 'X')
+    })
+}
+
+/// The live processes of the session `leader` leads (`in_own_session`), whoever started them
+/// and whatever their group: what a run started, a package manager's script included.
+pub fn session_members(leader: u32) -> Vec<u32> {
+    processes()
+        .into_iter()
+        .filter(|pid| in_session(*pid, leader))
+        .collect()
 }
 
 fn processes() -> Vec<u32> {
@@ -228,6 +356,7 @@ pub fn reap_strays() {
 struct Stat {
     state: char,
     parent: u32,
+    group: u32,
     session: u32,
     /// In clock ticks after boot.
     started: u64,
@@ -240,6 +369,7 @@ fn stat(pid: u32) -> Option<Stat> {
     Some(Stat {
         state: fields.first()?.chars().next()?,
         parent: fields.get(1)?.parse().ok()?,
+        group: fields.get(2)?.parse().ok()?,
         session: fields.get(3)?.parse().ok()?,
         started: fields.get(19)?.parse().ok()?,
     })
@@ -291,21 +421,75 @@ mod tests {
         assert!(descends_from(0, own));
     }
 
+    fn gone(pid: u32) -> bool {
+        for _ in 0..100 {
+            if stat(pid).is_none_or(|stat| matches!(stat.state, 'Z' | 'X')) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_group_led_is_ended_with_its_members_and_never_a_stranger() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let member: u32 = line.trim().parse().unwrap();
+        let mut stranger = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let at = start_time(leader.id()).unwrap();
+
+        // Not the process it was recorded as: nothing is signalled.
+        assert!(!end_group_led(leader.id(), at + 1));
+        assert!(!gone(leader.id()) && !gone(member));
+
+        assert!(end_group_led(leader.id(), at));
+        let _ = leader.wait();
+        assert!(gone(member), "a member of the group still runs");
+        assert!(
+            !gone(stranger.id()),
+            "a process of another group was killed"
+        );
+        // The group is empty now: its number is nobody's, and nothing answers to it.
+        assert!(!end_group_led(leader.id(), at));
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+    }
+
     /// The code of the daemon's, before its tests: what the daemon runs.
     fn daemon_code(text: &str) -> &str {
-        text.split("#[cfg(test)]\nmod tests").next().unwrap()
+        // The test module may be private or `pub(crate)` (another module's tests borrow from it).
+        let marker = "#[cfg(test)]\n";
+        let mut from = 0;
+        while let Some(at) = text[from..].find(marker) {
+            let start = from + at;
+            let after = &text[start + marker.len()..];
+            if after.starts_with("mod tests") || after.starts_with("pub(crate) mod tests") {
+                return &text[..start];
+            }
+            from = start + marker.len();
+        }
+        text
     }
 
     #[test]
     fn every_child_the_daemon_starts_is_spawned_here() {
         // The command lines' own processes and the bridges run outside the daemon.
-        let outside = [
-            "children.rs",
-            "client.rs",
-            "update.rs",
-            "bridge.rs",
-            "codex_bridge.rs",
-        ];
+        let outside = ["children.rs", "client.rs", "bridge.rs", "codex_bridge.rs"];
         // Not spawns, or not the daemon's: an HTTP answer's status, and what the web reader's
         // own process tries in a test of its sandbox.
         let not_spawns = ["response.status()", "Command::new(named(\"run\"))"];

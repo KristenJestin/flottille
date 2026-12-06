@@ -21,14 +21,13 @@ use gpui_design_system::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, Task, TestSupportExt as _, WeakEntity, div, px,
+    Styled, StyledText, Task, TestSupportExt as _, div, px,
 };
 use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::rules::RulesEditor;
-use crate::shell::Shell;
 
 /// One of its settings, as the daemon lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,9 +45,11 @@ pub struct Setting {
     pub choices: Vec<Pick>,
     /// A project may set its own value.
     pub per_project: bool,
-    /// Its global value: its default when not `set`.
+    /// Its global value: this machine's own when `set`, all machines' when `from_all`, else its
+    /// default.
     pub value: Value,
     pub set: bool,
+    pub from_all: bool,
     /// For a `model` slot, what it gives left unset, as the daemon says it.
     pub default: Option<SlotDefault>,
 }
@@ -70,6 +71,12 @@ pub struct SlotDefault {
 }
 
 impl Setting {
+    /// The value its control in Settings shows as chosen: this machine's or all machines';
+    /// none on its default.
+    pub fn chosen(&self) -> Option<Value> {
+        (self.set || self.from_all).then(|| self.value.clone())
+    }
+
     /// The first option of a model slot, as it says it: the rule, and what it gives today for
     /// each provider, in the words of the providers' own names for their models.
     pub fn default_said(&self, providers: &crate::providers::Providers) -> (String, String) {
@@ -190,6 +197,7 @@ impl Listed {
                     per_project: setting["per_project"] == true,
                     value: setting["value"].clone(),
                     set: setting["set"] == true,
+                    from_all: setting["source"] == "all",
                     default: setting["default"]["rule"].as_str().map(|rule| SlotDefault {
                         rule: rule.to_owned(),
                         gives: setting["default"]["gives"]
@@ -258,6 +266,14 @@ pub enum Then {
     Connections(connections::Then),
     /// The dialog of an agent's request to write a connection: the shell gives it the answer.
     ConnectionRequest(connection_request::Then),
+    /// The findings' own: the shell gives the answer to the dialog that marks one filed.
+    Findings(crate::findings::Then),
+    /// The health check's own: the shell gives the answer to Check Flottille in Settings.
+    Check(crate::check::Then),
+    /// Usage's own: the shell gives the answer to the Usage tab of Settings.
+    Usage(crate::usage::Then),
+    /// The tunnels' own: the shell gives the answer to the Tunnels section of the services page.
+    Tunnels(crate::tunnels::Then),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -267,7 +283,7 @@ const QUIET: Duration = Duration::from_millis(100);
 /// What the window knows of the parts it draws in its places: read at its start, and again once
 /// the events that change them go quiet.
 pub struct Registry {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     list: Vec<Listed>,
     /// The daemon answered a read.
     known: bool,
@@ -290,7 +306,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn new(shell: WeakEntity<Shell>) -> Self {
+    pub fn new(shell: crate::commands::ShellOf) -> Self {
         Self {
             shell,
             list: Vec::new(),
@@ -320,6 +336,7 @@ impl Registry {
 
     /// An event says what is listed changed: it is read again once they go quiet.
     pub fn changed(&mut self, cx: &mut Context<Self>) {
+        // Read again from the registry's own machine, whichever is in front by then.
         self.quiet = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
             this.update(cx, |this, cx| {
@@ -615,7 +632,12 @@ impl Registry {
             }
             Then::Specs(then) => specs::answered(self, then, answer, cx),
             Then::Review(then) => review::answered(self, then, answer, cx),
-            Then::Connections(_) | Then::ConnectionRequest(_) => {}
+            Then::Connections(_)
+            | Then::ConnectionRequest(_)
+            | Then::Findings(_)
+            | Then::Check(_)
+            | Then::Usage(_)
+            | Then::Tunnels(_) => {}
         }
     }
 
@@ -995,7 +1017,7 @@ fn fields<'a>(
         let lines = models.iter().filter_map(|setting| {
             let global = setting.value.clone();
             let own = match side {
-                None => setting.set.then(|| global.clone()),
+                None => setting.chosen(),
                 Some(side) => side.settings.get(&setting.key).cloned(),
             };
             control(
@@ -1035,7 +1057,7 @@ fn fields<'a>(
                 .filter_map(|(at, setting)| {
                     let global = setting.value.clone();
                     let (own, default) = match side {
-                        None => (setting.set.then(|| global.clone()), global),
+                        None => (setting.chosen(), global),
                         Some(side) => (side.settings.get(&setting.key).cloned(), global),
                     };
                     let id = format!("{prefix}-setting-{}", setting.key);

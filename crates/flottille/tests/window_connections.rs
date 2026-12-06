@@ -5,8 +5,8 @@
 //! daemon with the fake ACP agent and the fake MCP server (`crates/flottille-fake-mcp`): no real
 //! server, the in-memory keyring, temporary folders, no window on a screen.
 
-mod common;
-mod guard;
+use crate::common;
+use crate::guard;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ fn fake_mcp() -> PathBuf {
 }
 
 fn user() -> User {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().with_fake_agent_browser(&fake_mcp());
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     user
@@ -71,9 +71,15 @@ fn write_script(user: &User, name: &str, script: &Value) {
     std::fs::write(script_file(user, name), script.to_string()).unwrap();
 }
 
+/// The command of the fake server of the connection `name`: for `browser`, the fake run as
+/// `agent-browser`, the only program a browser connection's command may name.
 fn command_of(user: &User, name: &str) -> Vec<String> {
+    let program = match name {
+        "browser" => user.path("bin/agent-browser"),
+        _ => fake_mcp(),
+    };
     vec![
-        fake_mcp().display().to_string(),
+        program.display().to_string(),
         "--script".into(),
         script_file(user, name).display().to_string(),
         "--log".into(),
@@ -231,7 +237,23 @@ fn selected(cx: &mut VisualTestContext, id: &str) -> bool {
     })
 }
 
+/// Lets the motions that run end, frame by frame, and stops at the first frame where none does.
+fn calm(cx: &mut VisualTestContext) {
+    for _ in 0..60 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let moving = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if moving == 0 {
+            break;
+        }
+    }
+}
+
+/// A click on an element that has come in, then the window settled. What a test waited for with
+/// `until` is drawn from the frame the daemon's answer came in on, which a loaded machine reaches
+/// late: its list may still be unfolding, and a click on a row that unfolds is lost.
 fn click(cx: &mut VisualTestContext, id: &str) {
+    calm(cx);
     let id = id.to_owned();
     cx.update(|window, cx| window.click(id, cx));
     settle(cx);
@@ -732,6 +754,11 @@ fn new_server_declares_one_from_the_form_dialog(cx: &mut TestAppContext) {
     });
     // The daemon gave it to agents at once: the toast says so, every action judged, and its
     // button is the review.
+    until(&shell, cx, "the toast says it is given", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t == "Server almanac is given to agents")
+    });
     let said = toasts(&shell, cx);
     assert!(
         said.iter()
@@ -920,22 +947,142 @@ fn every_control_of_the_form_has_a_visible_label(cx: &mut TestAppContext) {
         );
         assert!(visible(cx, &format!("{field}-label")), "{field}-label");
     }
-    // A URL's requests carry headers, and say so.
+    // A URL's requests carry secrets, and say so.
     click(cx, "connection-reach-url");
     until(&shell, cx, "the URL's field unfolds", |cx| {
         visible(cx, "connection-url")
     });
+    click(cx, "connection-new-secret");
+    until(&shell, cx, "a secret's line unfolds", |cx| {
+        visible(cx, "connection-secret-0-name")
+    });
+    settle(cx);
     assert_eq!(
-        label(cx, "connection-variable-0-name-field-label").as_deref(),
-        Some("Header")
+        label(cx, "connection-secrets-field-label").as_deref(),
+        Some("Secrets of its requests")
     );
+    for (control, said) in [
+        ("place", "Place"),
+        ("name", "Name"),
+        ("prefix", "Prefix"),
+        ("entry", "Vault entry"),
+    ] {
+        assert!(visible(cx, &format!("connection-secret-0-{control}")));
+        assert_eq!(
+            label(cx, &format!("connection-secret-0-{control}-field-label")).as_deref(),
+            Some(said)
+        );
+    }
     assert_eq!(
         label(cx, "connection-url-field-label").as_deref(),
         Some("URL")
     );
 }
 
-// ── The sites a sign-in also needs ───────────────────────────────────────────────────────────
+#[gpui_kit::test]
+fn the_form_scrolls_once_in_the_dialog_and_its_footer_stays_in_view(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    click(cx, "connection-new-variable");
+    cx.simulate_resize(size(px(1280.), px(480.)));
+    settle(cx);
+
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.find(id).bounds())
+    };
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let (panel, title, form, save) = (
+        bounds(cx, "connection-modal"),
+        bounds(cx, "connection-modal-title"),
+        bounds(cx, "connection-form"),
+        bounds(cx, "save-connection"),
+    );
+    assert!(
+        panel.top() >= px(0.) && panel.bottom() <= viewport.height,
+        "the dialog fits the window: {panel:?} in {viewport:?}"
+    );
+    assert!(
+        save.bottom() <= panel.bottom() && save.top() >= title.bottom(),
+        "the buttons are in it: {save:?}"
+    );
+    // One scroll, the dialog's: the form is as tall as what it holds, and goes on under the
+    // buttons instead of scrolling inside a box of its own.
+    assert!(
+        form.bottom() > save.top(),
+        "the form is cut by the dialog's scroll: {form:?} against {save:?}"
+    );
+
+    cx.update(|window, cx| {
+        window.scroll(
+            "connection-name-field-label",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-4000.))),
+            cx,
+        )
+    });
+    settle(cx);
+    assert_eq!(bounds(cx, "save-connection"), save, "Save stays");
+    let last = bounds(cx, "connection-limits-field-label");
+    assert!(
+        last.bottom() <= save.top() && last.top() >= title.bottom(),
+        "the last field is now between the title and the buttons: {last:?}"
+    );
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing is redrawn at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn the_form_says_what_is_required_and_what_is_optional_once(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    settle(cx);
+
+    assert_eq!(
+        label(cx, "connection-optional").as_deref(),
+        Some("Optional: everything below can stay empty")
+    );
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.find(id).bounds())
+    };
+    let line = bounds(cx, "connection-optional");
+    for required in [
+        "connection-name-field-label",
+        "connection-reach",
+        "connection-command-field-label",
+    ] {
+        assert!(
+            bounds(cx, required).bottom() <= line.top(),
+            "{required} is above the line"
+        );
+    }
+    for optional in [
+        "connection-variables-field-label",
+        "connection-limits-field-label",
+    ] {
+        assert!(
+            bounds(cx, optional).top() >= line.bottom(),
+            "{optional} is below the line"
+        );
+    }
+    // The first part says it is required, once.
+    assert_eq!(
+        label(cx, "connection-section-what-tag").as_deref(),
+        Some("required")
+    );
+    assert!(!visible(cx, "connection-section-reach-tag"));
+}
+
+// ── The form of a browser ────────────────────────────────────────────────────────────────────
 
 /// The form of the connection `name`, open on its declaration.
 fn open_the_form_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, name: &str) {
@@ -952,202 +1099,15 @@ fn open_the_form_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, name: &st
 }
 
 #[gpui_kit::test]
-fn the_form_sets_the_sites_a_sign_in_needs(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    user.call(
-        "vault.set",
-        json!({"name": "shop-test", "secret": "s3cret-of-the-shop", "username": "tester",
-            "url": "https://shop.example.com/login", "for": "connection:browser"}),
-    )
-    .unwrap();
-    agent_browser(&user, &["agent_browser_click"], false);
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    let line = label(cx, "connection-browser-line").unwrap();
-    assert!(line.starts_with("On"), "{line}");
-
-    // A field of its own, under its label, with the line that says what it is for.
-    assert_eq!(
-        label(cx, "connection-sites-field-label").as_deref(),
-        Some("Sites a sign-in also needs")
-    );
-    assert!(visible(cx, "connection-sites-field-label"));
-    assert!(
-        label(cx, "connection-sites-field-hint")
-            .unwrap()
-            .contains("single sign-on")
-    );
-    click(cx, "connection-new-site");
-    until(&shell, cx, "a site's row unfolds", |cx| {
-        visible(cx, "connection-site-0-host")
-    });
-    assert_eq!(
-        label(cx, "connection-site-0-host-field-label").as_deref(),
-        Some("Host")
-    );
-    let section = section(&shell, cx);
-    let host = section.read_with(cx, |s, _| s.site_field(0).unwrap());
-    type_in(&host, " sso.example.com ", cx);
-    click(cx, "save-connection");
-    until(&shell, cx, "the form closes", |cx| {
-        !visible(cx, "connection-modal")
-    });
-
-    // Saved as `sites`, trimmed; the server restarted and was pinned again at once: the row says
-    // what it said before, and no toast says a review waits.
-    let saved = connection(&user, "browser").unwrap();
-    assert_eq!(saved["sites"], json!(["sso.example.com"]));
-    assert_eq!(saved["state"], "ready");
-    until(&shell, cx, "its row says what it said", |cx| {
-        label(cx, "connection-browser-line").as_deref() == Some(line.as_str())
-    });
-    for second in second_lines(&shell, cx).into_iter().flatten() {
-        assert!(!second.contains("review"), "{second}");
-    }
-    // The review lists it among the browser's sites, beside the entry's.
-    click(cx, "connection-more-browser");
-    click(cx, "review-connection-browser");
-    until(&shell, cx, "what the server announces", |cx| {
-        present(cx, "connection-review-adapter")
-    });
-    settle(cx);
-    click(cx, "connection-review-adapter-changes");
-    let changed = everything_said(cx);
-    assert!(changed.contains("sso.example.com"), "{changed}");
-    assert!(changed.contains("shop.example.com"), "{changed}");
-}
-
-#[gpui_kit::test]
-fn the_form_keeps_the_sites_it_did_not_touch(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
-    user.call(
-        "connection.edit",
-        json!({"name": "browser", "sites": ["sso.example.com", "id.example.org"]}),
-    )
-    .unwrap();
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    // The field is filled from the list.
-    let section = section(&shell, cx);
-    let hosts: Vec<String> = (0..3)
-        .filter_map(|at| section.read_with(cx, |s, _| s.site_field(at)))
-        .map(|field| field.read_with(cx, |f, _| f.value().to_string()))
-        .collect();
-    assert_eq!(hosts, ["sso.example.com", "id.example.org"]);
-    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
-    type_in(&fields.about, "The browser of the user.", cx);
-    click(cx, "save-connection");
-    until(&shell, cx, "the form closes", |cx| {
-        !visible(cx, "connection-modal")
-    });
-    let saved = connection(&user, "browser").unwrap();
-    assert_eq!(saved["about"], "The browser of the user.");
-    assert_eq!(saved["sites"], json!(["sso.example.com", "id.example.org"]));
-}
-
-#[gpui_kit::test]
-fn removing_the_last_site_takes_them_all_away(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
-    user.call(
-        "connection.edit",
-        json!({"name": "browser", "sites": ["sso.example.com"]}),
-    )
-    .unwrap();
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    click(cx, "connection-site-0-remove");
-    click(cx, "save-connection");
-    until(&shell, cx, "the form closes", |cx| {
-        !visible(cx, "connection-modal")
-    });
-    let saved = connection(&user, "browser").unwrap();
-    assert!(saved.get("sites").is_none_or(Value::is_null), "{saved}");
-}
-
-#[gpui_kit::test]
-fn the_form_says_why_a_site_is_refused(cx: &mut TestAppContext) {
+fn the_form_has_no_sites_field(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
     agent_browser(&user, &["agent_browser_click"], false);
     let (shell, cx) = window(&user, cx);
     open_the_form_of(&shell, cx, "browser");
-    click(cx, "connection-new-site");
-    let section = section(&shell, cx);
-    let host = section.read_with(cx, |s, _| s.site_field(0).unwrap());
-    type_in(&host, "https://sso.example.com", cx);
-    click(cx, "save-connection");
-    until(&shell, cx, "the refusal", |cx| {
-        visible(cx, "connection-error")
-    });
-    // The daemon's own sentence, under the field: the form stays open and nothing was saved.
-    let said = section.read_with(cx, |s, _| s.form_error()).unwrap();
-    assert!(said.contains("is no host of a site"), "{said}");
-    assert!(said.contains("https://sso.example.com"), "{said}");
-    assert!(visible(cx, "connection-modal"));
-    assert!(
-        connection(&user, "browser")
-            .unwrap()
-            .get("sites")
-            .is_none_or(Value::is_null)
-    );
-    // Set right, the host is saved.
-    type_in(&host, "sso.example.com", cx);
-    click(cx, "save-connection");
-    until(&shell, cx, "the form closes", |cx| {
-        !visible(cx, "connection-modal")
-    });
-    assert_eq!(
-        connection(&user, "browser").unwrap()["sites"],
-        json!(["sso.example.com"])
-    );
-}
-
-#[gpui_kit::test]
-fn a_site_row_unfolds_when_added_and_folds_away_when_removed(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    // The first row the section makes is the form's own: its key is 1.
-    assert!(!present(cx, "connection-site-item-1"));
-    press(cx, "connection-new-site");
-    a_third_later(cx);
-    let unfolding = height(cx, "connection-site-item-1");
-    settle(cx);
-    let whole = height(cx, "connection-site-item-1");
-    assert!(
-        0. < unfolding && unfolding < whole,
-        "its row unfolds, over a panel's time: {unfolding} of {whole}"
-    );
-    press(cx, "connection-site-0-remove");
-    a_third_later(cx);
-    let folding = height(cx, "connection-site-item-1");
-    assert!(
-        0. < folding && folding < whole,
-        "its row folds away, over a panel's time: {folding} of {whole}"
-    );
-    settle(cx);
-    assert!(!present(cx, "connection-site-0-host"));
-}
-
-#[gpui_kit::test]
-fn a_url_has_no_sites_field(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    assert!(visible(cx, "connection-new-site"));
-    click(cx, "connection-reach-url");
-    until(&shell, cx, "the sites' field folds away", |cx| {
-        !visible(cx, "connection-new-site")
-    });
+    // The browser goes wherever the agent takes it: no host is added to a sign-in.
+    assert!(!present(cx, "connection-sites-field-label"));
+    assert!(!present(cx, "connection-new-site"));
 }
 
 #[gpui_kit::test]
@@ -1243,7 +1203,7 @@ fn removing_the_last_header_of_a_url_clears_it_on_the_daemon(cx: &mut TestAppCon
     assert!(connection(&user, "remote").unwrap()["headers"].is_object());
     let (shell, cx) = window(&user, cx);
     open_page(&shell, cx);
-    save_without(&shell, cx, "remote", "connection-variable-0-remove");
+    save_without(&shell, cx, "remote", "connection-secret-0-remove");
     assert!(
         connection(&user, "remote")
             .unwrap()
@@ -1315,6 +1275,11 @@ fn an_edit_that_announces_a_change_says_a_review_is_needed(cx: &mut TestAppConte
         connection(&user, "almanac").unwrap()["state"],
         "awaiting review"
     );
+    until(&shell, cx, "the toast says it is saved", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t == "Server almanac saved")
+    });
     let said = toasts(&shell, cx);
     assert!(said.iter().any(|t| t == "Server almanac saved"), "{said:?}");
     let second = second_lines(&shell, cx);
@@ -1380,6 +1345,9 @@ fn the_form_says_it_is_saving_and_cannot_be_submitted_twice(cx: &mut TestAppCont
     click(cx, "save-connection");
     until(&shell, cx, "the dialog closes", |cx| {
         !visible(cx, "connection-modal")
+    });
+    until(&shell, cx, "the toast says it is given", |cx| {
+        toasts(&shell, cx) == ["Server almanac is given to agents"]
     });
     let said = toasts(&shell, cx);
     assert_eq!(said, ["Server almanac is given to agents"], "{said:?}");
@@ -1627,7 +1595,7 @@ fn the_review_lists_one_row_per_action(cx: &mut TestAppContext) {
     assert!(height(cx, &eval) > folded, "the row grew to hold its text");
     // The four choices, each with its sentence, the one it has chosen.
     for (key, sentence) in [
-        ("off", "Agents never see it."),
+        ("off", "Hidden from agents."),
         ("passes", "It runs in every mode, without asking."),
         ("judged", "The judge decides in Auto; you are asked in Ask."),
         ("asked", "It always comes to you, never to the judge."),
@@ -2682,6 +2650,10 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
         "{changed}"
     );
     assert!(changed.contains("--config"), "{changed}");
+    // Folded again: what it changed grows with each lock it names, and pushes the rows below out
+    // of view.
+    click(cx, "connection-review-adapter-changes");
+    assert_eq!(height(cx, "connection-review-adapter-changes-body"), 0.);
 
     // Its own logins cannot be turned on: the pill is disabled, and the unfolded row says why.
     click(cx, "connection-review-unchanged");
@@ -2707,31 +2679,15 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
         !present(cx, &format!("{locked}-pick")),
         "no box to tick it with"
     );
+    // Folded again: the reason, which says every lock of the adapter, is long.
+    click(cx, &format!("{locked}-row"));
+    assert!(!present(cx, &format!("{locked}-locked")));
     // Eval is off at its first pin, and the user's to turn on: its row has all four choices.
     let eval = row_of(cx, "agent_browser_eval");
     click(cx, &format!("{eval}-row"));
     assert!(present(cx, &format!("{eval}-choose-passes")));
     assert!(!present(cx, &format!("{eval}-locked")));
     assert!(present(cx, &format!("{eval}-pick")));
-}
-
-#[gpui_kit::test]
-fn the_review_says_the_browser_is_kept_to_the_entries_sites(cx: &mut TestAppContext) {
-    let user = user();
-    turn_on(&user);
-    user.call(
-        "vault.set",
-        json!({"name": "shop-test", "secret": "s3cret-of-the-shop", "username": "tester",
-            "url": "https://shop.example.com/login", "for": "connection:browser"}),
-    )
-    .unwrap();
-    agent_browser(&user, &["agent_browser_click"], false);
-    let (shell, cx) = window(&user, cx);
-    open_the_review(&shell, cx, "browser", "connection-review-adapter");
-    click(cx, "connection-review-adapter-changes");
-    let changed = everything_said(cx);
-    assert!(changed.contains("allowedDomains"), "{changed}");
-    assert!(changed.contains("shop.example.com"), "{changed}");
 }
 
 #[gpui_kit::test]
@@ -3227,67 +3183,31 @@ fn the_window_opens_only_an_https_or_a_local_http_address_to_sign_in(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn the_form_shows_the_browser_when_its_toggle_is_on(cx: &mut TestAppContext) {
+fn the_connection_form_has_no_show_the_browser_toggle(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
     agent_browser(&user, &["agent_browser_click"], false);
     let (shell, cx) = window(&user, cx);
     open_the_form_of(&shell, cx, "browser");
-    // A labelled toggle, off by default.
-    assert_eq!(
-        label(cx, "connection-headed-label").as_deref(),
-        Some("Show the browser")
-    );
-    assert_eq!(connection(&user, "browser").unwrap()["headed"], Value::Null);
-    click(cx, "connection-headed");
     settle(cx);
-    click(cx, "save-connection");
-    until(&shell, cx, "the form closes", |cx| {
-        !visible(cx, "connection-modal")
-    });
-    assert_eq!(connection(&user, "browser").unwrap()["headed"], json!(true));
-    // Open again: it is on, and saving another field keeps it.
-    click(cx, "connection-more-browser");
-    click(cx, "edit-connection-browser");
-    until(&shell, cx, "the form opens on it", |cx| {
-        visible(cx, "connection-modal")
-    });
-    settle(cx);
+    // Whether the browser is shown is the agent's, a call at a time: the form has no switch for
+    // it, no hint and no reason under it.
+    for id in [
+        "connection-headed",
+        "connection-headed-block",
+        "connection-headed-label",
+        "connection-headed-why",
+    ] {
+        assert!(!present(cx, id), "{id}");
+    }
+    // Saving another field leaves the connection with no `headed` of its own.
     let fields = section(&shell, cx).read_with(cx, |s, _| s.form_fields().unwrap());
     type_in(&fields.about, "The browser of the user.", cx);
     click(cx, "save-connection");
     until(&shell, cx, "the form closes", |cx| {
         !visible(cx, "connection-modal")
     });
-    assert_eq!(connection(&user, "browser").unwrap()["headed"], json!(true));
-}
-
-#[gpui_kit::test]
-fn a_browser_that_could_not_be_shown_says_why_under_its_switch(cx: &mut TestAppContext) {
-    // The session names a Wayland socket that is not there: the browser runs headless.
-    let user = user().with_env("WAYLAND_DISPLAY", "wayland-none");
-    turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
-    user.call(
-        "connection.edit",
-        json!({"name": "browser", "headed": true}),
-    )
-    .unwrap();
-    user.call("connection.review", json!({"name": "browser"}))
-        .unwrap();
-    let (shell, cx) = window(&user, cx);
-    open_the_form_of(&shell, cx, "browser");
-    settle(cx);
-    assert!(visible(cx, "connection-headed-why"));
-    let said = section(&shell, cx)
-        .read_with(cx, |s, _| s.headless_said())
-        .expect("it says why");
-    assert!(said.contains("not shown"), "{said}");
-    assert!(said.contains("Wayland socket"), "{said}");
-    // Turned off in the form, there is nothing to say: it folds away.
-    click(cx, "connection-headed");
-    settle(cx);
-    assert!(!visible(cx, "connection-headed-why"));
+    assert_eq!(connection(&user, "browser").unwrap()["headed"], Value::Null);
 }
 
 // ── A review that needs a sign-in ────────────────────────────────────────────────────────────
@@ -3459,6 +3379,69 @@ fn a_401_with_a_header_from_the_vault_names_the_entry_not_a_sign_in(cx: &mut Tes
     });
     until(&shell, cx, "the entry's dialog", |cx| {
         vault.read_with(cx, |v, _| v.is_open())
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+}
+
+#[gpui_kit::test]
+fn edit_entry_from_a_connection_s_review_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "hippo-token", "secret": SECRET, "description": "Hippo's token"}),
+    )
+    .unwrap();
+    let (mut server, url) = protected_server(&user);
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "A notes server.", "url": url,
+            "headers": {"Authorization": {"vault": "hippo-token"}}}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    until(&shell, cx, "its row", |cx| visible(cx, "connection-notes"));
+    click(cx, "connection-more-notes");
+    click(cx, "review-connection-notes");
+    until(&shell, cx, "what the review says", |cx| {
+        present(cx, "connection-review-edit-entry") || present(cx, "connection-review-sign-in")
+    });
+    settle(cx);
+    click(cx, "connection-review-edit-entry");
+    let vault = shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .settings_page()
+            .map(|page| page.read(cx).vault().clone())
+            .unwrap()
+    });
+    until(&shell, cx, "the entry's dialog", |cx| {
+        vault.read_with(cx, |v, _| v.is_open())
+    });
+    settle(cx);
+    assert_eq!(
+        vault.read_with(cx, |v, _| v.form_title()).as_deref(),
+        Some("Edit hippo-token")
+    );
+    assert_eq!(
+        label(cx, "vault-secret-field-hint").as_deref(),
+        Some("Leave empty to keep the current secret")
+    );
+    // Only the description changes: the secret is not typed again.
+    let description = vault.read_with(cx, |v, _| v.description_field().unwrap().clone());
+    cx.update(|window, cx| {
+        description.update(cx, |f, cx| f.set_value("Hippo's new token", window, cx))
+    });
+    click(cx, "save-vault-entry");
+    assert_eq!(
+        vault.read_with(cx, |v, _| v.form_error().map(str::to_owned)),
+        None
+    );
+    until(&shell, cx, "the entry is saved", |cx| {
+        let entries = user.call("vault.list", json!({})).unwrap()["entries"].clone();
+        entries[0]["description"] == "Hippo's new token" && vault.read_with(cx, |v, _| !v.is_open())
     });
     let _ = server.kill();
     let _ = server.wait();
@@ -3870,7 +3853,7 @@ fn a_review_whose_server_is_asked_shows_one_loading_state_then_fades_to_its_cont
 /// they unfold), by the keys the form gave them: only those that are drawn.
 fn form_rows(cx: &mut VisualTestContext) -> Vec<(String, f32)> {
     let mut rows = Vec::new();
-    for kind in ["variable", "limit", "site"] {
+    for kind in ["variable", "secret", "limit"] {
         for key in 1..=16 {
             let id = format!("connection-{kind}-item-{key}");
             if present(cx, &id) {
@@ -3896,8 +3879,7 @@ fn the_connection_form_opens_in_its_resting_state(cx: &mut TestAppContext) {
         "connection.edit",
         json!({"name": "browser",
             "env": {"BROWSER_TOKEN": token, "BROWSER_KEY": token, "BROWSER_SEAT": token},
-            "only": {"url": ["https://shop.example.com"], "app": ["gedit"]},
-            "sites": ["sso.example.com", "id.example.org"]}),
+            "only": {"url": ["https://shop.example.com"], "app": ["gedit"]}}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -3920,7 +3902,7 @@ fn the_connection_form_opens_in_its_resting_state(cx: &mut TestAppContext) {
         frames.push(form_rows(cx));
     }
     let rest = frames.last().unwrap().clone();
-    assert_eq!(rest.len(), 7, "3 variables, 2 limits, 2 sites: {rest:?}");
+    assert_eq!(rest.len(), 5, "3 variables, 2 limits: {rest:?}");
     for (id, rest) in &rest {
         assert!(*rest > 0., "{id} is drawn at rest");
     }
@@ -3988,4 +3970,426 @@ fn a_row_that_moves_after_the_review_opened_still_unfolds(cx: &mut TestAppContex
         (rest - whole).abs() < 0.5,
         "{rest}px at rest, {whole}px before"
     );
+}
+
+// ── The secrets of a URL's requests (#1015) ───────────────────────────────────────────────────
+
+/// The vault entries the secrets below name, none of them bound to an address.
+fn notes_entries(user: &User) {
+    for name in ["notes-plain", "notes-key", "notes-cookie", "notes-query"] {
+        user.call("vault.set", json!({"name": name, "secret": SECRET}))
+            .unwrap();
+    }
+    user.call(
+        "vault.set",
+        json!({"name": "notes-basic", "secret": SECRET, "username": "ana"}),
+    )
+    .unwrap();
+}
+
+/// The connection `remote` of the user with a plain header and one secret of each place.
+fn remote_with_every_secret(user: &User) -> Value {
+    notes_entries(user);
+    user.call(
+        "connection.add",
+        json!({"name": "remote", "about": "A notes server elsewhere.",
+        "url": "https://notes.example.com/mcp",
+        "headers": {"X-Plain": {"vault": "notes-plain"}},
+        "secrets": [
+            {"in": "header", "name": "X-Api-Auth", "prefix": "Bearer ", "entry": "notes-key"},
+            {"in": "query", "name": "workspace", "entry": "notes-query"},
+            {"in": "cookie", "name": "visit", "entry": "notes-cookie"},
+            {"in": "basic", "entry": "notes-basic"},
+        ]}),
+    )
+    .unwrap();
+    connection(user, "remote").unwrap()
+}
+
+/// Opens the form of `remote` and waits for the `lines` of its secrets.
+fn edit_remote(shell: &Entity<Shell>, cx: &mut VisualTestContext, lines: usize) {
+    until(shell, cx, "its row", |cx| visible(cx, "connection-remote"));
+    click(cx, "connection-more-remote");
+    click(cx, "edit-connection-remote");
+    until(shell, cx, "its secrets are in the form", |cx| {
+        (0..lines).all(|at| visible(cx, &format!("connection-secret-{at}-entry")))
+    });
+    settle(cx);
+}
+
+fn save_and_close(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    click(cx, "save-connection");
+    until(shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+}
+
+#[gpui_kit::test]
+fn a_connection_s_secrets_are_shown_and_kept_by_an_edit(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let before = remote_with_every_secret(&user);
+    assert_eq!(before["secrets"].as_array().unwrap().len(), 4, "{before}");
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    edit_remote(&shell, cx, 5);
+
+    // The old header line first, as a header with no prefix, then each secret in its order.
+    let places: Vec<_> = (0..5)
+        .map(|at| label(cx, &format!("connection-secret-{at}-place")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        places,
+        [
+            "Header",
+            "Header",
+            "Query parameter",
+            "Cookie",
+            "Basic authentication"
+        ]
+    );
+    let entries: Vec<_> = (0..5)
+        .map(|at| label(cx, &format!("connection-secret-{at}-entry")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "notes-plain",
+            "notes-key",
+            "notes-query",
+            "notes-cookie",
+            "notes-basic"
+        ]
+    );
+    let section = section(&shell, cx);
+    let (name, prefix) = section.read_with(cx, |s, _| s.secret_fields(1).unwrap());
+    assert_eq!(
+        name.read_with(cx, |f, _| f.value().to_string()),
+        "X-Api-Auth"
+    );
+    assert_eq!(
+        prefix.read_with(cx, |f, _| f.value().to_string()),
+        "Bearer "
+    );
+    assert!(!everything_said(cx).contains(SECRET));
+
+    // A save that changes nothing leaves the declaration, and so its digest, as it was.
+    save_and_close(&shell, cx);
+    assert_eq!(connection(&user, "remote").unwrap(), before);
+}
+
+#[gpui_kit::test]
+fn old_header_lines_are_written_back_as_they_were(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    user.call("vault.set", json!({"name": "notes-key", "secret": SECRET}))
+        .unwrap();
+    user.call(
+        "connection.add",
+        json!({"name": "remote", "about": "A notes server elsewhere.",
+            "url": "https://notes.example.com/mcp",
+            "headers": {"X-Notes-Key": {"vault": "notes-key"}}}),
+    )
+    .unwrap();
+    let before = connection(&user, "remote").unwrap();
+    assert!(before.get("secrets").is_none(), "{before}");
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    edit_remote(&shell, cx, 1);
+    assert_eq!(
+        label(cx, "connection-secret-0-place").as_deref(),
+        Some("Header")
+    );
+    save_and_close(&shell, cx);
+    let after = connection(&user, "remote").unwrap();
+    // Still `headers`, and no `secrets` of its own: what a pin's digest is made of.
+    assert_eq!(
+        after["headers"],
+        json!({"X-Notes-Key": {"vault": "notes-key"}})
+    );
+    assert!(after.get("secrets").is_none(), "{after}");
+    assert_eq!(after, before);
+}
+
+#[gpui_kit::test]
+fn a_secret_can_be_added_and_removed_in_the_form(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    remote_with_every_secret(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    edit_remote(&shell, cx, 5);
+    let section = section(&shell, cx);
+
+    // A new line unfolds, with every control labelled.
+    press(cx, "connection-new-secret");
+    a_third_later(cx);
+    let arriving: Vec<_> = form_rows(cx)
+        .into_iter()
+        .filter(|(id, _)| id.starts_with("connection-secret-item-"))
+        .collect();
+    assert_eq!(arriving.len(), 6, "{arriving:?}");
+    let (whole, moving) = (arriving[0].1, arriving[5].1);
+    assert!(
+        0. < moving && moving < whole,
+        "a line added unfolds: {moving}px of {whole}px a third in"
+    );
+    settle(cx);
+    for (control, field, said) in [
+        ("place", "place-field", "Place"),
+        ("name", "name-field", "Name"),
+        ("prefix", "prefix-field", "Prefix"),
+        ("entry", "entry-field", "Vault entry"),
+    ] {
+        let id = format!("connection-secret-5-{control}");
+        assert!(visible(cx, &id), "{id} is drawn");
+        assert_eq!(
+            label(cx, &format!("connection-secret-5-{field}-label")).as_deref(),
+            Some(said),
+            "{id}"
+        );
+    }
+    click(cx, "connection-secret-5-place");
+    click(cx, "connection-secret-5-place-query");
+    let (name, _) = section.read_with(cx, |s, _| s.secret_fields(5).unwrap());
+    type_in(&name, "team", cx);
+    click(cx, "connection-secret-5-entry");
+    click(cx, "connection-secret-5-entry-notes-key");
+
+    // A line removed folds away, and is not written.
+    click(cx, "connection-secret-1-remove");
+    until(&shell, cx, "the line is gone", |cx| {
+        !present(cx, "connection-secret-5-name")
+    });
+    save_and_close(&shell, cx);
+    let after = connection(&user, "remote").unwrap();
+    assert_eq!(
+        after["secrets"],
+        json!([
+            {"in": "query", "name": "workspace", "entry": "notes-query"},
+            {"in": "cookie", "name": "visit", "entry": "notes-cookie"},
+            {"in": "basic", "entry": "notes-basic"},
+            {"in": "query", "name": "team", "entry": "notes-key"},
+        ]),
+        "{after}"
+    );
+    assert_eq!(
+        after["headers"],
+        json!({"X-Plain": {"vault": "notes-plain"}})
+    );
+}
+
+#[gpui_kit::test]
+fn a_secret_s_name_and_prefix_fold_away_where_they_do_not_apply(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    remote_with_every_secret(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    edit_remote(&shell, cx, 5);
+    let section = section(&shell, cx);
+    // A basic line has no name; only a header has a prefix.
+    assert!(!visible(cx, "connection-secret-4-name"));
+    assert!(!visible(cx, "connection-secret-2-prefix"));
+    assert!(visible(cx, "connection-secret-1-prefix"));
+
+    // The bearer header moved to a query parameter: its prefix folds away, and is not kept.
+    let whole = height(cx, "connection-secret-1-prefix-block");
+    click(cx, "connection-secret-1-place");
+    press(cx, "connection-secret-1-place-query");
+    a_third_later(cx);
+    let folding = height(cx, "connection-secret-1-prefix-block");
+    assert!(
+        0. < folding && folding < whole,
+        "the prefix folds away: {folding}px of {whole}px a third in"
+    );
+    settle(cx);
+    assert!(!visible(cx, "connection-secret-1-prefix"));
+    assert!(visible(cx, "connection-secret-1-name"));
+    let (_, prefix) = section.read_with(cx, |s, _| s.secret_fields(1).unwrap());
+    assert_eq!(prefix.read_with(cx, |f, _| f.value().to_string()), "");
+
+    // A cookie made basic: its name folds away and is not kept; the basic line made a cookie
+    // unfolds a name to type.
+    click(cx, "connection-secret-3-place");
+    click(cx, "connection-secret-3-place-basic");
+    assert!(!visible(cx, "connection-secret-3-name"));
+    let (name, _) = section.read_with(cx, |s, _| s.secret_fields(3).unwrap());
+    assert_eq!(name.read_with(cx, |f, _| f.value().to_string()), "");
+    click(cx, "connection-secret-4-place");
+    click(cx, "connection-secret-4-place-cookie");
+    assert!(visible(cx, "connection-secret-4-name"));
+    assert!(!visible(cx, "connection-secret-4-prefix"));
+    let (name, _) = section.read_with(cx, |s, _| s.secret_fields(4).unwrap());
+    type_in(&name, "session", cx);
+
+    save_and_close(&shell, cx);
+    let after = connection(&user, "remote").unwrap();
+    assert_eq!(
+        after["secrets"],
+        json!([
+            {"in": "query", "name": "X-Api-Auth", "entry": "notes-key"},
+            {"in": "query", "name": "workspace", "entry": "notes-query"},
+            {"in": "basic", "entry": "notes-cookie"},
+            {"in": "cookie", "name": "session", "entry": "notes-basic"},
+        ]),
+        "{after}"
+    );
+}
+
+// ── A dialog opens over the page it is asked from (#1018) ─────────────────────────────────────
+
+fn stack(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<&'static str> {
+    shell.read_with(cx, |s, cx| s.modal_stack(cx))
+}
+
+#[gpui_kit::test]
+fn the_vault_page_and_the_connections_page_open_their_forms_through_the_host(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    assert!(stack(&shell, cx).is_empty(), "nothing is open yet");
+
+    // Connections' own "New server": the host holds its form.
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+    assert_eq!(stack(&shell, cx), ["connection-modal"]);
+    click(cx, "connection-modal-cancel");
+    until(&shell, cx, "the form closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    assert!(stack(&shell, cx).is_empty(), "closed, it leaves the host");
+
+    // The vault page's "New entry", then a row's Edit: the host holds the entry's dialog.
+    user.call(
+        "vault.set",
+        json!({"name": "jira", "secret": "pa55-for-the-test"}),
+    )
+    .unwrap();
+    click(cx, "settings-tabs-vault");
+    until(&shell, cx, "the vault page is shown", |cx| {
+        present(cx, "add-vault-entry")
+    });
+    click(cx, "add-vault-entry");
+    until(&shell, cx, "the dialog opens", |cx| {
+        visible(cx, "vault-modal")
+    });
+    assert_eq!(stack(&shell, cx), ["vault-modal"]);
+    click(cx, "vault-modal-cancel");
+    until(&shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "vault-modal")
+    });
+    assert!(stack(&shell, cx).is_empty());
+    until(&shell, cx, "the entry is listed", |cx| {
+        present(cx, "vault-jira")
+    });
+    click(cx, "vault-jira");
+    until(&shell, cx, "its dialog opens", |cx| {
+        visible(cx, "vault-modal")
+    });
+    assert_eq!(stack(&shell, cx), ["vault-modal"]);
+}
+
+#[gpui_kit::test]
+fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    click(cx, "new-connection");
+    // Only a URL signs in with OAuth: a program's dialog has no such field.
+    assert!(!visible(cx, "connection-client-id"));
+    click(cx, "connection-reach-url");
+    until(&shell, cx, "the client id's field unfolds", |cx| {
+        visible(cx, "connection-client-id")
+    });
+    assert_eq!(
+        label(cx, "connection-client-id-field-label").as_deref(),
+        Some("OAuth client id")
+    );
+    let section = section(&shell, cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    type_in(&fields.name, "remote", cx);
+    type_in(&fields.about, "A notes server elsewhere.", cx);
+    type_in(&fields.url, "https://notes.example.com/mcp", cx);
+    type_in(&fields.client_id, "client-123", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    // The daemon holds what the command line's `--client-id` writes.
+    assert_eq!(
+        connection(&user, "remote").unwrap()["client_id"],
+        "client-123"
+    );
+
+    // Edited: the field holds what is saved, so that saving another field keeps it...
+    until(&shell, cx, "its row", |cx| visible(cx, "connection-remote"));
+    click(cx, "connection-more-remote");
+    click(cx, "edit-connection-remote");
+    until(&shell, cx, "the form opens on it", |cx| {
+        visible(cx, "connection-modal")
+    });
+    settle(cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    type_in(&fields.about, "A notes server, said again.", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes again", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    let kept = connection(&user, "remote").unwrap();
+    assert_eq!(kept["about"], "A notes server, said again.");
+    assert_eq!(kept["client_id"], "client-123");
+    // ... and emptying it takes it away.
+    until(&shell, cx, "its row", |cx| visible(cx, "connection-remote"));
+    click(cx, "connection-more-remote");
+    click(cx, "edit-connection-remote");
+    until(&shell, cx, "the form opens on it", |cx| {
+        visible(cx, "connection-modal")
+    });
+    settle(cx);
+    let fields = section.read_with(cx, |s, _| s.form_fields().unwrap());
+    type_in(&fields.client_id, "", cx);
+    click(cx, "save-connection");
+    until(&shell, cx, "the dialog closes a last time", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    assert_eq!(
+        connection(&user, "remote").unwrap()["client_id"],
+        Value::Null
+    );
+}
+
+/// What `update.show` says of the holds on this machine's update.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    assert_eq!(update_holds(&user), 0, "nothing is being filled");
+
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+
+    // An update installed once idle would lose what the user is typing: the window holds it.
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    click(cx, "connection-modal-cancel");
+    until(&shell, cx, "the form closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }

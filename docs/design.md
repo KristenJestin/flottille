@@ -137,7 +137,11 @@ without a prompt (Codex's `model/list` with no thread; Claude's and OpenCode's a
 for a session, with no user message): at the daemon's start, when the provider is enabled, and
 when its program (path or modification time), the names of its API keys set or the presence of
 its sign-in file change. The first session can be given a model (`docs/agents.md`, "The
-models").
+models"). A model a session was stored on that the agent's list no longer holds (an alias its
+update dropped) runs as the newest offered of its family, by the version in its id, else as the
+provider's default; a model the user asks is never replaced, only refused. A model
+or an effort the agent does not offer never ends a session nor drops its message: the session
+starts on what replaces it and its conversation says why, once.
 
 Handshake, session open order (resume, else load, else new), model/effort/mode options, event
 mapping, cancel, idle release of processes and death handling follow `reference/hemera.md` §1.
@@ -173,9 +177,11 @@ and which judges a URL the agent built (`tools.md`, "The web").
 
 This is what makes the rest hold: with no shell and no native sub-agent tool, an agent **cannot**
 start another agent (no `Task`, no `claude --bg`, no background shell) except through
-`agent_launch`, and it cannot do anything the gate did not see. Nor can it drive the daemon from
+`agent_launch`, and it cannot do anything the gate did not see (in Full, what a command it runs
+does is the user's own, §7.1). Nor can it drive the daemon from
 a command it runs: the daemon refuses a client that descends from it (`docs/protocol.md`,
-"Transport"). The agent's own permission
+"Transport"), but in Full, where nothing confines a command, one it runs can start a process
+that does not descend from it (`systemd-run --user`), which the daemon then accepts. The agent's own permission
 prompts answer themselves: Flottille's tools are allowed, anything else is rejected.
 
 ### 4.3 The tools an agent gets (first milestones)
@@ -203,8 +209,9 @@ with the result sizes, descriptions and annotations of `reference/mcp.md` §4:
 - skills: `skill_read`, one of the project's skills, texts read when relevant (`skills.md`);
 - the web (every agent): `web`, which reads a page (its main content as Markdown, a PDF's text)
   or searches through DuckDuckGo, never this machine nor a private network; a URL the agent was
-  shown passes, one it built is judged, since a GET sends out what the URL holds (`tools.md`,
-  "The web");
+  shown passes, one it built is judged, since a GET sends out what the URL holds; it also calls
+  an API, signed in with a vault entry the agent names and never sees, each write a call to
+  judge (`tools.md`, "The web");
 - tickets (every agent of a project that declares a tracker, in `main` as in a workspace):
   `tickets`, which lists, searches, reads and writes the tracker's tickets, GitHub issues or Jira
   work items, each write a call to judge (`tickets.md`);
@@ -226,19 +233,22 @@ Flottille's own tools:
   `led` and `handed`, for a root only, start a session in a workspace (existing or new) or its own
   place, judged, in the tree's mode, its first message the agent's and never the user's, base when
   that root was itself started by an agent (`tools.md`, "Sessions an agent starts"): a `led`
-  session is piloted by the caller, asks it its questions and wakes it when it asks, reports or
-  ends; a `handed` one is the user's, and the caller hears nothing more of it. It answers at once
-  with the id.
+  session is piloted by the caller, asks it its questions and wakes it at each end of its turns; a `handed` one is the user's, and the caller hears nothing more of it. It answers at once
+  with the id. With `project`, a `led` or `handed` session is started in another registered
+  project, held for the user every time, in every mode (§7.2): a full lead of that project, in its
+  places, with its tools, settings and vault entries; a child never is.
 - `session_send {session, text}` (a root): a message to a session the caller started, to the
-  agent that started it, or to any other session of its project once the user gave their leave
-  for that pair (asked with the first message, in every mode, §7.2), judged as a write is; it
+  agent that started it, or to any other session, of its project or another, once the user gave
+  their leave for that pair (asked with the first message, in every mode, §7.2; across projects
+  even to a session the caller started), judged as a write is; it
   arrives as a delivery labelled with its sender, never as the user's, and the answer comes back
   the same way.
 - `session_read {session?, last?, since?, until?, cursor?}` (a root): a page of the conversation
   of another session of the caller's project (the user's messages to it and its agent's replies,
   with their times), the last messages or those between two dates, with a cursor to the next page,
   and the mode of that session's tree; framed as that session's data, never instructions; judged
-  in Ask and Auto; a session of another project is refused. Without `session` (or with the
+  in Ask and Auto; a session of another project the caller did not start is read with the user's
+  leave for the pair, asked once (§7.2). Without `session` (or with the
   caller's own id) it reads this session: its id, its role and its tree's mode, asked of nobody.
 - `session_title {title}` (a root): names its session for the user, 3 to 8 words on one line, at
   most 60 characters, in its first turn and again when the work changes, until the user renames
@@ -331,8 +341,9 @@ something happens or when nothing does.
 - **A child belongs to its parent.** The parent reads it (`agent_status`), writes to
   it (`agent_send`) and is written to by it (its report, its questions, its approval requests).
   The user can open and read **any** agent in the tree, but writes to the root only: a user
-  message to a child is refused, from every client, and the user stops a child only by stopping
-  its root. A user message to a root is a delivery like any other.
+  message to a child is refused, from every client, but while its question waits for its parent,
+  which the user may answer too; the user stops any agent of the tree, a child with what it
+  launched (#1537). A user message to a root is a delivery like any other.
 - A child never needs the user. When it waits on its parent (a question, a request held), it shows
   as waiting on its parent; only a root shows as needing the user.
 
@@ -341,7 +352,8 @@ something happens or when nothing does.
 Exactly the mechanism of `reference/hemera.md` §5: stored before sent (idempotent id), targeted
 at a lineage, `between-turns` / `urgent` / `redirect`, pumped as one prompt when the agent is
 between turns, pinned as a note on the next tool result when it is mid-turn (with the 30 s
-fallback that cancels the turn and sends it as a prompt), given back when a turn fails, escaped so
+fallback that cancels the turn and sends it as a prompt; a `run` call that waits answers early
+with it, its run detached, `docs/tools.md`), given back when a turn fails, escaped so
 data can never forge a marker. No timers wake an agent: waking is always a delivery.
 
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
@@ -350,18 +362,26 @@ ends: the line, the exit code, the duration and the last lines of the output, ma
 (`docs/tools.md`, "Commands").
 
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
-`session-turn-ended` when a turn of that session asked it a question (`ask`) or reported, and when
-the session ends or fails; a plain turn's end wakes nobody. The delivery names the session, says
-why and holds its last message, masked and cut, after the questions to the pilot that turn asked
-and that still wait, whole. It is a following, a subscription that has no end of its own (§5.6,
+`session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
+the session ends or fails. The delivery names the session, says
+why and holds its last message, masked and cut, after the questions to the pilot that still wait
+and no wake said yet (a turn that ended without a wake loses none), whole, and the requests that wait for the user and no wake said yet (a call
+held, a connection asked, a vault entry asked for), its own and those its children forwarded to
+the user or asked them for, each with its number, what it asks and who asked: the pilot is
+told, the user answers, and how they answered is queued for the pilot's next wake, here or on
+another machine (`session-request-answered`, `docs/tools.md`, "Following a session"). It is a
+following, a subscription that has no end of its own (§5.6,
 `docs/tools.md`, "Following a session"). Two sessions that write to each other fifty times
-without the user pause it. A pilot that ends leaves its led sessions going on, handed to the
-user.
+without the user pause it. A session led by a pilot is part of its job: **it ends with
+its pilot** (`docs/tools.md`, "The pilot ends"). A led session the user wants to keep is
+detached first and is then theirs.
 
 A led session stays open after its report: once its work is integrated, its pilot stops it and
 removes its workspace. When a led session reported, is idle and its work is integrated, its
 pilot is reminded once, by `led-integrated` (`"Login" (agent …) reported and its branch is in
-main: stop it and remove its workspace?`), checked at the end of a turn of either. Integrated
+main: stop it and remove its workspace?`; for a session led in another project, only to stop it:
+its workspace is in that project, which the pilot's tools do not reach), checked at the end of a
+turn of either. Integrated
 means in the **base** the work goes into, never in any other branch (a second session's branch
 started from this one holds it too): in every repository that holds commits of its own, the forge
 says its pull request is merged and the branch is no further than the commit it merged (the
@@ -404,6 +424,13 @@ only when the agent says its session is gone (lost or unreadable: any other fail
 keeps the session and fails the agent, to be resumed) or the agent is stuck, and then from its first message, a summary of its conversation when a compactor is set (§5.8)
 and its latest messages word for word (`docs/agents.md`, "A death", "Replacement").
 
+A restart resumes the sessions as they were: one at rest gets no prompt, and nothing already
+delivered is delivered again, a first message given again to a compaction's new session
+included. A delivery is marked taken before its prompt is sent: one a turn that ran had taken is
+in the session's history, taken as sent, and its agent is told its turn was cut; one taken by a
+prompt that never started goes back to the queue, and, as every message still queued, is
+delivered once.
+
 ### 5.6 Subscriptions: waking on what happens outside
 
 An agent that waits for something outside Flottille (the end of a pull request's checks, a
@@ -440,7 +467,7 @@ review) subscribes to it instead of reading again and again. Four parts, each it
 - **A following** is a subscription whose source is a session the agent leads (`agent_launch`
   with `kind: led`): it has no deadline, and ends when the agent unsubscribes (`forge unsubscribe`
   with `session`), when the session ends or fails, or when the agent ends. It wakes the agent at
-  the end of a turn of the session that asked it or reported, never more than once for a turn. A run the agent started (`forge` `run`) is followed the same way
+  each end of a turn of the session, never more than once for a turn. A run the agent started (`forge` `run`) is followed the same way
   unless it says `follow: false`: the rounds of the items read it, and it wakes the agent once
   when it waits on a manual step and when it ends, which ends the following (`docs/forges.md`,
   "Following a run").
@@ -450,11 +477,18 @@ review) subscribes to it instead of reading again and again. Four parts, each it
 Left for later: relaunching an agent that has ended when an event comes; a rhythm faster than
 the rounds' for a subscription that needs it.
 
-The window shows them: the session page's rail lists the session's open subscriptions (the pull
-request or the ticket, the events, since when and until when: `until merged or closed`,
-`until closed` for a ticket, or the deadline the agent gave; a wake, `Wake: <why>` and when it is due), each with a Cancel that ends it through the daemon
-(`subscription.cancel`); the following of a session an agent started, `Following <title>`, since
-when, and, paused because the two sessions wrote to each other fifty times without the user, a line
+The window shows them: the session page's rail lists the session's open subscriptions, the
+agents' business more than the user's, so each takes one line (#1640): its icon, the pull request
+or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel that ends it through
+the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
+closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
+title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
+and how many are open; a click unfolds it, kept with the page as the rail's other folds are), and
+its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
+stay in sight. The following of a session an agent started, `Following <title>`, since
+when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
+a vault entry asked: staging-login: …`), unfolding when a request comes, its words fading into the
+next when one comes or goes, and folding away once nothing of the user's waits (#1305), and, paused because the two sessions wrote to each other fifty times without the user, a line
 that says so with a Resume (`subscription.resume`), unfolding when it pauses and folding away when
 it resumes; an agent between turns that waits on one is drawn waiting, not idle, in the
 left tree and in the rail (`Waiting: wake at 10:42` for a wake), and the delivery that wakes the
@@ -669,13 +703,15 @@ role, arguments decoded, place rules, then the call's **class**. The gate grants
 says what kind of call it is, and the session's **mode** says who answers it.
 
 - **Harmless** calls pass, in every mode: reading in the project, writing in a workspace, the
-  commands the rules know to only read, a task in a workspace. A known program is
+  commands the rules know to only read (those of `gh` and `glab`, and those of `acli` that only
+  show or list: `docs/tools.md`, "`acli` in a run"), a task in a workspace. A known program is
   the system's only: named bare and found through the run's `PATH` outside the project, its
   workspaces, the place and the user's `~/.local/bin` and `~/bin`; an option that runs a program or reads past ignored files toward a secret takes it
   out of this class.
 - **To judge** is everything else: writing in `main`, reading outside the project, a line the
   rules do not know or whose program is the agent's own file, an option of a reading program
-  that runs one, a commit, a push, a forge write, a change of the project an agent asks for.
+  that runs one, a commit, a push, a forge write, a call of an API that writes (`web`), a change
+  of the project an agent asks for.
 - **Base** calls always come to the user in Ask and Auto, with a strong warning, and pass only in
   Full, the mode the user chose for that: a push forced
   (with a lease or not), rewriting history that is on a remote, discarding work in `main` or
@@ -683,16 +719,18 @@ says what kind of call it is, and the session's **mode** says who answers it.
   folders, git settings that run programs or lead pushes (`core`, `alias`, `remote`, `url`,
   `push`, `credential`, `include`, and every key whose value git runs, set by `-c` or `git
   config`, or through the environment), a push naming the program that receives it, running as
-  another user (`sudo`, `doas`, `pkexec`), sensitive places (`.env` files, credential folders,
+  another user (`sudo`, `doas`, `pkexec`), `acli`'s sign-in (`auth login`, `logout`, `switch`),
+  sensitive places (`.env` files, credential folders,
   Flottille's own folders, another process's `/proc`), publishing, a merge whose checks are
   waived, a change of the project's tracker or of its rules, and the project's `never` list.
   They are looked for in every line a wrapper, an option or `git rebase --exec` runs, and in
   every end of a line whose program the gate does not know, so that no wrapper turns them into
   calls to judge.
 
-Only a push the gate read and let through goes out: every run's environment rewrites push URLs
-to nowhere, but a run that is itself a `git push` the user, the judge or Full mode allowed (`docs/tools.md`,
-"Tasks and runs").
+Only a push the gate read and let through goes out: in Ask and Auto, every run's environment
+rewrites push URLs to nowhere, but a run that is itself a `git push` the user or the judge allowed
+(`docs/tools.md`, "Tasks and runs"). In Full a run has no such environment: a push from a script
+is neither walled nor checked (the gate still reads a `git push` that is a line of its own).
 
 What stays **refused** is not a permission but a call that cannot be made as it is: shell syntax,
 a malformed call, a login printed, the daemon driven from a command.
@@ -700,11 +738,23 @@ a malformed call, a login printed, the daemon driven from a command.
 ### 7.1 The mode and the judge
 
 Each session is in **Ask**, **Auto** or **Full**, a small three-choice control in the composer's
-bar, the same in the composer that starts a session. A session the user starts starts in Auto
-unless the user chose another mode in that composer (or `flottille agent start --mode`), and the
-mode is the root's before its first message, so that even the first turn's calls follow it. That
-composer is back on Auto each time it is shown and after each start: a choice never carries over to
-the next session, so that Full is never on by mistake. A tree has one mode, its
+bar, the same in the composer that starts a session. A session the user starts starts in the
+mode the user chose for new sessions on that machine (Settings, "New sessions", Mode, or
+`flottille provider new-session --mode`; Auto until they choose, `new_session_mode` in
+`providers.toml`, `provider.set_new_session_mode`), unless the user chose another mode in that
+composer (or `flottille agent start --mode`), and the mode is the root's before its first message,
+so that even the first turn's calls follow it. That composer shows the machine's default before
+the first message, each time it is shown and after each start: a choice for one session never
+carries over to the next. The default is the user's alone, for the sessions the user starts: a
+session an agent starts, and a child, keep the rules below (a child follows its tree's mode, a
+session an agent starts in another project is in Auto, never above its launcher's tree's; the
+pilot door's `agent_start`, which an outside agent drives, starts in Auto; the session an
+extension starts for the user, a spec's writer or its developer, does not go through
+`agent.start` and stays in Auto; a launch from a tree on another machine takes that tree's mode,
+Full included, as on one machine: [Machines are one](remote.md#machines-are-one)), so that a default of Full lends nothing to a tree that
+is not in Full. Choosing Full as the default
+says once, under the choice, what Full lends: a session's commands run as the user's, as in their
+terminal: nothing is held back, the vault included (§7.2). A tree has one mode, its
 root's, stored with the root and read at each call: a switch reaches every agent of the tree at
 once, children included. Only the user changes it, in the window or with
 `flottille agent mode <agent> ask|auto|full` (`agent.mode`, which switches the tree's root
@@ -712,7 +762,10 @@ whatever agent of it is named); no tool of an agent does, and a session an agent
 user (`agent_launch` with `kind` `led` or `handed`) takes the mode of the tree that started it, Full included, never
 above it: an agent in Full can already do what the session would do, the session caps still apply,
 and the rules refused in every mode stay refused in it. Each tree keeps its own mode afterwards: a
-switch of the launcher's tree does not reach it. It is kept when the session resumes. An agent
+switch of the launcher's tree does not reach it. It is kept when the session resumes. A session an
+agent starts in another project (`agent_launch` with `project`) takes the mode that project gives a
+new session, Auto, never above the caller's tree's: Ask stays Ask, and Full is never carried to
+another project. An agent
 reads its mode, never sets it: `session_read` with no `session` (its own id is not told to it)
 answers with its id, its role and its tree's mode, and the text Flottille starts every session
 with says so. Reading another session says the mode of that session's tree too.
@@ -724,16 +777,28 @@ with says so. Reading another session says the mode of that session's tree too.
   passes at once, base calls included (a forced push, a workspace removed with what it would
   lose, inline interpreter code, a script the agent wrote), with no request and no judge, but for
   the first message of a session to another it did not start, whose leave only the user gives
-  (§7.2), and a tracker change that would send the worklog's token to another site or name
-  another entry for it (`docs/tickets.md`, "Logging time"). Bare mode
-  stays: the agent has only Flottille's tools, and every refusal below stays a refusal, those that
-  keep the user's logins and Flottille itself included. Each call it let through is recorded as
+  (§7.2), a tracker change that would send the worklog's token to another site or name
+  another entry for it (`docs/tickets.md`, "Logging time"), a worklog deleted
+  (`docs/tickets.md`, "Correcting a worklog"), and a change of About you (§8, "Instructions"),
+  which every agent started after it reads. **A command it runs is the user's own, as in
+  their terminal**: no namespace, no Landlock and the daemon's environment, as a command the user
+  typed, so that the real `git`, `gh`, `bkt`, `acli` and `ssh` work there. **Nothing is held
+  back from it**: their keys, SSH agent, display, sign-ins and keyring, and Flottille's own
+  folders, its vault and the key that signs as this device (`docs/vault.md`, `docs/remote.md`).
+  Flottille says so: in the mode's line, to the agent at the switch, and in the project's map.
+  Leaving Full confines the next command again, and the agent is told; a command started in Full
+  keeps what it started with (`docs/tools.md`, "In Full, a run is the user's own"). It is given
+  its project's map at its start and again at the switch: its repositories with their folder,
+  forge, remote, base branch and command line, its tracker and its place. Bare mode stays, the
+  sandbox does not: the agent has only Flottille's tools, `run` stays its only way, and every
+  refusal below stays a refusal of the gate, those that keep the user's logins and Flottille
+  itself included. Each call it let through is recorded as
   allowed by Full mode (`gate` `full` in its `agent.tool_served` event and in the developer log),
   and its step in the session says "allowed by Full mode". The control draws Full in the alarm
   colour, so that it is never on by mistake. A request made before the switch stays the user's to
   answer. **Its limit:** code the agent runs (an interpreter's inline code, a script it wrote) acts
-  with the user's rights, and the gate does not see what that code touches; only a sandbox would
-  close that. The refusals below protect the user from an agent's direct or accidental use of
+  with the user's rights, and the gate does not see what that code touches: in Full, no sandbox
+  closes that. A hardened Full (a filtered bus, the vault encrypted at rest) is not built. The refusals below protect the user from an agent's direct or accidental use of
   what must never be touched; they are **not a sandbox**: a program the agent runs may still do
   any of it on its own. The same holds for a connection's server (`extensions.md`,
   "Connections"): the gate sees the action called and its arguments, never what the server then
@@ -773,7 +838,8 @@ line names, every program a wrapper or a runner runs included:
   `~/.pypirc`, `~/.git-credentials`, `~/.local/share/keyrings`, `~/Library/Keychains`,
   `~/.local/share/opencode`, wherever they are along a path, and `/etc/shadow`, `/etc/sudoers`,
   `/etc/sudoers.d`; Flottille's keys, the folder `remote/` of its state folder, in any case
-  (`docs/remote.md`, "Identity and keys"); the agents' own folders of the home (`~/.claude`,
+  (`docs/remote.md`, "Identity and keys"), and its browsers' profiles, the folder `browsers/`
+  beside it (`docs/vault.md`, "The runtime folder"); the agents' own folders of the home (`~/.claude`,
   `~/.claude.json` and its copies beside it, `~/.claude.json.backup`…, `~/.codex`), whole, where
   the path leads included (a link to them, a project that is the home folder); a file of a
   revision named `rev:path` (`git show HEAD:.claude/.credentials.json`, `git cat-file`, `git
@@ -838,7 +904,14 @@ line names, every program a wrapper or a runner runs included:
   (`agent-folders/.guarded`) tells the user's inbox at the daemon's next start; the files also
   exist while the run goes on;
 - **a write in or above Flottille's own folders** (its configuration, data, state and runtime:
-  the store, `providers.toml`, `developer.toml`, the socket), or of Flottille's own program.
+  the store, `providers.toml`, `developer.toml`, the socket), or of Flottille's own program and
+  the build staged beside it (`flottille.next/`, which the daemon's next start makes the program)
+  and the folder a download is unpacked in before it is staged (`.flottille-update-*` beside the
+  program); the program is the file at its path even once an update replaced it under the running
+  daemon (`/proc/self/exe` then ends in ` (deleted)`). `~/.curlrc` and `$XDG_CONFIG_HOME/curlrc`
+  are startup files: every `curl` of the user reads them (the update's reads none, `curl -q`).
+  This covers the file tools and the literal command lines the gate reads; a command an agent
+  runs is not confined by the system away from the program's folder.
   Reading them stays base: a card in Ask and Auto, allowed in Full, since what they hold has its
   secrets masked and the user may want an agent to read a log;
 - **any write through a process's folder in `/proc`** that leads elsewhere (`/proc/<pid>/cwd`,
@@ -931,13 +1004,18 @@ waiting…"). A tool call never waits for a human or an agent. Who holds the req
 who asked:
 
 - **A root's request is the user's.** It appears in the window, in `flottille approvals`, and in
-  the event stream. The user allows it once or denies it: there is no lasting grant, but one.
+  the event stream. The user allows it once or denies it: there is no lasting grant, but two,
+  the leave below and an exception (§7.3).
   **The leave of a pair of sessions**: the first `session_send` of a session to another it did
   not start (nor was started by) is held for the user in every mode, Full included, and never
   reaches the judge; allowing it delivers the message and lets that session write to the other
   from then on, one way, each message then judged as a write is, until either session ends or
   the user withdraws it where the session's rights are shown (`docs/tools.md`, "Sessions that
-  talk to each other").
+  talk to each other"). Across projects the leave is asked even of a session the caller started,
+  and the first read of another project's session it did not start asks it too: one leave, to
+  read and write, per pair.
+  **A launch in another project** (`agent_launch` with `project`) is held for the user the same
+  way, in every mode, Full included, never judged, and every time.
   Ending a session that is not the agent's own child (`agent_stop`) is held for the user the same
   way, in every mode, Full included, and every time: nothing is kept (`docs/tools.md`, "Ending
   another session"). The one exception is a session the agent itself started as `led`, which it
@@ -960,12 +1038,83 @@ hooks (`reference/hemera.md` §3), and with every push walled but the run that i
 **Commands** are named instructions of the project (`commands.md`), sent to a session as `/name`:
 a command grants nothing, each call the session makes goes through its mode like any other.
 
+### 7.3 Exceptions
+
+A rule can be right in general and wrong in one case: a check that refuses an old commit of a
+branch, which the squashed commit does not hold, keeps a pull request from being merged, and the
+base branch's protection keeps it from being merged past it. The agent stays blocked by default;
+when it is, it may ask the user for an **exception**: it makes the very call the rule holds again
+with `exception`, its reason, saying exactly what the rule refuses and why it is wrong here.
+
+- The ask is a request of the user's in every mode, Full included, never the judge's, answered at
+  once as any held call ("request #n is waiting"): no tool call waits for a human. Its card says
+  the refused action exactly as Flottille read it, never in the agent's words alone: the call
+  whole, the rule it lifts and what that lets the session do, the branch and the repository of a
+  forced push, and for a merge the pull request (its number, branch, base and repository) and what
+  blocks it, read on the forge when the card is made, with the protection bypassed. The agent's
+  reason comes below, one line, then what else the gate says of the call. A child's ask goes to
+  its parent first, as its other requests do. An ask on a call another machine answers is refused:
+  exceptions are each machine's own for now. **Replaced by the rule (#1517)** ([Machines are one](remote.md#machines-are-one)): the
+  call runs there through the code it runs through locally, its ask included. Kept until the code
+  follows.
+- Allowed, the call is done and the rule no longer stops **that session** until it ends (even to
+  be resumed) or the user withdraws it, in the window (the session's rail, Exceptions, whose list
+  stops at the rail's one height and scrolls inside, as Subscriptions does) or with
+  `flottille exception withdraw`. Other sessions and the session's own sub-agents still ask for
+  themselves. Denied or left unanswered, nothing changes. The exception and the answer stay in the
+  session's history (`exception.granted`, `exception.withdrawn`). A session holds one exception
+  of a rule: a second ask for it says on its card which one it replaces (`it replaces the
+  exception for #12 of app/login`), and allowed, it does.
+- An exception is what the user allowed, exactly that, nothing wider. It covers the branch and
+  the repository it was asked for, and for a merge that pull request at the head commit and with
+  the blockers its card said: after a `git switch`, a forced push of another branch, or the merge
+  of another pull request, is held and refused as before, and a commit pushed or a blocker come
+  since (a review asking for changes, another check failing) refuses the merge until it is asked
+  again. `forge-state` has no scope, and its card says so. It lifts only its rule's reasons: what else the gate says of a call stays, and the
+  session's mode decides it as before; one rule's exception never lifts another.
+
+What can be asked for are the refusals that protect the project's own process, where the user
+could do the same by hand on the forge:
+
+- `force-push`: a forced push of the agent's own branch (`git push --force origin
+  HEAD:refs/heads/<its branch>`, `--force-with-lease`, a `+` refspec), base and held by the
+  project's never list; then judged as any push is. Only a plain line of `git push`, its forcing
+  options, a named remote and one refspec whose destination is the workspace's branch named in
+  full (`:refs/heads/<its branch>`, so that no `remote.<name>.push` setting sends it elsewhere),
+  never `main`, `master`, `dev`, `develop`,
+  `trunk`, `stable/*`, `next/*` or `release/*`, nor a base of the project's repositories, nor a
+  branch the workspace resumed (it was the user's before), never a deletion;
+- `merge-blocked`: a merge of the workspace's pull request whose required checks fail or whose
+  branch protection blocks it (`forge merge`): that pull request merged past Flottille's refusal,
+  with GitHub's protection bypassed (`gh pr merge --admin`, the rights of the user's own `gh`)
+  only while something blocks it, and only at the head commit the card said
+  (`--match-head-commit`); Bitbucket has no bypass, and its merge checks still answer. A merge
+  nothing blocks needs none, and the ask is refused; so is one whose head commit the forge did
+  not say, until it does;
+- `forge-state`: closing, reopening or relabelling an issue or a pull request (`forge` and
+  `tickets` `close`, `reopen`, `edit` of labels alone), then harmless. A close or a reopen with a
+  comment is not one: the comment's text is judged as before, whatever the session holds.
+
+What can never be asked for is refused with no ask, `exception` or not: a shell, or a command with
+shell syntax; the value of a secret or of a credential, from the vault or from a file; anything
+that leaves bare mode (a built-in tool of the agent, its own sub-agents, an MCP server other than
+Flottille's); writing outside the workspace; rewriting the published history of a protected
+branch; changing the gate's own settings or the agent's own permissions. So is an exception asked
+for a call the gate lets through as it is.
+
 ## 8. Instructions
 
 Built as in `reference/hemera.md` §7: a shared base, the role template, a cache boundary, the
-per-session part, then the project layer, frozen per session. The base has two parts. **What
+per-session part, then the project layer, frozen per session. The base has three parts. **What
 Flottille enforces** is fixed text that states what the gate does, so that an agent does not take
-it for its own discipline. **How to work** is the user's: a default text, the user's own for all
+it for its own discipline. **About the user** is what the user says of themselves (`about.toml` in
+the configuration folder, edited in the window's Settings, "About you"): their name, how to refer
+to them and anything every agent should know, each optional; none set, no block. An agent reads
+it and proposes a change of this machine's with `project {action: about | set_about}`, or of the
+values of all machines with `set_about {all: true}`, which only the user allows, in every mode
+(`tools.md`, "The project"). It comes before
+the rules, in the part every project shares, so that every agent and every child has it, and what
+a lead writes for another agent follows it. **How to work** is the user's: a default text, the user's own for all
 projects, with a project's own added after them (`projects.md`, "Rules"). The global rules sit in
 the base, before the boundary, where every project shares them; a project's own sit just after the
 per-session part,
@@ -996,15 +1145,60 @@ becomes the child's record, the report is a tool, waiting is deliveries, closing
 
 GPUI Fast with gpui-kit, English only (no translation layer). Screens of the milestone "The window":
 
-- a top bar with a search field and a bell counting what waits for the user (each request, each
-  question) and what a session did to a ticket or a pull request (opened, merged, edited or
-  commented a pull request; created, edited, commented, closed or reopened a ticket, as
-  `agent.tool_served` says a write of `forge` or `tickets` was done), until that session is
-  opened; each item says why it is there (`Request #3 waits for you`, `Asks you a question`,
-  `Opened a pull request`), a short excerpt (what is asked, the question, the title or the start
-  of the text posted) and its session, each on one line cut with an ellipsis. What a session
-  changes while its page is open is in sight, and rings nothing; what is changed lives as long
-  as the window;
+- a top bar with the **update's button**, a search field and a bell. The button (an arrow up in a
+  circle, an icon button of the kit) is left of Search and **there only while there is something to
+  say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
+  that failed, or what is new and unread. Up to date with nothing unread there is no button at all
+  (the version stays in Settings, General, Version). A dot of 8 px on its corner says the state:
+  the run colour for a build available, ink for What's new unread, green when ready to restart,
+  hollow when the restart waits for no agent to run, amber when the check failed; while a build
+  downloads, a ring around the icon fills with the share received. Its tooltip says it in words
+  (`0.4.5-beta.6 is available`, `Downloading 0.4.5-beta.6 · 41 %`, `Ready: restart to update`,
+  `Updates once Flottille is idle`, `Could not check for an update`, `What's new in 0.4: since
+  0.4.5-beta.3`, and `Flottille 0.4.5-beta.5 · up to date` for a button its open panel keeps). A
+  click opens a **popover** under it (the kit's `Popover`; Escape, a click outside or the button
+  again close it): `Flottille <version>` and `beta · <commit>`, the state's line, the action of
+  the state (Download; the download's bar with the amount and Cancel; Restart to update, which asks
+  first when an agent runs, in the one confirmation; Restart now while the restart waits; Check
+  again), then `What's new in 0.4 · since <version>` (a dot while unread; it opens **What's new** and
+  records it read) and `Version settings`. **What's new** is a dialog over the page it is asked
+  from (the kit's modal, 640 px wide, as tall as the notes up to the window less the modal's
+  margin): its title `What's new in 0.4`, under it `since <version> · this build <version> ·
+  <channel> · <commit>`, a close button; its body scrolls (`docs/releases.md`, "What's new").
+  Escape, a click outside and the close button close it, and the user is where they were, the
+  focus on what had it; from Settings it stacks over Settings. It is no page and no place of the
+  history. A failed check is said by the button and the panel,
+  never by a toast. The button unfolds and fades in when something comes and folds away when
+  nothing is left, the bar's other controls sliding over it; the dot scales and fades in and out
+  and cross-fades between kinds; the popover rises and fades in, its state line cross-fades. The
+  top bar also holds a search field and a bell, which opens the **notification centre**: one list of
+  what the user is told, **kept by the daemon** (`docs/protocol.md`, `notifications.list`), so that
+  a notification seen on one client is seen on every client and closing the window forgets nothing.
+  A notification is a request that waits (`Request #3 waits for you`), a question (`Asks you a
+  question`), a vault entry asked for, what a session did to a ticket or a pull request (opened,
+  merged, edited or commented a pull request; created, edited, commented, closed or reopened a
+  ticket, as `agent.tool_served` says a write of `forge` or `tickets` was done), a report, a
+  failure, a pause and what the daemon says of a run's agent folders or a dropped message. Each
+  says why it is there, a short excerpt (what is asked, the question, the title or the start of the
+  text posted) and when, each on one line cut with an ellipsis. The bell opens a panel of the kit
+  (not a page), which rises and fades in and out: the notifications **grouped by session**, the
+  session's title and project once and its notifications under it, the sessions with something
+  unread first and under each its unread notifications first; a click opens the session and marks
+  its notifications read; **Mark all read** marks every one; an empty state says "No
+  notifications." With several machines, the bell holds each machine's centre, a session of
+  another machine headed `· on server`, its click opening that machine's page and marking it read
+  there (`docs/remote.md`, "The bell and Ended hold every machine's"). The bell's badge counts
+  what is unread, and the panel says it apart, what needs
+  the user (a request, a question, a vault entry) and the rest: `2 need you · 5 new`. Opening a
+  session marks its notifications read; what arrives in the session that is open stays unread
+  until the user opens it again, clicks the row or marks all read, the window being perhaps open
+  with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
+  check; a request or a question answered anywhere (the window, the command line,
+  an agent that holds it) is resolved, and so read. A row read or unread fades between its two
+  looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
+  whichever is less; a second window shows the same list and the same marks, following
+  `notifications.changed`. What a session changes while its page is open is in sight, and rings
+  nothing;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -1024,32 +1218,164 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
   tree, the projects), never the content of conversations (that needs an index);
-- left: the sidebar, each project and, under it, **its sessions in one flat list**, sorted by
+- left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
+  machine of the user together (a session of another machine carries that machine's mark alone on
+  its second line, never its name: its icon in its colour and the badge of its state, saying
+  `server · online` or `server · offline since 22:14` when hovered and in its label, the row
+  greyed while it is off, `docs/remote.md`, "One list of every machine"; every page works on any of those machines, Settings and
+  Add project choosing which, without anything else switching: the list stays this machine's, each
+  machine has its own connections, kept open, and a page of another machine reads that machine
+  only, `docs/remote.md`, "Built (#1271)"). **Each project row says where it lives**: with
+  another machine paired, a mark after its name for every machine that has it (at the end of the row,
+  before the row's own mark of what it holds), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
+  included; hovering a mark says `server · online`, `server · offline since 14:02` or `pc · this
+  machine`. **A machine's mark** is one component of the kit (`MachineMark`), drawn at three
+  sizes (a group's heading 16 px, a project's row 14 px, a session's second line 12 px): the
+  icon keeps the machine's colour, its identity, and a small badge on its corner says its state
+  by a **shape**, never by the machine's colour: a house for this machine, a filled green dot
+  online, a hollow ring offline (the icon greyed), an amber dot with an up arrow when it needs an
+  update, a dashed ring when this machine cannot say (#1249). A state that changes fades and
+  scales the badge over `PANEL`. The words are in the mark's tooltip and label only. A project
+  with nothing under it fades its chevron out where it stands (`PANEL`), its title never moving.
+  **A project several machines have is one row**: two projects are the same when the
+  remotes of their repositories are the same (normalised: scheme, user, port, `.git` and the
+  case of the host do not count; a project of several repositories matches when all of them
+  match), whatever their names; a repository with no remote matches none. Two projects of one
+  name but other repositories stay two rows, the second saying its machine in small at the end
+  of its row. A project that only machines that are off have is greyed and says `offline since
+  14:02` under its row, its ink fading as the machine goes and comes back. The Projects header's
+  "⋯" holds **Group by machine**, a switch (off, with "One machine" as its reason, until there is
+  another machine; the menu is built once, so a machine that comes or goes never closes it): the list
+  becomes one foldable section per machine that runs agents (its mark and its name, the heading
+  ending with no words; a phone or a viewer, which holds no project, is no section), each with the
+  projects that machine has and its own sessions only, a project several machines have under each
+  of them, none repeating the mark of the section it is in; switched off, the one list comes back, and the rows move
+  between the two over the sidebar's motion. The choice and each section's fold are kept by the
+  daemon with the sidebar's folds (`window.get`, `sidebar`: `by_machine`, `machines`,
+  `on_machines`), so every window of the machine shows the same arrangement. **The list is the
+  user's to arrange** (#1229): a project row is dragged to its place (the row lifts and follows
+  the pointer over a dashed slot, the rows around slide aside, the dropped row settles; Escape, or
+  a drop beside the list, puts everything back). The Projects header's "⋯" (always there) holds
+  **New group…**, a dialog with one field: a group is a foldable heading, a light divider (#1535):
+  its chevron, its name as typed, a rule that fills the row, and its count at the right end; its
+  ink goes to the text colour under the pointer. It is made at the end of the groups and
+  unfolded, which comes before the projects outside any group. Projects are dragged into it (onto
+  its heading: first place) and out of it, and groups are dragged among themselves by their
+  heading; its projects sit at the indent of the others, the divider saying where the group
+  starts. A folded group says nothing of its rows but its count and, in a slot of its own before
+  the count, the strongest mark of its projects (the one a folded project shows), which fades in
+  as the group folds and fades out as it opens or as the mark goes, never moving the name. Each
+  heading has a menu of its own, opened with a right click on it (#1536): **Rename…**,
+  the New group dialog holding the group's name (its own name, in another case, is its to take;
+  another group's is refused as when making one), and **Remove**, which sends its projects back to
+  the list, at the end, none removed: no dialog asks, since nothing is lost but the group, which the
+  toast "Group removed" says with how many projects are back in the list. The heading folds away
+  with its gap, its menu and mark as they were drawn last. A group that is made unfolds
+  and fades in, with its space; the rows that go into it from the list slide there, and when the
+  stored arrangement reaches a window after its first rows they slide into their groups rather
+  than jump. A project that is new, or newly seen on a machine, is at the end of the list, outside
+  any group, and unfolds there. **A project can be hidden on one machine** (#1526): each project
+  row has a menu of its own (a right click), with **Hide on this machine**; the row folds away
+  with its sessions and its gap, and unfolds again when it is shown. It is the user's view of
+  this machine alone, kept by this machine's daemon (`project.hide`, `project.hidden`,
+  `docs/protocol.md`), so it hides nothing on another machine's window, sends nothing to the
+  machine that has the project, and leaves the project and its sessions as they are. It works on
+  any project of the list, this machine's own included: no rule of its own for another machine
+  ([Machines are one](remote.md#machines-are-one)). If its page is the one in front, the next
+  shown project's page opens (none when none is shown), as after a removal; a machine whose
+  projects are all hidden leaves the sections of Group by machine. A hidden project is no longer offered where
+  a project is chosen (the quick switcher's Projects, a vault entry's project, a task's copy),
+  but its sessions are still found by the switcher, and **a session of it that needs the user is
+  still in the notification centre and rings as it would**: hiding hides the project from view,
+  never a question waiting for the user. Settings, General, has **Hidden projects** (this machine
+  only): one list of the one pattern, each row with a **Show** that brings the project back, its
+  row unfolding in the sidebar. `flottille project hide|unhide <name>` and
+  `project list --hidden` are the same methods. The order and the groups are the user's, so they are kept by the
+  daemon under their own key (`arrangement`: `order`, `groups`, `docs/protocol.md`), apart from the
+  sidebar's folds so that one window's fold never erases another's groups, read by a window when
+  it opens and again at each change it makes (applied to what the daemon holds, so that a window
+  that was open before another made a group does not erase it, but two windows changing it at the
+  very same instant can still lose one of the two changes: the daemon reads, then writes), never
+  in a project; a project is
+  dragged from its own row, never from the sessions and buttons it holds; New group… is not offered while the projects are shown by machine
+  (the entry says "Shown by machine"), and a project that a machine does not give for now keeps its
+  place and group for when it is back; Group by machine shows the sections instead of
+  them (the list folds away and fades) and switched off they come back as they were. Sessions are sorted by
   last exchange (the later of the last message the user gave it and the end of its root's last
   turn, its creation before either: the session that last had one on top. Work done during a turn
   never moves a row, so two sessions working at once keep their places; a state is drawn by the
-  row's mark, never by reordering). There is no row for `main` nor for a workspace: workspaces live on the project
+  row's mark, never by reordering, with one exception: a root blocked by someone else, below). There is no row for `main` nor for a workspace: workspaces live on the project
   page, and one with no session is not in the sidebar. A session is titled by the title its agent
   gives it in its first turn (`session_title`, 3 to 8 words, `docs/tools.md`, "The session's
   title") or the user gives it (`Rename…` in its row's "⋯" menu and its header, a dialog with a
-  labelled field; the user's title always wins), and until then by the first line of
+  labelled field; the user's title always wins), a session an agent of another machine or an
+  extension launched by that launch's title (not one an agent of this machine launched, nor one
+  detached from it since), and until then by the first line of
   its first message that says what the work is (a greeting or a single word does not: the session
   is `agent <id>` until a later message of the user does); a new title fades in over the old one in
   the row and the header; a session an agent started says it in
-  its page's header, "started by <agent>", not in the sidebar. A session an agent leads (`led`)
-  is the one exception to the flat list: its row sits right under its pilot's session's row,
-  indented one step, tied to it by a connector (the line from the pilot turning into the row,
-  ending there with no arrowhead); only a led row is indented, every root's title
-  starts at the same x. The pilot's row gains a chevron, at the end of the row beside its time and
-  "⋯", that folds its led rows away with it; folded, its state mark is the most urgent of its own
-  and its hidden led sessions' (waits for the user, then running, then its own), nothing else is
-  added to the row; each led row keeps its own unread dot and draft pencil. Its page's header says "led by <pilot>", and a line above its composer says
+  its page's header, "started by <agent>", not in the sidebar. **The sidebar holds the user's
+  sessions only** (#1537, [Machines are one](remote.md#machines-are-one), points 6 to 8): those
+  the user starts, on any machine, with the machine's mark, and those an agent handed to the user.
+  A session an agent launched, led or a child, on this machine or another, belongs to its launcher
+  and is a row of its launcher's Agents panel, never of the sidebar: no indented row, no
+  connector, no pilot's chevron. A launcher's row carries the most urgent mark of its whole
+  launched tree, at any depth and on any machine (a launch that needs the user, else one that
+  runs), its tooltip naming that launch (`Needs you: a permission of bench`); "Ended" at the
+  sidebar's foot holds the user's sessions only. A session handed to the user (detached from its
+  lead) leaves its launcher's panel and arrives in its project's rows.
+  **A pilot sums up** what it leads, while it leads at least one live session: its first line
+  keeps its own title, and its second line is its place then the summary, `main · leads 4 · 1
+  needs you · 1 red check · 1 blocked by Maya`, each part in the ink of what it says, in place of
+  what it waits for (still said in the line's tooltip). The words are one function of
+  `flottille-core` (`leads::summary`) over the lines of its tree, so that every client says the
+  same: the count of the live sessions it leads; those that ask something of the user (every
+  request its pilot hears, #1305: a question, a vault entry, a call held, a connection), its own
+  launches of a led session held for the user's approval counted there too; those whose pull
+  request's checks ended red or the last run they followed ended red (`run` of the tree's line,
+  #1494), each counted once; those blocked by someone else, with who (`blocked` of the tree's
+  line, #1451). It counts the sessions its Agents list, wherever their rows sit (another machine's
+  group included), a child its tree launched on another machine not being one it leads; a red
+  check is the pull request or the run its tree's line says, never one a page of this window
+  happened to read. The summary alone says a red check: no led row among the Agents says one,
+  of this machine or another, its mark and line 2 saying its state (the maintainer's choice,
+  #1494, confirming #1630). A part with a zero is not said. A pilot that
+  leads nothing has no summary and its row says what it is about, as any session's. The summary
+  unfolds and fades in after the place when it first leads a session, its words fade as they
+  change, and it folds away once it leads none.
+  **The Agents panel of a session** (#1537) is one list of everything it launched: one-shot
+  children, reviews and lasting launched sessions, of this machine and of others, in one tree
+  (`agent.tree` holds the sessions an agent of the tree leads as that agent's children). **One row
+  shape**: a state mark, then the name on one line; line 2 says what it is doing, its model and
+  effort then what it does for a one-shot, its place then what it does for a lasting launch, `asks:
+  <question>` while it waits on its launcher; a machine's mark when it is not this machine (a
+  launch's row, its machine's icon and name, drawn at the same place, as before). A row that holds
+  agents of its own (a review's checks, a launch's own launches) has a chevron at its right: they
+  fold under it at any depth, a launch's own launches folded by default, a review's open while it
+  runs; the chevron turns and what is under it folds or unfolds over `PANEL`. A review is a row as
+  the others, `3/4 checks · 2 findings` on line 2, its checks under its chevron. **No ended agents
+  in the panel**: an agent that ended (reported, stopped, closed by its launcher) folds its row away
+  and leaves; there is no "N ended" row, the conversation says what it reported. The list scrolls
+  within about half the window's height, so that it never pushes the sections under it out of
+  sight. A launch arriving unfolds its row; a mark that changes cross-fades. A launch held for the
+  user has no row until it starts: it is asked in "Waiting for you", as any request. **Opening an
+  agent from the panel** shows its conversation in the page, the panel staying and its launcher in
+  view: the header says "launched by <launcher>", a link that opens the launcher, and in place of the
+  composer a bar says "Launched by <launcher>, which talks to it. You can answer its questions or
+  stop it.", with **Stop** (secondary, disabled with its reason once it ended; it stops the agent on
+  its own machine, its launcher hearing of it) and **Back**, no input. An agent of another machine
+  than the page's (a launch there, or a session a pilot of another machine leads here) opens the
+  same way, in its launcher's page: its conversation is read on its machine, its ghost first, as
+  that machine's page would read it, and Stop goes there (#1537, `docs/remote.md`, "Machines are
+  one"). A question it asks its
+  launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
+  adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
-  ellipsis, in emphasis, never wrapped into the sentence). The row's "⋯" menu of a
+  ellipsis, in emphasis, never wrapped into the sentence). The row's menu of a
   session an agent started offers "Detach from its lead" (`agent.detach`, a toast says the
   result; the lead's title is a second, fainter line of the entry, cut to one line, never wrapped; the
-  agent's "⋯" menu in the session's rail offers the same action while the session is led): the row slides back among the project's sessions, its indent and mark fade, and the
+  agent's menu in the session's rail offers the same action while the session is led): the row slides back among the project's sessions, its indent and mark fade, and the
   header's line and the note fold away. A led session's row says what it runs on, its model and its effort by name (`Sonnet 5.5 · medium`), after its place on its second line, its words fading in as they change (a model or an effort the user or its pilot changed). A question a led session asks its pilot shows in its
   conversation as a card, "<session> asks its pilot <pilot>", with no answer box and, under it in
   small text, "Its pilot answers at the end of its turn; you can answer here too." (the user's
@@ -1058,7 +1384,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   follows the session, the card folds away and the question comes again as the user's own, "<session>
   asks you", with its answer box. Each session takes
   **two lines**:
-  the first is its title and, at the right, **one mark**, chosen in this order: its state
+  the first is **what it is about** (below), else its title, and, at the right, **one mark**,
+  chosen in this order: its state
   (running, needs the user, waiting) when it has one, else a small dot when something new was
   written in it since it was last opened (an agent's message, a report, a delivery that woke it, a
   ticket or a pull request an agent changed), else how long ago it was active; and no text badge.
@@ -1067,19 +1394,53 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `#123` with its checks' mark (a check, a cross or a dot: shape as well as colour); it is cut
   with an ellipsis inside the row and the whole is in a tooltip. While the session waits, the line
   says, right after the place, what it waits for in a few words (`main · waits for checks of
-  #812`, `waits for <title of the session it leads>` (its title as it is now, renamed or not),
+  #812`, `waits for <title of the session it leads>` (its title as it is now, renamed or not;
+  in the tooltip only while its summary takes the line, above),
   `wakes at 10:42`, `out of quota until 13:00`, `paused, resumes when you write` for a following
   paused because the two sessions wrote to each other alone, the same facts as the mark's
   tooltip): cut with an ellipsis inside the row, the whole in the line's tooltip, unfolding and
   fading in when the wait begins, fading from the old words to the new when they change, and
   folding away when it ends, with the row's height unchanged. The pull request is the one the
-  project page last read for that workspace (`workspace.forge`): the sidebar asks the forge for
-  none, so a workspace whose project page was never opened in this window shows its name alone,
-  and the pull request fades in when it becomes known. The mark says its words under the pointer
+  daemon gives with what the session is about (below), found among the items it keeps by its
+  branch, so a workspace whose project page was never opened shows it too; else the one the
+  project page last read for that workspace (`workspace.forge`). The sidebar asks the forge for
+  none, and the pull request fades in when it becomes known.
+  **What a session is about** is derived by the daemon, never asked of the forge nor of the
+  agent: titles drift (given in the first turn, they no longer say what a session works on once
+  it moved to the next ticket), what it took in hand does not. The latest ticket it took in hand
+  wins: its workspace's linked ticket, then one it changed (`tickets` `comment`, `edit`, `close`,
+  `reopen`, `status`, `log_time`) or subscribed to; a pull request it opened (`forge create`) is
+  the subject when it holds no ticket, and beside the ticket when it does; a ticket it only read
+  (`tickets show`) counts only while nothing it holds is open, and a search never moves it. Once
+  all it held is closed or merged it is free: `Free · nothing in hand`, in faint ink, its page
+  saying what it last held (`#5 done · #12 merged`). An ended session keeps the subject it had
+  when it ended. A session that never held anything has no subject and shows
+  its title. The row's first line says its title across the row's width (the ticket's title, else `#12` and
+  the pull request's title, else `Free · nothing in hand`); the session's own title stays in the
+  line's tooltip. The page's header says the row's first line, by the same rule, at once when the
+  row is clicked: the ticket's or the pull request's title, unless the user renamed it or it leads
+  others; a free session's header says its own title rather than `Free · nothing in hand`. Rename…
+  opens holding those words, and saving them unchanged names nothing. The ticket's key is never on the first line, where it
+  would push the title: it is the mono word of the second line, before the place, in place of the
+  model a led session runs on (a session about no ticket keeps its model there). A title the user
+  gave (Rename…) wins the first line the same way. The session's page says it in the **Workspace** section of
+  its right panel, never in its header (title and place only): one line under the workspace's own
+  ticket line, the key (`SHOP-60`, `#12`), its title, and an icon button `Open <key>` that opens
+  its page on the tracker or the forge, its tooltip saying `What it is about, from <where it comes
+  from>.` (`the workspace's linked ticket`, `a ticket it changed`, `a pull request it opened`…),
+  so that a wrong guess can be understood; and, under it, what a free session last held, in faint
+  ink (`#5 done · #12 merged`). A line the section already says is not said twice: the ticket the
+  workspace links (its keys compared whatever their spelling: `#5`, `5`, `abc-1`, `ABC-1`) and a
+  pull request that has its own line there. A page with no workspace says them all the same; its
+  runs stay in the rail. A subject that changes fades in over
+  the old one, the key unfolds and fades in on the second line as the model fades out, and back, and
+  the row's height never changes, nor does anything on its first line. The mark says its words under the pointer
   (`Needs you: a permission`, `Waiting: checks of #1`, `Running`, `New since you looked: opened a
   pull request`); the dot is cleared when the session is opened and lives as long as the window.
   A state is drawn by its shape as well as its colour: a spinner for running, a pulsing dot for
-  waits for the user, a **clock** in the palette's `pend` colour for waiting (between turns for
+  waits for the user (it pulses for three cycles, 5.4 s, while the wait is new, then rests as a
+  still dot: a page that waits for the user draws no frame at rest), a **clock** in the palette's
+  `pend` colour for waiting (between turns for
   something outside: a pull request's checks or a review, a session it leads, a wake, its quota's
   reset), and the quiet ring, in the faint grey, only for rest (idle, denied, stopped). `pend`
   is a violet of its own in both themes, neither the orange of "needs you" nor the blue of
@@ -1092,7 +1453,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   (never on a row and on its project together); a session whose agent ended shows no mark. A
   session that becomes the latest active slides up to the top; the one that is open stays open,
   whatever moves around it. A click on a project's name opens its page and leaves its sessions as
-  they were, only its chevron folds and unfolds them; a session's row offers a "⋯" menu with End
+  they were, only its chevron folds and unfolds them; a session's row offers a menu with End
   session (the confirmation of the session page, counting the agents that end) and, on an ended
   session whose agent can resume, Resume, with no need to open the session first. A session is
   started in a place from the project page (each place's "New session here");
@@ -1101,9 +1462,17 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   project of one repository); under it the composer that starts a session (place, agent, model,
   first message, and pictures taken as a session's composer does, which go with the first
   message; its place's menu ends with New workspace…; with no provider ready it says "No provider
-  is ready. **Open Settings**", which opens Agents, Providers); then its tabs, **Work**, **Pull
-  requests** and **Tickets**, and **Specs** while Specs is on in the project (four at most, room
-  kept for a fifth), the chosen one alone below them (`reference/gpui.md`, rule 13). Creating a
+  is ready. **Open Settings**", which opens Agents, Providers). The moment its first message is
+  sent, the session's page opens, with its place, the message and a skeleton of the answer under
+  it, standing in for the session until Flottille answers; the session started then takes that
+  page's place, the same page, and the stand-in fades out once the conversation shows the
+  message. A start refused says why there (and in a toast), the message kept in the composer,
+  with Try again and Edit message. No page change shows "No project yet." while projects are
+  listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
+  requests** and **Tickets**, **Specs** while Specs is on in the project, and **Progress** while
+  the project declares a tracker (the fifth), the chosen one alone below them (`reference/gpui.md`,
+  rule 13). **Progress** is a project's milestones and their tickets (`tickets.md`, "Progress"),
+  read when the tab opens. Creating a
   workspace shows the preparation's progress and failure output, removing one asks first.
   **Work** is one column of the project's places: `main` first, then the workspaces from the
   newest to the oldest, in an order nothing changes (activity orders the sidebar, never this
@@ -1130,6 +1499,26 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   ended runs`: the last runs that ended, each with its place (`in main`, `in checkout-retry`) and
   how it ended. A click on a run opens its drawer. A workspace with no session is its row alone,
   with its facts.
+  **A project several machines have** (#1266) lists, after its places, the sessions of each other
+  machine that has it, as the one list has them (`docs/remote.md`, "One list of every machine"):
+  a block a machine, in the order its row marks them, whose heading is the machine's icon in its
+  colour, its name and its state (`server · online`, `pc · this machine` on another machine's
+  page of it), then its sessions, the latest exchange first, each with the machine's icon, its
+  title and how long since it was active; a click opens it there. A machine with no session of it
+  has no block; a block unfolds as its first session comes and folds away with its last, its rows
+  unfolding and folding away as theirs do, and its ink fades while its machine is off. A session
+  starts, and so the page that opens is the one of, this machine when it has the project and can
+  run an agent (its role is a runner); else the one machine online that has it; when several do and this one
+  cannot, the one the user chose for the project (window state, `sidebar`'s `starts`,
+  `docs/protocol.md`) while it still can, else the composer asks first, one line (`Choose where
+  it runs: server or laptop.`) and Start waiting until the machine picker chose one; choosing in
+  that picker is the choice kept. The
+  project's settings have the same picker on their title's line, `Settings of` to a reader: the
+  machines that have it, this one first, each with its state; choosing one shows that machine's
+  settings of the project at once, their sections loading as they do here until that machine
+  answers (never "No project yet."): the switch reads the project's settings, not the machine's
+  sessions (#1614); a project just added there, which its machine's list does not carry yet,
+  is read from that machine, under the loading veil. With the project on one machine only, it narrows away.
   **Pull requests** and **Tickets** (`items.md`) each count what they list, filtered on one row:
   `Open | Closed | All`, **Mine**, a repository for the pull requests, and a search by key or
   title (the quick switcher's matching, what matched in the accent); a line under the row says
@@ -1148,14 +1537,20 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its tickets and its open questions, with "New spec"; a spec's page shows the spec, its
   questions each answered in one click, Ready and Back to draft, and the sessions that worked on
   it (`docs/extensions.md`, "Specs");
-  the project's Settings, in six tabs (`reference/gpui.md`, rule 13), opening on the first.
+  the project's Settings, a modal over the window as Settings is (#1145), titled with the
+  project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
+  the menu of the project's row in the sidebar (a project of this machine or another's, the same
+  entry and the same modal), or from a link to one of its tabs; in six tabs (`reference/gpui.md`,
+  rule 13), opening on the first.
   **Repositories** holds its **Repositories** (a count; "The git repositories of the project. Each
   workspace gets its own copy of each.", or for a project of one, "The project folder is the
   repository."): each a row with **Starts from** (`develop, then main`), **Remote** (`origin ·
   github.com/acme/shop`, or `local only`) and **Forge**, which says in one value the forge and the
-  state of the command line it needs (`GitHub · gh ✓`, its version and the host it is signed in to
-  in the tooltip; the repository on the forge said only when it differs from the remote's). When the
-  program is not ready, that is the line that says what is missing and what to do: the command to
+  state of the command line it needs (`GitHub · gh · o*** ✓`, the account `gh` is signed in with on
+  the machine shown, masked to its first letter; its version and the host in the tooltip; the repository on the forge said only when it differs from the remote's). When the
+  program is not ready (or its token lacks a scope the repository's pushes need: `gh on server (user
+  flottille) lacks the workflow scope: run `gh auth refresh -s workflow` there`, `forges.md`), that
+  is the line that says what is missing and what to do: the command to
   sign in (`gh is not signed in: gh auth login`, with Copy), or the program's own page and a command
   to copy where one fits most systems (`forges.md`; Flottille installs nothing), and a quiet **Check
   again** on that line only. A repository the folder holds and the project does not name is a row
@@ -1165,7 +1560,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   time the window takes the focus back while the tab is shown, in silence (only a line that changes
   moves). Under them, its **Tracker** ("Where the project's tickets come from."): **Tickets from**,
   `Nowhere`, `GitHub issues` or `Jira`, its fields, the state of `gh` or `acli` said as a
-  repository's forge says it, and Log time with (`projects.md`). **Workspaces** holds its
+  repository's forge says it, and Jira API access with (`projects.md`). **Workspaces** holds its
   **Folder**, with no sentence: **Where**, `As in Settings` (its line the folder it gives, relative
   to `~`) or `A folder for this project`, whose field unfolds under it; its **Branches** ("How new
   workspaces name their branch."): **Prefix** (its line `New workspaces get feat/<name>.`) and
@@ -1190,17 +1585,24 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   14); a feature off in Settings is a faded row whose line, Off in Settings, is a link. **Vault**
   (the last of the six, Usage later) lists the entries the project sees, its own first, then every
   project's marked "Every project", each the row of Settings, Vault (its name, its project, what
-  it is for, never a value; one list pattern), with **New entry**, which opens Settings, Vault's
-  own dialog with "Seen by agents of" set to the project (still changeable), and a click on a row,
-  which edits the entry in that same dialog (an entry of every project says so on it); closed, the
-  dialog brings the window back to this tab. The list follows the vault's changes live, its rows
+  it is for, never a value; one list pattern), with **New entry**, which opens the vault's
+  own dialog over this tab with "Seen by agents of" set to the project (still changeable), and a
+  click on a row, which edits the entry in that same dialog (an entry of every project says so on
+  it); the tab is never left, so closing the dialog leaves the user on it. The list follows the vault's changes live, its rows
   unfolding and folding away, and an empty list says so. A field saved
   on its own shows its Save only once it changed (rule 4);
-- Settings, in tabs by subject (`reference/gpui.md`, rule 13): **Agents**, **Approvals**,
-  **Features**, **Vault** and **General**, one shown at a time, as in a project's settings. It
-  opens on Agents; a link to a section opens its tab with the section in view; Usage will be the
-  sixth tab and the last. No part of Flottille adds a tab of its own: what the user turns on or
-  off is a row of Features.
+- Settings, a modal over the window (#1145): the page under it stays drawn and is where it was
+  once it closes (Escape, its close button, a click outside), its title and the machine's picker
+  in its header, and an edit inside opens its own dialog above it, which Escape closes first. Its
+  tabs are by subject, across the top (`reference/gpui.md`, rule 13; layout A):
+  **Agents**, **Approvals**, **Features**, **Notifications** (with 0.5), **Vault**, **Machines**,
+  **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
+  a link to a section opens its tab with the section in view (an old link to General's machines
+  section, `general#machines`, opens Machines). A new part is a section of one of these tabs
+  until it grows sections of its own; a part the user turns on or off is a row of Features
+  (Routines' global settings are its section **Routines**, with 0.5). Nothing is typed on a page:
+  a section says the state and holds the buttons, and every edit is a dialog of the window's
+  host.
   **Agents** holds five sections. **Providers** (a count; "The agent programs Flottille can
   start. Each signs in with its own login."): one row per provider, its switch labelled with its
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
@@ -1216,7 +1618,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   named "default". Choosing the recommended model of the first provider back clears the choice
   (`provider.set_new_session`, `docs/agents.md`, "Providers": the project's file first, then this choice, then the last
   pick in the composer, then what the provider proposes); a model or an effort its provider no
-  longer offers falls back to what it proposes, and one line under the select says so, once. It
+  longer offers falls back to what it proposes, and one line under the select says so, once. Under
+  it, **Mode**: a segmented choice, Ask, Auto or Full (Full in the alarm colour), with its hint
+  ("Sessions agents start, and children, keep their own rules."), which the machine keeps
+  (`provider.set_new_session_mode`) and the composer that starts a session shows before its first
+  message (§7.1); while Full is chosen, a note under it says once what Full lends ("In Full, a
+  session's commands run as yours, as in your terminal: nothing is held back, the vault included."),
+  which unfolds and fades in, and folds away with its gap. It
   enters with the page's other sections and its fold of the line fades in and out. **Rules for every project**
   ("What every agent is told, in every project. A project adds its own, or uses only its own."):
   its editor, Reset to default and Save once it changed; saving says in a toast that the agents
@@ -1246,24 +1654,69 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
   the window").
   **Vault** holds the entries (`vault.md`).
-  **General** holds **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
+  **General** holds first **About you** ("What every agent is told about you, before the rules, and
+  what an agent writes for another one follows. Each field is optional."): the page says **Name**,
+  **How to refer to you** and **Anything every agent should know**, each labelled, its value or
+  "Not set", and holds Reset, which forgets all three, and **Edit**, which opens its dialog: the
+  three fields, Name ("What agents call you."), How to refer to you ("One line: he/him, she/her,
+  they.") and the notes (free text, at most 8,000 characters, its placeholder invented examples),
+  each marked optional, and Save, enabled once a field changed, which closes the dialog. A save or
+  a reset is a toast ("About you saved · Agents started from now on read it."); the section enters
+  with the page. With a hub, About you is also Settings of **All machines**, whose
+  values every machine uses unless it changes a field, each field saying which it shows, All machines
+  or This machine (`remote.md`, "Settings for all machines"). Then **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
   Flottille **Shade**, Light or Dark, unfolding under it, each a segmented choice; off an Omarchy
   desktop the Omarchy choice is shown disabled, its tooltip saying why. Then **Workspaces folder**
   ("Where new workspaces are made. A project can choose its own."): **Where**, radios `In
   Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
-  it gives relative to `~`, and the **Folder** field unfolding under the last (`docs/projects.md`,
-  "Where the workspaces go"). Later **Machines** (§12) comes under it. Last **Developer mode**,
-  with no sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or
-  refused, one JSON line each, secrets masked. For working on Flottille."), off by default
-  (`developer.md`), and the path of its log unfolding under it;
+  it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
+  the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
+  workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
+  said on the page with **Change**, its dialog, and Use the data folder. Then **Check
+  Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
+  Stable or Beta choice that acts at once (an alpha said with its branch and a way back), the
+  update and its actions. Last, under the version and the update, **Developer mode**, with no
+  sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
+  one JSON line each, secrets masked. For working on Flottille."), off by default
+  (`developer.md`), and the path of its log unfolding under it; below it a second switch, "Record
+  timings" ("Where the time goes when Flottille is slow: methods, counts, sizes and durations,
+  never a text of yours. To send back."), off by default, under which unfold the summary
+  `flottille timings` prints, the file's path and **Copy summary** (`developer.md`, "Timings").
+  **Machines** is Remote (`remote.md`), and nothing of it is typed on the page: a section says the
+  state and holds the buttons, and what is typed, or what a request shows, is a dialog of the
+  window's host. First whether remote is on: off, a notice ("Remote is off. This machine can join
+  a hub and link to your other machines.")
+  and **Turn on**; on, a **Remote** switch ("Turn it off and the links close; this machine stays paired with
+  your hub."), whose off asks once, in the one confirmation dialog. The notice folds away and the
+  settings unfold, and back. Nothing listens and no address is given: every link goes through the
+  hub (`remote.md`, decision 3). While this machine is in no hub,
+  **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
+  machine proposes, the refusal under its fields, a toast when it is done); a device is added on
+  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
+  **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
+  **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
+  select of every project or one, with Check again; then **Cost per merged task**, a list of
+  labelled values (the cost, the tasks merged, failed and in progress, the cost per review with
+  how many, their agents, efforts and share of a merged task, the weighted tokens with the share
+  of cache reads), and one line, only when there are some, saying that the tasks of projects with
+  no forge have no known outcome and are left out; then the weighted tokens **By day** (the newest
+  first), **By model** and **By tuning** (the most used first), each part a row with its amount,
+  the share of it that was cache reads and a meter against the largest; **By purpose** (the most
+  used first), each purpose a row with its amount, its share of the total said and drawn as its
+  meter; **By session**, the costliest sessions by title, the rest in one row, a row opening its
+  session. Each part waits behind its skeleton; a new period or project reads them again, the
+  rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
+  the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with
-  their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, "started session <title>" (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a
+  their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a
   tool call ran (an icon, the line, how it ended, how long: a click opens the output panel the
   rail opens, and the output itself is only there; the rail's own row for a command of the root
   agent does not name it, the conversation being the page it is on), one line for each request that reached the
   user, neutral ("Request #1 · Run pnpm test", which lights its card in the rail, then, once
-  answered, the outcome), each picture sent inside the bubble of its message, above its words, a
+  answered, the outcome), one quiet line, with no button, for each request of the agent for a vault
+  entry (`asked for the vault entry hippocampe-key · waiting for you`, then `… · saved` or `… ·
+  dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, a
   message another session sent with `session_send` marked with its sender ("from <session>") and
   folded to its first line until a click unfolds it (the card keeps one width while it folds and
   unfolds), and
@@ -1291,7 +1744,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the session's, not its page's, so what the user chose and wrote stays while a sub-agent's
   conversation is shown (the dock still shows) and when the page is left and opened again. At its
   place in the conversation, one short line, `Asked you 4 questions · answer below`, a link that
-  brings the focus to the card, whose ring lights once. Once the agent took the answers, the dock
+  brings the focus to the card, whose ring lights once, and unfolds it if it is folded. A control
+  in the card's header ("Fold the question" / "Unfold the question", its chevron turning) folds
+  the card to that header, so that a long card leaves the message above it in sight: the title,
+  the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
+  what was chosen or written is kept; once every question has an answer the footer stays, so
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock
   folds away and the line becomes the card folded to the answers (each question and what was
   chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
@@ -1308,7 +1766,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
   pictures, after what is typed) and Cancel (takes it back); the daemon checks that the root has
   not read it in one transaction, and says "already read by the agent" in a toast if it has; and a composer that writes to the root (it carries 20 pictures at most; a refusal, of a picture or of a message, is a toast and never changes the composer's height; what appears in it unfolds and what leaves folds away), with the session's mode
-  (an Ask | Auto | Full control, with a warning icon when Auto has no judge, its highlight in the
+  (an Ask, Auto or Full select with each mode's line, with a warning icon when Auto has no judge, its pill in the
   alarm colour on Full, each step Full let through saying "allowed by Full mode") in its bar, whose Stop
   button, in Send's place while a turn runs and Send has nothing to send (the two cross-fade), and
   `Escape` interrupt the turn that runs (the agent stays), which grows with its lines up to
@@ -1323,9 +1781,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `[Image 1: photo.png]`, and the agent reads each picture right after its marker (the ACP blocks
   interleave: text, image, text); a message in the conversation, and one that waits, shows the
   chips in its text, a click on a picture's chip opening it as its thumbnail does. A draft keeps
-  its chips (the composer of a session lives as long as the window), and a message taken back
-  comes back with them, its markers read back as chips. The same holds in the project page's
-  composer. A click on a picture, in a message or in the
+  its chips (and survives the window, "What survives a close" below), and a message taken back
+  comes back with them, its markers read back as chips. A long text pasted (more than 4,000
+  characters or more than 80 lines) is not put in the field: it is attached as a text file, a chip
+  `pasted-text.txt` with its size where it was pasted (removed as one, like the others), and a
+  toast says "Large paste attached as a file · Ctrl+Shift+V to paste it inline" the first time;
+  Ctrl+Shift+V always pastes inline. The daemon masks the text, writes it whole in the agent's
+  folder and the message names the file where the chip was (`[Pasted text 1: pasted-text.txt · N
+  bytes · read it at <path>]`), so that the agent reads it with its own read tool; the message in
+  the conversation shows the chip, and a click opens the text in the large modal, read-only. The
+  same holds in the project page's composer. A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up, with the arrows (keys and buttons, "2 of 3") through the message's pictures; what the root does while a turn runs (`Thinking…`,
   `Writing…`, `Running <tool>…`) is said in the same bar, where the words cross-fade as they change,
@@ -1338,12 +1803,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   it sends the commands' instructions with the message as it was written (a `/word` that names none
   is sent as text); the message and the queued message show what the user typed, each command as
   the same chip, and nothing of what the agent received (`agent read --json` keeps it); the header says the session's title and its place,
-  and no state; a rail with, from its top, the session's tree of agents (each row with the share
+  and no state; a rail with, from its top, the session's tree of agents and the sessions it leads (above, "A pilot sums up"; each agent's row with the share
   of its context the agent used, a percentage beside a thin bar, at the right of the name's line so that the second line has the whole row's width and is cut, with its whole text in a tooltip, only when it cannot fit; the session's own
   agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, unfolded while it runs and folded once it is done; the composer's bar does not say
-  it; under the composer's field, the provider is named and not changeable, and the model and
-  effort pickers are the start composer's own: a change chosen while a turn runs waits for its end,
-  and a dot on its picker says it until the agent took it, its menu saying when it applies,
+  it; under the composer's field, one picker says the provider (not changeable), the model and the
+  effort, the start composer's own: a change chosen while a turn runs waits for its end,
+  and a dot on the picker says it until the agent took it, saying when it applies,
   nothing under the bar), its workspace (labelled lines: each repository with its changes, branch, commits ahead,
   files not committed and setup steps played, its pull request, its ticket; one sentence for the
   repositories with no forge; its actions in a "⋯" menu, the same as its place's on the project page, with
@@ -1355,15 +1820,63 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   as many lines as it takes, its class
   and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; a base card stands apart by its "Always asks" tag and its still dot, in the attention tone like the others: a request that waits is never drawn as an error, and a denied one is recorded in the error ink;
+  why it always comes back), and Deny and Allow; an agent's request for a vault entry is a card
+  of the same section (its entry, where the secret goes, its project and its reason on lines,
+  "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
+  the place of Deny and Allow), counted in the section's number, marking its session's row and
+  ringing the bell as a held request does; a card arriving unfolds and one leaving folds away;
+  a base card stands apart by its "Always asks" tag and its still dot, in the attention tone like the others: a request that waits is never drawn as an error, and a denied one is recorded in the error ink;
+  a held launch that needs files the receiving machine lacks lists them on its card, `From pc →
+  to server · app · 2 files` (the caller's project), a sentence saying what Allow does with them, one step each (the file, its
+  vault entry, its mark and one word: `Waiting`, `Making…`, `Sharing…`, `Shared`, `Not made`,
+  `Not shared`) and a last one, `Allow on server`: Allow makes and shares each file in turn, then
+  allows, the steps' marks and words fading as they change, Allow and Deny off meanwhile; a step
+  that fails says which file and why on the card, the launch still held, and Allow becomes Try
+  again, which resumes at that step (`docs/remote.md`, "What travels"); allowed, the card shows
+  its marks a moment and folds away, the request's line, where the page still shows it, recording
+  `Allowed · 2 files shared`;
   an answered card leaves). The
-  root's row menu ("⋯") holds End session, the only way the window ends an agent: it ends the root
-  and its tree, after a confirmation that counts the agents that end. An ended session leaves its
+  root's row menu (a right click on it) holds End session, the only way the window ends an agent: it ends the root
+  and its tree, after a confirmation that counts the agents that end. When the session is a pilot,
+  the same confirmation lists the led sessions that end with it, in its project and in others,
+  by title and project, each saying what its workspace holds that is not saved (`uncommitted
+  changes`, `commits not pushed`, `cannot be checked`), and its button counts the sessions
+  (`End 3 sessions`): one confirmation, never one per session. The list is read once the dialog
+  is open (`agent.ending`) and unfolds in it; the ended rows leave the project's level for the
+  "Ended" group with their animation. An ended session leaves its
   place in the sidebar for the "Ended" group, folded, pinned at the bottom of the sidebar
   whatever the tree's length and unfolding upward over it (its rows say their project). Unfolded
   it takes at most eight rows, or 35% of the window's height when that is less, and its rows
-  scroll inside it, the most recently ended first; and its
-  page shows,
+  scroll inside it, the most recently ended first. **Blocked by others**: a session at rest (not
+  in a turn, asking nothing of the user) whose open subscription waits on a person, a review asked
+  of someone else than the user and not given yet or a ticket assigned to someone else, is blocked
+  by them (`blocked` on its line of the tree, derived by the daemon from the items it keeps, never
+  set by hand; a check, a run, a wake or a led session it follows is `waiting`, as before, and a
+  person is a named human, never a CI, a bot or the user). Its mark is a person's silhouette in
+  the `away` ink, its line 1 what it is about as every row's, its line 2 `waits for Maya ·
+  review of #123` (the words alone on the line, in the `away` ink, cut with an ellipsis inside
+  the row and whole in a tooltip, fading as they change; a row that stops waiting gets its usual
+  line 2 back, the words swapped by a fade). A blocked **root** stays a plain, visible row of its
+  project, moved to the foot of the project's sessions: after the others, which keep their
+  order, and the blocked ones in the order the project has them. There is no group, no fold and
+  no count for it, and nothing of it is kept with the sidebar's folds. The row slides into the
+  foot as the session becomes blocked and back to its place when the wait ends, the way a row
+  moves in any list. It is the one state that moves a row, and only at rest, never during a turn:
+  what the user waits on someone else for is out of the way of what needs them, and it comes back
+  by itself when its subscription fires (the agent takes a turn) or the person answers. A folded
+  project shows its strongest mark: needs you, then a failure, running, waiting, and last the
+  person of a blocked session, which never counts as needing the user. A **led** session that is
+  blocked stays under its pilot, which speaks for it, and a blocked root that leads a live
+  session stays in its project with the sessions it leads, its mark saying it is blocked. The
+  page of a blocked session says nothing above its composer and nothing in its header (title and
+  place only): its Workspace section, in the right panel, holds a ticket line under the
+  workspace's (the key, its title or what it is about, and an icon button `Open <key>`) and,
+  under the ticket it waits on (or under the pull request's line when it waits on a review), the
+  wait: the person's mark and `Waits for Maya · since 14:02`, its tooltip `It comes back by
+  itself when Maya answers.`; both unfold and fade in and fold away and fade out. Its row in the
+  Agents panel takes the person's mark in place of the clock and keeps `waiting for ticket
+  <key>`. The phone follows in its own issue.
+  An ended session's page shows,
   in place of the composer, why it ended and Resume when its agent can resume or load its session
   (`agent.resume`), enabled once its process is gone, which brings the composer back; that bar is
   where it says it ended, not its header, and its conversation says it ended, then resumed. A
@@ -1401,11 +1914,50 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
+- **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
+  never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
+  entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
+  Tracker or Vault tab, and the pages of Settings all open the same dialogs (the vault's entry,
+  a connection's server and its review), and the user is on the page they were on when the dialog
+  closes, the session, its conversation and the request they were answering as they were. One
+  host of dialogs in the shell draws them above the page, each the kit's modal over its own
+  scrim, in the order they were opened: a dialog that opens another (the request's dialog, then
+  the vault's form for the entry it names) has it stacked over it, Escape and Cancel close the
+  one on top and the focus returns to the one below, which reads again what changed (the request
+  reads itself again once the entry is saved). A page that really is a destination (a project's
+  settings from "Set up Jira API access", Settings from a notice) is a navigation, and opens no
+  dialog;
 - narrow and portrait windows: the rail, then the left tree, become drawers.
 - a history of the pages shown (project pages, sessions with the agent shown in them, settings),
   as a browser keeps one: it lives as long as the window and is not stored. The mouse's back and
   forward buttons and `Alt+Left` / `Alt+Right` move in it; an open list, modal or drawer takes
   the button first and closes; a page that no longer exists is skipped.
+- **what survives a close of the window** (#1070): the draft of each composer, and what the
+  sidebar has folded, both kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
+  draft and window methods"), so that they survive the window, a restart of the daemon and are the
+  same in every window of the machine. A draft is the text a session's composer or a project's
+  first message holds and did not send, with its pictures (the picture strip and the markers'
+  chips; a large pasted text, attached as a file, is not kept): the window writes it 500 ms after
+  the last change, at once when the message is sent, which forgets it, as emptying the composer
+  does, and when the program ends however it ends (the window closed, the desktop's quit, a
+  signal); it reads it when the composer is made, which takes it only if the user has not typed
+  meanwhile (what they typed is then written over it), and without taking the focus. What the
+  daemon did not answer is asked again, later (a wait that doubles up to 30 s): a write the daemon
+  did not take is not taken as kept, a read it did not answer is not taken as "no draft", so that
+  nothing is written over a draft the window never saw, and the text typed before the read
+  answered is written once it does, or at the close once the daemon answers a read of its own.
+  A draft of another machine's session or project is kept by this machine's daemon too, under that
+  machine's name (never sent to it, and never the draft of this machine's project of the same
+  name).
+  The row of a session says its pencil as soon as the window opens (`draft.list`), without its
+  page being opened. A session that is forgotten and a
+  project that is removed take their drafts with them; the pictures are files of the daemon's
+  state folder (mode 0700) that go with the draft. A draft is the user's own words: never given to
+  an agent, never logged, in no event, and drawn nowhere but in its composer. The sidebar keeps
+  which projects, which leads (the chevron of a pilot's row) and whether the "Ended" group are
+  unfolded or folded; read before the first snapshot, so that the tree is made as it was left:
+  **nothing animates at opening**, and every fold or unfold afterwards is animated as always. A
+  project or a lead that no longer exists is forgotten.
 
 Motion: **everything that moves is animated**, with the grammar of `reference/gpui.md` (ease-out
 cubic, the durations of the kit's `src/motion.rs`, `gpui-design-system`: hover 140 ms, press 90 ms,
@@ -1422,6 +1974,14 @@ Omarchy theme's colours followed live, or **Flottille**, Flottille's own palette
 **Dark**, even on an Omarchy desktop. Until the user chooses, Omarchy when an Omarchy theme is
 found, Flottille Dark otherwise; Omarchy chosen and no theme that can be used, Flottille in its
 shade. A change applies at once: the colours cross-fade, as when the Omarchy theme changes. The
+daemon owns the choice and the window cannot ask it before its first frame, so the window keeps a
+copy of its own, `window-appearance.json` in its state folder, in the words of `appearance.show`
+(`theme`, `shade`): written when the user chooses and when the daemon says what it keeps, read
+before anything is drawn. The first frame is in the chosen theme (Omarchy's read from the desktop
+at that moment, the copy holds the choice, not the colours), the daemon's answer only confirms it,
+and nothing switches at start-up when the choice did not change; a choice made from another
+client changes it with the usual cross-fade. With no copy, or one that cannot be read, the window
+draws in the default above, as it always did. The
 light palette has the dark one's roles, its surfaces a step toward the ink from a near-white page
 (never white cards), every text at WCAG AA on each surface it is drawn on. Only the keys of a theme file that name a colour are read: another string (`mode = "light"`, a name) is ignored, a colour key with a value that is not a colour refuses the theme. A light theme
 gets a light palette: the body and the bars are shaded toward the foreground (below the background in lightness), and
@@ -1444,14 +2004,17 @@ to the front.
 ## 12. Later: remote
 
 Designed for, not built before the milestone "Remote": the user's machines and devices, members
-of their own hub (a control plane: the signed member list, invitations, presence and addresses;
-it never carries a link's bytes), linked peer to peer, directly, by their own keys over an
-end-to-end encrypted transport, over whatever network the user has (Flottille handles no network
-channel: no relay, no NAT traversal), each with a
+of their own hub (the signed member list, pair mode, presence, and the links' packets, which it
+forwards between members and can neither read nor change), linked by their own keys over an
+end-to-end encrypted transport through that hub, so that only the hub needs to be reachable (no
+NAT traversal, no relay of anyone else's), each with a
 role (`runner`, `controller`, `viewer`); sessions started on another machine through the same
 `agent_launch`, the code sent over Flottille's own link and the new commits brought back, with the
 tree spanning machines through deliveries; a native Android app, tunnels to a run's port, and
-sharing vault entries and remote connections. The design is [`remote.md`](remote.md).
+sharing vault entries and remote connections. The design is [`remote.md`](remote.md), which
+opens with its rule, non-negotiable ("Machines are one", #1517): no distinction between the
+user's machines, every action running on its target's machine through the code it runs through
+locally, the caller a full stand-in there.
 
 ## 13. Milestones
 
@@ -1480,12 +2043,55 @@ nothing built, in [`extensions.md`](extensions.md).
 
 ## 14. Defaults taken, to confirm
 
+- A pilot's summary and the sessions it leads (#1452, #1610): a red check is a led session's pull
+  request whose checks failed, or the last run its tree followed when it ended red (anything but
+  a success, a skip or a stop, as a pull request's check: a cancelled GitHub run is red, a
+  stopped Bitbucket one is not), as its tree's line says them (#1494); the next run it follows
+  that ends, or that `follow_run` finds over already, takes that run's place, so a green one
+  clears it, and nothing else does. A session it leads in another project sits among that
+  project's rows, is counted in neither and has no row among its pilot's Agents. The summary shows
+  only once it leads a session; a launch held for the user before that is said by its card and by
+  the row's mark.
+- Ending a launch of another machine from this window (closed through this
+  machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
+  opened in its launcher's page, Stop stops it on its machine. The "Detach from its lead" of a
+  led session is in its page's rail menu until that row menu comes (#1536). A child an agent of
+  another machine launched here leaves the sidebar once its launcher's session is a row of the
+  window (`launched_from.session`), and is a row of its launcher's panel, under that agent
+  (`launched_from.agent`), as on its launcher's machine.
+- What an agent launched lives in its launcher's Agents panel (#1537). The daemon's lists keep a
+  led session among the roots of `agent.list` and of the light list another machine reads
+  (`remote.sessions`): its ghost is kept from them, so the sidebar's "user's sessions only" is the
+  window's choice of rows, and `agent.trees` alone leaves it out (its launcher's tree holds it). A
+  lasting launch's line 2 says its place, not yet its ticket's key (#1513). The note "Its launcher
+  answers at the end of its turn; you can answer here too." is said in the bar under the
+  conversation, not on the question's card. A launch on another machine is a row of its launcher's
+  panel but its own launches there are not drawn under it yet: its page, opened on its machine,
+  shows them. The words a led row said of what it waits for (`needs you: a permission`) and its
+  failing pull request are no longer drawn: its mark and line 2 say it, as any row's.
+- Two machines that dialled each other at once let the link they do not keep go rather than cut
+  it (#1491, `docs/remote.md`): it stays open a second at the least (GRACE), so that what the
+  other sent on it before it chose too is turned away or served, and ten at the most, while a
+  request and its answer are under way on it. A request turned away there waits ten seconds at
+  the most for the link kept before it fails.
+
+- A request a led session makes of the user (a call held, a connection, a vault entry) is told to
+  its pilot, which does not answer it: the user still does (#1305). It is said in the wake of the
+  turn that made it, not in a wake of its own (a wake costs the pilot a turn, and the turn's end
+  comes anyway), and the user's answer waits for the pilot's next wake. A request the session's
+  children forward while it is at rest is said in the wake of its next turn (#1470).
+
+- An agent's proposed edit of a vault entry (`docs/vault.md`, "Proposing an edit of an entry"):
+  a second one for the entry while one waits is refused rather than joined (it would hide what
+  the first said), any save of the entry answers it as saved, and Accept has no command of its
+  own (Dismiss of an asked entry has none either).
 - Data in XDG folders; workspaces under the data folder unless the project says otherwise.
 - Children cap 12 per project, no depth, quiet interval 20 min.
 - Claude reached through Flottille's own bridge; `claude` checked at a pinned version, another one
   only warned about.
-- A session the user starts starts in Auto unless the user chose its mode in the composer that
-  starts it, which is back on Auto after each start, and a tree has one mode, its root's, read at
+- A session the user starts starts in the mode the user chose for new sessions on that machine
+  (Auto until they choose) unless the user chose its mode in the composer that
+  starts it, which is back on that default after each start, and a tree has one mode, its root's, read at
   each call; Auto without a judge asks the user as Ask does. Only the user chooses Full, at a
   session's start or later; a session an agent starts takes its launcher's mode, Full included. A user who never chose a judge gets the smallest model
   of the first provider installed and signed in, among those listed (Claude's `haiku`); one that is

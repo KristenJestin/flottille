@@ -2,16 +2,15 @@
 //! page's header, a dialog with one labelled field. The daemon names it (`agent.rename`), its
 //! agent can no longer change it, and the result is a toast.
 
-use gpui_design_system::{Button, Field, Modal, space};
+use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, WeakEntity, Window, div,
+    Subscription, Window, div,
 };
 
 use crate::actions::Command;
 use crate::commands::{boxed, line_field, perform_later, problem_line};
-use crate::shell::Shell;
 
 /// The dialog's id; its field is `rename-title`, its button `rename-save`.
 pub const RENAME: &str = "rename";
@@ -19,16 +18,24 @@ pub const RENAME: &str = "rename";
 pub const RENAME_LABEL: &str = "Rename…";
 
 pub struct RenameSession {
-    shell: WeakEntity<Shell>,
-    /// The session being renamed, while the dialog is open.
+    shell: crate::commands::ShellOf,
+    /// The session being renamed, while the dialog is open, and the actions of its machine,
+    /// taken as it opened (#1271).
     session: Option<String>,
+    asks: Option<crate::actions::Actions>,
+    /// The words the field opened with: saved unchanged, they name nothing (#1661).
+    held: String,
     field: Entity<InputState>,
     error: Option<SharedString>,
     _subscription: Subscription,
 }
 
 impl RenameSession {
-    pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shell: crate::commands::ShellOf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = line_field("for example Rework the login page", window, cx);
         let subscription = cx.subscribe_in(&field, window, |this, _, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -38,6 +45,8 @@ impl RenameSession {
         Self {
             shell,
             session: None,
+            asks: None,
+            held: String::new(),
             field,
             error: None,
             _subscription: subscription,
@@ -57,10 +66,13 @@ impl RenameSession {
         &mut self,
         session: &str,
         title: &str,
+        asks: Option<crate::actions::Actions>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.session = Some(session.to_owned());
+        self.asks = asks;
+        self.held = title.trim().to_owned();
         self.error = None;
         self.field
             .update(cx, |field, cx| field.set_value(title, window, cx));
@@ -84,7 +96,15 @@ impl RenameSession {
             cx.notify();
             return;
         }
-        perform_later(&self.shell, Command::Rename { session, title }, cx);
+        // The words it showed, left as they were, are not the user's title.
+        if title == self.held {
+            self.close(cx);
+            return;
+        }
+        match &self.asks {
+            Some(asks) => asks.send(Command::Rename { session, title }),
+            None => perform_later(&self.shell, Command::Rename { session, title }, cx),
+        }
         self.close(cx);
     }
 }
@@ -92,8 +112,7 @@ impl RenameSession {
 impl Render for RenameSession {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        Modal::new(RENAME, "Rename the session")
-            .open(self.session.is_some())
+        crate::dialogs::modal(RENAME, "Rename the session", self.session.is_some(), cx)
             .sentence("Your title stays: the session's agent no longer changes it.")
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();

@@ -4,7 +4,7 @@
 //! agent's sessions, driven through their MCP server as their client would, on throwaway
 //! repositories and temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ const BOUNDARY: &str = "\n\n__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__\n\n";
 
 /// A project `app` that is one repository, its file starting with a comment, and its ready
 /// workspace `login`.
-fn project(user: &User) -> PathBuf {
+pub(crate) fn project(user: &User) -> PathBuf {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -51,7 +51,7 @@ fn project(user: &User) -> PathBuf {
 }
 
 /// A root agent the user started, in `login` or in the project folder: its id and MCP session.
-fn root(user: &User, workspace: Option<&str>) -> (String, Mcp) {
+pub(crate) fn root(user: &User, workspace: Option<&str>) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
     let mut params = json!({"project": "app", "message": "hello"});
     if let Some(workspace) = workspace {
@@ -66,7 +66,7 @@ fn root(user: &User, workspace: Option<&str>) -> (String, Mcp) {
 }
 
 /// The instructions of an agent, split at the cache boundary.
-fn instructions(user: &User, agent: &str) -> (String, String) {
+pub(crate) fn instructions(user: &User, agent: &str) -> (String, String) {
     let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
     let text = shown["agent"]["instructions"].as_str().unwrap();
     let (before, after) = text.split_once(BOUNDARY).expect("the cache boundary");
@@ -88,7 +88,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-fn held(answer: Answer) -> u64 {
+pub(crate) fn held(answer: Answer) -> u64 {
     assert!(!answer.error, "an error: {}", answer.text);
     let rest = answer
         .text
@@ -97,7 +97,7 @@ fn held(answer: Answer) -> u64 {
     rest.split('.').next().unwrap().parse().unwrap()
 }
 
-fn done(answer: Answer) -> String {
+pub(crate) fn done(answer: Answer) -> String {
     assert!(!answer.error, "an error: {}", answer.text);
     assert!(
         !answer.text.starts_with("Waiting for"),
@@ -111,7 +111,7 @@ fn store(user: &User) -> Store {
     Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
 }
 
-fn cli(user: &User, args: &[&str]) {
+pub(crate) fn cli(user: &User, args: &[&str]) {
     let output = user.run(args);
     assert!(
         output.status.success(),
@@ -120,7 +120,7 @@ fn cli(user: &User, args: &[&str]) {
     );
 }
 
-fn settled(user: &User, number: u64) -> Delivery {
+pub(crate) fn settled(user: &User, number: u64) -> Delivery {
     let id = format!("approval-{number}");
     eventually("the answer", || {
         store(user).delivery(&id).unwrap().is_some()
@@ -593,7 +593,7 @@ fn a_child_has_the_rules_in_its_instructions_but_no_tool_to_change_them() {
 }
 
 /// The request a held call made, as `approval.list` gives it.
-fn request(user: &User, answer: Answer) -> Value {
+pub(crate) fn request(user: &User, answer: Answer) -> Value {
     no_escalation(user);
     let number = held(answer);
     user.call("approval.list", json!({})).unwrap()["requests"]
@@ -785,7 +785,7 @@ fn the_enforced_text_matches_the_gate_s_rules() {
     assert_eq!(pending(&user), held, "Full held a call");
     assert_eq!(judged(&user), 1, "Full reached the judge");
     claim(
-        "In Full, code you run (an interpreter's inline code, a script you wrote) acts with the user's rights and the gate does not see what it touches: only a sandbox would close that",
+        "In Full, code you run (an interpreter's inline code, a script you wrote) runs as the user, confined in no way, and the gate does not see what it touches: nothing is held back from it",
     );
 
     claim("What is refused is a call that cannot be made as it is: a command with shell syntax");

@@ -88,17 +88,25 @@ pub(super) fn unwritable(project: &Project, action: &str, args: &Value) -> Optio
                 ProjectTracker::Jira { .. } => None,
             }
         }
-        "comment_edit" | "comment_delete" => {
+        "comment_edit" | "comment_delete" | "reply" => {
             if text("ticket").is_none() {
                 return Some(needs("ticket, the ticket the comment is on"));
             }
             if text("comment").is_none() {
-                return Some(needs(
-                    "comment, the id `show` with detail full gives a comment an agent posted",
-                ));
+                return Some(needs(match action {
+                    "reply" => "comment, the id `show` with detail full gives a comment",
+                    _ => "comment, the id `show` with detail full gives a comment an agent posted",
+                }));
             }
-            (action == "comment_edit" && text("body").is_none())
-                .then(|| needs("body, the new text of the comment"))
+            match action {
+                "comment_edit" => text("body")
+                    .is_none()
+                    .then(|| needs("body, the new text of the comment")),
+                "reply" => text("body")
+                    .is_none()
+                    .then(|| needs("body, the text of the reply")),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -516,7 +524,7 @@ async fn github_link(
         Ok(forge) => forge,
         Err(refusal) => return refusal,
     };
-    if let Err(problem) = forge::signed_in().await {
+    if let Err(problem) = forge::signed_in_to_write().await {
         return Outcome::Failed(problem);
     }
     let slug = forge.slug();
@@ -584,7 +592,7 @@ async fn gh_api_bare(path: &str, method: &str) -> Result<String, String> {
 
 /// The id of a comment as the agent names it: GitHub's `issuecomment-501` (or its number), or
 /// Jira's own.
-fn same_comment(have: Option<&str>, named: &str) -> bool {
+pub(super) fn same_comment(have: Option<&str>, named: &str) -> bool {
     let Some(have) = have else {
         return false;
     };
@@ -665,6 +673,26 @@ pub(super) async fn comment(
     let done = |what: &str| format!("The comment {id} of {reference} was {what}.");
     match (&project.tracker, key) {
         (Some(ProjectTracker::Jira { site, .. }), Key::Jira(key)) => {
+            // A text that mentions someone is changed through Jira's REST API, with the project's
+            // entry (that `acli` keeps a mention node is not confirmed): `acli` is not asked.
+            if let Some(document) = body
+                .filter(|_| !delete)
+                .map(crate::adf::from_markdown)
+                .filter(|document| !crate::adf::mentions(document).is_empty())
+            {
+                return match super::replies::edit_comment_with_mentions(
+                    daemon,
+                    project,
+                    on,
+                    (site, &id),
+                    document,
+                )
+                .await
+                {
+                    Ok(()) => Outcome::Done(done("changed")),
+                    Err(outcome) => outcome,
+                };
+            }
             if let Err(problem) = jira_site(site, "written").await {
                 return Outcome::Failed(problem);
             }
@@ -713,7 +741,7 @@ pub(super) async fn comment(
                 Ok(forge) => forge,
                 Err(refusal) => return refusal,
             };
-            if let Err(problem) = forge::signed_in().await {
+            if let Err(problem) = forge::signed_in_to_write().await {
                 return Outcome::Failed(problem);
             }
             let number = id.trim_start_matches("issuecomment-");

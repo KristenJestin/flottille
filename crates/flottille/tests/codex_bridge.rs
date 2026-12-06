@@ -1,7 +1,7 @@
 //! Flottille's Codex bridge (`flottille bridge codex`), driven over ACP as the daemon drives it,
 //! in front of the fake `codex` (`crates/flottille-fake-codex`). No real `codex` ever runs here.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
@@ -537,6 +537,35 @@ fn a_workspace_plan_s_sign_in_or_none_is_refused_before_any_thread() {
     }
 }
 
+/// What `codex app-server` 0.166.0 really answers `account/read` with when no login is there
+/// (seen on a real run, #875): `account: null, requiresOpenaiAuth: true`. The daemon reads the
+/// code, never the text, so the refusal carries `unauthorized` as a turn's 401 does; a plan
+/// Flottille refuses is no login gone, and carries none.
+#[test]
+fn a_codex_with_no_login_at_open_is_tagged_unauthorized() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"account": Value::Null}));
+    let mut bridge = Bridge::start(&user);
+
+    let (refused, _) = bridge.request("session/new", new_session(&user, &[]));
+
+    let refused = refused.unwrap_err();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("Codex is not signed in"),
+        "{refused}"
+    );
+    assert_eq!(refused["data"]["code"], "unauthorized", "{refused}");
+    assert!(sent(&user, "thread/start").is_empty());
+
+    user.codex_script(json!({"account":
+        {"type": "chatgpt", "email": "a@example.com", "planType": "enterprise"}}));
+    let (plan, _) = bridge.request("session/new", new_session(&user, &[]));
+    assert!(plan.unwrap_err()["data"].is_null());
+}
+
 #[test]
 fn a_resumed_session_resumes_its_thread_with_a_fresh_server_and_an_unknown_one_fails() {
     let user = User::with_fake_codex();
@@ -624,6 +653,38 @@ fn a_failed_turn_ends_with_a_failure_and_only_a_sign_in_error_fails_the_prompt()
     assert_eq!(signed["message"], "401 Unauthorized");
     // Tagged, so that the daemon reads the code, never a number in the text.
     assert_eq!(signed["data"]["code"], "unauthorized");
+}
+
+/// What `codex app-server` 0.166.0 really ends a turn with when no login is there (seen on a real
+/// run in an empty Codex folder, #875): not `unauthorized`, but the 401 its request got, said as
+/// the connection's failure.
+#[test]
+fn a_codex_with_no_login_fails_the_prompt_with_the_401_it_really_says() {
+    let user = User::with_fake_codex();
+    let refused = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in \
+                   header, url: https://api.openai.com/v1/responses";
+    user.codex_script(json!({"turns": [
+        {"when": "signed out", "do": [], "error": {"message": refused,
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}}},
+        {"when": "unreachable", "do": [], "error": {"message": "connection refused",
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": null}}}},
+        {"when": "overloaded", "do": [], "error": {"message": "bad gateway",
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 502}}}},
+    ]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &[]);
+
+    let (signed_out, _) = bridge.prompt(&session, "signed out");
+    let (unreachable, unreachable_seen) = bridge.prompt(&session, "unreachable");
+    let (overloaded, _) = bridge.prompt(&session, "overloaded");
+
+    let signed_out = signed_out.unwrap_err();
+    assert_eq!(signed_out["message"], refused);
+    assert_eq!(signed_out["data"]["code"], "unauthorized");
+    // Any other status, or none, is the provider's service failing: the session goes on.
+    assert_eq!(unreachable.unwrap()["stopReason"], "end_turn");
+    assert_eq!(failures(&unreachable_seen)[0].1, "service");
+    assert_eq!(overloaded.unwrap()["stopReason"], "end_turn");
 }
 
 #[test]

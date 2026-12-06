@@ -25,6 +25,7 @@ use crate::mcp::{Grant, Outcome, arguments, workspace_named};
 use crate::place::{Place, Resolved};
 use crate::projects::{self, Failure};
 use crate::tree::Relation;
+use crate::workspaces::took_said;
 
 /// The tools of this module.
 pub const TOOLS: [&str; 6] = [
@@ -102,6 +103,13 @@ struct ProjectCall {
     text: Option<String>,
     /// set_rules: whether the project's agents get its rules alone.
     rules_alone: Option<bool>,
+    /// set_about: About you's fields, as `about.set` takes them.
+    name: Option<String>,
+    pronouns: Option<String>,
+    notes: Option<String>,
+    /// set_about: the values of all machines (`about.share`), which the user's device signs on
+    /// Allow, rather than this machine's own.
+    all: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +186,7 @@ pub fn family(tool: &str, args: &Value) -> Option<&'static str> {
         ("commands", "add" | "edit" | "remove") => Some("commands"),
         ("project", "set_settings") => Some("settings"),
         ("project", "set_rules") => Some("rules"),
+        ("project", "set_about") => Some("about"),
         ("workspace", "create" | "prepare") => Some("workspace"),
         ("workspace", "link_ticket") => Some("ticket"),
         ("services", "add" | "edit" | "remove") => Some("services"),
@@ -194,6 +203,7 @@ pub fn asked(family: &str) -> String {
         "skills" => "it adds, changes or removes a skill of the project",
         "commands" => "it adds, changes or removes a command of the project",
         "rules" => "it changes how the project's agents are told to work",
+        "about" => "it changes About you, which every agent started after it reads",
         "workspace" => {
             "it makes a workspace ready, playing setup steps that run without the gate, each \
              judged as its run"
@@ -318,6 +328,9 @@ pub async fn prepared(
     tool: &str,
     args: &Value,
 ) -> Result<Vec<String>, Outcome> {
+    if let Some(says) = crate::across::says(daemon, grant, tool, args) {
+        return Ok(says);
+    }
     if tool == "agent_launch" {
         return launch_says(daemon, grant, args).await;
     }
@@ -325,7 +338,7 @@ pub async fn prepared(
         return session_says(daemon, grant, args);
     }
     if tool == "agent_stop" {
-        return crate::tree::stop_says(daemon, grant, args);
+        return crate::tree::stop_says(daemon, grant, args).await;
     }
     if tool == "session_read" {
         return crate::session_read::says(daemon, grant, args);
@@ -341,10 +354,27 @@ pub async fn prepared(
             return Err(Outcome::Refused(why));
         }
         let mut says = posted_says(args);
+        // A reply is shown as it goes out, its quote too, instead of its body alone; a comment
+        // that cannot be answered is refused here. (`forge reply` keeps its body.)
+        if args["action"] == "reply" {
+            says.retain(|said| !said.starts_with("Its body: "));
+        }
+        says.extend(
+            crate::tickets::reply_says(daemon, &project, args)
+                .await
+                .map_err(Outcome::Refused)?,
+        );
         // The time a worklog logs, and on which ticket; a vault entry that is not there is
         // refused here, before the user is asked.
         says.extend(
             crate::tickets::worklog_says(daemon, &grant.place, &project, args)
+                .map_err(Outcome::Refused)?,
+        );
+        // The worklog an edit or a delete is about, as it is and what it becomes; one that is not
+        // the account's own is refused here, before the user is asked.
+        says.extend(
+            crate::tickets::worklog_change_says(daemon, &project, args)
+                .await
                 .map_err(Outcome::Refused)?,
         );
         // The labels, which the user reads whole; the sprint as the site names it.
@@ -452,11 +482,20 @@ pub async fn prepared(
         }
         return Ok(says);
     }
+    // A finding is filed by any agent and changes nothing of the project or the machine.
+    if tool == "services" && crate::findings::is(args) {
+        return Ok(Vec::new());
+    }
     if tool == "services" {
         return crate::services::says(daemon, &grant.place, is_root(daemon, grant), args);
     }
     if tool == "connections" {
-        return crate::extensions::family_says(daemon, is_root(daemon, grant), args);
+        return crate::extensions::family_says(
+            daemon,
+            is_root(daemon, grant),
+            &grant.place.project,
+            args,
+        );
     }
     if tool == "run" {
         return Ok(crate::services::starts_said(
@@ -504,8 +543,12 @@ pub async fn prepared(
             match call.action.as_str() {
                 "settings" => Ok(Vec::new()),
                 "set_settings" => settings_says(&project, &call),
-                "rules" => Ok(Vec::new()),
+                "rules" | "about" => Ok(Vec::new()),
                 "set_rules" => rules_say(&project, &call),
+                "set_about" => {
+                    about_shown_whole(&call, &grant.place)?;
+                    about_says(daemon, &call)
+                }
                 other => Err(unknown("project", other, PROJECT_ACTIONS)),
             }
         }
@@ -595,6 +638,14 @@ pub fn compared(says: &[String]) -> Vec<&String> {
         .collect()
 }
 
+/// What a removal's card says when it would lose nothing.
+const NOTHING_LOST: &str = "Nothing would be lost";
+
+/// Whether the removal a card `says` would lose anything.
+pub fn removal_loses(says: &[String]) -> bool {
+    !says.iter().any(|said| said == NOTHING_LOST)
+}
+
 fn removal_words(removal: Removal) -> Vec<String> {
     let Removal { name, losses, own } = removal;
     let mut says = vec![format!(
@@ -607,7 +658,7 @@ fn removal_words(removal: Removal) -> Vec<String> {
         says.push(format!("{STOPPED}{}", lines.join(", ")));
     }
     if losses.is_empty() {
-        says.push("Nothing would be lost".into());
+        says.push(NOTHING_LOST.into());
     } else {
         says.push(
             "This would be lost, and the workspace is removed only if your answer says to \
@@ -670,11 +721,13 @@ fn posted_says(args: &Value) -> Vec<String> {
                 | "search"
                 | "show"
                 | "types"
+                | "fields"
                 | "link_types"
                 | "sprints"
                 | "milestones"
                 | "progress"
                 | "time_spent"
+                | "worklogs"
         ) | None
     ) {
         return Vec::new();
@@ -697,6 +750,10 @@ fn posted_says(args: &Value) -> Vec<String> {
     }
     if let Some(parent) = args["parent"].as_str() {
         says.push(format!("It puts it under {}", parent.trim().to_uppercase()));
+    }
+    // Each field a Jira work item is given, with its value as it is sent.
+    for (field, value) in args["fields"].as_object().into_iter().flatten() {
+        says.push(format!("It sets the field {field}: {value}"));
     }
     // A `null` assignee is how an edit takes the assignee away.
     if args["action"] == "edit" && args["assignee"].is_null() && args.get("assignee").is_some() {
@@ -732,6 +789,9 @@ fn forge_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Vec<String> {
         Some("create") => {
             say(names("reviewers").map(|n| format!("Its reviewers, besides the project's: {n}")));
             say(names("labels").map(|n| format!("Its labels: {n}")));
+            say(args["base"]
+                .as_str()
+                .map(|base| format!("It goes into the base {base}")));
             if args["delete_branch_on_merge"] == true {
                 // GitHub has no such flag per pull request: only a merge by Flottille deletes.
                 let github = matches!(
@@ -853,13 +913,19 @@ fn merge_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<String> {
     })
 }
 
-/// Whether the agent is a root, the agent the user talks to.
+/// Whether the agent is a root, the agent the user talks to. A child an agent of another machine
+/// launched has no parent here: its depth says it is a child.
 fn is_root(daemon: &Daemon, grant: &Grant) -> bool {
+    is_root_agent(daemon, &grant.agent)
+}
+
+/// Whether the agent `agent` is a root.
+pub(crate) fn is_root_agent(daemon: &Daemon, agent: &str) -> bool {
     daemon
-        .read(|store| store.agent(&grant.agent))
+        .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .is_some_and(|agent| agent.parent.is_none())
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0)
 }
 
 /// A task in words: its line, where it runs and what it is.
@@ -1429,15 +1495,19 @@ pub async fn remove_discarding(
 }
 
 /// `workspace` `remove` in Full: removed even with what it loses, which is what the user's answer
-/// to discard would cover, found now.
+/// to discard would cover, found now. A caller of another machine is let through only when its
+/// card said nothing would be lost: what it finds now is then refused, never discarded unseen.
 pub async fn remove_losing(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let call: WorkspaceCall = match arguments("workspace", args) {
         Ok(call) => call,
         Err(refused) => return refused,
     };
-    let losses = match removal_losses(daemon, grant, &call).await {
-        Ok(removal) => removal.losses,
-        Err(refused) => return refused,
+    let losses = match crate::across::is_stand_in(&grant.agent) {
+        true => Vec::new(),
+        false => match removal_losses(daemon, grant, &call).await {
+            Ok(removal) => removal.losses,
+            Err(refused) => return refused,
+        },
     };
     crate::workspaces::workspace_remove(
         daemon,
@@ -1516,8 +1586,14 @@ async fn performed(
                 crate::tasks::call(daemon, method, params).map_err(refusal)
             };
             let task = call.name.clone().unwrap_or_default();
+            let unread = |error: flottille_core::Error| Outcome::Failed(error.to_string());
             match call.action.as_str() {
-                "list" => Ok(tasks_text(&project)),
+                "list" => {
+                    let running =
+                        crate::runs::running_elsewhere(daemon, &grant.agent, &grant.place)
+                            .map_err(unread)?;
+                    Ok(tasks_text(&project, &running))
+                }
                 "show" => {
                     let shown = project.tasks.get(&task).ok_or_else(|| {
                         Outcome::Refused(format!(
@@ -1525,8 +1601,11 @@ async fn performed(
                             listed(project.tasks.keys())
                         ))
                     })?;
+                    let history =
+                        crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
+                            .map_err(unread)?;
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.",
+                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -1663,11 +1742,14 @@ async fn performed(
             };
             match call.action.as_str() {
                 "list" => workspaces_text(daemon, &project),
-                "show" => Ok(workspace_text(&named_workspace(
-                    daemon,
-                    grant,
-                    call.name.as_deref(),
-                )?)),
+                "show" => {
+                    let workspace = named_workspace(daemon, grant, call.name.as_deref())?;
+                    let ready_at = daemon
+                        .read(|store| store.workspace_ready_at(workspace.id))
+                        .map_err(|error| Outcome::Failed(error.to_string()))?
+                        .filter(|_| workspace.state() == State::Ready);
+                    Ok(workspace_text(&workspace, ready_at))
+                }
                 "create" => {
                     let bases = match call.base.clone() {
                         Some(base) => base
@@ -1778,6 +1860,7 @@ async fn performed(
                     let repositories: Vec<_> = (call.repositories.iter().flatten())
                         .map(|setting| setting.declared(&project))
                         .collect();
+                    // Never `windows`: whether the project's runs may open windows is the user's.
                     let settings = projects::set_settings(
                         daemon.clone(),
                         json!({"name": name, "repositories": repositories, "tracker": tracker}),
@@ -1788,6 +1871,31 @@ async fn performed(
                     Ok(format!("Saved.\n{}", settings_text(&saved, &settings)))
                 }
                 "rules" => Ok(rules_text(&project, &daemon.paths)),
+                "about" => {
+                    let shown = crate::about::show(daemon).map_err(refusal)?;
+                    Ok(format!("{ABOUT_READ}\n{shown}"))
+                }
+                // The values were shared by the user's device on Allow, and the approval checked
+                // that all machines carry them (`about_carried`): nothing is left to write.
+                "set_about" if call.all == Some(true) => {
+                    about_says(daemon, &call)?;
+                    Ok(
+                        "Saved for all machines. About you reaches the agents started from now \
+                         on, on every project and every machine that does not hold its own; you, \
+                         and the agents already started, keep what you were started with."
+                            .to_owned(),
+                    )
+                }
+                "set_about" => {
+                    about_says(daemon, &call)?;
+                    crate::about::call(daemon, "about.set", about_given(&call)).map_err(refusal)?;
+                    Ok(
+                        "Saved. About you reaches the agents started from now on, on every \
+                         project; you, and the agents already started, keep what you were \
+                         started with."
+                            .to_owned(),
+                    )
+                }
                 "set_rules" => {
                     rules_say(&project, &call)?;
                     crate::rules::set_project(
@@ -2169,7 +2277,14 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
-    crate::tree::launch_refusal(grant.place.workspace.as_deref(), args)?;
+    crate::tree::launch_refusal(&grant.place.project, grant.place.workspace.as_deref(), args)?;
+    // Judged by the machine it starts on, with its own words.
+    if !args["machine"].is_null() {
+        return Ok(Vec::new());
+    }
+    if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
+        return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
+    }
     let title = args["title"].as_str().unwrap_or_default();
     let mut says = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
         (Some(name), true) => {
@@ -2232,6 +2347,95 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     Ok(says)
 }
 
+/// What a launch in another project does, in words, for the user who decides it every time: the
+/// two projects and the caller, the kind, the place in that project and the first message whole
+/// (`docs/tools.md`, "Sessions an agent starts"). A project that is not registered is refused
+/// before anything is asked.
+async fn launch_elsewhere_says(
+    daemon: &Daemon,
+    grant: &Grant,
+    elsewhere: &str,
+    args: &Value,
+) -> Result<Vec<String>, Outcome> {
+    let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
+        Outcome::Refused(format!(
+            "refused: {}: agent_launch starts a session in a registered project only",
+            failure.message
+        ))
+    })?;
+    let caller = daemon
+        .read(|store| store.agent(&grant.agent))
+        .map_err(|error| Outcome::Failed(error.to_string()))?
+        .ok_or_else(|| Outcome::Failed(format!("there is no agent {}", grant.agent)))?;
+    let title = args["title"].as_str().unwrap_or_default();
+    let whose = match args["kind"].as_str() {
+        Some("led") => {
+            "led by it, a session of that project the user sees and may talk to, \
+            which asks it its questions and wakes it"
+        }
+        _ => "for the user, handed over, theirs",
+    };
+    let mut says = Vec::new();
+    let place = match (args["new_workspace"].as_str(), args["workspace"].as_str()) {
+        (Some(name), None) => {
+            let repositories: Option<Vec<String>> =
+                serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
+            let bases = bases_of(
+                &project,
+                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
+                repositories.as_deref(),
+            )?;
+            // The services its setup starts are told as that project's own place reaches them.
+            says = create_says(
+                daemon,
+                &crate::place::Place::main(&project, project.folder.clone()),
+                &project,
+                name,
+                &repositories,
+                args["branch"].as_str(),
+                &bases,
+            )
+            .await?;
+            says[0] = format!("{} of project {}", says[0], project.name);
+            format!("the new workspace {name}")
+        }
+        (None, Some(name)) if !crate::tree::names_main(daemon, &project.name, name) => {
+            if !matches!(
+                daemon.read(|store| store.workspace(&project.name, name)),
+                Ok(Some(_))
+            ) {
+                return Err(Outcome::Refused(format!(
+                    "refused: project {} has no workspace {name}: name one of its workspaces, \
+                     main for its folder, or new_workspace for a new one",
+                    project.name
+                )));
+            }
+            format!("its workspace {name}")
+        }
+        _ => "main, its project folder".to_owned(),
+    };
+    says.insert(
+        0,
+        format!(
+            "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
+             lead there with that project's own tools, settings and vault entries (asked by agent \
+             {})",
+            grant.place.project,
+            match &caller.title {
+                Some(title) => format!("\"{title}\""),
+                None => format!("agent {}", caller.id),
+            },
+            project.name,
+            caller.id
+        ),
+    );
+    says.push(format!(
+        "Its first message: {}",
+        args["brief"].as_str().unwrap_or_default()
+    ));
+    Ok(says)
+}
+
 /// What `session_send` does, in words: the session written to and the text whole, or, for its
 /// first message to a session it did not start, the leave it asks with that message; or the
 /// refusal of a session the caller may not write to, before anything is asked.
@@ -2246,6 +2450,16 @@ fn session_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Stri
         Relation::Started => "which you started",
         Relation::StartedYou => "the agent that started this session",
         Relation::Leave => "which the user let you write to",
+        Relation::NoLeave if session.project != caller.project => {
+            let (writer, reached) = crate::tree::sessions_across(daemon, &caller, &session);
+            return Ok(vec![
+                format!(
+                    "Let the session {writer} read and write to {reached}, from now on without \
+                     asking you"
+                ),
+                format!("Its first message: {}", asked.text),
+            ]);
+        }
         Relation::NoLeave => {
             return Ok(vec![
                 format!(
@@ -2308,7 +2522,7 @@ fn workspace_line(workspace: &Workspace) -> String {
 }
 
 /// A workspace whole: its line, its folder, and each step of its preparation with its state.
-fn workspace_text(workspace: &Workspace) -> String {
+fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     let mut text = format!(
         "Workspace {}\nFolder: {}\nIts preparation:\n",
         workspace_line(workspace),
@@ -2319,7 +2533,14 @@ fn workspace_text(workspace: &Workspace) -> String {
             Some(set) => step_said(&set),
             None => format!("the copy of {}", step.repository.as_deref().unwrap_or(".")),
         };
-        text.push_str(&format!("{}. {what}: {}\n", at + 1, step.state.as_str()));
+        let took = step
+            .duration_ms
+            .map_or(String::new(), |took| format!(" · {}", took_said(took)));
+        text.push_str(&format!(
+            "{}. {what}: {}{took}\n",
+            at + 1,
+            step.state.as_str()
+        ));
         if let Some(failure) = &step.failure {
             text.push_str(&format!(
                 "   {}: {}\n",
@@ -2327,6 +2548,12 @@ fn workspace_text(workspace: &Workspace) -> String {
                 failure.output.trim_end()
             ));
         }
+    }
+    if let Some(at) = ready_at {
+        text.push_str(&format!(
+            "Ready in {}, from the request.\n",
+            took_said(at.saturating_sub(workspace.created_at))
+        ));
     }
     if workspace.state() == State::Failed {
         text.push_str(&format!(
@@ -2338,7 +2565,181 @@ fn workspace_text(workspace: &Workspace) -> String {
     text
 }
 
-const PROJECT_ACTIONS: &str = "settings, set_settings, rules and set_rules";
+const PROJECT_ACTIONS: &str = "settings, set_settings, rules, set_rules, about and set_about";
+
+/// What `about` says before what `about.show` answers.
+const ABOUT_READ: &str = "About you, as about.show answers it: what every agent started from now \
+    on reads (yours is in your instructions). set_about proposes a change of this machine's, which \
+    only the user can allow; set_about with all: true proposes the values of all machines, which \
+    the user's device signs when they allow it.";
+
+/// The fields of a `set_about`, as `about.set` takes them.
+fn about_given(call: &ProjectCall) -> Value {
+    let mut params = json!({});
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        if let Some(text) = text {
+            params[key] = json!(text);
+        }
+    }
+    params
+}
+
+/// Whether a call proposes a change of the values of all machines (`set_about {all: true}`): the
+/// user's Allow is the device's signed `about.share`, so its approval is checked against the
+/// values all machines then carry ([`about_carried`]), not against its card's words, whose
+/// "Before" the share itself changes.
+pub fn sets_about_for_all(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "set_about" && args["all"] == true
+}
+
+/// The fields a `set_about {all: true}` proposes, whole: what the window signs on Allow, which the
+/// request's recorded arguments (cut to their length) could not carry.
+pub fn about_fields(args: &Value) -> Vec<(&'static str, String)> {
+    ["name", "pronouns", "notes"]
+        .into_iter()
+        .filter_map(|key| Some((key, args[key].as_str()?.to_owned())))
+        .collect()
+}
+
+/// Whether the values of all machines carry what a `set_about {all: true}` proposed, as a machine
+/// keeps each field: else why its approval stands for nothing.
+pub fn about_carried(daemon: &Daemon, args: &Value) -> Result<(), String> {
+    let shown = crate::about::show(daemon).map_err(|failure| failure.message)?;
+    let missing: Vec<&str> = about_fields(args)
+        .into_iter()
+        .filter(|(key, text)| {
+            crate::about::received(key, text).as_deref() != shown["all"][*key].as_str()
+        })
+        .map(|(key, _)| key)
+        .collect();
+    match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "the values of all machines do not carry it ({}): they change only as the request \
+             the user's device signs on Allow, in the window",
+            missing.join(", ")
+        )),
+    }
+}
+
+/// Whether the user reads each field of a `set_about` on its card as it would be kept: a field
+/// the card masks (a secret, a value of the environment or the vault) would be shown, and signed
+/// for all machines, as other than what the agent proposed; an invisible character (zero width,
+/// a bidi control) would hide or reorder what the user reads. Refused at once, never saying the
+/// value.
+fn about_shown_whole(call: &ProjectCall, place: &Place) -> Result<(), Outcome> {
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        let Some(text) = text else { continue };
+        let holds = match key {
+            "notes" => "hold",
+            _ => "holds",
+        };
+        if text.chars().any(invisible) {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} an invisible character (zero width or a \
+                 direction control), which the user could not see on the card: send the text \
+                 without it"
+            )));
+        }
+        if crate::mcp::masked(text, place) != *text {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} a value Flottille masks (a secret, or a value of \
+                 the environment or the vault), which the user could not read on the card: keep \
+                 secrets in the vault and name the entry instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A character that takes no width or changes the direction of what follows it.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// What `set_about` changes, each field before and after, or the refusal `about.set` would give
+/// (`about.share`'s without a hub, for all machines).
+fn about_says(daemon: &Daemon, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
+    if call.text.is_some()
+        || call.rules_alone.is_some()
+        || call.repositories.is_some()
+        || call.tracker.is_some()
+    {
+        return Err(Outcome::Refused(
+            "refused: set_about takes name, pronouns and notes only".into(),
+        ));
+    }
+    let (name, pronouns, notes) = crate::about::given(about_given(call)).map_err(refusal)?;
+    if name.is_none() && pronouns.is_none() && notes.is_none() {
+        return Err(Outcome::Refused(
+            "refused: set_about needs name, pronouns or notes: {\"action\": \"set_about\", \
+             \"notes\": \"Answer in French.\"}, each the field whole; about reads the current \
+             ones"
+                .into(),
+        ));
+    }
+    let all = call.all == Some(true);
+    if all {
+        crate::about::hub(daemon).map_err(refusal)?;
+    }
+    let shown = crate::about::show(daemon).map_err(refusal)?;
+    let mut says = Vec::new();
+    for (key, what, text) in [
+        ("name", "the user's name", name),
+        ("pronouns", "how to refer to the user", pronouns),
+        ("notes", "what every agent should know", notes),
+    ] {
+        let Some(text) = text else { continue };
+        let said = |text: &str| match text.trim().is_empty() {
+            true => "nothing".to_owned(),
+            false => text.trim_end().to_owned(),
+        };
+        if all {
+            says.push(format!(
+                "Change {what}, in About you for all machines: every agent started after it reads \
+                 it, on every project and every machine that does not hold its own."
+            ));
+            says.push(format!(
+                "Before: {}",
+                said(shown["all"][key].as_str().unwrap_or_default())
+            ));
+            says.push(format!("After: {}", said(&text)));
+            continue;
+        }
+        // A field cleared on a machine with a hub follows all machines' value again.
+        let after = match (text.trim().is_empty(), shown["all"][key].as_str()) {
+            (true, Some(all)) => format!("the value of all machines, {}", said(all)),
+            _ => said(&text),
+        };
+        says.push(format!(
+            "Change {what}, in About you on this machine: every agent started after it reads it, \
+             on every project."
+        ));
+        says.push(format!(
+            "Before: {}",
+            said(shown[key].as_str().unwrap_or_default())
+        ));
+        says.push(format!("After: {after}"));
+    }
+    Ok(says)
+}
 
 /// What `set_rules` changes, in words, or the refusal of a call that does not fit.
 fn rules_say(project: &Project, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
@@ -2386,6 +2787,7 @@ fn rules_text(project: &Project, paths: &flottille_core::paths::Paths) -> String
     let (rules, cuts) = crate::rules::resolved(paths, project);
     let global = match rules.source {
         crate::rules::Source::Global => "the user's rules for all projects",
+        crate::rules::Source::All => "the user's rules for all projects, on all their machines",
         crate::rules::Source::Default => "Flottille's default rules",
     };
     let has_own = !rules.own.trim().is_empty();
@@ -2525,7 +2927,7 @@ fn settings_says(project: &Project, call: &ProjectCall) -> Result<Vec<String>, O
             says.push(format!("Set the tracker to {}", checked.said()));
             if let Some((entry, site)) = newly_sent(project, &checked) {
                 says.push(format!(
-                    "Log time with it: the secret of the vault entry `{entry}` will be sent to \
+                    "Jira API access with it: the secret of the vault entry `{entry}` will be sent to \
                      {site}"
                 ));
             }
@@ -2600,7 +3002,7 @@ fn text_of(daemon: &Daemon, project: &Project, name: &str, skill: &Skill) -> Opt
     })
 }
 
-fn tasks_text(project: &Project) -> String {
+fn tasks_text(project: &Project, running: &BTreeMap<String, String>) -> String {
     if project.tasks.is_empty() {
         return format!(
             "Project {} has no task: run a line with run {{\"line\": …}}; tasks {{\"action\": \
@@ -2613,7 +3015,8 @@ fn tasks_text(project: &Project) -> String {
         project.name
     );
     for (name, task) in &project.tasks {
-        text.push_str(&format!("- {name}: {}\n", task_said(task)));
+        let running = running.get(name).map_or("", String::as_str);
+        text.push_str(&format!("- {name}: {}{running}\n", task_said(task)));
     }
     text
 }
@@ -2758,6 +3161,41 @@ fn settings_text(project: &Project, settings: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_child_of_another_machine_s_agent_is_refused_a_session_by_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = crate::tree::tests::a_child_of_another_machine();
+        let daemon = crate::tree::tests::a_daemon_with(dir.path(), &child);
+        let grant = Grant {
+            agent: child.id.clone(),
+            epoch: 0,
+            tools: Vec::new(),
+            place: crate::place::Place {
+                project: "app".into(),
+                workspace: None,
+                root: dir.path().into(),
+                repositories: Vec::new(),
+                branch: String::new(),
+                variables: Default::default(),
+                home: None,
+            },
+            launched: false,
+        };
+
+        for kind in ["led", "handed"] {
+            let says = launch_says(
+                &daemon,
+                &grant,
+                &json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+            )
+            .await;
+            assert!(
+                matches!(&says, Err(Outcome::Refused(why)) if why == CHILD_ROOTS),
+                "{kind}"
+            );
+        }
+    }
 
     #[test]
     fn only_the_writes_are_a_family_the_gate_holds() {

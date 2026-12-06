@@ -1,6 +1,7 @@
 //! The store: one SQLite file, its schema brought up to date by numbered migrations.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,13 +12,138 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
-use crate::approval::{Decision, Delivery, Forward, Judgement, Kind, Leave, Request, RequestState};
+use crate::approval::{
+    Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
+};
+use crate::finding::{self, Finding};
 use crate::item::{Check, Cursor, Filter, Item, Post};
+use crate::notification::{self, New as NewNotification, Notification};
 use crate::protocol::Event;
 use crate::run::{Readiness, Run, RunState};
 use crate::subscription::Subscription;
 use crate::workspace::{Action, Failure, Step, StepState, Workspace};
 use crate::{Error, Result};
+
+/// The code of one repository that travelled for a launch (`travels`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Travel {
+    /// `out` when it went to `machine`, `in` when it came from it.
+    pub way: String,
+    /// The other machine's key.
+    pub machine: String,
+    pub launch: String,
+    /// Its path in the project.
+    pub repository: String,
+    pub project: String,
+    pub folder: String,
+    /// The sender's branch.
+    pub branch: String,
+    pub tip: String,
+    pub snapshot: String,
+    pub workspace: Option<String>,
+    pub there: Option<String>,
+    pub returned: Option<String>,
+    pub at: u64,
+}
+
+/// A session or a child started on another machine by an agent (`launches`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// `out` on the caller's machine, `in` on the machine it runs on.
+    pub way: String,
+    /// The other machine's key.
+    pub machine: String,
+    pub launch: String,
+    pub caller: String,
+    pub kind: String,
+    pub project: String,
+    /// `held`, `accepted`, `started` or `refused`; `ended`, for `out`, once its end came back.
+    pub state: String,
+    pub request: Option<u64>,
+    pub agent: Option<String>,
+    pub workspace: Option<String>,
+    /// The store's id of `workspace`, the one made of the launch's code; cleared when that
+    /// workspace is removed, as a later one may take its name and its id.
+    pub workspace_id: Option<i64>,
+    pub asked: Value,
+    pub at: u64,
+}
+
+/// What another machine sent of one of its sessions' ghost (`Store::keep_ghost`).
+#[derive(Debug, Clone, Default)]
+pub struct GhostPart<'a> {
+    pub session: &'a str,
+    /// Its events after those kept, oldest first, each as that machine's `agent.show` gives it.
+    pub events: &'a [Value],
+    /// What was kept is dropped first.
+    pub reset: bool,
+    /// Whether it has events earlier than those sent, when that machine says it.
+    pub earlier: Option<bool>,
+    /// Its tree and its waits, as that machine shows them.
+    pub view: Option<&'a Value>,
+    /// It left that machine's list.
+    pub gone: bool,
+}
+
+/// The ghost of a session of another machine, as this machine keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    /// Its last events, oldest first.
+    pub events: Vec<Value>,
+    /// Whether it has events earlier than those.
+    pub earlier: bool,
+    pub view: Option<Value>,
+}
+
+/// A message kept for another machine until it takes it (`outbox`): a delivery for one of its
+/// agents, or a message to a session there (`docs/remote.md`, "Deliveries across machines").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    /// Its order among those kept: they are sent in it.
+    pub seq: i64,
+    /// The idempotent id the other machine stores it under.
+    pub id: String,
+    /// The other machine's key, and its name when the message was kept.
+    pub machine: String,
+    pub name: String,
+    pub launch: String,
+    /// The machine message, as JSON.
+    pub message: Value,
+    /// Whether the commits of the launch go back first, the message then naming where they came.
+    pub back: bool,
+    pub at: u64,
+}
+
+/// Why `Store::add_launch` did not record a launch: the launch was asked already, or its machine
+/// has as many launches waiting for their code, or for the user, as it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchRefused {
+    Known,
+    Waiting,
+    Held,
+}
+
+/// Which launches `Store::launches` gives.
+#[derive(Debug, Clone, Copy)]
+pub enum LaunchFilter<'a> {
+    All,
+    Named(&'a str),
+    Agent(&'a str),
+    Request(u64),
+}
+
+/// A run's process recorded while it runs (`run_processes`), what a daemon started after a crash
+/// ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunProcess {
+    pub pid: u32,
+    /// In clock ticks after boot.
+    pub started: u64,
+    /// The run's id, also the value of `FLOTTILLE_RUN` in the environment of what it started.
+    pub run: String,
+    /// The boot it was recorded in (`/proc/sys/kernel/random/boot_id`).
+    pub boot: String,
+}
 
 /// Applied in order; the database's `user_version` is the number of those already applied. A
 /// migration is never edited once released: a change is a new one.
@@ -742,6 +868,286 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX opened_pulls_branch ON opened_pulls (project, repository, branch);
 ",
+    "
+    -- The boot each run process was recorded in: a pid and a start time say nothing of a process
+    -- after a reboot, and a record from before one is dropped unsignalled. One recorded before
+    -- this has none, and counts as another boot's.
+    ALTER TABLE run_processes ADD COLUMN boot TEXT NOT NULL DEFAULT '';
+",
+    "
+    -- The boot each agent process was recorded in, as a run process's: a record from before a
+    -- reboot, or from before this, is dropped unsignalled.
+    ALTER TABLE agent_processes ADD COLUMN boot TEXT NOT NULL DEFAULT '';
+",
+    "
+    -- How long each step of a workspace's preparation took, from a monotonic clock, in
+    -- milliseconds: the two timestamps beside it are the wall clock's and can jump (`docs/workspaces.md`,
+    -- \"How long it took\").
+    ALTER TABLE workspace_steps ADD COLUMN duration_ms INTEGER;
+",
+    "
+    -- What the user left in a composer of the window and did not send (`docs/design.md` §10):
+    -- the text, and the names of its pictures' files, which are in the daemon's state folder and
+    -- go with the draft. `key` is `session:<agent>` or `project:<name>`. The user's own words:
+    -- no event, no log and no agent ever reads them.
+    CREATE TABLE drafts (
+        key        TEXT PRIMARY KEY,
+        text       TEXT NOT NULL,
+        pictures   TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    -- The window's own small state, one JSON value by key (what the sidebar has folded).
+    CREATE TABLE window_state (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+",
+    "
+    -- The code of a repository that went to another machine for a launch (`out`), or came from
+    -- one (`in`) (`docs/remote.md`, \"What travels\"): what a machine checks a bundle coming back
+    -- against, and what it sends back past. `machine` is the other machine's key. `folder` is the
+    -- repository it was sent from, or the one it was fetched into; `tip` the commit the sender's
+    -- branch was on, `snapshot` its uncommitted work; `workspace` and `there` the workspace made
+    -- of it on the receiving machine and its branch; `returned` the last commit that came back.
+    CREATE TABLE travels (
+        way        TEXT NOT NULL CHECK (way IN ('out', 'in')),
+        machine    TEXT NOT NULL,
+        launch     TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        project    TEXT NOT NULL,
+        folder     TEXT NOT NULL,
+        branch     TEXT NOT NULL,
+        tip        TEXT NOT NULL,
+        snapshot   TEXT NOT NULL,
+        workspace  TEXT,
+        there      TEXT,
+        returned   TEXT,
+        at         INTEGER NOT NULL,
+        PRIMARY KEY (way, machine, launch, repository)
+    ) STRICT;
+",
+    "
+    -- The machine a vault entry was shared from (`docs/remote.md`, \"Vault entries\"): a copy
+    -- of that machine's entry, NULL for an entry of this machine's own.
+    ALTER TABLE vault_entries ADD COLUMN shared_from TEXT;
+",
+    "
+    -- A session or a child started on another machine by an agent (`docs/remote.md`, \"Starting
+    -- a session on another machine\"): `out` on the caller's machine, `in` on the machine it runs
+    -- on. `machine` is the other machine's key; `caller` the agent that launched it (of this
+    -- machine for `out`, of the other for `in`); `state` `held` (for the user there), `accepted`
+    -- (by the gate there), `started`, or `refused`; `request` the user's request there while it is
+    -- held; `agent` the agent it started (there for `out`); `asked` the launch as it was asked.
+    CREATE TABLE launches (
+        way       TEXT NOT NULL CHECK (way IN ('out', 'in')),
+        machine   TEXT NOT NULL,
+        launch    TEXT NOT NULL,
+        caller    TEXT NOT NULL,
+        kind      TEXT NOT NULL,
+        project   TEXT NOT NULL,
+        state     TEXT NOT NULL,
+        request   INTEGER,
+        agent     TEXT,
+        workspace TEXT,
+        asked     TEXT NOT NULL,
+        at        INTEGER NOT NULL,
+        PRIMARY KEY (way, machine, launch)
+    ) STRICT;
+    CREATE INDEX launches_by_agent ON launches (agent);
+    -- The user's switch of a tree to Full, as the device that made it signed it: what a launch on
+    -- another machine needs to start in Full there.
+    ALTER TABLE agents ADD COLUMN full_switch TEXT;
+",
+    "
+    -- The store's id of the workspace a launch's code was made into (`workspace` is its name),
+    -- until that workspace is removed: a later one may take the name, and the id.
+    ALTER TABLE launches ADD COLUMN workspace_id INTEGER;
+",
+    "
+    -- What this machine keeps for another until it takes it (`docs/remote.md`, \"Deliveries
+    -- across machines\"): a delivery for an agent there, or a message to a session there, sent in
+    -- the order of `seq`, once each (`id`), and forgotten once taken, or after 30 days.
+    CREATE TABLE outbox (
+        seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+        id      TEXT NOT NULL UNIQUE,
+        machine TEXT NOT NULL,
+        name    TEXT NOT NULL,
+        launch  TEXT NOT NULL,
+        message TEXT NOT NULL,
+        back    INTEGER NOT NULL DEFAULT 0,
+        at      INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX outbox_by_machine ON outbox (machine, seq);
+",
+    "
+    -- What the daemon tells the user, one row each, for every client to read and mark
+    -- (`docs/protocol.md`, `notifications.list`). `source` is what the row is about, once: a
+    -- row is written once for it, so that the events read again change nothing. A row is kept 30
+    -- days, or the newest 1,000.
+    CREATE TABLE notifications (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        at        INTEGER NOT NULL,
+        kind      TEXT NOT NULL,
+        source    TEXT NOT NULL UNIQUE,
+        session   TEXT,
+        project   TEXT,
+        workspace TEXT,
+        title     TEXT NOT NULL,
+        excerpt   TEXT NOT NULL,
+        read_at   INTEGER,
+        resolved  INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE INDEX notifications_by_session ON notifications (session);
+    -- The last event the centre made rows of: the last there is, the centre starting with the
+    -- events that come after it. `seeded` says the rows of what still waited at the upgrade (a
+    -- request, a question, a vault entry) were made.
+    CREATE TABLE notification_cursor (
+        id     INTEGER PRIMARY KEY CHECK (id = 1),
+        seq    INTEGER NOT NULL,
+        seeded INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    INSERT INTO notification_cursor (id, seq) SELECT 1, coalesce(max(seq), 0) FROM events;
+",
+    "
+    -- The light copy of each other machine's list of sessions (`docs/remote.md`, \"One list of
+    -- every machine\"): the list it last told over its link, kept whole as JSON (each live root
+    -- session's id, title, project, state and last exchange, never its conversation), so that
+    -- the clients list the sessions of a machine that is off. One row per machine, by its key.
+    CREATE TABLE machine_sessions (
+        machine TEXT PRIMARY KEY,
+        name    TEXT NOT NULL,
+        list    TEXT NOT NULL,
+        at      INTEGER NOT NULL
+    ) STRICT;
+",
+    "
+    -- What the agents report about Flottille itself (`docs/developer.md`, \"The findings\"): one
+    -- finding per bug, each time it was met an occurrence. Texts are masked before they are kept.
+    CREATE TABLE findings (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        title    TEXT NOT NULL,
+        expected TEXT NOT NULL,
+        filed    TEXT
+    ) STRICT;
+    CREATE TABLE finding_occurrences (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        finding  INTEGER NOT NULL REFERENCES findings (id),
+        at       INTEGER NOT NULL,
+        session  TEXT NOT NULL,
+        called   TEXT NOT NULL,
+        happened TEXT NOT NULL,
+        differs  TEXT
+    ) STRICT;
+    CREATE INDEX finding_occurrences_by_finding ON finding_occurrences (finding, id);
+",
+    "
+    -- The answers an agent of this machine waits for from another machine: a call of a session
+    -- there held for that machine's user (`docs/remote.md`, \"A tree across machines\"). Its
+    -- answer is taken from that machine only while it is waited for.
+    CREATE TABLE awaited_answers (
+        machine TEXT NOT NULL,
+        request INTEGER NOT NULL,
+        agent   TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+        at      INTEGER NOT NULL,
+        PRIMARY KEY (machine, request)
+    ) STRICT;
+",
+    "
+    -- The exceptions the user accepted for a session (`docs/design.md` §7.3): a rule of the gate
+    -- that no longer stops it. They go with the end of the session.
+    CREATE TABLE session_exceptions (
+        agent      TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+        rule       TEXT NOT NULL,
+        why        TEXT NOT NULL,
+        request    INTEGER NOT NULL,
+        granted_at INTEGER NOT NULL,
+        PRIMARY KEY (agent, rule)
+    ) STRICT;
+",
+    "
+    -- What an exception covers (`approval::Scope`): '' and NULL where the rule names none, and
+    -- for a merge the head commit and what blocked it, as the card said. Added after the table,
+    -- which a pre-release made without them: an exception it granted covers no repository,
+    -- branch nor pull request, so no push nor merge.
+    ALTER TABLE session_exceptions ADD COLUMN repository TEXT NOT NULL DEFAULT '';
+    ALTER TABLE session_exceptions ADD COLUMN branch     TEXT NOT NULL DEFAULT '';
+    ALTER TABLE session_exceptions ADD COLUMN pull       INTEGER;
+    ALTER TABLE session_exceptions ADD COLUMN head       TEXT;
+    ALTER TABLE session_exceptions ADD COLUMN blocks     TEXT;
+",
+    "
+    -- What a session took in hand, the ground of its subject (`docs/design.md` §10, \"What a
+    -- session is about\"): the ticket and the pull request it holds, the ticket it last read,
+    -- and the subject last said, which a change is told against.
+    CREATE TABLE agent_subjects (
+        agent TEXT PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
+        held  TEXT NOT NULL,
+        shown TEXT
+    ) STRICT;
+",
+    "
+    -- The local ghost of each session another machine lists (`docs/remote.md`, \"Machines are
+    -- one\"): what that machine shows of it, masked there, kept current from its events, so that
+    -- it opens at once and while that machine is off. One row per session, by its machine's key:
+    -- its tree and its waits (`view`, JSON), whether it has events earlier than those kept, and
+    -- when it last moved; its last events beside it. It only reflects: nothing here acts on it.
+    CREATE TABLE ghosts (
+        machine TEXT NOT NULL,
+        session TEXT NOT NULL,
+        view    TEXT,
+        earlier INTEGER NOT NULL DEFAULT 0,
+        at      INTEGER NOT NULL,
+        PRIMARY KEY (machine, session)
+    ) STRICT;
+    CREATE TABLE ghost_events (
+        machine TEXT NOT NULL,
+        session TEXT NOT NULL,
+        seq     INTEGER NOT NULL,
+        event   TEXT NOT NULL,
+        PRIMARY KEY (machine, session, seq),
+        FOREIGN KEY (machine, session) REFERENCES ghosts (machine, session) ON DELETE CASCADE
+    ) STRICT;
+",
+    "
+    -- Who stopped a run that was stopped (`agent`, `user`, `session`, `daemon`): its result says
+    -- so, never only that it stopped. `NULL` for any other end, and for a run stopped before.
+    ALTER TABLE runs ADD COLUMN stopped_by TEXT;
+",
+    "
+    -- What a finding is about (`bug`, `friction`, `idea`), those kept before all bugs, and the
+    -- task the agent was doing each time, which a friction or an idea says.
+    ALTER TABLE findings ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug';
+    ALTER TABLE finding_occurrences ADD COLUMN task TEXT;
+",
+    "
+    -- What is said of a task's runs looks them up by their project and name: a scan reads past
+    -- the output of every run to find a project.
+    CREATE INDEX runs_by_task ON runs (project, name);
+",
+    "
+    -- The optimisations on during each turn (`docs/usage.md`, \"What was on\"): their names,
+    -- sorted, joined by commas. A row recorded before reads as empty: none was on.
+    ALTER TABLE turn_usage ADD COLUMN tuning TEXT NOT NULL DEFAULT '';
+",
+    "
+    -- The agent that made a change recorded in `posts` (kind `change`: a transition, an
+    -- assignment, a closing or a merge its tools performed). NULL for every other post.
+    ALTER TABLE posts ADD COLUMN agent TEXT;
+",
+    "
+    -- What each turn was for and the effort it ran with (`docs/usage.md`, \"What a turn was
+    -- for\"): its purpose, from what launched its agent; the effort, empty when it had none; the
+    -- pilot of the review a turn of a review is of. NULL in a row recorded before: unknown.
+    ALTER TABLE turn_usage ADD COLUMN effort TEXT;
+    ALTER TABLE turn_usage ADD COLUMN purpose TEXT;
+    ALTER TABLE turn_usage ADD COLUMN review TEXT;
+",
+    "
+    -- The log is read by name (the marks read back, the workspaces' branches): an index finds
+    -- them without walking every event, however many there are. A store may have it already,
+    -- made by hand before this migration.
+    CREATE INDEX IF NOT EXISTS events_by_name ON events (name, seq);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -755,11 +1161,42 @@ const EXTENSION_MIGRATIONS: &str = "
     ) STRICT;
 ";
 
+/// A child an agent of another machine launched here was stored with no parent at depth 0 before
+/// #1274, a root's place, and a beta of it put it at depth 1 but left the agents it had started
+/// here at theirs: each is put at its place in the tree (`docs/remote.md`, "A tree across
+/// machines"), the remote child at its caller's depth plus one, as its launch says (1 when it
+/// says none), and each agent under it one lower than its parent, so that a stop ordered by depth
+/// ends them before it. A depth is only ever raised, never lowered, and an agent no launch of a
+/// child names, nor any under it, is left alone: made at every open rather than as a numbered
+/// migration, it changes nothing once done.
+const REMOTE_CHILDREN_DEPTH: &str = "
+    WITH RECURSIVE placed(id, level) AS (
+        SELECT agents.id, max(agents.depth, 1 + coalesce((
+            SELECT max(json_extract(launches.asked, '$.asked.depth')) FROM launches
+            WHERE launches.way = 'in' AND launches.kind = 'child' AND launches.agent = agents.id
+              AND json_valid(launches.asked)
+        ), 0))
+        FROM agents
+        WHERE agents.parent IS NULL
+          AND agents.id IN (SELECT agent FROM launches WHERE way = 'in' AND kind = 'child')
+        UNION ALL
+        SELECT agents.id, placed.level + 1 FROM agents JOIN placed ON agents.parent = placed.id
+    )
+    UPDATE agents SET depth = placed.level FROM placed
+    WHERE placed.id = agents.id AND placed.level > agents.depth;
+";
+
 const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, reasons, sensitive, \
     identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest";
 
 const RUN_COLUMNS: &str = "id, agent, name, line, folder, state, exit_code, signal, started_at, \
     ended_at, output, dismissed, project, ready, url, url_error, workspace";
+
+/// A run's row as what is said of a task's runs needs it, in the order of `RUN_COLUMNS`: its line,
+/// folder and what it printed are left unread (an output is up to 80 KiB a row). `?1` is the
+/// project the query filters on.
+const TASK_RUN_COLUMNS: &str = "id, agent, name, '', '', state, exit_code, signal, started_at, \
+    ended_at, '', 0, ?1, NULL, NULL, NULL, workspace";
 
 const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, state, state_reason, \
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
@@ -769,6 +1206,9 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
 
 const DELIVERY_COLUMNS: &str =
     "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands";
+
+/// The kind and the time of the last delivery a launch on another machine sent here.
+pub type Heard = (String, u64);
 
 /// What changes on an agent; what is left `None` stays as it is.
 #[derive(Clone, Debug, Default)]
@@ -1011,7 +1451,8 @@ impl Store {
         )?;
         let mut statement = self.connection.prepare_cached(
             "SELECT position, repository, action, state, failed_doing, failed_output, \
-             started_at, ended_at FROM workspace_steps WHERE workspace = ?1 ORDER BY position",
+             started_at, ended_at, duration_ms FROM workspace_steps WHERE workspace = ?1 \
+             ORDER BY position",
         )?;
         let rows = statement.query_map(params![id], |row| {
             Ok((
@@ -1023,11 +1464,22 @@ impl Store {
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<u64>>(6)?,
                 row.get::<_, Option<u64>>(7)?,
+                row.get::<_, Option<u64>>(8)?,
             ))
         })?;
         let mut steps = Vec::new();
         for row in rows {
-            let (position, repository, action, state, doing, output, started_at, ended_at) = row?;
+            let (
+                position,
+                repository,
+                action,
+                state,
+                doing,
+                output,
+                started_at,
+                ended_at,
+                duration_ms,
+            ) = row?;
             steps.push(Step {
                 position,
                 repository,
@@ -1043,6 +1495,7 @@ impl Store {
                 }),
                 started_at,
                 ended_at,
+                duration_ms,
             });
         }
         Ok(Workspace {
@@ -1091,6 +1544,15 @@ impl Store {
         Ok(event)
     }
 
+    /// Keeps how long a step took, once it ended (a monotonic clock's, in milliseconds).
+    pub fn set_step_duration(&mut self, workspace: i64, position: u32, took: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE workspace_steps SET duration_ms = ?3 WHERE workspace = ?1 AND position = ?2",
+            params![workspace, position, took],
+        )?;
+        Ok(())
+    }
+
     /// Keeps what a step wrote, masked, once it ended.
     pub fn set_step_output(&mut self, workspace: i64, position: u32, output: &str) -> Result<()> {
         self.connection.execute(
@@ -1113,6 +1575,48 @@ impl Store {
             .flatten())
     }
 
+    /// Replaces the setup steps of the workspace `workspace` that have not started, its worktrees
+    /// kept, by `steps` (none of them a worktree), numbered after the steps that stay, in one
+    /// transaction: a workspace made of another machine's code takes the setup its launch laid,
+    /// once allowed. Nothing is changed when a setup step has started.
+    pub fn replace_pending_steps(&mut self, workspace: i64, steps: &[Step]) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let started: u32 = transaction.query_row(
+            "SELECT COUNT(*) FROM workspace_steps WHERE workspace = ?1 AND state != 'pending' \
+             AND json_extract(action, '$.kind') IS NOT 'worktree'",
+            params![workspace],
+            |row| row.get(0),
+        )?;
+        if started > 0 {
+            return Ok(false);
+        }
+        transaction.execute(
+            "DELETE FROM workspace_steps WHERE workspace = ?1 \
+             AND json_extract(action, '$.kind') IS NOT 'worktree'",
+            params![workspace],
+        )?;
+        let next: u32 = transaction.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM workspace_steps WHERE workspace = ?1",
+            params![workspace],
+            |row| row.get(0),
+        )?;
+        for (at, step) in steps.iter().enumerate() {
+            transaction.execute(
+                "INSERT INTO workspace_steps (workspace, position, repository, action, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    workspace,
+                    next + at as u32,
+                    step.repository,
+                    serde_json::to_string(&step.action)?,
+                    StepState::Pending.as_str(),
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
     /// Puts these steps back to pending, forgetting their failure, with one event, in one
     /// transaction.
     pub fn reset_steps(
@@ -1125,7 +1629,8 @@ impl Store {
         for position in positions {
             transaction.execute(
                 "UPDATE workspace_steps SET state = 'pending', failed_doing = NULL, \
-                 failed_output = NULL, output = NULL, started_at = NULL, ended_at = NULL \
+                 failed_output = NULL, output = NULL, started_at = NULL, ended_at = NULL, \
+                 duration_ms = NULL \
                  WHERE workspace = ?1 AND position = ?2",
                 params![workspace, position],
             )?;
@@ -1192,10 +1697,29 @@ impl Store {
         Ok(event)
     }
 
+    /// Records the repositories of the workspace as they are now (a base that moved), with its
+    /// event, in one transaction.
+    pub fn set_workspace_repositories(
+        &mut self,
+        workspace: i64,
+        repositories: &[crate::workspace::Worktree],
+        event: (&str, Value),
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE workspaces SET repositories = ?2 WHERE id = ?1",
+            params![workspace, serde_json::to_string(repositories)?],
+        )?;
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
     /// Forgets a workspace and its steps, with its event, in one transaction.
     pub fn remove_workspace(&mut self, workspace: i64, event: (&str, Value)) -> Result<Event> {
         let transaction = self.connection.transaction()?;
         transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
+        forget_launches_workspace(&transaction, workspace)?;
         let event = append_event(&transaction, event.0, event.1)?;
         transaction.commit()?;
         Ok(event)
@@ -1217,6 +1741,7 @@ impl Store {
     ) -> Result<(Vec<Event>, Vec<Request>)> {
         let transaction = self.connection.transaction()?;
         transaction.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace])?;
+        forget_launches_workspace(&transaction, workspace)?;
         transaction.execute(
             "UPDATE agents SET workspace = NULL, folder = ?2, instructions = ?3, updated_at = ?4 \
              WHERE id = ?1",
@@ -1320,10 +1845,11 @@ impl Store {
         Ok(agent)
     }
 
-    /// Every agent, the oldest first.
+    /// Every agent, the oldest first. A caller of another machine stood in for here
+    /// ([`Store::keep_stand_in`]) is none of this machine's: only its id finds it.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents ORDER BY created_at, id"
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -1334,14 +1860,16 @@ impl Store {
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
-             ORDER BY created_at, id"
+             AND id NOT LIKE '%@%' ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
     }
 
-    /// The ended or failed roots whose session is kept to be resumed: those the sweep forgets in
-    /// time.
+    /// The ended or failed sessions marked as kept to be resumed: those the sweep looks at. A root
+    /// is kept for `tree::KEPT_MS`. A child of another machine's agent that a release of before
+    /// kept as a root is among them too, to be forgotten at once: since a child's end clears
+    /// `reopens`, no other child is.
     pub fn kept_sessions(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
@@ -1362,7 +1890,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
         if let Some(state) = change.state {
-            transaction.execute(
+            let changed = transaction.execute(
                 "UPDATE agents SET state = ?2, state_reason = ?3, \
                  ended_at = CASE WHEN ?4 THEN ?5 ELSE ended_at END \
                  WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
@@ -1374,12 +1902,26 @@ impl Store {
                     now
                 ],
             )?;
+            // A child's session is never kept to be resumed (`tree::keeps_session`): its end
+            // says so, so that the sweep never finds it among the kept sessions and forgets
+            // what its own task forgets.
+            if changed > 0 && state.is_final() {
+                transaction.execute(
+                    "UPDATE agents SET reopens = 0 \
+                     WHERE id = ?1 AND (parent IS NOT NULL OR depth > 0)",
+                    params![id],
+                )?;
+            }
         }
         // A leave lasts while both sessions do: one that ends, even to be resumed, takes it.
         // So does a wait for the quota's reset: an ended session is never resumed by it.
         if change.state.is_some_and(AgentState::is_final) {
             transaction.execute(
                 "DELETE FROM session_leaves WHERE writer = ?1 OR session = ?1",
+                params![id],
+            )?;
+            transaction.execute(
+                "DELETE FROM session_exceptions WHERE agent = ?1",
                 params![id],
             )?;
             transaction.execute("DELETE FROM quota_waits WHERE agent = ?1", params![id])?;
@@ -1613,6 +2155,24 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The `seq` of the agent's last event of that name about the request `number`, `held_by`
+    /// that one when given: however many came after it.
+    pub fn last_request_event(
+        &self,
+        agent: &str,
+        name: &str,
+        number: u64,
+        held_by: Option<&str>,
+    ) -> Result<Option<u64>> {
+        Ok(self.connection.query_row(
+            "SELECT max(e.seq) FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND e.name = ?2 AND json_extract(e.data, '$.number') = ?3 \
+             AND (?4 IS NULL OR json_extract(e.data, '$.held_by') = ?4)",
+            params![agent, name, number, held_by],
+            |row| row.get(0),
+        )?)
+    }
+
     /// When the last of the agent's runs ended, if one did.
     pub fn last_run_end(&self, agent: &str) -> Result<Option<u64>> {
         Ok(self.connection.query_row(
@@ -1623,7 +2183,8 @@ impl Store {
     }
 
     /// The latest sign of activity of these agents, from what is recorded: their events (but
-    /// the two the daemon says on its own, `agent.tools_outdated` and `agent.released`), their
+    /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
+    /// `agent.released`, `agent.requests_said` and `agent.questions_said`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     pub fn last_activity_of(&self, agents: &[String]) -> Result<Option<u64>> {
@@ -1634,7 +2195,8 @@ impl Store {
                  FROM agents WHERE id IN tree \
                UNION ALL SELECT max(e.at) FROM agent_events a JOIN events e ON e.seq = a.seq \
                  WHERE a.agent IN tree \
-                 AND e.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', 'agent.released') \
+                 AND e.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
+                   'agent.released', 'agent.requests_said', 'agent.questions_said') \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
                UNION ALL SELECT max(started_at, coalesce(ended_at, 0)) FROM runs \
@@ -1646,11 +2208,12 @@ impl Store {
         )?)
     }
 
-    /// An adapter process started for the agent: its pid and its start time.
-    pub fn add_process(&self, pid: u32, started: u64, agent: &str) -> Result<()> {
+    /// An adapter process started for the agent: its pid and its start time, in the boot `boot`.
+    pub fn add_process(&self, pid: u32, started: u64, agent: &str, boot: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO agent_processes (pid, started, agent) VALUES (?1, ?2, ?3)",
-            params![pid, started, agent],
+            "INSERT OR REPLACE INTO agent_processes (pid, started, agent, boot) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![pid, started, agent, boot],
         )?;
         Ok(())
     }
@@ -1661,12 +2224,12 @@ impl Store {
         Ok(())
     }
 
-    /// Every process recorded, each `(pid, start time)`.
-    pub fn processes(&self) -> Result<Vec<(u32, u64)>> {
+    /// Every process recorded, each `(pid, start time, boot)`.
+    pub fn processes(&self) -> Result<Vec<(u32, u64, String)>> {
         let mut statement = self
             .connection
-            .prepare_cached("SELECT pid, started FROM agent_processes ORDER BY pid")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            .prepare_cached("SELECT pid, started, boot FROM agent_processes ORDER BY pid")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1747,6 +2310,28 @@ impl Store {
         let event = append_event(&transaction, event.0, event.1)?;
         transaction.commit()?;
         Ok(Some(event))
+    }
+
+    /// Keeps who stopped a running run, before its end is recorded.
+    pub fn set_run_stopped_by(&mut self, id: &str, by: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET stopped_by = ?2 WHERE id = ?1 AND state = 'running'",
+            params![id, by],
+        )?;
+        Ok(())
+    }
+
+    /// Who stopped the run, when it was stopped.
+    pub fn run_stopped_by(&self, id: &str) -> Result<Option<String>> {
+        let by = self
+            .connection
+            .query_row(
+                "SELECT stopped_by FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(by.flatten())
     }
 
     /// Marks a starting run ready, with its event, in one transaction; `None` when it was not
@@ -1841,6 +2426,41 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The runs of the task `name` of the project, whoever started them, dismissed ones included:
+    /// those running, and the `limit` last started of those that ended at `since` or later; the
+    /// newest started first. Each holds only what is said of it (`TASK_RUN_COLUMNS`).
+    pub fn task_runs(
+        &self,
+        project: &str,
+        name: &str,
+        since: u64,
+        limit: usize,
+    ) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK_RUN_COLUMNS} FROM runs \
+             WHERE project = ?1 AND name = ?2 AND (state = 'running' \
+             OR id IN (SELECT id FROM runs WHERE project = ?1 AND name = ?2 \
+             AND state != 'running' AND ended_at >= ?3 \
+             ORDER BY started_at DESC, id DESC LIMIT ?4)) \
+             ORDER BY started_at DESC, id DESC"
+        ))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = statement.query_map(params![project, name, since, limit], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The runs of the project's tasks still running, the oldest first, each as `task_runs`
+    /// gives it.
+    pub fn running_task_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK_RUN_COLUMNS} FROM runs \
+             WHERE project = ?1 AND name IS NOT NULL AND state = 'running' \
+             ORDER BY started_at, id"
+        ))?;
+        let rows = statement.query_map(params![project], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The agents that have runs, ended or not, or a cut tool result kept.
     pub fn agents_with_runs(&self) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare_cached(
@@ -1919,11 +2539,12 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// A run's process group started: its leader's pid and start time.
-    pub fn add_run_process(&self, pid: u32, started: u64, run: &str) -> Result<()> {
+    /// A run's process group started: its leader's pid and start time, in the boot `boot`.
+    pub fn add_run_process(&self, pid: u32, started: u64, run: &str, boot: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO run_processes (pid, started, run) VALUES (?1, ?2, ?3)",
-            params![pid, started, run],
+            "INSERT OR REPLACE INTO run_processes (pid, started, run, boot) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![pid, started, run, boot],
         )?;
         Ok(())
     }
@@ -1934,12 +2555,19 @@ impl Store {
         Ok(())
     }
 
-    /// Every run process recorded, each `(pid, start time)`.
-    pub fn run_processes(&self) -> Result<Vec<(u32, u64)>> {
+    /// Every run process recorded.
+    pub fn run_processes(&self) -> Result<Vec<RunProcess>> {
         let mut statement = self
             .connection
-            .prepare_cached("SELECT pid, started FROM run_processes ORDER BY pid")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            .prepare_cached("SELECT pid, started, run, boot FROM run_processes ORDER BY pid")?;
+        let rows = statement.query_map([], |row| {
+            Ok(RunProcess {
+                pid: row.get(0)?,
+                started: row.get(1)?,
+                run: row.get(2)?,
+                boot: row.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2224,6 +2852,30 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// Settles a request whose answer is for no agent: the launch of another machine's agent,
+    /// which the user allowed or refused here. Its answer is kept as sent, never delivered.
+    pub fn settle_unsent(&mut self, request: &Request, outcome: &str) -> Result<Option<Event>> {
+        let transaction = self.connection.transaction()?;
+        let id = format!("approval-{}", request.number);
+        let stored = transaction.execute(
+            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
+             images) VALUES (?1, ?2, 'approval', ?3, 'urgent', 'superseded', ?4, '[]')",
+            params![id, request.agent, outcome, now_ms()],
+        )?;
+        if stored == 0 {
+            return Ok(None);
+        }
+        let event = append_agent_event(
+            &transaction,
+            &request.agent,
+            "approval.settled",
+            json!({"number": request.number, "agent": request.agent, "outcome": outcome,
+                "delivery": id}),
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
+
     /// The requests allowed whose answer was never stored: a daemon stopped while it performed
     /// them.
     pub fn unsettled_requests(&self) -> Result<Vec<Request>> {
@@ -2490,6 +3142,131 @@ impl Store {
         Ok((Some(leave), Some(event)))
     }
 
+    /// Keeps the agent of another machine that calls a session of this one, stood in for by
+    /// `agent` (its id `<caller>@<machine's key>`, never one of this machine's): made the first
+    /// time, its title, project, mode and machine's name brought up to date after. No event: it
+    /// is shown nowhere but on the requests and in the leaves it makes. `None` when it is new and
+    /// `most` of that machine's are kept already.
+    pub fn keep_stand_in(&mut self, agent: &Agent, most: usize) -> Result<Option<Agent>> {
+        if self.agent(&agent.id)?.is_none() {
+            if !self.stand_in_fits(&agent.id, most)? {
+                return Ok(None);
+            }
+            self.create_agent(agent, ("agent.stood_in", serde_json::json!({})))?;
+        } else {
+            self.connection.execute(
+                "UPDATE agents SET title = ?2, project = ?3, gate_mode = ?4, brief = ?5, \
+                 updated_at = ?6, tools = ?7 WHERE id = ?1",
+                params![
+                    agent.id,
+                    agent.title,
+                    agent.project,
+                    agent.gate_mode.as_str(),
+                    agent.brief,
+                    now_ms(),
+                    serde_json::to_string(&agent.tools)?,
+                ],
+            )?;
+        }
+        Ok(Some(
+            self.agent(&agent.id)?.unwrap_or_else(|| agent.clone()),
+        ))
+    }
+
+    /// Whether the stand-in `id` may count in the cap `most` of its machine, as it does once it
+    /// leads a session: its machine's other stand-ins that count leave it room.
+    pub fn stand_in_fits(&self, id: &str, most: usize) -> Result<bool> {
+        Ok(self.counted_stand_ins(id)? < most as i64)
+    }
+
+    /// How many of the stand-ins of the machine of `id` count in its cap, `id` itself not counted.
+    /// The pilot of sessions that all ended is kept for them only, never forgotten while they
+    /// are: it launches nothing more, and counts no more.
+    fn counted_stand_ins(&self, id: &str) -> Result<i64> {
+        let machine = id.split_once('@').map_or("", |(_, machine)| machine);
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM agents AS s WHERE instr(s.id, '@') > 0 \
+             AND substr(s.id, instr(s.id, '@') + 1) = ?1 AND s.id != ?2 \
+             AND NOT (EXISTS (SELECT 1 FROM agents WHERE launched_by = s.id \
+             OR detached_from = s.id OR parent = s.id) AND NOT EXISTS (SELECT 1 FROM agents \
+             WHERE (launched_by = s.id OR detached_from = s.id OR parent = s.id) \
+             AND state NOT IN ('ended', 'failed')))",
+            params![machine, id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Forgets the callers of other machines stood in for here ([`Store::keep_stand_in`]) of a
+    /// machine whose key is none of `machines` (it left the members), or idle since before
+    /// `idle_before`, with their leaves and requests; and the answers awaited from such a
+    /// machine, or since before `idle_before` (never sent). No `machines` is a member list that
+    /// was never read: no machine left by it. How many callers went.
+    pub fn forget_stand_ins(
+        &mut self,
+        machines: Option<&[String]>,
+        idle_before: u64,
+    ) -> Result<usize> {
+        let left =
+            |machine: &str| machines.is_some_and(|kept| !kept.iter().any(|key| key == machine));
+        let transaction = self.connection.transaction()?;
+        let stand_ins: Vec<(String, u64)> = {
+            let mut statement = transaction
+                .prepare("SELECT id, updated_at FROM agents WHERE instr(id, '@') > 0")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut forgotten = 0;
+        for (id, at) in stand_ins {
+            let machine = id.split_once('@').map_or("", |(_, machine)| machine);
+            // One that leads a session here, or led it before it was detached, or is the parent of
+            // a child here, is kept with it.
+            if at < idle_before || left(machine) {
+                forgotten += transaction.execute(
+                    "DELETE FROM agents WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM agents \
+                     WHERE launched_by = ?1 OR detached_from = ?1 OR parent = ?1)",
+                    params![id],
+                )?;
+            }
+        }
+        let awaited: Vec<(String, i64, u64)> = {
+            let mut statement =
+                transaction.prepare("SELECT machine, request, at FROM awaited_answers")?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (machine, request, at) in awaited {
+            if at < idle_before || left(&machine) {
+                transaction.execute(
+                    "DELETE FROM awaited_answers WHERE machine = ?1 AND request = ?2",
+                    params![machine, request],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(forgotten)
+    }
+
+    /// Records that `agent` of this machine waits for the answer of request `request` of the
+    /// machine of key `machine`: that answer alone is taken from it.
+    pub fn await_answer(&mut self, machine: &str, request: u64, agent: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO awaited_answers (machine, request, agent, at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![machine, request as i64, agent, now_ms() as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `agent` waited for the answer of request `request` of the machine of key
+    /// `machine`, which it waits for no more.
+    pub fn take_awaited(&mut self, machine: &str, request: u64, agent: &str) -> Result<bool> {
+        Ok(self.connection.execute(
+            "DELETE FROM awaited_answers WHERE machine = ?1 AND request = ?2 AND agent = ?3",
+            params![machine, request as i64, agent],
+        )? > 0)
+    }
+
     /// Whether the user let `writer` write to `session`.
     pub fn has_leave(&self, writer: &str, session: &str) -> Result<bool> {
         Ok(self
@@ -2501,6 +3278,106 @@ impl Store {
             )
             .optional()?
             .is_some())
+    }
+
+    /// The user lifts `rule` for the session `agent`, for what `scope` covers, with the request
+    /// it was asked in, and its `exception.granted` event; `None` when the session has ended. One
+    /// the session held for that rule is replaced: the card of the ask said so.
+    pub fn grant_exception(
+        &mut self,
+        agent: &str,
+        rule: &str,
+        why: &str,
+        request: u64,
+        scope: &Scope,
+    ) -> Result<(Option<Exception>, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let exception = Exception {
+            agent: agent.to_owned(),
+            rule: rule.to_owned(),
+            why: why.to_owned(),
+            request,
+            granted_at: now_ms(),
+            scope: scope.clone(),
+        };
+        // Checked in the same write as `change_agent`'s DELETE, so a session ended between the
+        // approval and here never keeps an exception a resume would find.
+        let added = transaction.execute(
+            "INSERT OR REPLACE INTO session_exceptions \
+             (agent, rule, why, request, granted_at, repository, branch, pull, head, blocks) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE EXISTS (SELECT 1 FROM agents \
+             WHERE id = ?1 AND state NOT IN ('ended', 'failed'))",
+            params![
+                agent,
+                rule,
+                why,
+                request,
+                exception.granted_at,
+                scope.repository,
+                scope.branch,
+                scope.pull,
+                scope.head,
+                scope.blocks
+            ],
+        )?;
+        if added == 0 {
+            return Ok((None, None));
+        }
+        let event = append_agent_event(
+            &transaction,
+            agent,
+            "exception.granted",
+            exception.to_json(),
+        )?;
+        transaction.commit()?;
+        Ok((Some(exception), Some(event)))
+    }
+
+    /// The exception of `rule` the session `agent` holds, if it holds one.
+    pub fn exception(&self, agent: &str, rule: &str) -> Result<Option<Exception>> {
+        Ok(self
+            .exceptions_of(agent)?
+            .into_iter()
+            .find(|exception| exception.rule == rule))
+    }
+
+    /// The exceptions the session `agent` holds, oldest first.
+    pub fn exceptions_of(&self, agent: &str) -> Result<Vec<Exception>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT rule, why, request, granted_at, repository, branch, pull, head, blocks \
+             FROM session_exceptions WHERE agent = ?1 ORDER BY granted_at, rowid",
+        )?;
+        let rows = statement.query_map(params![agent], |row| exception_row(agent, row))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The user takes the exception back, with its `exception.withdrawn` event; `None` when there
+    /// was none.
+    pub fn withdraw_exception(
+        &mut self,
+        agent: &str,
+        rule: &str,
+    ) -> Result<(Option<Exception>, Option<Event>)> {
+        let transaction = self.connection.transaction()?;
+        let exception = transaction
+            .query_row(
+                "DELETE FROM session_exceptions WHERE agent = ?1 AND rule = ?2 \
+                 RETURNING rule, why, request, granted_at, repository, branch, pull, head, blocks",
+                params![agent, rule],
+                |row| exception_row(agent, row),
+            )
+            .optional()?;
+        let Some(exception) = exception else {
+            return Ok((None, None));
+        };
+        let event = append_agent_event(
+            &transaction,
+            agent,
+            "exception.withdrawn",
+            exception.to_json(),
+        )?;
+        transaction.commit()?;
+        Ok((Some(exception), Some(event)))
     }
 
     /// The leaves that name `agent`, as the writer or as the session written to, oldest first.
@@ -2620,7 +3497,7 @@ impl Store {
     /// The vault's entries, by name.
     pub fn vault_entries(&self) -> Result<Vec<crate::vault::Entry>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT name, description, url, username, project, updated_at, bound \
+            "SELECT name, description, url, username, project, updated_at, bound, shared_from \
              FROM vault_entries ORDER BY name",
         )?;
         let rows = statement.query_map([], |row| {
@@ -2632,6 +3509,7 @@ impl Store {
                 project: row.get(4)?,
                 updated_at: row.get(5)?,
                 bound: row.get(6)?,
+                shared_from: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2643,9 +3521,10 @@ impl Store {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO vault_entries \
-             (name, description, url, username, project, updated_at, bound) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (name) DO UPDATE SET \
-             description = ?2, url = ?3, username = ?4, project = ?5, updated_at = ?6, bound = ?7",
+             (name, description, url, username, project, updated_at, bound, shared_from) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (name) DO UPDATE SET \
+             description = ?2, url = ?3, username = ?4, project = ?5, updated_at = ?6, \
+             bound = ?7, shared_from = ?8",
             params![
                 entry.name,
                 entry.description,
@@ -2653,7 +3532,8 @@ impl Store {
                 entry.username,
                 entry.project,
                 entry.updated_at,
-                entry.bound
+                entry.bound,
+                entry.shared_from
             ],
         )?;
         let event = append_event(
@@ -2674,7 +3554,7 @@ impl Store {
         let removed = transaction
             .query_row(
                 "DELETE FROM vault_entries WHERE name = ?1 \
-                 RETURNING description, url, username, project, updated_at, bound",
+                 RETURNING description, url, username, project, updated_at, bound, shared_from",
                 params![name],
                 |row| {
                     Ok(crate::vault::Entry {
@@ -2685,6 +3565,7 @@ impl Store {
                         project: row.get(3)?,
                         updated_at: row.get(4)?,
                         bound: row.get(5)?,
+                        shared_from: row.get(6)?,
                     })
                 },
             )
@@ -2699,6 +3580,796 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok((Some(removed), Some(event)))
+    }
+
+    /// The draft of the composer `key` (`session:<agent>`, `project:<name>`): its text and the
+    /// names of its pictures' files; `None` when it holds none.
+    pub fn draft(&self, key: &str) -> Result<Option<(String, Vec<String>)>> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT text, pictures FROM drafts WHERE key = ?1",
+                params![key],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        found
+            .map(|(text, pictures)| Ok((text, serde_json::from_str(&pictures)?)))
+            .transpose()
+    }
+
+    /// Keeps `text` as the draft of `key`, with the files of `pictures` (the ones it has when
+    /// there are none given), in place of the draft it had: read and written in one transaction,
+    /// so that a second window's write cannot slip between them. Text and pictures that are
+    /// nothing forget the draft. What comes back is whether a draft is kept, and the names of the
+    /// pictures the one it had held and this one does not, which the caller removes once the
+    /// transaction is over. No event: a draft is the user's own words.
+    pub fn set_draft(
+        &mut self,
+        key: &str,
+        text: &str,
+        pictures: Option<&[String]>,
+    ) -> Result<(bool, Vec<String>)> {
+        let transaction = self.connection.transaction()?;
+        let before: Vec<String> = transaction
+            .query_row(
+                "SELECT pictures FROM drafts WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|names| serde_json::from_str(&names))
+            .transpose()?
+            .unwrap_or_default();
+        let names = pictures.map_or_else(|| before.clone(), <[String]>::to_vec);
+        let kept = !(text.trim().is_empty() && names.is_empty());
+        if kept {
+            transaction.execute(
+                "INSERT INTO drafts (key, text, pictures, updated_at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (key) DO UPDATE SET text = ?2, pictures = ?3, updated_at = ?4",
+                params![key, text, serde_json::to_string(&names)?, now_ms()],
+            )?;
+        } else {
+            transaction.execute("DELETE FROM drafts WHERE key = ?1", params![key])?;
+        }
+        transaction.commit()?;
+        let gone = before
+            .into_iter()
+            .filter(|name| !kept || !names.contains(name))
+            .collect();
+        Ok((kept, gone))
+    }
+
+    /// Forgets the draft of `key`: the names of the pictures it had, which the caller removes.
+    pub fn forget_draft(&mut self, key: &str) -> Result<Vec<String>> {
+        let before = self.draft(key)?.map(|(_, pictures)| pictures);
+        self.connection
+            .execute("DELETE FROM drafts WHERE key = ?1", params![key])?;
+        Ok(before.unwrap_or_default())
+    }
+
+    /// Keeps what travelled, in place of what that repository of that launch was when it
+    /// travelled that way with that machine before: a launch whose sending failed is sent again.
+    pub fn record_travel(&mut self, travel: &Travel) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO travels (way, machine, launch, repository, project, folder, \
+             branch, tip, snapshot, workspace, there, returned, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                travel.way,
+                travel.machine,
+                travel.launch,
+                travel.repository,
+                travel.project,
+                travel.folder,
+                travel.branch,
+                travel.tip,
+                travel.snapshot,
+                travel.workspace,
+                travel.there,
+                travel.returned,
+                travel.at as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// What travelled `way` for `launch`, with `machine` or with any, by repository.
+    pub fn travels(&self, way: &str, machine: Option<&str>, launch: &str) -> Result<Vec<Travel>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT way, machine, launch, repository, project, folder, branch, tip, snapshot, \
+             workspace, there, returned, at FROM travels \
+             WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND launch = ?3 \
+             ORDER BY repository",
+        )?;
+        let rows = statement.query_map(params![way, machine, launch], |row| {
+            Ok(Travel {
+                way: row.get(0)?,
+                machine: row.get(1)?,
+                launch: row.get(2)?,
+                repository: row.get(3)?,
+                project: row.get(4)?,
+                folder: row.get(5)?,
+                branch: row.get(6)?,
+                tip: row.get(7)?,
+                snapshot: row.get(8)?,
+                workspace: row.get(9)?,
+                there: row.get(10)?,
+                returned: row.get(11)?,
+                at: row.get::<_, i64>(12)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The workspace made on this machine of what came from `machine` for `launch`, and its
+    /// branch, for each of its repositories.
+    pub fn set_travel_place(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        workspace: &str,
+        there: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE travels SET workspace = ?3, there = ?4 \
+             WHERE way = 'in' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, workspace, there],
+        )?;
+        Ok(())
+    }
+
+    /// The last commit of a repository of `launch` that came back, or was sent back.
+    pub fn set_travel_returned(
+        &mut self,
+        way: &str,
+        machine: &str,
+        launch: &str,
+        repository: &str,
+        commit: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE travels SET returned = ?5 \
+             WHERE way = ?1 AND machine = ?2 AND launch = ?3 AND repository = ?4",
+            params![way, machine, launch, repository, commit],
+        )?;
+        Ok(())
+    }
+
+    /// Records a launch, in place of the one of the same name with the same machine; a launch `in`
+    /// already recorded keeps its workspace (`place_launch` writes it).
+    pub fn record_launch(&mut self, launch: &Launch) -> Result<()> {
+        insert_launch(&self.connection, launch)
+    }
+
+    /// Records what came of a launch `in` that was recorded: its `state`, `request` and `agent`,
+    /// and the workspace `workspace`, as it is in this very write (its name and its id); when
+    /// that workspace was removed meanwhile, none, as a later one may take its id. The id
+    /// recorded, `None` when the launch is not there (forgotten meanwhile).
+    pub fn place_launch(
+        &mut self,
+        launch: &Launch,
+        workspace: Option<i64>,
+    ) -> Result<Option<Option<i64>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE launches SET state = ?4, request = ?5, agent = ?6, \
+                 workspace = (SELECT name FROM workspaces WHERE id = ?7), \
+                 workspace_id = (SELECT id FROM workspaces WHERE id = ?7) \
+                 WHERE way = ?1 AND machine = ?2 AND launch = ?3 RETURNING workspace_id",
+                params![
+                    launch.way,
+                    launch.machine,
+                    launch.launch,
+                    launch.state,
+                    launch.request.map(|n| n as i64),
+                    launch.agent,
+                    workspace,
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Settles the launch `launch` of `machine`, held for the user, as `state`: only a launch
+    /// still held is settled, so that the user's answer and the end of its agent never overwrite
+    /// each other. The id of its workspace, as it is now, when it was; `None` when it was not held.
+    pub fn settle_launch(
+        &mut self,
+        machine: &str,
+        launch: &str,
+        state: &str,
+    ) -> Result<Option<Option<i64>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE launches SET state = ?3 WHERE way = 'in' AND machine = ?1 AND launch = ?2 \
+                 AND state = 'held' RETURNING workspace_id",
+                params![machine, launch, state],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Refuses the launch `launch` of `machine`, which the user allowed (`settle_launch`) but
+    /// which cannot start after all: its project's settings could not be laid.
+    pub fn refuse_started_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET state = 'refused' WHERE way = 'in' AND machine = ?1 \
+             AND launch = ?2 AND state = 'started'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// Records a new launch `in` from its machine, unless it was asked already or that machine
+    /// has `most_waiting` launches waiting for their code, or `most_held` waiting for the user
+    /// (when this one is held): counted and recorded in one transaction, so that launches asked at
+    /// once never go past them. Why it was not, when it was not.
+    pub fn add_launch(
+        &mut self,
+        launch: &Launch,
+        most_waiting: usize,
+        most_held: usize,
+    ) -> Result<Option<LaunchRefused>> {
+        let transaction = self.connection.transaction()?;
+        let (known, waiting, held): (i64, i64, i64) = transaction.query_row(
+            "SELECT COALESCE(SUM(launch = ?2), 0), \
+             COALESCE(SUM(agent IS NULL AND state != 'refused'), 0), \
+             COALESCE(SUM(state = 'held'), 0) \
+             FROM launches WHERE way = 'in' AND machine = ?1",
+            params![launch.machine, launch.launch],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let refused = if known > 0 {
+            Some(LaunchRefused::Known)
+        } else if waiting as usize >= most_waiting {
+            Some(LaunchRefused::Waiting)
+        } else if launch.state == "held" && held as usize >= most_held {
+            Some(LaunchRefused::Held)
+        } else {
+            None
+        };
+        if refused.is_none() {
+            insert_launch(&transaction, launch)?;
+        }
+        transaction.commit()?;
+        Ok(refused)
+    }
+
+    /// The launches `way` with `machine` (any, when `None`) that match `filter`: `launch` the
+    /// launch's name, `agent` the agent it started, `request` the user's request.
+    pub fn launches(
+        &self,
+        way: &str,
+        machine: Option<&str>,
+        filter: LaunchFilter<'_>,
+    ) -> Result<Vec<Launch>> {
+        let (launch, agent, request) = match filter {
+            LaunchFilter::All => (None, None, None),
+            LaunchFilter::Named(launch) => (Some(launch), None, None),
+            LaunchFilter::Agent(agent) => (None, Some(agent), None),
+            LaunchFilter::Request(request) => (None, None, Some(request as i64)),
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT way, machine, launch, caller, kind, project, state, request, agent, \
+             workspace, workspace_id, asked, at FROM launches \
+             WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND (?3 IS NULL OR launch = ?3) \
+             AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) ORDER BY at, launch",
+        )?;
+        let rows = statement.query_map(params![way, machine, launch, agent, request], |row| {
+            Ok((
+                Launch {
+                    way: row.get(0)?,
+                    machine: row.get(1)?,
+                    launch: row.get(2)?,
+                    caller: row.get(3)?,
+                    kind: row.get(4)?,
+                    project: row.get(5)?,
+                    state: row.get(6)?,
+                    request: row.get::<_, Option<i64>>(7)?.map(|n| n as u64),
+                    agent: row.get(8)?,
+                    workspace: row.get(9)?,
+                    workspace_id: row.get(10)?,
+                    asked: Value::Null,
+                    at: row.get::<_, i64>(12)? as u64,
+                },
+                row.get::<_, String>(11)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut launch, asked) = row?;
+            launch.asked = serde_json::from_str(&asked)?;
+            Ok(launch)
+        })
+        .collect()
+    }
+
+    /// The launches `out` the tree of this machine shows under their pilot, oldest first, each with
+    /// the kind and the time of the last delivery it sent its caller here (stored under
+    /// `<launch>-…`): those that started a session there, not refused, not handed to the user,
+    /// and not ended, unless it ended on a report and the agent that started it lives. In one
+    /// read: every launch ever made is never read.
+    pub fn launches_shown(&self) -> Result<Vec<(Launch, Option<Heard>)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT l.way, l.machine, l.launch, l.caller, l.kind, l.project, l.state, l.request, \
+             l.agent, l.workspace, l.workspace_id, l.asked, l.at, h.kind, h.created_at \
+             FROM launches l LEFT JOIN deliveries h ON h.rowid = (SELECT d.rowid FROM deliveries d \
+             WHERE d.agent = l.caller AND substr(d.id, 1, length(l.launch) + 1) = l.launch || '-' \
+             ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1) \
+             WHERE l.way = 'out' AND l.agent IS NOT NULL AND l.state != 'refused' \
+             AND l.kind != 'handed' AND (l.state != 'ended' OR (h.kind = 'child-report' \
+             AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = l.caller \
+             AND a.state IN ('ended', 'failed')))) ORDER BY l.at, l.launch",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                Launch {
+                    way: row.get(0)?,
+                    machine: row.get(1)?,
+                    launch: row.get(2)?,
+                    caller: row.get(3)?,
+                    kind: row.get(4)?,
+                    project: row.get(5)?,
+                    state: row.get(6)?,
+                    request: row.get::<_, Option<i64>>(7)?.map(|n| n as u64),
+                    agent: row.get(8)?,
+                    workspace: row.get(9)?,
+                    workspace_id: row.get(10)?,
+                    asked: Value::Null,
+                    at: row.get::<_, i64>(12)? as u64,
+                },
+                row.get::<_, String>(11)?,
+                row.get::<_, Option<String>>(13)?
+                    .zip(row.get::<_, Option<i64>>(14)?.map(|at| at as u64)),
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut launch, asked, heard) = row?;
+            launch.asked = serde_json::from_str(&asked)?;
+            Ok((launch, heard))
+        })
+        .collect()
+    }
+
+    /// The led session of the launch `launch` (`way`, with the machine of key `machine`) was
+    /// detached by the user: it is theirs, as a session handed over is, and its caller reaches it
+    /// no more as the session it started. `asked.detached` tells it from a session handed over at
+    /// its launch, which still writes to its launcher as the session it started.
+    pub fn hand_launch(&mut self, way: &str, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET kind = 'handed', asked = json_set(asked, '$.detached', \
+             json('true')) WHERE way = ?1 AND machine = ?2 AND launch = ?3 AND kind = 'led'",
+            params![way, machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the pilot of another machine of the led session of the launch `launch` still
+    /// follows it here: `on`, `paused` or `ended`, as that pilot's machine said it.
+    pub fn follow_launch(&mut self, machine: &str, launch: &str, following: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.following', ?3) WHERE way = 'in' \
+             AND machine = ?1 AND launch = ?2",
+            params![machine, launch, following],
+        )?;
+        Ok(())
+    }
+
+    /// Ends the launch `out` `launch` to `machine`: the session it started there ended, and counts
+    /// in no cap here any more.
+    pub fn end_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET state = 'ended' WHERE way = 'out' AND machine = ?1 \
+             AND launch = ?2 AND state != 'refused'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// Settles the launch `out` `launch` to `machine`, held for the user there, as their answer
+    /// came: `started` or `refused`. Only a launch not settled yet, still `accepted` when the
+    /// answer came before its place was recorded: an answer sent again changes nothing. A launch
+    /// started told it is refused ended there: it is `ended`.
+    pub fn decide_launch(&mut self, machine: &str, launch: &str, state: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET state = CASE WHEN state = 'started' THEN 'ended' ELSE ?3 END \
+             WHERE way = 'out' AND machine = ?1 AND launch = ?2 \
+             AND (state IN ('held', 'accepted') OR (state = 'started' AND ?3 = 'refused'))",
+            params![machine, launch, state],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps `list`, the sessions the machine of key `machine` (named `name`) told at `at`, in
+    /// place of the one it told before. The projects it told apart (`keep_machine_projects`) stay.
+    pub fn keep_machine_sessions(
+        &mut self,
+        machine: &str,
+        name: &str,
+        list: &Value,
+        at: u64,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let mut list = list.clone();
+        let before: Option<String> = transaction
+            .query_row(
+                "SELECT list FROM machine_sessions WHERE machine = ?1",
+                params![machine],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // What the machine says beside its sessions stays until it says it again.
+        let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
+        for part in ["projects", "pilots"] {
+            let kept = before.as_ref().and_then(|before| before.get(part).cloned());
+            if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
+                list.entry(part).or_insert(kept);
+            }
+        }
+        transaction.execute(
+            "INSERT INTO machine_sessions (machine, name, list, at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (machine) DO UPDATE SET name = ?2, list = ?3, at = ?4",
+            params![machine, name, list.to_string(), at as i64],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Keeps `projects`, the projects the machine of key `machine` (named `name`) told at `at`,
+    /// beside the sessions it told (none yet when this is the first it says).
+    pub fn keep_machine_projects(
+        &mut self,
+        machine: &str,
+        name: &str,
+        projects: &Value,
+        at: u64,
+    ) -> Result<()> {
+        self.keep_machine_part(machine, name, "projects", projects, at)
+    }
+
+    /// Keeps `value` as the `part` of the list of the machine of key `machine` (named `name`), told
+    /// at `at` beside the sessions it told (none yet when this is the first it says): its
+    /// `projects`, or the `pilots` of another machine of its led sessions.
+    pub fn keep_machine_part(
+        &mut self,
+        machine: &str,
+        name: &str,
+        part: &str,
+        value: &Value,
+        at: u64,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let before: Option<String> = transaction
+            .query_row(
+                "SELECT list FROM machine_sessions WHERE machine = ?1",
+                params![machine],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut list = before
+            .and_then(|before| serde_json::from_str::<Value>(&before).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({"sessions": []}));
+        list[part] = value.clone();
+        transaction.execute(
+            "INSERT INTO machine_sessions (machine, name, list, at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (machine) DO UPDATE SET name = ?2, list = ?3",
+            params![machine, name, list.to_string(), at as i64],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forgets the list of each machine but those of keys `machines`: the others left the members or
+    /// are no runner any more.
+    pub fn forget_machine_sessions_except(&mut self, machines: &[String]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let kept: Vec<String> = {
+            let mut statement = transaction.prepare("SELECT machine FROM machine_sessions")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for machine in kept.iter().filter(|machine| !machines.contains(machine)) {
+            transaction.execute(
+                "DELETE FROM machine_sessions WHERE machine = ?1",
+                params![machine],
+            )?;
+        }
+        // The ghosts of its sessions go with it, those of a machine that never listed included.
+        transaction.execute(
+            "DELETE FROM ghosts WHERE machine NOT IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(machines)?],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Keeps what the machine of key `machine` sent of its session's ghost (`part`), at `at`:
+    /// its events after those kept (the last `most_events` kept), its view, or its end. A ghost
+    /// it holds no row of yet is made only while that machine has fewer than `most_sessions`:
+    /// whether it was kept.
+    pub fn keep_ghost(
+        &mut self,
+        machine: &str,
+        part: &GhostPart,
+        at: u64,
+        most_sessions: usize,
+        most_events: usize,
+    ) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        if part.gone {
+            transaction.execute(
+                "DELETE FROM ghosts WHERE machine = ?1 AND session = ?2",
+                params![machine, part.session],
+            )?;
+            transaction.commit()?;
+            return Ok(true);
+        }
+        let known: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ghosts WHERE machine = ?1 AND session = ?2)",
+            params![machine, part.session],
+            |row| row.get(0),
+        )?;
+        if !known {
+            let held: i64 = transaction.query_row(
+                "SELECT count(*) FROM ghosts WHERE machine = ?1",
+                params![machine],
+                |row| row.get(0),
+            )?;
+            if held as usize >= most_sessions {
+                return Ok(false);
+            }
+        }
+        transaction.execute(
+            "INSERT INTO ghosts (machine, session, view, earlier, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (machine, session) DO UPDATE SET view = coalesce(?3, view), \
+             earlier = coalesce(?6, earlier), at = ?5",
+            params![
+                machine,
+                part.session,
+                part.view.map(Value::to_string),
+                part.earlier.unwrap_or(false),
+                at as i64,
+                part.earlier,
+            ],
+        )?;
+        if part.reset {
+            transaction.execute(
+                "DELETE FROM ghost_events WHERE machine = ?1 AND session = ?2",
+                params![machine, part.session],
+            )?;
+        }
+        for event in part.events {
+            transaction.execute(
+                "INSERT OR IGNORE INTO ghost_events (machine, session, seq, event) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    machine,
+                    part.session,
+                    event["seq"].as_u64().unwrap_or_default() as i64,
+                    event.to_string()
+                ],
+            )?;
+        }
+        let trimmed = transaction.execute(
+            "DELETE FROM ghost_events WHERE machine = ?1 AND session = ?2 AND seq <= \
+             (SELECT seq FROM ghost_events WHERE machine = ?1 AND session = ?2 \
+              ORDER BY seq DESC LIMIT 1 OFFSET ?3)",
+            params![machine, part.session, most_events as i64],
+        )?;
+        if trimmed > 0 {
+            transaction.execute(
+                "UPDATE ghosts SET earlier = 1 WHERE machine = ?1 AND session = ?2",
+                params![machine, part.session],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// The ghost of the session `session` of the machine of key `machine`, if this machine holds
+    /// one.
+    pub fn ghost(&self, machine: &str, session: &str) -> Result<Option<Ghost>> {
+        let row: Option<(Option<String>, bool)> = self
+            .connection
+            .query_row(
+                "SELECT view, earlier FROM ghosts WHERE machine = ?1 AND session = ?2",
+                params![machine, session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((view, earlier)) = row else {
+            return Ok(None);
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT event FROM ghost_events WHERE machine = ?1 AND session = ?2 ORDER BY seq",
+        )?;
+        let events = statement
+            .query_map(params![machine, session], |row| row.get::<_, String>(0))?
+            .map(|event| Ok(serde_json::from_str(&event?)?))
+            .collect::<Result<Vec<Value>>>()?;
+        Ok(Some(Ghost {
+            events,
+            earlier,
+            view: view.map(|view| serde_json::from_str(&view)).transpose()?,
+        }))
+    }
+
+    /// The view of each ghost of the machine of key `machine` that has one, by its session: what
+    /// that machine's window shows of its tree, read without its events.
+    pub fn ghost_views(&self, machine: &str) -> Result<Vec<(String, Value)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session, view FROM ghosts WHERE machine = ?1 AND view IS NOT NULL \
+             ORDER BY session",
+        )?;
+        let rows = statement.query_map(params![machine], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (session, view) = row?;
+            Ok((session, serde_json::from_str(&view)?))
+        })
+        .collect()
+    }
+
+    /// The last event this machine holds of each ghost of the machine of key `machine`: where
+    /// each catches up from.
+    pub fn ghost_cursors(&self, machine: &str) -> Result<Vec<(String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT g.session, coalesce(max(e.seq), 0) FROM ghosts g LEFT JOIN ghost_events e \
+             ON e.machine = g.machine AND e.session = g.session WHERE g.machine = ?1 \
+             GROUP BY g.session ORDER BY g.session",
+        )?;
+        let rows = statement.query_map(params![machine], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Each other machine's list as it last told it: its key, its name, the list, and when.
+    pub fn machine_sessions(&self) -> Result<Vec<(String, String, Value, u64)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT machine, name, list, at FROM machine_sessions ORDER BY name")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? as u64,
+            ))
+        })?;
+        rows.map(|row| {
+            let (machine, name, list, at) = row?;
+            Ok((machine, name, serde_json::from_str(&list)?, at))
+        })
+        .collect()
+    }
+
+    /// Keeps a message for another machine, after those kept before it; one of an id kept already
+    /// is not kept again.
+    pub fn keep_outgoing(&mut self, outgoing: &Outgoing) -> Result<()> {
+        insert_outgoing(&self.connection, outgoing)
+    }
+
+    /// The messages kept for `machine` (any, when `None`), in the order they are sent.
+    pub fn outgoing(&self, machine: Option<&str>) -> Result<Vec<Outgoing>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT seq, id, machine, name, launch, message, back, at FROM outbox \
+             WHERE ?1 IS NULL OR machine = ?1 ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![machine], |row| {
+            Ok((
+                Outgoing {
+                    seq: row.get(0)?,
+                    id: row.get(1)?,
+                    machine: row.get(2)?,
+                    name: row.get(3)?,
+                    launch: row.get(4)?,
+                    message: Value::Null,
+                    back: row.get(6)?,
+                    at: row.get::<_, i64>(7)? as u64,
+                },
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut outgoing, message) = row?;
+            outgoing.message = serde_json::from_str(&message)?;
+            Ok(outgoing)
+        })
+        .collect()
+    }
+
+    /// The message kept as `id` is now `message`, its commits gone back already.
+    pub fn sent_back_outgoing(&mut self, id: &str, message: &Value) -> Result<()> {
+        self.connection.execute(
+            "UPDATE outbox SET message = ?2, back = 0 WHERE id = ?1",
+            params![id, message.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the message kept as `id`: the other machine took it.
+    pub fn forget_outgoing(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Keeps `outgoing` in the place of the messages kept as `forgotten`, in one transaction: a
+    /// keep the store refuses forgets none of them.
+    pub fn replace_outgoing(&mut self, forgotten: &[String], outgoing: &Outgoing) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for id in forgotten {
+            transaction.execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        }
+        insert_outgoing(&transaction, outgoing)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forgets the messages kept since before `before`, and gives them.
+    pub fn drop_outgoing_before(&mut self, before: u64) -> Result<Vec<Outgoing>> {
+        let old: Vec<Outgoing> = self
+            .outgoing(None)?
+            .into_iter()
+            .filter(|outgoing| outgoing.at < before)
+            .collect();
+        for outgoing in &old {
+            self.forget_outgoing(&outgoing.id)?;
+        }
+        Ok(old)
+    }
+
+    /// Forgets a launch.
+    pub fn forget_launch(&mut self, way: &str, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM launches WHERE way = ?1 AND machine = ?2 AND launch = ?3",
+            params![way, machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// The keys of the drafts the composers hold.
+    pub fn draft_keys(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT key FROM drafts ORDER BY key")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The window's own state: each key with its JSON value.
+    pub fn window_state(&self) -> Result<Vec<(String, Value)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT key, value FROM window_state ORDER BY key")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (key, value) = row?;
+            Ok((key, serde_json::from_str(&value)?))
+        })
+        .collect()
+    }
+
+    /// Keeps `value` for `key` of the window's state; `None` forgets it.
+    pub fn set_window_state(&mut self, key: &str, value: Option<&Value>) -> Result<()> {
+        match value {
+            Some(value) => self.connection.execute(
+                "INSERT INTO window_state (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT (key) DO UPDATE SET value = ?2",
+                params![key, value.to_string()],
+            )?,
+            None => self
+                .connection
+                .execute("DELETE FROM window_state WHERE key = ?1", params![key])?,
+        };
+        Ok(())
     }
 
     /// The user takes the leave back, with its `leave.withdrawn` event; `None` when there was
@@ -2775,6 +4446,164 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(items)
+    }
+
+    /// One item of the project as it is kept, without its checks; none when it is not kept.
+    pub fn item(
+        &self,
+        project: &str,
+        kind: &str,
+        repository: &str,
+        key: &str,
+    ) -> Result<Option<Item>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, kind, source, repository, key, title, state, author, assignees, \
+             labels, url, updated_at, seen_at, mine, details FROM items WHERE project = ?1 \
+             AND kind = ?2 AND repository = ?3 AND key = ?4",
+        )?;
+        Ok(statement
+            .query_row(params![project, kind, repository, key], item_row)
+            .optional()?)
+    }
+
+    /// One item of the project by its kind and key, with its checks: the repository's when one is
+    /// named, else the most recently changed of that key.
+    pub fn item_by_key(
+        &self,
+        project: &str,
+        kind: &str,
+        repository: Option<&str>,
+        key: &str,
+    ) -> Result<Option<Item>> {
+        let item = self
+            .connection
+            .query_row(
+                "SELECT project, kind, source, repository, key, title, state, author, assignees, \
+                 labels, url, updated_at, seen_at, mine, details FROM items WHERE project = ?1 \
+                 AND kind = ?2 AND key = ?3 AND (?4 IS NULL OR repository = ?4) \
+                 ORDER BY updated_at DESC LIMIT 1",
+                params![project, kind, key, repository],
+                item_row,
+            )
+            .optional()?;
+        self.with_checks(item)
+    }
+
+    /// The pull request of `branch` (its `details.head`), not from a fork, in `repositories` when
+    /// some are named: an open one first, else the most recently changed.
+    pub fn pull_of_branch(
+        &self,
+        project: &str,
+        branch: &str,
+        repositories: &[String],
+    ) -> Result<Option<Item>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, kind, source, repository, key, title, state, author, assignees, \
+             labels, url, updated_at, seen_at, mine, details FROM items WHERE project = ?1 \
+             AND kind = 'pull' AND json_extract(details, '$.head') = ?2 \
+             AND json_extract(details, '$.cross') IS NOT 1 \
+             ORDER BY state NOT IN ('open', 'draft'), updated_at DESC",
+        )?;
+        let found = statement
+            .query_map(params![project, branch], item_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .find(|item| repositories.is_empty() || repositories.contains(&item.repository));
+        self.with_checks(found)
+    }
+
+    fn with_checks(&self, item: Option<Item>) -> Result<Option<Item>> {
+        let Some(mut item) = item else {
+            return Ok(None);
+        };
+        let mut checks = self.connection.prepare_cached(
+            "SELECT name, state, started_at, ended_at, link, outcome FROM item_checks \
+             WHERE project = ?1 AND kind = ?2 AND repository = ?3 AND key = ?4 ORDER BY position",
+        )?;
+        item.checks = checks
+            .query_map(
+                params![item.project, item.kind, item.repository, item.key],
+                |row| {
+                    Ok(Check {
+                        name: row.get(0)?,
+                        state: row.get(1)?,
+                        started_at: row.get(2)?,
+                        ended_at: row.get(3)?,
+                        link: row.get(4)?,
+                        outcome: row.get(5)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(item))
+    }
+
+    /// What the session took in hand and the subject last said of it (`agent_subjects`).
+    pub fn agent_subject(&self, agent: &str) -> Result<(Value, Value)> {
+        let found: Option<(String, Option<String>)> = self
+            .connection
+            .query_row(
+                "SELECT held, shown FROM agent_subjects WHERE agent = ?1",
+                params![agent],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let parse = |text: Option<String>| {
+            text.and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null)
+        };
+        Ok(match found {
+            Some((held, shown)) => (parse(Some(held)), parse(shown)),
+            None => (Value::Null, Value::Null),
+        })
+    }
+
+    /// Keeps what the session holds now.
+    pub fn set_agent_held(&mut self, agent: &str, held: &Value) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO agent_subjects (agent, held) VALUES (?1, ?2) \
+             ON CONFLICT (agent) DO UPDATE SET held = excluded.held",
+            params![agent, held.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps what the session holds now, with the event `name` of `data` that tells it, in one
+    /// transaction.
+    pub fn set_agent_held_told(
+        &mut self,
+        agent: &str,
+        held: &Value,
+        name: &str,
+        data: Value,
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO agent_subjects (agent, held) VALUES (?1, ?2) \
+             ON CONFLICT (agent) DO UPDATE SET held = excluded.held",
+            params![agent, held.to_string()],
+        )?;
+        let event = append_agent_event(&transaction, agent, name, data)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// Keeps the subject said now, with its `agent.updated` event, in one transaction.
+    pub fn set_agent_subject_shown(&mut self, agent: &str, shown: &Value) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO agent_subjects (agent, held, shown) VALUES (?1, 'null', ?2) \
+             ON CONFLICT (agent) DO UPDATE SET shown = excluded.shown",
+            params![agent, shown.to_string()],
+        )?;
+        let event = append_agent_event(
+            &transaction,
+            agent,
+            "agent.updated",
+            json!({"agent": agent, "subject": shown}),
+        )?;
+        transaction.commit()?;
+        Ok(event)
     }
 
     /// Stores what a round read, each item in place of the one it was, with its checks, and the
@@ -2959,7 +4788,7 @@ impl Store {
         }
         self.connection.execute(
             "INSERT INTO posts (project, source, repository, key, kind, comment_id, \
-             fingerprint, posted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             fingerprint, posted_at, agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 post.project,
                 post.source,
@@ -2968,7 +4797,8 @@ impl Store {
                 post.kind,
                 post.comment_id,
                 post.fingerprint,
-                post.posted_at
+                post.posted_at,
+                post.agent
             ],
         )?;
         Ok(())
@@ -3039,7 +4869,7 @@ impl Store {
         key: &str,
     ) -> Result<Vec<Post>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT kind, comment_id, fingerprint, posted_at FROM posts WHERE project = ?1 \
+            "SELECT kind, comment_id, fingerprint, posted_at, agent FROM posts WHERE project = ?1 \
              AND source = ?2 AND repository = ?3 AND key = ?4 ORDER BY id",
         )?;
         let rows = statement.query_map(params![project, source, repository, key], |row| {
@@ -3052,6 +4882,7 @@ impl Store {
                 comment_id: row.get(1)?,
                 fingerprint: row.get(2)?,
                 posted_at: row.get(3)?,
+                agent: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -3091,8 +4922,9 @@ impl Store {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO turn_usage (agent, title, session, project, workspace, provider, \
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
-                 cache_write, reasoning, cost_usd) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 cache_write, reasoning, cost_usd, tuning, effort, purpose, review) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+                 ?18, ?19, ?20, ?21)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -3113,7 +4945,11 @@ impl Store {
                     used.cache_read,
                     used.cache_write,
                     used.reasoning,
-                    used.cost_usd
+                    used.cost_usd,
+                    row.tuning,
+                    row.effort,
+                    row.purpose,
+                    row.review
                 ])?;
             }
         }
@@ -3123,12 +4959,34 @@ impl Store {
 
     /// Every row of the turns' usage, in the order they were recorded.
     pub fn turn_usage(&self) -> Result<Vec<TurnUsage>> {
-        let mut statement = self.connection.prepare_cached(
+        self.turn_usage_where("1", params![])
+    }
+
+    /// The rows of the turns that started in `[since, until)`, of `project` or of every project,
+    /// in the order they were recorded.
+    pub fn turn_usage_between(
+        &self,
+        project: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> Result<Vec<TurnUsage>> {
+        self.turn_usage_where(
+            "started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR project = ?3)",
+            params![since, until, project],
+        )
+    }
+
+    fn turn_usage_where(
+        &self,
+        filter: &str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<TurnUsage>> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
-             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd \
-             FROM turn_usage ORDER BY id",
-        )?;
-        let rows = statement.query_map([], |row| {
+             ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
+             tuning, effort, purpose, review FROM turn_usage WHERE {filter} ORDER BY id"
+        ))?;
+        let rows = statement.query_map(values, |row| {
             Ok(TurnUsage {
                 agent: row.get(0)?,
                 title: row.get(1)?,
@@ -3149,16 +5007,83 @@ impl Store {
                     reasoning: row.get(15)?,
                     cost_usd: row.get(16)?,
                 },
+                tuning: row.get(17)?,
+                effort: row.get(18)?,
+                purpose: row.get(19)?,
+                review: row.get(20)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The branch of each workspace of `project` (of every project when `None`), by project and
+    /// name, and whether it is still there: a removed one has the last branch its events say, the
+    /// one it was created with or the one a switch or a rename gave it since.
+    pub fn workspace_branches(
+        &self,
+        project: Option<&str>,
+    ) -> Result<HashMap<(String, String), (String, bool)>> {
+        let mut branches = HashMap::new();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(data, '$.project'), json_extract(data, '$.workspace'), \
+             json_extract(data, '$.branch') FROM events INDEXED BY events_by_name \
+             WHERE name IN ('workspace.created', 'workspace.changed') \
+             AND (?1 IS NULL OR json_extract(data, '$.project') = ?1) ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            if let (Some(project), Some(name), Some(branch)) = row? {
+                branches.insert((project, name), (branch, false));
+            }
+        }
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, name, branch FROM workspaces WHERE ?1 IS NULL OR project = ?1",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            let (project, name, branch) = row?;
+            branches.insert((project, name), (branch, true));
+        }
+        Ok(branches)
+    }
+
+    /// The branches of `project` (of every project when `None`) a pull request from them was
+    /// merged, as its forge was last read, by project and branch. A pull request from a fork is
+    /// no work of a workspace's branch.
+    pub fn merged_branches(&self, project: Option<&str>) -> Result<HashSet<(String, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT project, json_extract(details, '$.head') FROM items \
+             WHERE kind = 'pull' AND state = 'merged' \
+             AND json_extract(details, '$.cross') IS NOT 1 \
+             AND (?1 IS NULL OR project = ?1)",
+        )?;
+        let rows = statement.query_map(params![project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut merged = HashSet::new();
+        for row in rows {
+            if let (project, Some(head)) = row? {
+                merged.insert((project, head));
+            }
+        }
+        Ok(merged)
+    }
+
     /// The turns of a session, each once whatever the models it used: its agent and its start and
-    /// end, in milliseconds.
+    /// end, in milliseconds. A judgement of its calls or a compaction of its agents is counted in
+    /// it but is none of its agents' turns.
     pub fn turns_of_session(&self, session: &str) -> Result<Vec<(String, u64, u64)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT agent, started_at, ended_at FROM turn_usage WHERE session = ?1 \
+             AND coalesce(purpose, '') NOT IN ('judge', 'compaction') \
              GROUP BY agent, started_at, ended_at ORDER BY started_at",
         )?;
         let rows = statement.query_map(params![session], |row| {
@@ -3272,9 +5197,20 @@ impl Store {
 
     /// The children of the project that have not ended: what its children cap counts.
     pub fn live_children(&self, project: &str) -> Result<usize> {
+        // A child another machine launched here has no parent here (one whose code is on its way
+        // counts already), and one an agent of this machine launched on another counts while its
+        // parent lives, until its end comes back (`docs/remote.md`, "Starting a session on another
+        // machine").
         let count: u64 = self.connection.query_row(
-            "SELECT count(*) FROM agents WHERE project = ?1 AND parent IS NOT NULL \
-             AND state NOT IN ('ended', 'failed')",
+            "SELECT (SELECT count(*) FROM agents WHERE project = ?1 \
+             AND state NOT IN ('ended', 'failed') AND (parent IS NOT NULL OR id IN \
+             (SELECT agent FROM launches WHERE way = 'in' AND kind = 'child' AND agent IS NOT NULL))) \
+             + (SELECT count(*) FROM launches WHERE way = 'in' AND kind = 'child' \
+             AND project = ?1 AND agent IS NULL AND state IN ('held', 'accepted')) \
+             + (SELECT count(*) FROM launches JOIN agents ON agents.id = launches.caller \
+             WHERE launches.way = 'out' AND launches.kind = 'child' AND launches.project = ?1 \
+             AND launches.state NOT IN ('refused', 'ended') \
+             AND agents.state NOT IN ('ended', 'failed'))",
             params![project],
             |row| row.get(0),
         )?;
@@ -3411,8 +5347,8 @@ impl Store {
     pub fn events_named(&self, names: &[&str], after: u64) -> Result<Vec<Event>> {
         let marks = vec!["?"; names.len()].join(", ");
         let mut statement = self.connection.prepare(&format!(
-            "SELECT seq, at, name, data FROM events WHERE seq > ?1 AND name IN ({marks}) \
-             ORDER BY seq"
+            "SELECT seq, at, name, data FROM events INDEXED BY events_by_name \
+             WHERE seq > ?1 AND name IN ({marks}) ORDER BY seq"
         ))?;
         let values = std::iter::once(rusqlite::types::Value::from(after as i64)).chain(
             names
@@ -3433,6 +5369,321 @@ impl Store {
             )
             .optional()?
             .transpose()
+    }
+
+    /// Keeps a notification, unless one is kept for its `source` already: its id, `None` for a
+    /// source seen before.
+    pub fn add_notification(&self, new: &NewNotification) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "INSERT INTO notifications (at, kind, source, session, project, workspace, title, \
+                 excerpt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (source) DO NOTHING RETURNING id",
+                params![
+                    new.at,
+                    new.kind,
+                    new.source,
+                    new.session,
+                    new.project,
+                    new.workspace,
+                    new.title,
+                    new.excerpt
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The notifications, oldest first: with `after`, the first `limit` numbered after it;
+    /// without, the last `limit` of all. `unread` leaves out those read.
+    pub fn notifications(
+        &self,
+        after: Option<u64>,
+        limit: usize,
+        unread: bool,
+    ) -> Result<Vec<Notification>> {
+        let filter = if unread { "AND read_at IS NULL" } else { "" };
+        let columns =
+            "id, at, kind, session, project, workspace, title, excerpt, read_at, resolved";
+        let found = match after {
+            Some(after) => {
+                let mut statement = self.connection.prepare(&format!(
+                    "SELECT {columns} FROM notifications WHERE id > ?1 {filter} \
+                     ORDER BY id LIMIT ?2"
+                ))?;
+                statement
+                    .query_map(params![after, limit as i64], notification_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let mut statement = self.connection.prepare(&format!(
+                    "SELECT {columns} FROM notifications WHERE 1 = 1 {filter} \
+                     ORDER BY id DESC LIMIT ?1"
+                ))?;
+                let mut found = statement
+                    .query_map(params![limit as i64], notification_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                found.reverse();
+                found
+            }
+        };
+        Ok(found)
+    }
+
+    /// How many notifications are unread: those that wait for the user, and the others.
+    pub fn unread_notifications(&self) -> Result<(usize, usize)> {
+        let waits = notification::NEEDS_YOU
+            .iter()
+            .map(|kind| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = |wait: bool| -> Result<usize> {
+            Ok(self.connection.query_row(
+                &format!(
+                    "SELECT count(*) FROM notifications WHERE read_at IS NULL \
+                     AND kind {} IN ({waits})",
+                    if wait { "" } else { "NOT" }
+                ),
+                [],
+                |row| row.get(0),
+            )?)
+        };
+        Ok((count(true)?, count(false)?))
+    }
+
+    /// Marks notifications read at `now`: the numbers of those that changed.
+    pub fn read_notifications(&self, which: notification::Which, now: u64) -> Result<Vec<u64>> {
+        // `?1` is the time; what selects the rows numbers its own from `?2`.
+        let (condition, mut values): (String, Vec<rusqlite::types::Value>) = match which {
+            notification::Which::All => ("1 = 1".into(), Vec::new()),
+            notification::Which::Session(session) => {
+                ("session = ?2".into(), vec![session.to_owned().into()])
+            }
+            notification::Which::Ids(ids) => {
+                let marks: Vec<String> = (0..ids.len()).map(|n| format!("?{}", n + 2)).collect();
+                (
+                    format!("id IN ({})", marks.join(", ")),
+                    ids.iter().map(|id| (*id as i64).into()).collect(),
+                )
+            }
+        };
+        values.insert(0, (now as i64).into());
+        let mut statement = self.connection.prepare(&format!(
+            "UPDATE notifications SET read_at = ?1 WHERE read_at IS NULL AND {condition} \
+             RETURNING id"
+        ))?;
+        let mut changed = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                row.get::<_, u64>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        changed.sort_unstable();
+        Ok(changed)
+    }
+
+    /// What answered the notification of `source` resolves it, and reads it: its number, `None`
+    /// when there is no such row or it was resolved already.
+    pub fn resolve_notification(&self, source: &str, now: u64) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE notifications SET resolved = 1, read_at = coalesce(read_at, ?2) \
+                 WHERE source = ?1 AND resolved = 0 RETURNING id",
+                params![source, now],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The sources of the notifications of `kind` still waiting for their answer.
+    pub fn unresolved_notifications(&self, kind: &str) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT source FROM notifications WHERE kind = ?1 AND resolved = 0 ORDER BY id",
+        )?;
+        let found = statement
+            .query_map([kind], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(found)
+    }
+
+    /// Forgets the notifications older than 30 days, then all but the newest 1,000: how many
+    /// went.
+    pub fn prune_notifications(&self, now: u64) -> Result<usize> {
+        let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
+        let old = self
+            .connection
+            .execute("DELETE FROM notifications WHERE at < ?1", [oldest])?;
+        let many = self.connection.execute(
+            "DELETE FROM notifications WHERE id NOT IN \
+             (SELECT id FROM notifications ORDER BY id DESC LIMIT ?1)",
+            [notification::KEPT_ROWS as i64],
+        )?;
+        Ok(old + many)
+    }
+
+    /// The last event the notifications were made of, `None` before the first.
+    pub fn notification_cursor(&self) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT seq FROM notification_cursor WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Moves the cursor to `seq`, never back: two readers that each read an older cursor leave
+    /// the furthest.
+    pub fn set_notification_cursor(&self, seq: u64) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO notification_cursor (id, seq) VALUES (1, ?1) \
+             ON CONFLICT (id) DO UPDATE SET seq = max(seq, excluded.seq)",
+            [seq],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the rows of what waited for the user at the upgrade were made.
+    pub fn notifications_seeded(&self) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT seeded FROM notification_cursor WHERE id = 1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub fn set_notifications_seeded(&self) -> Result<()> {
+        self.connection.execute(
+            "UPDATE notification_cursor SET seeded = 1 WHERE id = 1 AND seeded = 0",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a new finding with its first occurrence: its id.
+    pub fn add_finding(
+        &mut self,
+        kind: finding::Kind,
+        title: &str,
+        expected: &str,
+        first: &finding::NewOccurrence,
+    ) -> Result<u64> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO findings (kind, title, expected) VALUES (?1, ?2, ?3)",
+            params![kind.name(), title, expected],
+        )?;
+        let id = transaction.last_insert_rowid() as u64;
+        add_occurrence_row(&transaction, id, first)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    /// Adds an occurrence to a finding: `None` when there is no such finding.
+    pub fn add_occurrence(
+        &mut self,
+        finding: u64,
+        occurrence: &finding::NewOccurrence,
+    ) -> Result<Option<u64>> {
+        let transaction = self.connection.transaction()?;
+        let known = transaction
+            .query_row(
+                "SELECT 1 FROM findings WHERE id = ?1",
+                [finding],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if known.is_none() {
+            return Ok(None);
+        }
+        let id = add_occurrence_row(&transaction, finding, occurrence)?;
+        transaction.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Every finding, the oldest first, each with its occurrences in the order they came.
+    pub fn findings(&self) -> Result<Vec<Finding>> {
+        let mut found = self
+            .connection
+            .prepare("SELECT id, title, expected, filed, kind FROM findings ORDER BY id")?;
+        let mut all: Vec<Finding> = found
+            .query_map([], |row| {
+                Ok(Finding {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    expected: row.get(2)?,
+                    count: 0,
+                    first_at: 0,
+                    last_at: 0,
+                    filed: row.get(3)?,
+                    // Only a kind's own name is ever written.
+                    kind: finding::Kind::of(&row.get::<_, String>(4)?).unwrap_or_default(),
+                    occurrences: Vec::new(),
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut rows = self.connection.prepare(
+            "SELECT finding, id, at, session, called, happened, differs, task \
+             FROM finding_occurrences ORDER BY id",
+        )?;
+        let occurrences = rows.query_map([], |row| {
+            Ok((
+                row.get::<_, u64>(0)?,
+                finding::Occurrence {
+                    id: row.get(1)?,
+                    at: row.get(2)?,
+                    session: row.get(3)?,
+                    called: row.get(4)?,
+                    happened: row.get(5)?,
+                    differs: row.get(6)?,
+                    task: row.get(7)?,
+                },
+            ))
+        })?;
+        for row in occurrences {
+            let (of, occurrence) = row?;
+            if let Some(finding) = all.iter_mut().find(|finding| finding.id == of) {
+                finding.occurrences.push(occurrence);
+            }
+        }
+        for finding in &mut all {
+            finding.count = finding.occurrences.len();
+            finding.first_at = finding.occurrences.first().map_or(0, |o| o.at);
+            finding.last_at = finding.occurrences.last().map_or(0, |o| o.at);
+        }
+        Ok(all)
+    }
+
+    /// Marks a finding filed, with the address of its issue: whether there was such a finding.
+    pub fn file_finding(&self, id: u64, issue: &str) -> Result<bool> {
+        Ok(self.connection.execute(
+            "UPDATE findings SET filed = ?2 WHERE id = ?1",
+            params![id, issue],
+        )? > 0)
+    }
+
+    /// Whether `prune_notifications` would forget any: read, so that a keeper with nothing to do
+    /// writes nothing.
+    pub fn prunable_notifications(&self, now: u64) -> Result<bool> {
+        let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1) \
+             OR (SELECT count(*) FROM notifications) > ?2",
+            params![oldest, notification::KEPT_ROWS as i64],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// How many rows were written since the store was opened: what a reader at rest checks
+    /// it leaves alone.
+    pub fn changes_made(&self) -> u64 {
+        self.connection.total_changes()
     }
 
     /// The number of the last event, 0 when there is none.
@@ -3726,6 +5977,70 @@ impl Space<'_> {
     }
 }
 
+/// Keeps `outgoing` after the messages kept before it; one of an id kept already is not kept again.
+fn insert_outgoing(connection: &Connection, outgoing: &Outgoing) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO outbox (id, machine, name, launch, message, back, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            outgoing.id,
+            outgoing.machine,
+            outgoing.name,
+            outgoing.launch,
+            outgoing.message.to_string(),
+            outgoing.back,
+            outgoing.at as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records a launch, in place of the one of the same name with the same machine: a launch `in`
+/// already recorded keeps its workspace, its name and its id, as `place_launch` alone writes them.
+/// A launch `out` the user's answer settled (`decide_launch`) is never made held again by the
+/// record of its place, which may come after that answer.
+fn insert_launch(connection: &Connection, launch: &Launch) -> Result<()> {
+    connection.execute(
+        "INSERT INTO launches (way, machine, launch, caller, kind, project, state, request, \
+         agent, workspace, workspace_id, asked, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+         ON CONFLICT (way, machine, launch) DO UPDATE SET caller = excluded.caller, \
+         kind = excluded.kind, project = excluded.project, \
+         state = CASE WHEN launches.way = 'out' AND excluded.state IN ('held', 'accepted') \
+         AND launches.state IN ('started', 'refused', 'ended') THEN launches.state \
+         ELSE excluded.state END, \
+         request = excluded.request, agent = excluded.agent, \
+         workspace = CASE WHEN launches.way = 'in' THEN launches.workspace \
+         ELSE excluded.workspace END, asked = excluded.asked, at = excluded.at",
+        params![
+            launch.way,
+            launch.machine,
+            launch.launch,
+            launch.caller,
+            launch.kind,
+            launch.project,
+            launch.state,
+            launch.request.map(|n| n as i64),
+            launch.agent,
+            launch.workspace,
+            launch.workspace_id,
+            serde_json::to_string(&launch.asked)?,
+            launch.at as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The launches made of the workspace `workspace`, removed now, no longer name it: a workspace
+/// made later may take its name and its id.
+fn forget_launches_workspace(connection: &Connection, workspace: i64) -> Result<()> {
+    connection.execute(
+        "UPDATE launches SET workspace = NULL, workspace_id = NULL WHERE workspace_id = ?1",
+        params![workspace],
+    )?;
+    Ok(())
+}
+
 fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Event> {
     let at = now_ms();
     let text = serde_json::to_string(&data)?;
@@ -3760,6 +6075,42 @@ fn append_agent_event(
         )?;
     }
     Ok(event)
+}
+
+/// An exception of `agent`'s from `rule, why, request, granted_at, repository, branch, pull,
+/// head, blocks`.
+fn exception_row(agent: &str, row: &rusqlite::Row) -> rusqlite::Result<Exception> {
+    Ok(Exception {
+        agent: agent.to_owned(),
+        rule: row.get(0)?,
+        why: row.get(1)?,
+        request: row.get(2)?,
+        granted_at: row.get(3)?,
+        scope: Scope {
+            repository: row.get(4)?,
+            branch: row.get(5)?,
+            pull: row.get(6)?,
+            head: row.get(7)?,
+            blocks: row.get(8)?,
+        },
+    })
+}
+
+fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
+    let kind: String = row.get(2)?;
+    Ok(Notification {
+        id: row.get(0)?,
+        at: row.get(1)?,
+        needs_you: notification::NEEDS_YOU.contains(&kind.as_str()),
+        kind,
+        session: row.get(3)?,
+        project: row.get(4)?,
+        workspace: row.get(5)?,
+        title: row.get(6)?,
+        excerpt: row.get(7)?,
+        read_at: row.get(8)?,
+        resolved: row.get::<_, i64>(9)? != 0,
+    })
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {
@@ -4029,6 +6380,27 @@ fn path_text(path: &Path) -> Result<&str> {
     })
 }
 
+fn add_occurrence_row(
+    connection: &Connection,
+    finding: u64,
+    occurrence: &finding::NewOccurrence,
+) -> Result<u64> {
+    connection.execute(
+        "INSERT INTO finding_occurrences (finding, at, session, called, happened, differs, task) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            finding,
+            occurrence.at,
+            occurrence.session,
+            occurrence.called,
+            occurrence.happened,
+            occurrence.differs,
+            occurrence.task
+        ],
+    )?;
+    Ok(connection.last_insert_rowid() as u64)
+}
+
 fn migrate(connection: &mut Connection) -> Result<()> {
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -4058,6 +6430,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         transaction.execute_batch(migration)?;
     }
     transaction.execute_batch(EXTENSION_MIGRATIONS)?;
+    transaction.execute_batch(REMOTE_CHILDREN_DEPTH)?;
     if alpha {
         transaction.execute_batch(
             "INSERT INTO extension_migrations (name, applied) \
@@ -4076,6 +6449,228 @@ mod tests {
     use crate::approval;
     use crate::workspace::{Base, Worktree};
     use serde_json::json;
+
+    fn noted(store: &Store, source: &str, at: u64, session: &str, kind: &str) -> u64 {
+        store
+            .add_notification(&NewNotification {
+                at,
+                kind: kind.into(),
+                source: source.into(),
+                session: Some(session.into()),
+                project: Some("app".into()),
+                workspace: None,
+                title: "Failed".into(),
+                excerpt: "it broke".into(),
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_notification_is_kept_once_for_its_source() {
+        let store = Store::open_in_memory().unwrap();
+        noted(&store, "event:1", 10, "s1", "failure");
+        let again = store
+            .add_notification(&NewNotification {
+                at: 11,
+                kind: "failure".into(),
+                source: "event:1".into(),
+                session: None,
+                project: None,
+                workspace: None,
+                title: "Failed".into(),
+                excerpt: String::new(),
+            })
+            .unwrap();
+        assert_eq!(again, None);
+        assert_eq!(store.notifications(None, 10, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reading_marks_by_ids_by_session_or_all_and_counts_what_waits_apart() {
+        let store = Store::open_in_memory().unwrap();
+        let a = noted(&store, "request:1", 10, "s1", "request");
+        let b = noted(&store, "event:2", 11, "s1", "failure");
+        let c = noted(&store, "event:3", 12, "s2", "report");
+        assert_eq!(store.unread_notifications().unwrap(), (1, 2));
+
+        assert_eq!(
+            store
+                .read_notifications(notification::Which::Ids(&[a]), 20)
+                .unwrap(),
+            [a]
+        );
+        assert_eq!(store.unread_notifications().unwrap(), (0, 2));
+        // Read once: nothing changes again, and the time stays the first one.
+        assert!(
+            store
+                .read_notifications(notification::Which::Session("s1"), 30)
+                .unwrap()
+                == [b]
+        );
+        let read = store.notifications(None, 10, false).unwrap();
+        assert_eq!(read[0].read_at, Some(20));
+        assert_eq!(read[1].read_at, Some(30));
+        assert_eq!(
+            store
+                .read_notifications(notification::Which::All, 40)
+                .unwrap(),
+            [c]
+        );
+        assert_eq!(store.unread_notifications().unwrap(), (0, 0));
+        assert!(store.notifications(None, 10, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolving_reads_and_happens_once() {
+        let store = Store::open_in_memory().unwrap();
+        let a = noted(&store, "request:1", 10, "s1", "request");
+        assert_eq!(
+            store.resolve_notification("request:1", 20).unwrap(),
+            Some(a)
+        );
+        assert_eq!(store.resolve_notification("request:1", 30).unwrap(), None);
+        assert_eq!(store.resolve_notification("request:9", 30).unwrap(), None);
+        let row = &store.notifications(None, 10, false).unwrap()[0];
+        assert!(row.resolved);
+        assert_eq!(row.read_at, Some(20));
+        assert!(
+            store
+                .unresolved_notifications("request")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn notifications_are_listed_after_a_number_and_limited() {
+        let store = Store::open_in_memory().unwrap();
+        let ids: Vec<u64> = (1..=5)
+            .map(|n| noted(&store, &format!("event:{n}"), n, "s1", "failure"))
+            .collect();
+        let last = store.notifications(None, 2, false).unwrap();
+        assert_eq!(last.iter().map(|n| n.id).collect::<Vec<_>>(), ids[3..]);
+        let next = store.notifications(Some(ids[0]), 2, false).unwrap();
+        assert_eq!(next.iter().map(|n| n.id).collect::<Vec<_>>(), ids[1..3]);
+    }
+
+    #[test]
+    fn notifications_are_kept_thirty_days_or_a_thousand_whichever_is_less() {
+        let store = Store::open_in_memory().unwrap();
+        let day = 24 * 3_600_000;
+        let now = 100 * day;
+        noted(&store, "event:old", now - 31 * day, "s1", "failure");
+        noted(&store, "event:edge", now - 29 * day, "s1", "failure");
+        assert_eq!(store.prune_notifications(now).unwrap(), 1);
+        assert_eq!(store.notifications(None, 10, false).unwrap().len(), 1);
+        for n in 0..1100 {
+            noted(&store, &format!("event:{n}"), now, "s1", "report");
+        }
+        store.prune_notifications(now).unwrap();
+        let kept = store.notifications(None, 5000, false).unwrap();
+        assert_eq!(kept.len(), notification::KEPT_ROWS);
+        // The newest are the ones kept.
+        assert_eq!(kept.last().unwrap().id, 1102);
+    }
+
+    #[test]
+    fn the_notification_cursor_is_kept() {
+        let store = Store::open_in_memory().unwrap();
+        // The migration starts it at the last event there was: none in a new store.
+        assert_eq!(store.notification_cursor().unwrap(), Some(0));
+        store.set_notification_cursor(7).unwrap();
+        store.set_notification_cursor(9).unwrap();
+        assert_eq!(store.notification_cursor().unwrap(), Some(9));
+    }
+
+    #[test]
+    fn the_notification_cursor_never_goes_back() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_notification_cursor(9).unwrap();
+        store.set_notification_cursor(7).unwrap();
+        assert_eq!(store.notification_cursor().unwrap(), Some(9));
+    }
+
+    /// The plan of each statement `read` runs, as `EXPLAIN QUERY PLAN` says it.
+    fn plans_of(store: &mut Store, read: impl FnOnce(&Store) -> Result<()>) -> Vec<String> {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&ran);
+        store
+            .connection
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(statement, _) = event {
+                        let sql = statement
+                            .expanded_sql()
+                            .unwrap_or_else(|| statement.sql().into_owned());
+                        into.lock().unwrap().push(sql);
+                    }
+                }),
+            )
+            .unwrap();
+        read(store).unwrap();
+        store
+            .connection
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let ran = std::mem::take(&mut *ran.lock().unwrap());
+        ran.iter()
+            .map(|sql| {
+                let mut plan = store
+                    .connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let lines = plan
+                    .query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|line| line.unwrap())
+                    .collect::<Vec<_>>();
+                format!("{sql}\n{}", lines.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_reads_of_events_by_name_use_an_index() {
+        let mut store = Store::open_in_memory().unwrap();
+        let plans = plans_of(&mut store, |store| {
+            store.events_named(&["vault.asked", "vault.ask_joined"], 0)?;
+            store.events_named(&["agent.reported"], 1_000)?;
+            store.last_event_named("provider.judge_changed")?;
+            store.workspace_branches(None)?;
+            store.workspace_branches(Some("app"))?;
+            Ok(())
+        });
+        let of_the_log: Vec<_> = plans
+            .iter()
+            .filter(|plan| plan.contains("FROM events"))
+            .collect();
+        assert_eq!(of_the_log.len(), 5, "{plans:#?}");
+        for plan in of_the_log {
+            assert!(plan.contains("USING INDEX events_by_name"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction.commit().unwrap();
+        connection
+            .execute_batch("CREATE INDEX events_by_name ON events (name, seq);")
+            .unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    }
 
     #[test]
     fn a_new_store_is_brought_to_the_last_schema() {
@@ -4160,6 +6755,7 @@ mod tests {
             comment_id: comment_id.map(str::to_owned),
             fingerprint: fingerprint.map(str::to_owned),
             posted_at: 7,
+            agent: None,
         }
     }
 
@@ -4194,6 +6790,27 @@ mod tests {
                 .posts("other", "github", "acme/app", "12")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_change_an_agent_made_is_kept_with_the_agent() {
+        let store = Store::open_in_memory().unwrap();
+        let change = Post {
+            kind: "change".into(),
+            fingerprint: Some("state:closed".into()),
+            agent: Some("agent-1".into()),
+            ..a_post("change", None, None)
+        };
+        store.add_post(&change).unwrap();
+        store.add_post(&change).unwrap();
+
+        let posts = store.posts("app", "github", "acme/app", "12").unwrap();
+
+        assert_eq!(
+            posts,
+            [change.clone(), change],
+            "a change is one record each time"
         );
     }
 
@@ -4260,15 +6877,16 @@ mod tests {
                 base: Base {
                     branch: "main".into(),
                     remote: "origin".into(),
-                    urls: vec!["https://git.example.com/acme/app.git".into()],
                     reference: "refs/remotes/origin/main".into(),
                     commit: "0123abcd".into(),
                     fetched_now: true,
                     fetched_at: Some(1_792_843_730_000),
                     note: None,
+                    fetch: None,
                 },
                 resumed: false,
                 resumed_branch: None,
+                laid: None,
             }],
             steps: vec![
                 Step {
@@ -4279,6 +6897,7 @@ mod tests {
                     failure: None,
                     started_at: None,
                     ended_at: None,
+                    duration_ms: None,
                 },
                 Step {
                     position: 1,
@@ -4292,6 +6911,7 @@ mod tests {
                     failure: None,
                     started_at: None,
                     ended_at: None,
+                    duration_ms: None,
                 },
             ],
             ticket: None,
@@ -4371,6 +6991,65 @@ mod tests {
             .set_ticket(id, None, ("workspace.ticket", json!({"ticket": null})))
             .unwrap();
         assert_eq!(store.workspace_by_id(id).unwrap().ticket, None);
+    }
+
+    #[test]
+    fn a_step_naming_worktree_in_its_text_is_replaced_once_not_kept() {
+        let mut store = Store::open_in_memory().unwrap();
+        let step = |position, action| Step {
+            position,
+            repository: None,
+            action,
+            state: StepState::Pending,
+            failure: None,
+            started_at: None,
+            ended_at: None,
+            duration_ms: None,
+        };
+        let mut workspace = a_workspace();
+        // Steps whose JSON holds "worktree" without being one.
+        workspace.steps.push(step(
+            2,
+            Action::Copy {
+                globs: vec!["worktree".into()],
+            },
+        ));
+        workspace.steps.push(step(
+            3,
+            Action::Run {
+                line: "git worktree prune".into(),
+                task: Some("worktree".into()),
+                time_limit: 60,
+            },
+        ));
+        let (id, _) = store
+            .create_workspace(&workspace, ("workspace.created", json!({})))
+            .unwrap();
+        let laid = [step(
+            0,
+            Action::Copy {
+                globs: vec!["worktree".into()],
+            },
+        )];
+
+        assert!(store.replace_pending_steps(id, &laid).unwrap());
+
+        let actions: Vec<Action> = store
+            .workspace_by_id(id)
+            .unwrap()
+            .steps
+            .into_iter()
+            .map(|step| step.action)
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                Action::Worktree,
+                Action::Copy {
+                    globs: vec!["worktree".into()]
+                }
+            ]
+        );
     }
 
     #[test]
@@ -4551,6 +7230,44 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_kept_before_the_kinds_is_a_bug_and_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        // The schema just before the migration that keeps a finding's kind, wherever it sits.
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN kind TEXT NOT NULL DEFAULT 'bug'"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        old.execute_batch(
+            "INSERT INTO findings (title, expected, filed) VALUES \
+             ('Empty list', 'tickets', NULL), ('Odd refusal', 'a write', 'issue 12');
+             INSERT INTO finding_occurrences (finding, at, session, called, happened, differs) \
+             VALUES (1, 100, 'a1', 'tickets list', 'empty', NULL), \
+             (1, 200, 'a2', 'tickets list', 'empty again', 'after a retry'), \
+             (2, 300, 'a1', 'fs_write', 'refused', NULL);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let all = serde_json::to_value(store.findings().unwrap()).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        assert_eq!(all[0]["kind"], "bug");
+        assert_eq!(all[1]["kind"], "bug");
+        assert_eq!(all[1]["filed"], "issue 12");
+        assert_eq!(all[0]["count"], 2);
+        assert_eq!(all[0]["occurrences"][1]["differs"], "after a retry");
+        assert_eq!(all[0]["occurrences"][1]["task"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn a_store_of_the_previous_schema_takes_when_each_workspace_was_ready_from_its_events() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("flottille.db");
@@ -4649,6 +7366,25 @@ mod tests {
             (reset.steps[0].started_at, reset.steps[0].ended_at),
             (None, None)
         );
+    }
+
+    #[test]
+    fn a_step_keeps_how_long_it_took_and_forgets_it_when_it_goes_back_to_pending() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = store
+            .create_workspace(&a_workspace(), ("workspace.created", json!({})))
+            .unwrap();
+
+        store.set_step_duration(id, 0, 1_234).unwrap();
+        let timed = store.workspace_by_id(id).unwrap();
+        store
+            .reset_steps(id, &[0], ("workspace.resumed", json!({})))
+            .unwrap();
+        let reset = store.workspace_by_id(id).unwrap();
+
+        assert_eq!(timed.steps[0].duration_ms, Some(1_234));
+        assert_eq!(timed.steps[1].duration_ms, None, "a step that did not end");
+        assert_eq!(reset.steps[0].duration_ms, None);
     }
 
     #[test]
@@ -4844,6 +7580,55 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_ends_is_not_kept() {
+        let mut store = Store::open_in_memory().unwrap();
+        let made = |id: &str, parent: Option<&str>, depth: u32, led: bool| Agent {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            depth,
+            led,
+            launched_by: led.then(|| "root00000000".to_owned()),
+            reopens: true,
+            native_id: Some(format!("session-{id}")),
+            ..an_agent()
+        };
+        // A root, its local child, a child of an agent of another machine (no parent here,
+        // below depth 0) and a session led by an agent (a root: its pilot is not its parent).
+        let agents = [
+            made("root00000000", None, 0, false),
+            made("local0000000", Some("root00000000"), 1, false),
+            made("remote000000", None, 1, false),
+            made("led000000000", None, 0, true),
+        ];
+        for agent in &agents {
+            store
+                .create_agent(agent, ("agent.created", json!({})))
+                .unwrap();
+        }
+
+        for agent in &agents {
+            let ended = AgentChange {
+                state: Some(AgentState::Ended),
+                ..AgentChange::default()
+            };
+            store.change_agent(&agent.id, ended, None).unwrap();
+        }
+
+        let reopens = |id: &str| store.agent(id).unwrap().unwrap().reopens;
+        assert!(!reopens("local0000000"));
+        assert!(!reopens("remote000000"));
+        assert!(reopens("root00000000"));
+        assert!(reopens("led000000000"));
+        let kept: Vec<_> = store
+            .kept_sessions()
+            .unwrap()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(kept, ["led000000000", "root00000000"]);
+    }
+
+    #[test]
     fn a_leave_is_granted_only_while_both_sessions_are_live() {
         let mut store = Store::open_in_memory().unwrap();
         let writer = an_agent();
@@ -4868,6 +7653,172 @@ mod tests {
         let (leave, event) = store.grant_leave(&writer.id, &session.id, 8).unwrap();
         assert_eq!(leave.map(|l| l.request), Some(8));
         assert_eq!(event.unwrap().name, "leave.granted");
+    }
+
+    #[test]
+    fn a_store_of_the_alpha_with_exceptions_of_no_scope_migrates_and_grants_one() {
+        // `session_exceptions` as the pre-release v0.4.1-alpha.feat-1220-one-off-exception.37
+        // made it, its last migration.
+        const RELEASED: &str = "
+    CREATE TABLE session_exceptions (
+        agent      TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+        rule       TEXT NOT NULL,
+        why        TEXT NOT NULL,
+        request    INTEGER NOT NULL,
+        granted_at INTEGER NOT NULL,
+        PRIMARY KEY (agent, rule)
+    ) STRICT;
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        let previous = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("CREATE TABLE session_exceptions"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.execute_batch(RELEASED).unwrap();
+        old.pragma_update(None, "user_version", previous + 1)
+            .unwrap();
+        drop(old);
+
+        let mut store = Store::open(&path).unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        let scope = Scope {
+            repository: ".".into(),
+            branch: "app/login".into(),
+            pull: Some(12),
+            head: Some("1111111111111111111111111111111111111111".into()),
+            blocks: Some("its checks fail (secrets)".into()),
+        };
+        let (granted, _) = store
+            .grant_exception(&agent.id, "merge-blocked", "a check refuses it", 4, &scope)
+            .unwrap();
+
+        assert!(granted.is_some());
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let listed = store.exceptions_of(&agent.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].scope, scope);
+    }
+
+    #[test]
+    fn an_exception_lasts_while_its_session_does_and_is_its_own() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        let mut other = an_agent();
+        other.id = "other0000000".into();
+        for agent in [&agent, &other] {
+            store
+                .create_agent(agent, ("agent.created", json!({})))
+                .unwrap();
+        }
+
+        let scope = Scope {
+            repository: ".".into(),
+            branch: "app/login".into(),
+            ..Scope::default()
+        };
+        let (granted, event) = store
+            .grant_exception(&agent.id, "force-push", "a check refuses it", 4, &scope)
+            .unwrap();
+        assert_eq!(granted.map(|e| e.request), Some(4));
+        assert_eq!(event.unwrap().name, "exception.granted");
+        assert!(store.exception(&agent.id, "force-push").unwrap().is_some());
+        assert!(!store.exception(&other.id, "force-push").unwrap().is_some());
+        assert!(
+            !store
+                .exception(&agent.id, "merge-blocked")
+                .unwrap()
+                .is_some()
+        );
+        // Given again for that rule, the new one replaces it: its Allow is never lost.
+        let wider = Scope {
+            branch: "app/other".into(),
+            ..scope.clone()
+        };
+        let (again, event) = store
+            .grant_exception(&agent.id, "force-push", "again", 5, &wider)
+            .unwrap();
+        assert_eq!(again.map(|e| e.request), Some(5));
+        assert_eq!(event.unwrap().name, "exception.granted");
+        let listed = store.exceptions_of(&agent.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].why, "again");
+        assert_eq!(listed[0].scope, wider);
+
+        let (withdrawn, event) = store.withdraw_exception(&agent.id, "force-push").unwrap();
+        assert_eq!(withdrawn.map(|e| e.rule).as_deref(), Some("force-push"));
+        assert_eq!(event.unwrap().name, "exception.withdrawn");
+        assert_eq!(
+            store.withdraw_exception(&agent.id, "force-push").unwrap(),
+            (None, None)
+        );
+
+        // The end of the session takes it, even to be resumed; an ended one gets none.
+        store
+            .grant_exception(
+                &agent.id,
+                "force-push",
+                "a check refuses it",
+                6,
+                &Scope::default(),
+            )
+            .unwrap();
+        let ended = AgentChange {
+            state: Some(AgentState::Ended),
+            ..AgentChange::default()
+        };
+        store.change_agent(&agent.id, ended, None).unwrap();
+        assert!(!store.exception(&agent.id, "force-push").unwrap().is_some());
+        assert_eq!(
+            store
+                .grant_exception(&agent.id, "force-push", "x", 7, &Scope::default())
+                .unwrap(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_draft_is_replaced_in_one_step_and_says_the_pictures_it_no_longer_holds() {
+        let mut store = Store::open_in_memory().unwrap();
+        let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            store
+                .set_draft("session:a", "one", Some(&names(&["a.png", "b.png"])))
+                .unwrap(),
+            (true, vec![])
+        );
+        // No pictures given: it keeps the ones it has.
+        assert_eq!(
+            store.set_draft("session:a", "two", None).unwrap(),
+            (true, vec![])
+        );
+        assert_eq!(
+            store.draft("session:a").unwrap(),
+            Some(("two".into(), names(&["a.png", "b.png"])))
+        );
+        // Others given: the ones it no longer holds are said, to be removed once this is over.
+        assert_eq!(
+            store
+                .set_draft("session:a", "three", Some(&names(&["b.png", "c.png"])))
+                .unwrap(),
+            (true, names(&["a.png"]))
+        );
+        // Nothing left to send: the draft is forgotten, with all its pictures.
+        assert_eq!(
+            store
+                .set_draft("session:a", "  ", Some(&names(&[])))
+                .unwrap(),
+            (false, names(&["b.png", "c.png"]))
+        );
+        assert_eq!(store.draft("session:a").unwrap(), None);
+        assert!(store.draft_keys().unwrap().is_empty());
     }
 
     #[test]
@@ -5126,10 +8077,10 @@ mod tests {
     #[test]
     fn processes_are_recorded_with_their_start_time_and_forgotten() {
         let store = Store::open_in_memory().unwrap();
-        store.add_process(4242, 77, "a").unwrap();
-        store.add_process(4343, 78, "b").unwrap();
+        store.add_process(4242, 77, "a", "b1").unwrap();
+        store.add_process(4343, 78, "b", "b1").unwrap();
         store.remove_process(4242).unwrap();
-        assert_eq!(store.processes().unwrap(), [(4343, 78)]);
+        assert_eq!(store.processes().unwrap(), [(4343, 78, "b1".to_owned())]);
     }
 
     #[test]
@@ -5507,6 +8458,46 @@ mod tests {
             .unwrap();
         assert_eq!(ids(store.user_runs_of("app", 30, 100).unwrap()), ["r2"]);
         assert!(store.agents_with_runs().unwrap().is_empty());
+
+        // A task's runs: those running, and those ended since a time, newest first.
+        let runs = store.task_runs("app", "test", 0, 5).unwrap();
+        assert!(runs.iter().all(|r| r.output.is_empty()), "{runs:?}");
+        // Dismissed from the list of commands, it ran all the same.
+        assert_eq!(ids(runs), ["r2", "r1"]);
+        // The limit is of the ended ones: a running run is always read.
+        assert_eq!(
+            ids(store.task_runs("app", "test", 0, 1).unwrap()),
+            ["r2", "r1"]
+        );
+        assert_eq!(ids(store.task_runs("app", "test", 0, 0).unwrap()), ["r2"]);
+        let later = now_ms() + 60_000;
+        assert_eq!(
+            ids(store.task_runs("app", "test", later, 5).unwrap()),
+            ["r2"]
+        );
+        assert!(store.task_runs("app", "build", 0, 5).unwrap().is_empty());
+        let going = store.running_task_runs("app").unwrap();
+        assert_eq!(ids(going), ["r2"]);
+    }
+
+    #[test]
+    fn the_runs_of_a_task_are_read_by_their_index_and_never_with_their_output() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!TASK_RUN_COLUMNS.contains("output"), "{TASK_RUN_COLUMNS}");
+        let plan: Vec<String> = store
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE project = 'app' AND name = 'test'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("runs_by_task")),
+            "{plan:?}"
+        );
     }
 
     #[test]
@@ -6403,8 +9394,16 @@ mod tests {
         assert_eq!(read.output, "ok\n");
         assert!(read.ended_at.is_some());
         assert!(store.running_runs().unwrap().is_empty());
-        store.add_run_process(4242, 7, "r1").unwrap();
-        assert_eq!(store.run_processes().unwrap(), [(4242, 7)]);
+        store.add_run_process(4242, 7, "r1", "b1").unwrap();
+        assert_eq!(
+            store.run_processes().unwrap(),
+            [RunProcess {
+                pid: 4242,
+                started: 7,
+                run: "r1".into(),
+                boot: "b1".into()
+            }]
+        );
         store.remove_run_process(4242).unwrap();
         assert!(store.run_processes().unwrap().is_empty());
     }
@@ -7379,6 +10378,10 @@ mod tests {
                 reasoning: None,
                 cost_usd: Some(0.0125),
             },
+            tuning: "filtered,outline".into(),
+            effort: Some("xhigh".into()),
+            purpose: Some("review".into()),
+            review: Some("p1".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -7390,6 +10393,75 @@ mod tests {
 
         assert_eq!(store.agent(&agent.id).unwrap(), None);
         assert_eq!(store.turn_usage().unwrap(), [row]);
+    }
+
+    #[test]
+    fn a_turn_recorded_before_the_tuning_reads_as_none_on() {
+        let store = Store::open_in_memory().unwrap();
+        // What the daemon wrote before the column: no tuning named.
+        store
+            .connection
+            .execute(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason) VALUES ('a', 'a', 'app', 'claude', 'lead', 5, 6, 'end_turn')",
+                [],
+            )
+            .unwrap();
+
+        let rows = store.turn_usage_between(Some("app"), 0, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tuning, "");
+        // Nor its effort nor its purpose: unknown, never none.
+        assert_eq!(
+            (rows[0].effort.as_deref(), rows[0].purpose.as_deref()),
+            (None, None)
+        );
+        assert!(
+            store
+                .turn_usage_between(Some("app"), 6, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .turn_usage_between(Some("other"), 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_turns_of_a_session_leave_out_its_judgements_and_compactions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let row = |agent: &str, purpose: &str, at: u64| TurnUsage {
+            agent: agent.into(),
+            title: None,
+            session: "s1".into(),
+            project: "app".into(),
+            workspace: None,
+            provider: "claude".into(),
+            role: agent.into(),
+            started_at: at,
+            ended_at: at + 1,
+            stop_reason: "end_turn".into(),
+            used: Used::default(),
+            tuning: String::new(),
+            effort: Some(String::new()),
+            purpose: Some(purpose.into()),
+            review: None,
+        };
+        store
+            .record_turn_usage(&[
+                row("s1", "session", 10),
+                row("judge", "judge", 11),
+                row("compactor", "compaction", 20),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            store.turns_of_session("s1").unwrap(),
+            [("s1".to_owned(), 10, 11)]
+        );
     }
 
     #[test]
@@ -7410,5 +10482,820 @@ mod tests {
 
         store.set_service_writer("mongo", None).unwrap();
         assert_eq!(store.service_writer("mongo").unwrap(), None);
+    }
+
+    fn a_launch_in() -> Launch {
+        Launch {
+            way: "in".into(),
+            machine: "0123456789ab".into(),
+            launch: "first".into(),
+            caller: "caller".into(),
+            kind: "led".into(),
+            project: "app".into(),
+            state: "held".into(),
+            request: None,
+            agent: None,
+            workspace: None,
+            workspace_id: None,
+            asked: json!({}),
+            at: 1,
+        }
+    }
+
+    /// A store at `path` holding `agents` (id, parent, depth) and, for each `(agent, kind, caller
+    /// depth)`, a launch `in` that started it: an agent of another machine's, as a release of
+    /// before stored it.
+    fn stored_tree(
+        path: &Path,
+        agents: &[(&str, Option<&str>, u32)],
+        launched: &[(&str, &str, Option<u32>)],
+    ) {
+        let mut store = Store::open(path).unwrap();
+        for (id, parent, _) in agents {
+            let agent = Agent {
+                id: (*id).into(),
+                parent: parent.map(Into::into),
+                ..an_agent()
+            };
+            store
+                .create_agent(&agent, ("agent.created", json!({"agent": id})))
+                .unwrap();
+        }
+        for (number, (agent, kind, depth)) in launched.iter().enumerate() {
+            let asked = match depth {
+                Some(depth) => json!({"asked": {"depth": depth}}),
+                None => json!({"asked": {}}),
+            };
+            store
+                .record_launch(&Launch {
+                    launch: format!("launch-{number}"),
+                    kind: (*kind).into(),
+                    state: "started".into(),
+                    agent: Some((*agent).into()),
+                    asked,
+                    ..a_launch_in()
+                })
+                .unwrap();
+        }
+        // The depths as that release left them, which the store's own writes never set so.
+        for (id, _, depth) in agents {
+            store
+                .connection
+                .execute(
+                    "UPDATE agents SET depth = ?1 WHERE id = ?2",
+                    params![depth, id],
+                )
+                .unwrap();
+        }
+    }
+
+    fn depths(path: &Path, ids: &[&str]) -> Vec<u32> {
+        let store = Store::open(path).unwrap();
+        ids.iter()
+            .map(|id| store.agent(id).unwrap().unwrap().depth)
+            .collect()
+    }
+
+    #[test]
+    fn a_remote_child_a_beta_moved_alone_takes_its_local_children_one_lower() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        // The beta put the remote child at depth 1 and left its local child at 1.
+        stored_tree(
+            &path,
+            &[("remote", None, 1), ("local", Some("remote"), 1)],
+            &[("remote", "child", None)],
+        );
+
+        assert_eq!(depths(&path, &["remote", "local"]), [1, 2]);
+    }
+
+    #[test]
+    fn a_remote_child_of_a_caller_below_its_root_takes_the_caller_s_depth_plus_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        stored_tree(
+            &path,
+            &[("remote", None, 0), ("local", Some("remote"), 1)],
+            &[("remote", "child", Some(2))],
+        );
+
+        assert_eq!(depths(&path, &["remote", "local"]), [3, 4]);
+    }
+
+    #[test]
+    fn the_remote_children_s_depths_never_lower_a_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        stored_tree(
+            &path,
+            &[("remote", None, 3), ("local", Some("remote"), 5)],
+            &[("remote", "child", Some(1))],
+        );
+
+        assert_eq!(depths(&path, &["remote", "local"]), [3, 5]);
+    }
+
+    #[test]
+    fn the_remote_children_s_depths_never_move_a_root_of_this_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        // A root the user started, its child, and a session another machine's agent led here:
+        // roots all but the child, which no launch of a child names.
+        stored_tree(
+            &path,
+            &[
+                ("root", None, 0),
+                ("child", Some("root"), 1),
+                ("led", None, 0),
+            ],
+            &[("led", "led", Some(0))],
+        );
+
+        assert_eq!(depths(&path, &["root", "child", "led"]), [0, 1, 0]);
+    }
+
+    #[test]
+    fn the_remote_children_s_depths_are_set_once_however_often_the_store_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        stored_tree(
+            &path,
+            &[
+                ("remote", None, 0),
+                ("local", Some("remote"), 1),
+                ("below", Some("local"), 2),
+            ],
+            &[("remote", "child", None)],
+        );
+
+        let first = depths(&path, &["remote", "local", "below"]);
+        let second = depths(&path, &["remote", "local", "below"]);
+
+        assert_eq!(first, [1, 2, 3]);
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn a_launch_update_never_resurrects_a_workspace_id_cleared_since() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = store
+            .create_workspace(&a_workspace(), ("workspace.created", json!({})))
+            .unwrap();
+        let stale = a_launch_in();
+        assert_eq!(store.add_launch(&stale, 8, 4).unwrap(), None);
+        store
+            .connection
+            .execute(
+                "UPDATE launches SET workspace = 'login', workspace_id = ?1",
+                params![id],
+            )
+            .unwrap();
+        // What a write that read the launch before the removal still holds.
+        let stale = Launch {
+            workspace: Some("login".into()),
+            workspace_id: Some(id),
+            state: "started".into(),
+            ..stale
+        };
+        store
+            .remove_workspace(id, ("workspace.removed", json!({})))
+            .unwrap();
+
+        store.record_launch(&stale).unwrap();
+
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(read.state, "started");
+        assert_eq!((read.workspace.as_deref(), read.workspace_id), (None, None));
+    }
+
+    #[test]
+    fn a_store_that_shipped_the_launches_table_without_a_workspace_id_gains_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let old = Connection::open(&path).unwrap();
+        let previous = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("ADD COLUMN workspace_id"))
+            .unwrap();
+        for migration in &MIGRATIONS[..previous] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", previous).unwrap();
+        // The table as an alpha of this branch made it: no `workspace_id`.
+        let columns: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('launches') WHERE name = 'workspace_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 0, "the earlier schema already has the column");
+        old.execute_batch(
+            "INSERT INTO launches (way, machine, launch, caller, kind, project, state, asked, at) \
+             VALUES ('in', '0123456789ab', 'first', 'caller', 'led', 'app', 'held', '{}', 1);",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let read = store.launches("in", None, LaunchFilter::All).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].workspace_id, None);
+    }
+
+    fn kept(id: &str, machine: &str, at: u64) -> Outgoing {
+        Outgoing {
+            seq: 0,
+            id: id.into(),
+            machine: machine.into(),
+            name: "pc".into(),
+            launch: "l1".into(),
+            message: json!({"deliver": {"id": id}}),
+            back: false,
+            at,
+        }
+    }
+
+    #[test]
+    fn messages_kept_for_a_machine_are_given_in_order_and_kept_once() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_outgoing(&kept("b", "m1", 1)).unwrap();
+        store.keep_outgoing(&kept("a", "m1", 2)).unwrap();
+        store.keep_outgoing(&kept("c", "m2", 3)).unwrap();
+        // The same id again: kept once, at its first place.
+        store.keep_outgoing(&kept("b", "m1", 4)).unwrap();
+
+        let ids = |store: &Store, machine| {
+            store
+                .outgoing(machine)
+                .unwrap()
+                .into_iter()
+                .map(|outgoing| outgoing.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&store, Some("m1")), ["b", "a"]);
+        assert_eq!(ids(&store, None), ["b", "a", "c"]);
+        store.forget_outgoing("b").unwrap();
+        assert_eq!(ids(&store, Some("m1")), ["a"]);
+        let dropped = store.drop_outgoing_before(3).unwrap();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].id, "a");
+        assert_eq!(ids(&store, None), ["c"]);
+    }
+
+    #[test]
+    fn a_keep_that_the_store_refuses_after_the_forget_leaves_the_waiting_message_in_place() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_outgoing(&kept("close-a1", "m1", 1)).unwrap();
+        // The store refuses every new message, as a full disk or a busy database would.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER outbox_refused BEFORE INSERT ON outbox \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+
+        let replaced = store.replace_outgoing(&["close-a1".into()], &kept("close-a1", "m1", 2));
+
+        assert!(replaced.is_err());
+        let waiting = store.outgoing(Some("m1")).unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!((waiting[0].id.as_str(), waiting[0].at), ("close-a1", 1));
+    }
+
+    #[test]
+    fn a_launch_records_a_workspace_only_while_it_exists() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = store
+            .create_workspace(&a_workspace(), ("workspace.created", json!({})))
+            .unwrap();
+        let launch = a_launch_in();
+        assert_eq!(store.add_launch(&launch, 8, 4).unwrap(), None);
+        let placed = Launch {
+            agent: Some("agent".into()),
+            ..launch.clone()
+        };
+
+        assert_eq!(
+            store.place_launch(&placed, Some(id)).unwrap(),
+            Some(Some(id))
+        );
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(
+            (read.workspace.as_deref(), read.workspace_id),
+            (Some("login"), Some(id))
+        );
+        assert_eq!(read.agent.as_deref(), Some("agent"));
+
+        // Removed before a write that still names it: nothing is recorded, never a dead id.
+        store
+            .remove_workspace(id, ("workspace.removed", json!({})))
+            .unwrap();
+        assert_eq!(store.place_launch(&placed, Some(id)).unwrap(), Some(None));
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!((read.workspace.as_deref(), read.workspace_id), (None, None));
+
+        // A launch forgotten meanwhile is not brought back.
+        store
+            .forget_launch("in", &launch.machine, &launch.launch)
+            .unwrap();
+        assert_eq!(store.place_launch(&placed, None).unwrap(), None);
+        assert!(
+            store
+                .launches("in", None, LaunchFilter::All)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_held_launch_is_settled_once_and_keeps_its_workspace_as_it_is() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = store
+            .create_workspace(&a_workspace(), ("workspace.created", json!({})))
+            .unwrap();
+        let launch = a_launch_in();
+        store.add_launch(&launch, 8, 4).unwrap();
+        store.place_launch(&launch, Some(id)).unwrap();
+
+        let settled = store.settle_launch(&launch.machine, &launch.launch, "refused");
+        assert_eq!(settled.unwrap(), Some(Some(id)));
+        // The user's answer after the end of its agent, or the reverse, settles nothing more.
+        let again = store.settle_launch(&launch.machine, &launch.launch, "started");
+        assert_eq!(again.unwrap(), None);
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(
+            (read.state.as_str(), read.workspace_id),
+            ("refused", Some(id))
+        );
+    }
+
+    fn a_launch_out(state: &str) -> Launch {
+        Launch {
+            way: "out".into(),
+            state: state.into(),
+            ..a_launch_in()
+        }
+    }
+
+    fn state_out(store: &Store) -> String {
+        store.launches("out", None, LaunchFilter::All).unwrap()[0]
+            .state
+            .clone()
+    }
+
+    #[test]
+    fn a_held_launch_decided_before_its_second_record_keeps_the_decision() {
+        for (first, decided) in [("held", "started"), ("accepted", "refused")] {
+            let mut store = Store::open_in_memory().unwrap();
+            let launch = a_launch_out(first);
+            store.record_launch(&launch).unwrap();
+            // The user there answered before the caller recorded what the launch's place said.
+            store
+                .decide_launch(&launch.machine, &launch.launch, decided)
+                .unwrap();
+            assert_eq!(state_out(&store), decided);
+
+            store.record_launch(&a_launch_out("held")).unwrap();
+
+            assert_eq!(state_out(&store), decided, "first recorded {first}");
+        }
+    }
+
+    #[test]
+    fn an_end_told_as_an_answer_on_a_started_launch_ends_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let launch = a_launch_out("held");
+        store.record_launch(&launch).unwrap();
+        store
+            .decide_launch(&launch.machine, &launch.launch, "started")
+            .unwrap();
+
+        store
+            .decide_launch(&launch.machine, &launch.launch, "refused")
+            .unwrap();
+
+        assert_eq!(state_out(&store), "ended");
+    }
+
+    #[test]
+    fn a_machine_s_projects_stay_beside_the_sessions_it_lists_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let projects = json!([{"name": "app", "remotes": ["github.com/acme/app"]}]);
+        // Its projects may come first: its list then holds no session yet.
+        store
+            .keep_machine_projects("aa", "server", &projects, 1)
+            .unwrap();
+        store
+            .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
+            .unwrap();
+        let kept = store.machine_sessions().unwrap();
+        assert_eq!(kept[0].2["projects"], projects);
+        assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
+        assert_eq!(kept[0].3, 2);
+        // A machine of before says none: its list holds no projects.
+        store
+            .keep_machine_sessions("bb", "old", &json!({"sessions": []}), 3)
+            .unwrap();
+        let old = &store.machine_sessions().unwrap()[0];
+        assert_eq!(old.1, "old");
+        assert!(old.2.get("projects").is_none());
+    }
+
+    #[test]
+    fn an_allowed_launch_whose_settings_cannot_be_laid_is_refused() {
+        let mut store = Store::open_in_memory().unwrap();
+        let launch = a_launch_in();
+        store.add_launch(&launch, 8, 4).unwrap();
+        // Only a started launch: one still held is the user's to answer.
+        store
+            .refuse_started_launch(&launch.machine, &launch.launch)
+            .unwrap();
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(read.state, launch.state);
+
+        store
+            .settle_launch(&launch.machine, &launch.launch, "started")
+            .unwrap();
+        store
+            .refuse_started_launch(&launch.machine, &launch.launch)
+            .unwrap();
+        let read = &store.launches("in", None, LaunchFilter::All).unwrap()[0];
+        assert_eq!(read.state, "refused");
+    }
+
+    /// A caller of the machine of key `machine` stood in for here.
+    fn a_stand_in(caller: &str, machine: &str) -> Agent {
+        let mut agent = an_agent();
+        agent.id = format!("{caller}@{machine}");
+        agent
+    }
+
+    #[test]
+    fn a_stand_in_is_none_of_this_machine_s_agents() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_stand_in(&a_stand_in("c0", "aa"), 64).unwrap();
+
+        assert!(store.agents().unwrap().is_empty());
+        assert!(store.live_agents().unwrap().is_empty());
+        assert!(store.agent("c0@aa").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_machine_keeps_a_bounded_number_of_stand_ins_and_forgets_the_idle_and_the_removed() {
+        let mut store = Store::open_in_memory().unwrap();
+        for caller in ["c0", "c1", "c2"] {
+            assert!(
+                store
+                    .keep_stand_in(&a_stand_in(caller, "aa"), 3)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        // A fourth caller of that machine is refused; one already kept and another machine's
+        // are taken.
+        assert!(
+            store
+                .keep_stand_in(&a_stand_in("c3", "aa"), 3)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .keep_stand_in(&a_stand_in("c0", "aa"), 3)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .keep_stand_in(&a_stand_in("c0", "bb"), 3)
+                .unwrap()
+                .is_some()
+        );
+        let local = an_agent();
+        store
+            .create_agent(&local, ("agent.created", json!({})))
+            .unwrap();
+        store.grant_leave("c0@aa", &local.id, 1).unwrap();
+        store.grant_leave("c0@bb", &local.id, 2).unwrap();
+        store.await_answer("aa", 5, &local.id).unwrap();
+        store.await_answer("bb", 6, &local.id).unwrap();
+
+        // `bb` left the members: its caller goes, with its leave and what is awaited of it.
+        assert_eq!(
+            store.forget_stand_ins(Some(&["aa".to_owned()]), 0).unwrap(),
+            1
+        );
+        assert!(store.agent("c0@bb").unwrap().is_none());
+        assert!(!store.has_leave("c0@bb", &local.id).unwrap());
+        assert!(store.has_leave("c0@aa", &local.id).unwrap());
+        assert!(!store.take_awaited("bb", 6, &local.id).unwrap());
+
+        // Idle for long: every caller goes, and what is awaited since as long.
+        let later = now_ms() + 1;
+        assert_eq!(
+            store
+                .forget_stand_ins(Some(&["aa".to_owned()]), later)
+                .unwrap(),
+            3
+        );
+        assert!(store.leaves_of(&local.id).unwrap().is_empty());
+        assert!(!store.take_awaited("aa", 5, &local.id).unwrap());
+        assert!(store.agent(&local.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_stand_in_that_leads_a_session_is_kept_while_it_does() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_stand_in(&a_stand_in("c0", "aa"), 3).unwrap();
+        store.keep_stand_in(&a_stand_in("c1", "aa"), 3).unwrap();
+        let mut led = an_agent();
+        led.launched_by = Some("c0@aa".into());
+        led.led = true;
+        store
+            .create_agent(&led, ("agent.created", json!({})))
+            .unwrap();
+
+        // Idle for long, or its machine gone: the pilot of a session stays, the other goes.
+        assert_eq!(store.forget_stand_ins(Some(&[]), now_ms() + 1).unwrap(), 1);
+        assert!(store.agent("c0@aa").unwrap().is_some());
+        assert!(store.agent("c1@aa").unwrap().is_none());
+
+        // Detached, the session still names it.
+        store
+            .change_agent(
+                &led.id,
+                AgentChange {
+                    detached_from: Some("c0@aa".into()),
+                    ..AgentChange::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.forget_stand_ins(Some(&[]), now_ms() + 1).unwrap(), 0);
+        assert!(store.agent("c0@aa").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_pilot_of_an_ended_session_leaves_the_cap_of_its_machine() {
+        let mut store = Store::open_in_memory().unwrap();
+        // 65 pilots in turn, each session it led ended before the next one comes.
+        for n in 0..65 {
+            let pilot = format!("c{n}@aa");
+            assert!(
+                store
+                    .keep_stand_in(&a_stand_in(&format!("c{n}"), "aa"), 64)
+                    .unwrap()
+                    .is_some(),
+                "pilot {n} is refused"
+            );
+            let mut led = an_agent();
+            led.id = format!("led{n}");
+            led.launched_by = Some(pilot);
+            led.led = true;
+            store
+                .create_agent(&led, ("agent.created", json!({})))
+                .unwrap();
+            store
+                .change_agent(
+                    &led.id,
+                    AgentChange {
+                        state: Some(AgentState::Ended),
+                        ..AgentChange::default()
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        // A live session's pilot still counts: 64 of them fill the cap.
+        let mut store = Store::open_in_memory().unwrap();
+        for n in 0..64 {
+            store
+                .keep_stand_in(&a_stand_in(&format!("c{n}"), "aa"), 64)
+                .unwrap();
+            let mut led = an_agent();
+            led.id = format!("led{n}");
+            led.launched_by = Some(format!("c{n}@aa"));
+            led.led = true;
+            store
+                .create_agent(&led, ("agent.created", json!({})))
+                .unwrap();
+        }
+        assert!(
+            store
+                .keep_stand_in(&a_stand_in("c64", "aa"), 64)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_ended_pilot_starts_counting_again_only_where_the_cap_has_room() {
+        let mut store = Store::open_in_memory().unwrap();
+        let lead = |store: &mut Store, name: &str, ended: bool| {
+            store.keep_stand_in(&a_stand_in(name, "aa"), 64).unwrap();
+            let mut led = an_agent();
+            led.id = format!("led-{name}");
+            led.launched_by = Some(format!("{name}@aa"));
+            led.led = true;
+            store
+                .create_agent(&led, ("agent.created", json!({})))
+                .unwrap();
+            if ended {
+                store
+                    .change_agent(
+                        &led.id,
+                        AgentChange {
+                            state: Some(AgentState::Ended),
+                            ..AgentChange::default()
+                        },
+                        None,
+                    )
+                    .unwrap();
+            }
+        };
+        // One pilot whose only session ended (it counts no more), then 64 with a live one.
+        lead(&mut store, "old", true);
+        for n in 0..64 {
+            lead(&mut store, &format!("c{n}"), false);
+        }
+        assert!(
+            !store.stand_in_fits("old@aa", 64).unwrap(),
+            "the ended pilot takes a place the cap does not have"
+        );
+        // A live pilot has its place already, and a machine with room takes the ended one.
+        assert!(store.stand_in_fits("c0@aa", 64).unwrap());
+        assert!(store.stand_in_fits("old@aa", 65).unwrap());
+    }
+
+    #[test]
+    fn a_member_list_never_read_forgets_no_machine_and_still_the_idle() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.keep_stand_in(&a_stand_in("c0", "aa"), 3).unwrap();
+        let local = an_agent();
+        store
+            .create_agent(&local, ("agent.created", json!({})))
+            .unwrap();
+        store.await_answer("aa", 5, &local.id).unwrap();
+
+        // No list: nobody left the members.
+        assert_eq!(store.forget_stand_ins(None, 0).unwrap(), 0);
+        assert!(store.agent("c0@aa").unwrap().is_some());
+
+        // Idle for long: gone all the same, with what is awaited since as long.
+        assert_eq!(store.forget_stand_ins(None, now_ms() + 1).unwrap(), 1);
+        assert!(store.agent("c0@aa").unwrap().is_none());
+        assert!(!store.take_awaited("aa", 5, &local.id).unwrap());
+    }
+
+    #[test]
+    fn a_machine_s_list_is_forgotten_when_it_leaves_the_members_or_stops_being_a_runner() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (machine, name) in [("aa", "pc"), ("bb", "server"), ("cc", "tablet")] {
+            store
+                .keep_machine_sessions(machine, name, &json!({"sessions": []}), 1)
+                .unwrap();
+        }
+        let kept = |store: &Store| -> Vec<String> {
+            store
+                .machine_sessions()
+                .unwrap()
+                .into_iter()
+                .map(|(machine, ..)| machine)
+                .collect()
+        };
+        // Only the machines still among the members keep a list.
+        store
+            .forget_machine_sessions_except(&["aa".to_owned(), "bb".to_owned()])
+            .unwrap();
+        assert_eq!(kept(&store), ["aa", "bb"]);
+        // A machine that is no runner any more is left out of the runners.
+        store
+            .forget_machine_sessions_except(&["bb".to_owned()])
+            .unwrap();
+        assert_eq!(kept(&store), ["bb"]);
+        store.forget_machine_sessions_except(&[]).unwrap();
+        assert!(kept(&store).is_empty());
+    }
+
+    fn ghost_event(seq: u64) -> Value {
+        json!({"seq": seq, "at": seq, "name": "agent.message", "data": {"agent": "s1"}})
+    }
+
+    #[test]
+    fn the_views_of_a_machine_s_ghosts_are_read_without_their_events() {
+        let mut store = Store::open_in_memory().unwrap();
+        let events = [ghost_event(1)];
+        let view = json!({"tree": [{"agent": {"id": "s1", "workspace": "login"}}]});
+        for (machine, session, view) in [
+            ("aa", "s1", Some(&view)),
+            ("aa", "s2", None),
+            ("bb", "s3", Some(&view)),
+        ] {
+            let part = GhostPart {
+                session,
+                events: &events,
+                view,
+                ..GhostPart::default()
+            };
+            store.keep_ghost(machine, &part, 1, 10, 10).unwrap();
+        }
+        // Those of the machine asked, a ghost with no view yet left out.
+        assert_eq!(
+            store.ghost_views("aa").unwrap(),
+            [("s1".to_owned(), view.clone())]
+        );
+        assert!(store.ghost_views("cc").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_ghost_keeps_the_last_events_of_its_session_and_goes_with_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let events: Vec<Value> = (1..=5).map(ghost_event).collect();
+        let part = GhostPart {
+            session: "s1",
+            events: &events,
+            earlier: Some(false),
+            view: Some(&json!({"tree": []})),
+            ..GhostPart::default()
+        };
+        assert!(store.keep_ghost("aa", &part, 1, 2, 3).unwrap());
+        let kept = store.ghost("aa", "s1").unwrap().unwrap();
+        // The last three, and it says earlier ones were not kept.
+        assert_eq!(kept.events, (3..=5).map(ghost_event).collect::<Vec<_>>());
+        assert!(kept.earlier);
+        assert_eq!(kept.view, Some(json!({"tree": []})));
+        assert_eq!(store.ghost_cursors("aa").unwrap(), [("s1".to_owned(), 5)]);
+        // An event sent again is kept once; the view stays when none comes.
+        let again = [ghost_event(5), ghost_event(6)];
+        let part = GhostPart {
+            session: "s1",
+            events: &again,
+            ..GhostPart::default()
+        };
+        store.keep_ghost("aa", &part, 2, 2, 3).unwrap();
+        let kept = store.ghost("aa", "s1").unwrap().unwrap();
+        assert_eq!(kept.events, (4..=6).map(ghost_event).collect::<Vec<_>>());
+        assert_eq!(kept.view, Some(json!({"tree": []})));
+        // A reset drops what was kept.
+        let last = [ghost_event(9)];
+        let part = GhostPart {
+            session: "s1",
+            events: &last,
+            reset: true,
+            earlier: Some(true),
+            ..GhostPart::default()
+        };
+        store.keep_ghost("aa", &part, 3, 2, 3).unwrap();
+        assert_eq!(store.ghost("aa", "s1").unwrap().unwrap().events, last);
+
+        // A machine holds as many ghosts as it lists sessions at most.
+        for session in ["s2", "s3"] {
+            let part = GhostPart {
+                session,
+                ..GhostPart::default()
+            };
+            let kept = store.keep_ghost("aa", &part, 4, 2, 3).unwrap();
+            assert_eq!(kept, session == "s2");
+        }
+        // Gone with its session, its list, or its machine.
+        let gone = GhostPart {
+            session: "s2",
+            gone: true,
+            ..GhostPart::default()
+        };
+        store.keep_ghost("aa", &gone, 5, 2, 3).unwrap();
+        assert_eq!(store.ghost("aa", "s2").unwrap(), None);
+        store
+            .keep_ghost(
+                "bb",
+                &GhostPart {
+                    session: "t1",
+                    ..GhostPart::default()
+                },
+                5,
+                2,
+                3,
+            )
+            .unwrap();
+        let gone = GhostPart {
+            session: "s1",
+            gone: true,
+            ..GhostPart::default()
+        };
+        store.keep_ghost("aa", &gone, 5, 2, 3).unwrap();
+        assert_eq!(store.ghost("aa", "s1").unwrap(), None);
+        let events: i64 = store
+            .connection
+            .query_row("SELECT count(*) FROM ghost_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 0, "its events went with it");
+        assert!(store.ghost("bb", "t1").unwrap().is_some());
+        store.forget_machine_sessions_except(&[]).unwrap();
+        assert_eq!(store.ghost("bb", "t1").unwrap(), None);
     }
 }

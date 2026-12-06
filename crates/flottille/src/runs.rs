@@ -2,8 +2,9 @@
 //! `docs/reference/hemera.md` §3 "Commands"), and the tasks the user runs from the window.
 //!
 //! A run is a line split without a shell and spawned in a session of its own, with the
-//! place's variables and an environment that keeps forges out of reach: no forge token, the forge
-//! command lines' configuration in an empty folder, and no git hook. The call waits
+//! place's variables and, in Ask and Auto, an environment that keeps forges out of reach: no forge
+//! token, the forge command lines' configuration in an empty folder, and no git hook (a run in
+//! Full gets the daemon's environment as it is, `docs/tools.md`). The call waits
 //! for its end a while, then answers that it keeps going; its output is kept (its end), masked
 //! when shown or stored.
 
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flottille_core::agent::{AgentState, new_id};
+use flottille_core::agent::{AgentState, GateMode, new_id};
 use flottille_core::approval;
 use flottille_core::command::split_line;
 use flottille_core::project::{Ready, TaskUrl};
@@ -52,7 +53,9 @@ const SHOWN_BUDGET: usize = 30_000;
 pub(crate) const OUTPUT_KEPT: usize = 64 * 1024;
 const OUTPUT_MARGIN: usize = 16 * 1024;
 /// A run asked to stop has this long before its group is killed.
-const STOP_GRACE: Duration = Duration::from_secs(5);
+fn stop_grace() -> Duration {
+    crate::test_time::tuned("FLOTTILLE_TEST_RUN_GRACE_MS", Duration::from_secs(5))
+}
 /// The lines of output a `command-ended` delivery holds.
 const ENDED_TAIL_LINES: usize = 20;
 
@@ -111,8 +114,8 @@ struct Going {
     output: Mutex<Output>,
     end: watch::Sender<Option<End>>,
     stop: Notify,
-    /// Why it was stopped, when it was.
-    stopped_as: Mutex<Option<RunState>>,
+    /// Who stopped it, when someone did.
+    stopped_as: Mutex<Option<StoppedBy>>,
     /// What its output is masked with: its environment and the place's secret files.
     env: BTreeMap<OsString, OsString>,
     secrets: Vec<String>,
@@ -121,11 +124,12 @@ struct Going {
     /// Whether the call that started it still waits for its end, answered with it running, or
     /// is over: only a run that outlived its call wakes the agent when it ends.
     phase: Mutex<Phase>,
-    /// The user stopped it (`run.stop`), which the agent is told.
-    stopped_by_user: AtomicBool,
     /// The user stopped it to start it again (`run.restart`), which tells the agent once, with
     /// the new run's id, and not by its end.
     restarted: AtomicBool,
+    /// Its end is not delivered: its turn was stopped by the user with it, or the agent it would
+    /// be told to is the one that stopped it (#1548).
+    untold: AtomicBool,
     /// Whether it is ready, for a task that says when (`docs/projects.md`, "Tasks").
     readiness: Mutex<Option<Readiness>>,
     /// The text a line of its output holds once it is ready, when that is what its task says.
@@ -138,6 +142,17 @@ struct Going {
     readied: Notify,
     /// The agent folders of an agent's place as they were before it, put back once it ends.
     guarded: Mutex<Option<Guard>>,
+    /// The services its task needs, those they need included, followed while it runs
+    /// (`services::follow_needs`).
+    needs: Vec<String>,
+    /// Those of them that stopped while it runs, in the order they stopped.
+    needs_stopped: Mutex<Vec<String>>,
+    /// Its runtime folder holding the session's Wayland socket alone, when its project lets its
+    /// runs open windows: removed once it ends.
+    display: Mutex<Option<crate::display::Folder>>,
+    /// The folder a push the gate let through runs from: what the push set of the
+    /// repository's settings is written back once it ends, and the folder removed.
+    push_folder: Mutex<Option<crate::push_folder::PushFolder>>,
 }
 
 /// How a run is told ready: its probe, and whether its agent asked to be told.
@@ -175,6 +190,48 @@ struct End {
     state: RunState,
     exit_code: Option<i32>,
     signal: Option<i32>,
+    /// Who stopped it, for a run that was stopped: its result says so, never only "stopped".
+    by: Option<StoppedBy>,
+}
+
+/// Who stops a run: no one else does (#1548). A call given up, its timeout or a turn cancelled
+/// leaves it running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoppedBy {
+    /// The agent that started it (`run_status` with `action: stop`).
+    Agent,
+    /// The user (`run.stop`, a restart, a removal, the Stop on the turn that waits on it).
+    User,
+    /// Its session ended.
+    Session,
+    /// Its workspace was removed by an agent of its tree (`workspace` `remove`).
+    Workspace,
+    /// The daemon stopped: marked interrupted.
+    Daemon,
+}
+
+impl StoppedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            StoppedBy::Agent => "agent",
+            StoppedBy::User => "user",
+            StoppedBy::Session => "session",
+            StoppedBy::Workspace => "workspace",
+            StoppedBy::Daemon => "daemon",
+        }
+    }
+
+    fn parse(text: &str) -> Option<StoppedBy> {
+        [
+            StoppedBy::Agent,
+            StoppedBy::User,
+            StoppedBy::Session,
+            StoppedBy::Workspace,
+            StoppedBy::Daemon,
+        ]
+        .into_iter()
+        .find(|by| by.as_str() == text)
+    }
 }
 
 impl Output {
@@ -412,13 +469,10 @@ pub async fn run(
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
     }
+    let (task, from) = (name.clone(), now_ms());
+    let said_elsewhere = || elsewhere_before(daemon, place, task.as_deref(), from);
     if !approved && let Verdict::Deny(why) = gate::contained(std::slice::from_ref(&folder)) {
         return Outcome::Refused(why);
-    }
-    if gate::pushes(&words)
-        && let Err(refusal) = remote_kept(daemon, place, &repository, &folder.path).await
-    {
-        return Outcome::Refused(refusal);
     }
     // A server already running for the agent is joined, not started twice.
     let serving = match (serve, name.as_deref()) {
@@ -444,14 +498,8 @@ pub async fn run(
             going.notify.store(true, Ordering::SeqCst);
         }
         crate::mcp::started_run(&going.run.id);
-        return Outcome::Done(describe(
-            daemon,
-            &going.run.id,
-            (None, None),
-            false,
-            true,
-            false,
-        ));
+        let described = describe(daemon, &going.run.id, (None, None), false, true);
+        return Outcome::Done(format!("{}{described}", said_elsewhere()));
     }
     // The project's checks of a commit's message, then the commit checks of its repository,
     // before git makes it.
@@ -494,18 +542,121 @@ pub async fn run(
         true => String::new(),
         false => format!("started the services it needs: {}\n", started.join(", ")),
     };
-    // Only a push the gate read, and that the user or the judge let through, goes out.
-    let lift = approved && gate::is_push(&words);
-    let env = match environment(daemon, place, &repository, lift) {
+    // Read at each run's start: a switch reaches the next run, never one that goes on.
+    let full = crate::judge::mode(daemon, agent) == GateMode::Full;
+    let env = match full {
+        true => own_environment(place, &repository),
+        false => environment(daemon, place, &repository),
+    };
+    let env = match env {
         Ok(env) => env,
         Err(why) => return Outcome::Failed(why),
     };
+    // Only a push the gate read, and that the user or the judge let through, goes out. The
+    // remote's program that receives it is git's own, over a `remote.<name>.receivepack` a run
+    // may have written: git takes the first it reads, the repository's, so only the line's own
+    // option wins over it (the gate refuses the agent's).
+    // In Full, a push is a run of the user's own as any other: never lent (`own_environment`).
+    let pushing = approved && !full && gate::is_push(&words);
+    // The words added to it below (its probe's `--dry-run`) must be read as options of their own.
+    if pushing && let Err(refusal) = crate::message_checks::push_options(&words) {
+        return Outcome::Refused(refusal);
+    }
+    let pushed_words = match pushing {
+        true => receiving(&words),
+        false => words.clone(),
+    };
+    // A push to paths alone needs nothing of the user's: it runs in the sandbox, as a run's own
+    // would, with the hooks and settings of the repositories it reaches. Any other goes outside
+    // the sandbox, as the user's own, judged from what its `ssh` reads now, and to no path.
+    let to_paths = match pushing {
+        true => {
+            let to_paths_env = to_paths_env(&env);
+            tokio::select! {
+                paths = to_paths(&folder.path, &pushed_words, &to_paths_env) => {
+                    paths.then_some(to_paths_env)
+                }
+                () = cancelled.cancelled() => {
+                    return Outcome::Failed("the call was stopped before it ended".into());
+                }
+            }
+        }
+        false => None,
+    };
+    // Before anything of it runs outside the sandbox: where no push goes out, none is judged.
+    if pushing
+        && to_paths.is_none()
+        && let Some(why) = crate::pushed::unlifted()
+    {
+        return Outcome::Refused(format!("refused: {}", crate::pushed::unlifted_said(&why)));
+    }
+    let judged = match pushing && to_paths.is_none() {
+        true => Some(crate::pushed::judged(&folder.path).await),
+        false => None,
+    };
+    let unlent_said = match judged.as_ref().and_then(|judged| judged.unlent.as_deref()) {
+        Some(why) => format!("{}\n", crate::pushed::said(why)),
+        None => String::new(),
+    };
+    // It runs from a folder of the daemon's, with none of the repository's settings but which
+    // refs go where: a proxy, a rewritten URL or a header a run wrote never applies to it.
+    let mut push_folder = match &judged {
+        Some(_) => match push_folder(daemon, &folder.path, &pushed_words).await {
+            Ok(made) => Some(made),
+            Err(why) => return Outcome::Refused(format!("refused: {why}")),
+        },
+        None => None,
+    };
+    let lifted = match judged {
+        Some(judged) => {
+            let env = |from: Option<&crate::push_folder::PushFolder>| {
+                lifted(
+                    judged.ssh.clone(),
+                    crate::mounts::bus_replaced(),
+                    judged.unlent.is_none(),
+                    from,
+                )
+            };
+            let mut lifted_env = env(push_folder.as_ref());
+            // Read with every setting the push reads: the user's `push.default` may be set for
+            // one forge alone.
+            if let Some(made) = push_folder.as_mut() {
+                made.destined(&lifted_env, &pushed_words).await;
+                if let Err(why) = made.unsteered(&lifted_env).await {
+                    return Outcome::Refused(format!("refused: {why}"));
+                }
+                lifted_env = env(Some(made));
+            }
+            Some(lifted_env)
+        }
+        None => None,
+    };
+    // Outside the sandbox, the `git` found at the daemon's start, never one a run put first in
+    // the `PATH`.
+    let pushed_words = match &lifted {
+        Some(_) => match crate::git::program() {
+            Some(git) => {
+                let mut words = pushed_words;
+                words[0] = git.to_string_lossy().into_owned();
+                words
+            }
+            None => return Outcome::Refused(format!("refused: {}", crate::git::UNFOUND)),
+        },
+        None => pushed_words,
+    };
+    let services_said = format!("{unlent_said}{services_said}");
     // The project's checks of each commit the push sends, and its branch format on each branch
     // it makes, before it goes: however the commits were made, through a command the checks at
     // commit time read or not.
-    if lift {
+    let checked_with = match (&lifted, &to_paths) {
+        (Some(lifted), _) => Some((lifted, true)),
+        (None, Some(to_paths)) => Some((to_paths, false)),
+        (None, None) if full && gate::is_push(&words) => Some((&env, true)),
+        (None, None) => None,
+    };
+    if let Some((pushed_env, outside)) = checked_with {
         tokio::select! {
-            checked = crate::message_checks::push(&at, &words, &env) => {
+            checked = crate::message_checks::push(&at, &pushed_words, pushed_env, outside) => {
                 if let Err(refusal) = checked {
                     return Outcome::Refused(refusal);
                 }
@@ -515,12 +666,18 @@ pub async fn run(
             }
         }
     }
+    // Never the submodules' pushes, which run with their own settings and receiving program.
+    let pushed_words = match pushing {
+        true => unrecursed(&pushed_words),
+        false => pushed_words,
+    };
     let secret_values = place.secret_values();
     let (url, url_error, probe) = match readied(
         daemon,
         ready.as_deref(),
         url.as_deref(),
         &names(place, &repository),
+        // A push's probes are not the push: they run in the sandbox.
         &env,
         &folder.path,
         &secret_values,
@@ -566,35 +723,59 @@ pub async fn run(
     if let Err(why) = start(
         daemon,
         run,
-        words,
-        env,
+        pushed_words,
+        to_paths.unwrap_or(env),
+        lifted,
+        push_folder,
         secret_values,
         Phase::Waited,
         Readying { probe, notify },
         guarded,
+        &needs,
+        full,
     ) {
         return Outcome::Failed(why);
     }
     crate::mcp::started_run(&id);
     if serve {
         detach(daemon, &id);
-        let described = describe(daemon, &id, (None, None), false, true, false);
-        return Outcome::Done(format!("{services_said}{described}"));
+        let described = describe(daemon, &id, (None, None), false, true);
+        return Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()));
     }
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
     let ended = wait_for_end(daemon, &id);
+    // What the answer would leave of a result for notes, were it given now. What comes before
+    // the run is measured once: the room is measured at each note, and the line reads the store.
+    let before = std::sync::LazyLock::new(|| {
+        said_elsewhere().chars().count() + services_said.chars().count()
+    });
+    let room = || {
+        let answer = describe(daemon, &id, (None, None), false, true);
+        crate::mcp::RESULT_LIMIT.saturating_sub(*before + answer.chars().count())
+    };
+    // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
+    // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
+    // has no one to answer: that end is delivered too. An urgent note for its agent that fits in
+    // the answer answers the call early, the run detached as at its timeout, and the note goes in
+    // that answer: the turn is kept (#1558).
     tokio::select! {
-        () = ended => {}
+        biased;
+        () = ended => {
+            if cancelled.is_cancelled() && let Some(going) = &going {
+                tell_given_up(daemon, going).await;
+            }
+        }
         () = tokio::time::sleep(Duration::from_secs(wait)) => detach(daemon, &id),
         () = cancelled.cancelled() => {
-            stop(daemon, &id, RunState::Stopped).await;
-            return Outcome::Failed("the call was stopped before it ended".into());
+            if let Some(going) = &going && !detach_going(going) {
+                tell_given_up(daemon, going).await;
+            }
         }
+        () = deliveries::pinned_for(daemon, agent, room) => detach(daemon, &id),
     }
-    let by_user = going.is_some_and(|going| going.stopped_by_user.load(Ordering::SeqCst));
-    let described = describe(daemon, &id, (None, None), false, true, by_user);
-    Outcome::Done(format!("{services_said}{described}"))
+    let described = describe(daemon, &id, (None, None), false, true);
+    Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()))
 }
 
 /// A task the user runs from the window, in the project folder (`main`): a run of no agent's,
@@ -636,7 +817,7 @@ pub async fn run_for_user(
     let words = split_line(&task.line)?;
     let (repository, base) = place.base_for(task.repository.as_deref(), Folder::Task)?;
     let folder = place.resolve(base, ".");
-    let env = environment(daemon, &place, repository, false)?;
+    let env = environment(daemon, &place, repository)?;
     let secret_values = place.secret_values();
     let (url, url_error, probe) = readied(
         daemon,
@@ -673,6 +854,8 @@ pub async fn run_for_user(
         run,
         words,
         env,
+        None,
+        None,
         secret_values,
         Phase::Waited,
         Readying {
@@ -680,6 +863,8 @@ pub async fn run_for_user(
             notify: false,
         },
         None,
+        &task.needs,
+        false,
     )?;
     Ok(id)
 }
@@ -705,11 +890,29 @@ fn user_place(
 fn detach(daemon: &Daemon, id: &str) {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     if let Some(going) = going {
-        let mut phase = going.phase.lock().unwrap();
-        if *phase == Phase::Waited {
-            *phase = Phase::Detached;
-        }
+        detach_going(&going);
     }
+}
+
+/// `detach`, of a run held: false when it ended first, its end left to its call to say.
+fn detach_going(going: &Going) -> bool {
+    let mut phase = going.phase.lock().unwrap();
+    if *phase == Phase::Waited {
+        *phase = Phase::Detached;
+    }
+    *phase == Phase::Detached
+}
+
+/// The end of a run whose call was given up as it ended: no one reads that answer, so the end is
+/// delivered as a detached run's is.
+async fn tell_given_up(daemon: &Arc<Daemon>, going: &Going) {
+    let mut end = going.end.subscribe();
+    let Ok(end) = end.wait_for(Option::is_some).await.map(|end| *end) else {
+        return;
+    };
+    let Some(end) = end else { return };
+    let missed = *going.readiness.lock().unwrap() == Some(Readiness::Missed);
+    tell_end(daemon, going, end, &masked_output(going), missed);
 }
 
 /// Ends when the run has ended.
@@ -729,13 +932,12 @@ pub(crate) fn wait_for_end(daemon: &Daemon, id: &str) -> impl Future<Output = ()
     }
 }
 
-/// The environment of a run in the place: the daemon's, the place's variables filled, the forges
-/// and the daemon kept out of reach, and pushes too unless `lift`.
+/// The environment of a run in the place: the daemon's, the place's variables filled, the forges,
+/// the daemon and pushes kept out of reach.
 pub(crate) fn environment(
     daemon: &Daemon,
     place: &Place,
     repository: &str,
-    lift: bool,
 ) -> Result<BTreeMap<OsString, OsString>, String> {
     let names = names(place, repository);
     let mut filled = BTreeMap::new();
@@ -745,10 +947,30 @@ pub(crate) fn environment(
     let mut env = variables::environment(std::env::vars_os(), &[&filled]);
     let empty = daemon.paths.state.join("empty");
     flottille_core::paths::ensure_private_dir(&empty).map_err(|e| e.to_string())?;
-    defend(&mut env, &empty, lift);
+    defend(&mut env, &empty);
     // Where the daemon's socket is: a client a run starts is refused anyway (`daemon.rs`).
     env.remove(&OsString::from("XDG_RUNTIME_DIR"));
+    // The screen is the user's to give, by the project's setting (`start`), X11's key with it.
+    for name in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"] {
+        env.remove(&OsString::from(name));
+    }
     Ok(env)
+}
+
+/// The environment of a run of a session in Full: the daemon's, as a command the user typed (the
+/// SSH agent, the session bus, the display, the forge command lines' sign-ins, the user's git
+/// settings and hooks), with the place's variables filled. Nothing is held back from it, the
+/// keyring the bus reaches included (`start`).
+fn own_environment(
+    place: &Place,
+    repository: &str,
+) -> Result<BTreeMap<OsString, OsString>, String> {
+    let names = names(place, repository);
+    let mut filled = BTreeMap::new();
+    for (name, template) in &place.variables {
+        filled.insert(name.clone(), variables::fill(template, &names)?);
+    }
+    Ok(variables::environment(std::env::vars_os(), &[&filled]))
 }
 
 /// The environment of a program the daemon runs beside it for every project, in no place (a
@@ -757,8 +979,12 @@ pub(crate) fn beside(daemon: &Daemon) -> Result<BTreeMap<OsString, OsString>, St
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     let empty = daemon.paths.state.join("empty");
     flottille_core::paths::ensure_private_dir(&empty).map_err(|e| e.to_string())?;
-    defend(&mut env, &empty, false);
+    defend(&mut env, &empty);
     env.remove(&OsString::from("XDG_RUNTIME_DIR"));
+    // No screen either: a connection's browser that is shown gets its own (`adapters::display`).
+    for name in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"] {
+        env.remove(&OsString::from(name));
+    }
     Ok(env)
 }
 
@@ -797,12 +1023,12 @@ pub fn groups_of(daemon: &Daemon, agent: &str) -> Vec<u32> {
 }
 
 /// No forge token, the forge command lines' configuration in `empty` (`forge` is the way to
-/// the forge), and no hook: the hooks are files the agent writes, and a commit or a push the gate
-/// let through would run them where it does not look. Every push URL is rewritten to a path that
-/// is no remote (`url.<nowhere>.pushInsteadOf` of every URL), unless `lift`: the run is itself a
-/// `git push` the user or the judge let through. A harmless command cannot push from a script
-/// the gate never read (`docs/design.md` §7).
-fn defend(env: &mut BTreeMap<OsString, OsString>, empty: &Path, lift: bool) {
+/// the forge), no SSH agent, and no hook: the hooks are files the agent writes, and a commit or a
+/// push the gate let through would run them where it does not look. Every push URL is rewritten
+/// to a path that is no remote (`url.<nowhere>.pushInsteadOf` of every URL): a harmless command
+/// cannot push from a script the gate never read (`docs/design.md` §7). A push the gate let
+/// through runs with [`lifted`] instead.
+fn defend(env: &mut BTreeMap<OsString, OsString>, empty: &Path) {
     for name in FORGE_TOKENS {
         env.insert(name.into(), OsString::new());
     }
@@ -813,13 +1039,214 @@ fn defend(env: &mut BTreeMap<OsString, OsString>, empty: &Path, lift: bool) {
     // The session bus leads to the keyring, where the vault is. The system bus's address is
     // kept: it holds no secret of the user's, and its socket is at a fixed path anyway.
     env.remove(&OsString::from("DBUS_SESSION_BUS_ADDRESS"));
-    if !lift {
-        configure(
-            env,
-            "url./dev/null/flottille-refused-push/.pushInsteadOf",
-            "",
-        );
+    env.remove(&OsString::from(crate::ssh_agent::VARIABLE));
+    configure(env, NOWHERE, "");
+}
+
+/// The setting that rewrites every push URL of a run to a path that is no remote.
+const NOWHERE: &str = "url./dev/null/flottille-refused-push/.pushInsteadOf";
+
+/// The environment of a push the gate let through to paths alone: the run's own, in the
+/// sandbox, the push not rewritten to nowhere, and no transport but a path's.
+fn to_paths_env(env: &BTreeMap<OsString, OsString>) -> BTreeMap<OsString, OsString> {
+    let mut env = env.clone();
+    let rewrite = env
+        .iter()
+        .find(|(name, value)| {
+            name.to_str()
+                .is_some_and(|name| name.starts_with("GIT_CONFIG_KEY_"))
+                && value.to_str() == Some(NOWHERE)
+        })
+        .map(|(name, _)| name.clone());
+    // In its place, a setting the run has already: the count of the others stays right.
+    if let Some(name) = rewrite {
+        let value = name.to_string_lossy().replace("_KEY_", "_VALUE_");
+        env.insert(name, "core.hooksPath".into());
+        env.insert(value.into(), "/dev/null".into());
     }
+    env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+    env
+}
+
+/// Whether the push of `words` goes to paths alone, as git reads its line and the repository's
+/// settings: its dry run, in the sandbox and with no transport but a path's, refuses none. It
+/// may reach the repositories it would push to, in the sandbox, as a run may.
+async fn to_paths(folder: &Path, words: &[String], env: &BTreeMap<OsString, OsString>) -> bool {
+    let at_push = gate::git_globals(&words[1..]).0 + 1;
+    let end = words[at_push + 1..]
+        .iter()
+        .position(|word| word == "--" || word == "--end-of-options")
+        .map_or(words.len(), |at| at_push + 1 + at);
+    // Last among its options, so that none of the line's turns them off. The `git` found at the
+    // start says it, not one a run put first in the `PATH`.
+    let mut dry = words.to_vec();
+    if let Some(git) = crate::git::program() {
+        dry[0] = git.to_string_lossy().into_owned();
+    }
+    dry.splice(
+        end..end,
+        ["--dry-run", "--porcelain", "--no-recurse-submodules"].map(String::from),
+    );
+    match crate::git::run_in(folder, &dry, env, None).await {
+        Ok(tried) => {
+            !(tried.stderr.contains("transport '") && tried.stderr.contains("not allowed"))
+        }
+        Err(_) => false,
+    }
+}
+
+/// The folder a push the gate let through runs from (`push_folder`), made for the repository
+/// its `words` push from: `folder`, then each `-C` of its line. Of git's global options, the line
+/// may hold `-C` and those that change nothing of where the push goes or what it runs
+/// ([`HARMLESS_GLOBALS`]): another is refused, since outside the sandbox it would take a program
+/// (`--exec-path`), a setting that wins over the daemon's own (`-c`, `--config-env`) or another
+/// git folder (`--git-dir`) of a run's.
+async fn push_folder(
+    daemon: &Daemon,
+    folder: &Path,
+    words: &[String],
+) -> Result<crate::push_folder::PushFolder, String> {
+    let (_, globals) = gate::git_globals(&words[1..]);
+    let mut from = folder.to_owned();
+    for (option, value) in globals {
+        match option {
+            "-C" => from = from.join(value.unwrap_or_default()),
+            "-c" | "--config-env" => {
+                return Err(format!(
+                    "a push the gate let through takes no setting on its line ({option}), which \
+                     would win over the daemon's own: set it in your own git settings, or push \
+                     without it"
+                ));
+            }
+            option if HARMLESS_GLOBALS.contains(&option) => {}
+            option => {
+                return Err(format!(
+                    "a push the gate let through takes no {option} on its line, which outside \
+                     the sandbox could run a program, read another git folder or change how \
+                     git runs: push without it, from the repository's folder"
+                ));
+            }
+        }
+    }
+    let user = crate::pushed::user_settings(&from).await?;
+    crate::push_folder::made(&daemon.paths.runtime.join("pushes"), &from, user)
+        .await
+        .map_err(|why| {
+            format!(
+                "the push cannot be made to read none of the repository's network settings: {why}"
+            )
+        })
+}
+
+/// git's global options a push the gate let through may hold on its line besides `-C`: none
+/// names a program, a setting or a git folder.
+const HARMLESS_GLOBALS: [&str; 12] = [
+    "--no-pager",
+    "-P",
+    "-p",
+    "--paginate",
+    "--no-replace-objects",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--no-optional-locks",
+    "--no-advice",
+    "--no-lazy-fetch",
+];
+
+/// The push's `words`, its submodules not pushed, whatever the line or the settings say: last
+/// among its options, it wins over theirs.
+fn unrecursed(words: &[String]) -> Vec<String> {
+    let at_push = gate::git_globals(&words[1..]).0 + 1;
+    let end = words[at_push + 1..]
+        .iter()
+        .position(|word| word == "--" || word == "--end-of-options")
+        .map_or(words.len(), |at| at_push + 1 + at);
+    let mut words = words.to_vec();
+    words.insert(end, "--no-recurse-submodules".into());
+    words
+}
+
+/// The environment of a run that is itself a `git push` the user, the judge, a rule or Full mode
+/// let through: the daemon's own, as if the user had typed it (their credential helper, keyring,
+/// SSH agent, forge command line's sign-in), and no hook: the hooks are files the agent writes.
+/// The project's and the workspace's variables are not applied: they are a file a run may write,
+/// and one of them (`GIT_CONFIG_PARAMETERS`) would undo the hooks setting. It runs outside the
+/// sandbox (`start`). `ssh` signs in (`pushed::judged`), over a `core.sshCommand` a run may
+/// have written in the repository, and only git's own transports are allowed, never an `ext::`
+/// URL it may have set; not SSH, and not the user's agent, where it is `lent` to no push. The
+/// programs the repository's settings may name for a transport are not run either: an empty
+/// `GIT_PROXY_COMMAND` and `GIT_ASKPASS` win over `core.gitProxy` and `core.askPass`, the user's
+/// own credential helpers over a repository's, and no signing program runs. No session bus where the one found at
+/// the daemon's start was replaced (`mounts::bus_replaced`): what is at its path now may be a
+/// run's.
+fn lifted(
+    ssh: OsString,
+    bus_replaced: bool,
+    lent: bool,
+    from: Option<&crate::push_folder::PushFolder>,
+) -> BTreeMap<OsString, OsString> {
+    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    // From the folder made for it, given the user's settings and what it keeps of the
+    // repository's first: the daemon's own below win over them.
+    if let Some(from) = from {
+        env.extend(from.env());
+        for (key, value) in from.settings() {
+            configure(&mut env, key, value);
+        }
+    }
+    // A program the user's settings name by a bare name is found in the folders only root may
+    // change, never in one a run could put a program of its own in.
+    let path = from.map_or(Path::new(crate::git::NO_PATH), |from| from.path());
+    env.insert("PATH".into(), path.as_os_str().to_owned());
+    configure(&mut env, "core.hooksPath", "/dev/null");
+    env.insert("GIT_SSH_COMMAND".into(), ssh);
+    env.insert(
+        "GIT_ALLOW_PROTOCOL".into(),
+        crate::git::push_protocols(lent).into(),
+    );
+    env.insert("GIT_PROXY_COMMAND".into(), "".into());
+    env.insert("GIT_ASKPASS".into(), "".into());
+    // The user's own credential helpers alone: an empty one empties those read before, the
+    // repository's among them, and these are read last. Those the user set for one forge alone
+    // are included where every URL the push may go to is that forge's.
+    for (key, value) in crate::git::helper_settings() {
+        configure(&mut env, &key, &value);
+    }
+    for (key, value) in from.map(|from| from.forge_helpers()).unwrap_or_default() {
+        configure(&mut env, &key, &value);
+    }
+    // Nor the signing program a repository's settings name: a push is not signed.
+    for (key, value) in UNSIGNED {
+        configure(&mut env, key, value);
+    }
+    if !lent {
+        env.remove(&OsString::from(crate::ssh_agent::VARIABLE));
+    }
+    if bus_replaced {
+        env.remove(&OsString::from("DBUS_SESSION_BUS_ADDRESS"));
+    }
+    env
+}
+
+/// What a push the gate let through is not signed with: the program a repository's settings
+/// would name runs outside the sandbox. A line's `--signed` fails on it.
+const UNSIGNED: [(&str, &str); 6] = [
+    ("push.gpgSign", "false"),
+    ("gpg.program", "/dev/null/flottille-unsigned"),
+    ("gpg.openpgp.program", "/dev/null/flottille-unsigned"),
+    ("gpg.x509.program", "/dev/null/flottille-unsigned"),
+    ("gpg.ssh.program", "/dev/null/flottille-unsigned"),
+    ("gpg.ssh.defaultKeyCommand", ""),
+];
+
+/// The push's `words`, git's own program to receive it named on its line, right after `push`.
+fn receiving(words: &[String]) -> Vec<String> {
+    let at = gate::git_globals(&words[1..]).0 + 2;
+    let mut words = words.to_vec();
+    words.insert(at, "--receive-pack=git-receive-pack".into());
+    words
 }
 
 /// One more git setting through the environment, after those it already has: it wins over the
@@ -834,54 +1261,46 @@ fn configure(env: &mut BTreeMap<OsString, OsString>, key: &str, value: &str) {
     env.insert("GIT_CONFIG_COUNT".into(), (count + 1).to_string().into());
 }
 
-/// Refuses a push from a workspace unless the repository's remote leads where it led when the
-/// workspace was created (`forge::remote_kept`): neither the judge nor the user reads where a
-/// remote leads now. A push from the project folder has nothing to compare with.
-async fn remote_kept(
-    daemon: &Daemon,
-    place: &Place,
-    repository: &str,
-    folder: &Path,
-) -> Result<(), String> {
-    let Some(name) = &place.workspace else {
-        return Ok(());
-    };
-    let workspace = daemon
-        .read(|store| store.workspace(&place.project, name))
-        .ok()
-        .flatten();
-    let base = workspace
-        .iter()
-        .flat_map(|workspace| &workspace.repositories)
-        .find(|r| r.path == repository)
-        .map(|r| &r.base)
-        .ok_or_else(|| {
-            format!("refused: {repository} is not a repository of this agent's workspace")
-        })?;
-    crate::forge::remote_kept(folder, base).await
-}
-
 /// Spawns the run, records it, and leaves a task of its own to follow it to its end. `phase` is
 /// what it is in from the start: a run that ends at once must find it already detached to have
-/// its end delivered.
+/// its end delivered. It runs in the sandbox with `env`, or outside it with `lifted`, the
+/// environment of a push the gate let through (`fn lifted`); its probes run in the sandbox with
+/// `env` either way. A run of a session in `full` is the user's own, as in their terminal: no
+/// namespace, no Landlock, its `env` the daemon's (`own_environment`).
 #[allow(clippy::too_many_arguments)]
 fn start(
     daemon: &Arc<Daemon>,
     run: Run,
     words: Vec<String>,
-    env: BTreeMap<OsString, OsString>,
+    mut env: BTreeMap<OsString, OsString>,
+    lifted: Option<BTreeMap<OsString, OsString>>,
+    push_folder: Option<crate::push_folder::PushFolder>,
     secrets: Vec<String>,
     phase: Phase,
     readying: Readying,
     guarded: Option<Guard>,
+    needs: &[String],
+    full: bool,
 ) -> Result<(), String> {
     crate::projects::refuse_removing(daemon, &run.project).map_err(|refused| refused.message)?;
+    // A lifted push, and a run in Full, have the daemon's own display already, and need none.
+    let display = match lifted.is_some() || full {
+        true => None,
+        false => shown(daemon, &run).map(|shown| {
+            env.extend(shown.env);
+            shown.folder
+        }),
+    };
+    let probed = env.clone();
+    let outside = lifted.is_some();
+    let env = lifted.unwrap_or(env);
     let (reader, writer) = std::io::pipe().map_err(|e| format!("cannot run it: {e}"))?;
     let mut command = tokio::process::Command::new(&words[0]);
     command
         .args(&words[1..])
         .env_clear()
         .envs(&env)
+        .env(crate::children::MARKER, &run.id)
         .current_dir(&run.folder)
         .stdin(Stdio::null())
         .stdout(
@@ -891,12 +1310,23 @@ fn start(
         )
         .stderr(writer)
         .kill_on_drop(true);
-    let spawned = crate::children::spawn(crate::landlock::confined(
-        crate::children::in_own_session(&mut command),
-    ));
+    crate::children::in_own_session(&mut command);
+    // A run in Full is the user's own, as in their terminal: confined in no way.
+    if !outside && !full {
+        crate::landlock::confined_but(&mut command, display.as_ref());
+    }
+    let spawned = crate::children::spawn(&mut command);
     // The command holds the pipe's writing end: dropped, only the processes hold it.
     drop(command);
-    let child = spawned.map_err(|e| format!("cannot run {}: {e}", words[0]))?;
+    let child = spawned.map_err(|e| {
+        // Its namespace refused, as `flottille doctor` says it.
+        let refused = crate::mounts::whole_refused()
+            .filter(|_| !outside && !full && e.raw_os_error() == Some(libc::ENOSYS));
+        match refused {
+            Some(why) => format!("cannot run {}: {why}", words[0]),
+            None => format!("cannot run {}: {e}", words[0]),
+        }
+    })?;
     let pid = child.id().ok_or("the run ended at once")?;
     let reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
         .map_err(|e| format!("cannot read the output of {}: {e}", words[0]))?;
@@ -906,7 +1336,7 @@ fn start(
     let store = |store: &mut Store| {
         let event = store.create_run(&run, ("run.started", event))?;
         if let Some(started) = start_time(pid) {
-            store.add_run_process(pid, started, &run.id)?;
+            store.add_run_process(pid, started, &run.id, crate::children::boot())?;
         }
         Ok(((), event))
     };
@@ -927,8 +1357,8 @@ fn start(
         secrets,
         pid,
         phase: Mutex::new(phase),
-        stopped_by_user: AtomicBool::new(false),
         restarted: AtomicBool::new(false),
+        untold: AtomicBool::new(false),
         readiness: Mutex::new(run_ready),
         ready_line: match &readying.probe {
             Some(Probe::Line(text)) => Some(text.clone()),
@@ -938,6 +1368,10 @@ fn start(
         notify: AtomicBool::new(readying.notify),
         readied: Notify::new(),
         guarded: Mutex::new(guarded),
+        needs: crate::services::reached(daemon, needs),
+        needs_stopped: Mutex::default(),
+        display: Mutex::new(display),
+        push_folder: Mutex::new(push_folder),
     });
     daemon
         .mcp
@@ -946,11 +1380,36 @@ fn start(
         .lock()
         .unwrap()
         .insert(going.run.id.clone(), going.clone());
+    if !going.needs.is_empty() {
+        needed(daemon, &going, true);
+        crate::services::follow_needs(daemon, &going.needs);
+    }
     if let Some(probe @ (Probe::Url(_) | Probe::Command(_))) = readying.probe {
-        tokio::spawn(probing(daemon.clone(), going.clone(), probe));
+        tokio::spawn(probing(daemon.clone(), going.clone(), probe, probed));
     }
     tokio::spawn(follow(daemon.clone(), going, child, pid, reader));
     Ok(())
+}
+
+/// The display of a run of a project that lets its runs open windows (`docs/tools.md`): a
+/// runtime folder of its own, `run-<id>` (a connection's name has no `-`), holding the session's
+/// Wayland socket alone. A display that cannot be shared leaves the run without one, never with
+/// the real runtime folder.
+fn shown(daemon: &Daemon, run: &Run) -> Option<crate::display::Shown> {
+    let allowed = crate::projects::load_project(daemon, &run.project).is_ok_and(|p| p.windows);
+    if !allowed {
+        return None;
+    }
+    match crate::display::share(&daemon.paths, &format!("run-{}", run.id)) {
+        Ok(shown) => Some(shown),
+        Err(why) => {
+            eprintln!(
+                "flottille daemon: run {}: it opens no window: {why}",
+                run.id
+            );
+            None
+        }
+    }
 }
 
 /// The agent folders of an agent's place before one of its runs: the gate refuses every write
@@ -1035,22 +1494,22 @@ fn starting(going: &Going) -> bool {
     *going.readiness.lock().unwrap() == Some(Readiness::Starting)
 }
 
-/// Probes the starting run once a second, one probe at a time, until it is ready or ends.
-async fn probing(daemon: Arc<Daemon>, going: Arc<Going>, probe: Probe) {
+/// Probes the starting run once a second, one probe at a time, until it is ready or ends, a
+/// command in the sandbox's environment `env`.
+async fn probing(
+    daemon: Arc<Daemon>,
+    going: Arc<Going>,
+    probe: Probe,
+    env: BTreeMap<OsString, OsString>,
+) {
     let mut end = going.end.subscribe();
     while starting(&going) {
         let passed = async {
             match &probe {
                 Probe::Url(address) => ready::answers(address).await,
                 Probe::Command(words) => {
-                    ready::command_passes(
-                        &daemon,
-                        &going.run.id,
-                        words,
-                        &going.env,
-                        &going.run.folder,
-                    )
-                    .await
+                    ready::command_passes(&daemon, &going.run.id, words, &env, &going.run.folder)
+                        .await
                 }
                 Probe::Line(_) => false,
             }
@@ -1172,7 +1631,7 @@ async fn follow(
             },
             () = going.stop.notified() => {
                 signal_group(pid, libc::SIGTERM);
-                if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_err() {
+                if tokio::time::timeout(stop_grace(), child.wait()).await.is_err() {
                     signal_group(pid, libc::SIGKILL);
                     let _ = child.wait().await;
                 }
@@ -1183,8 +1642,15 @@ async fn follow(
     // What it left in the background holds the pipe and would keep running unseen: it ends with
     // the run, even in a group of its own, and what is already in the pipe is read without
     // waiting for it.
-    signal_group(pid, libc::SIGKILL);
+    // Through the session's members' pidfds: the leader is reaped, so its pid, and its group's
+    // number, may be a stranger's by now.
     crate::children::end_session(pid).await;
+    // Its display goes with it.
+    going.display.lock().unwrap().take();
+    let push_folder = going.push_folder.lock().unwrap().take();
+    if let Some(push_folder) = push_folder {
+        push_folder.written_back().await;
+    }
     while let Ok(read) = reader.try_read(&mut buffer) {
         if read == 0 {
             break;
@@ -1207,16 +1673,20 @@ async fn follow(
             state: RunState::Exited,
             exit_code: status.code(),
             signal: status.signal(),
+            by: None,
         },
-        None => End {
-            state: going
-                .stopped_as
-                .lock()
-                .unwrap()
-                .unwrap_or(RunState::Stopped),
-            exit_code: None,
-            signal: None,
-        },
+        None => {
+            let by = *going.stopped_as.lock().unwrap();
+            End {
+                state: match by {
+                    Some(StoppedBy::Daemon) => RunState::Interrupted,
+                    _ => RunState::Stopped,
+                },
+                exit_code: None,
+                signal: None,
+                by,
+            }
+        }
     };
     let output = masked_output(&going);
     let missed = {
@@ -1228,10 +1698,15 @@ async fn follow(
         missed
     };
     let run = &going.run;
+    let stopped_by = end.by.map(StoppedBy::as_str);
     let event = json!({"agent": run.agent, "project": run.project, "run": run.id,
-        "state": end.state.as_str(), "exit_code": end.exit_code, "signal": end.signal});
+        "state": end.state.as_str(), "exit_code": end.exit_code, "signal": end.signal,
+        "stopped_by": stopped_by});
     let store = |store: &mut Store| {
         store.remove_run_process(pid)?;
+        if let Some(by) = stopped_by {
+            store.set_run_stopped_by(&run.id, by)?;
+        }
         let event = store.end_run(
             &run.id,
             end.state,
@@ -1255,23 +1730,38 @@ async fn follow(
         eprintln!("flottille daemon: run {}: {error}", run.id);
     }
     daemon.mcp.runs.runs.lock().unwrap().remove(&run.id);
+    if !going.needs.is_empty() {
+        needed(&daemon, &going, false);
+    }
     let detached =
         std::mem::replace(&mut *going.phase.lock().unwrap(), Phase::Over) == Phase::Detached;
-    let by_user = going.stopped_by_user.load(Ordering::SeqCst);
-    // Told to the agent only when no call was left to answer, and only for an end that is news
-    // to it: not its own stop, nor the daemon's or its own end, nor a restart, which says more.
+    // Told to the agent only when no call was left to answer.
+    if detached {
+        tell_end(&daemon, &going, end, &output, missed);
+    }
+    going.end.send_replace(Some(end));
+}
+
+/// Delivers the end of a run no call answers with, when it is news to its agent: not its own
+/// stop, nor the daemon's or its session's end, nor a restart, which says more, nor an end
+/// `untold`. The user's stop and a removal of its workspace are said.
+fn tell_end(daemon: &Arc<Daemon>, going: &Going, end: End, output: &str, missed: bool) {
     let told = match end.state {
         RunState::Exited => true,
-        RunState::Stopped => by_user && !going.restarted.load(Ordering::SeqCst),
+        RunState::Stopped => {
+            matches!(end.by, Some(StoppedBy::User | StoppedBy::Workspace))
+                && !going.restarted.load(Ordering::SeqCst)
+        }
         RunState::Running | RunState::Interrupted => false,
     };
-    if detached
-        && told
+    let run = &going.run;
+    if told
+        && !going.untold.load(Ordering::SeqCst)
         && let Some(agent) = &run.agent
     {
-        let body = ended_text(&daemon, &going, end, &output, by_user, missed);
+        let body = ended_text(daemon, going, end, output, missed);
         deliveries::deliver(
-            &daemon,
+            daemon,
             agent,
             "command-ended",
             Some(format!("command-ended-{}", run.id)),
@@ -1279,20 +1769,12 @@ async fn follow(
             approval::URGENT,
         );
     }
-    going.end.send_replace(Some(end));
 }
 
 /// What the agent is told of a run that ended after its call: how it ended, how long it ran and
 /// the end of its output.
-fn ended_text(
-    daemon: &Daemon,
-    going: &Going,
-    end: End,
-    output: &str,
-    by_user: bool,
-    missed: bool,
-) -> String {
-    let state = state_text(Some(end), by_user);
+fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bool) -> String {
+    let state = state_text(Some(end));
     let seconds = (now_ms() - going.run.started_at) as f64 / 1000.0;
     let mut text = format!(
         "Your command `{}` (run {}) {state} after {seconds:.1} s.",
@@ -1334,50 +1816,85 @@ fn masked_output(going: &Going) -> String {
     )
 }
 
-/// Asks the run to stop and waits for its end.
-async fn stop(daemon: &Daemon, id: &str, state: RunState) {
+/// Asks the run to stop, as `by` does, and waits for its end.
+async fn stop(daemon: &Daemon, id: &str, by: StoppedBy) {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     let Some(going) = going else { return };
-    *going.stopped_as.lock().unwrap() = Some(state);
+    *going.stopped_as.lock().unwrap() = Some(by);
     let mut end = going.end.subscribe();
     going.stop.notify_one();
     let _ = end.wait_for(Option::is_some).await;
 }
 
-/// How a run is: running, or how it ended; `by_user` when the user stopped it.
-fn state_text(end: Option<End>, by_user: bool) -> String {
-    match end {
-        None => "is running".to_owned(),
-        Some(End {
-            state: RunState::Exited,
-            exit_code: Some(code),
-            ..
-        }) => format!("exited with code {code}"),
-        Some(End {
-            state: RunState::Exited,
-            signal,
-            ..
-        }) => format!("was killed by signal {}", signal.unwrap_or_default()),
-        Some(End {
-            state: RunState::Stopped,
-            ..
-        }) if by_user => "was stopped by the user".to_owned(),
-        Some(End {
-            state: RunState::Stopped,
-            ..
-        }) => "was stopped".to_owned(),
-        Some(End {
-            state: RunState::Interrupted,
-            ..
-        }) => "was interrupted: Flottille stopped while it ran".to_owned(),
-        Some(End {
-            state: RunState::Running,
-            ..
-        }) => "is running".to_owned(),
+/// How a run is: running, or how it ended, and who stopped it or what killed it.
+fn state_text(end: Option<End>) -> String {
+    let Some(end) = end else {
+        return "is running".to_owned();
+    };
+    match (end.state, end.exit_code, end.signal, end.by) {
+        (RunState::Exited, Some(code), _, _) => format!("exited with code {code}"),
+        // Flottille's own stops are said as stops: a signal came from outside it.
+        (RunState::Exited, None, signal, _) => {
+            let signal = signal.unwrap_or_default();
+            let why = match signal {
+                libc::SIGKILL => {
+                    " (SIGKILL) from outside Flottille: the system's out-of-memory killer, or a kill"
+                }
+                libc::SIGTERM => " (SIGTERM) from outside Flottille",
+                _ => " from outside Flottille",
+            };
+            format!("was killed by signal {signal}{why}")
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::Agent)) => {
+            "was stopped by the agent that started it".to_owned()
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::User)) => "was stopped by the user".to_owned(),
+        (RunState::Stopped, _, _, Some(StoppedBy::Session)) => {
+            "was stopped because its session ended".to_owned()
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::Workspace)) => {
+            "was stopped because its workspace was removed".to_owned()
+        }
+        // A run stopped before who stopped it was kept.
+        (RunState::Stopped, _, _, _) => "was stopped".to_owned(),
+        (RunState::Interrupted, _, _, _) => {
+            "was interrupted: Flottille stopped while it ran".to_owned()
+        }
+        (RunState::Running, _, _, _) => "is running".to_owned(),
     }
 }
 
 // What the user's clients read and do (`commands.rs`).
+
+/// A run that still runs, as a tunnel reaches it (`docs/remote.md`, "Tunnels"): its session
+/// leader, the address it reports, and a way to wait for its end.
+pub(crate) struct Reachable {
+    pub(crate) pid: u32,
+    pub(crate) url: Option<String>,
+    ended: watch::Receiver<Option<End>>,
+}
+
+impl Reachable {
+    /// Returns once the run ended.
+    pub(crate) async fn ended(&mut self) {
+        let _ = self.ended.wait_for(Option::is_some).await;
+    }
+}
+
+/// The run `id` of this daemon, if it is going on: only a run Flottille started has a port a
+/// tunnel may reach.
+pub(crate) fn reachable(daemon: &Daemon, id: &str) -> Option<Reachable> {
+    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned()?;
+    let ended = going.end.subscribe();
+    if ended.borrow().is_some() {
+        return None;
+    }
+    Some(Reachable {
+        pid: going.pid,
+        url: current(&going).url,
+        ended,
+    })
+}
 
 /// A run as the user reads it: its record, and what it wrote so far, masked.
 pub struct View {
@@ -1411,11 +1928,52 @@ pub fn view(daemon: &Daemon, id: &str) -> Option<View> {
 /// The user stops the run: its whole group, as the agent's own stop does, and the agent is told
 /// it was the user once it ended.
 pub async fn stop_by_user(daemon: &Daemon, id: &str) {
-    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
-    if let Some(going) = going {
-        going.stopped_by_user.store(true, Ordering::SeqCst);
+    stop(daemon, id, StoppedBy::User).await;
+}
+
+/// The user's Stop on the agent's turn: the runs its calls wait on stop with it, as the user's,
+/// and their ends are not delivered, which would start again the turn the user just stopped
+/// (#1548). Flottille's own cancels of a turn (a delivery, a message sent at once, a compaction)
+/// leave them going. Not waited for: the Stop answers at once.
+pub fn stop_with_turn(daemon: &Daemon, agent: &str) {
+    let going: Vec<Arc<Going>> = daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|going| going.run.agent.as_deref() == Some(agent))
+        .cloned()
+        .collect();
+    for going in going {
+        if *going.phase.lock().unwrap() != Phase::Waited {
+            continue;
+        }
+        going.untold.store(true, Ordering::SeqCst);
+        *going.stopped_as.lock().unwrap() = Some(StoppedBy::User);
+        going.stop.notify_one();
     }
-    stop(daemon, id, RunState::Stopped).await;
+}
+
+/// A run stopped as an agent of its tree removes its workspace: its result says so, and the
+/// agent that removed it is not told of its own act.
+pub async fn stop_by_removal(daemon: &Daemon, id: &str, remover: &str) {
+    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
+    if let Some(going) = going
+        && going.run.agent.as_deref() == Some(remover)
+    {
+        going.untold.store(true, Ordering::SeqCst);
+    }
+    stop(daemon, id, StoppedBy::Workspace).await;
+}
+
+/// Who stopped a run that ended stopped or interrupted, as the clients read it (`stopped_by`).
+pub fn stopped_by(daemon: &Daemon, run: &Run) -> Option<&'static str> {
+    if run.state == RunState::Running {
+        return None;
+    }
+    stored_end(daemon, run).by.map(StoppedBy::as_str)
 }
 
 /// A run being restarted (`run.restart`), until the guard is dropped.
@@ -1554,7 +2112,7 @@ pub async fn restart_by_user(
                 name.as_deref().unwrap_or_default()
             )
         })?;
-    let env = environment(daemon, &place, &repository, false)?;
+    let env = environment(daemon, &place, &repository)?;
     let secret_values = place.secret_values();
     let (url, url_error, probe) = readied(
         daemon,
@@ -1621,10 +2179,14 @@ pub async fn restart_by_user(
             run,
             words,
             env,
+            None,
+            None,
             secret_values,
             phase,
             readying,
             guarded,
+            &needs,
+            false,
         )
     }) {
         // The stop was the user's and its end was not told: the agent hears of both.
@@ -1757,14 +2319,7 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
             if let Some(going) = going {
                 going.notify.store(true, Ordering::SeqCst);
             }
-            Outcome::Done(describe(
-                daemon,
-                &run.id,
-                (Some(1), None),
-                false,
-                false,
-                false,
-            ))
+            Outcome::Done(describe(daemon, &run.id, (Some(1), None), false, false))
         }
         "output" => {
             let tail = args.tail.unwrap_or(TAIL_LINES);
@@ -1778,7 +2333,6 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
                 id,
                 (Some(tail), args.start),
                 args.raw,
-                false,
                 false,
             ))
         }
@@ -1797,8 +2351,8 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
                         .into(),
                 );
             }
-            stop(daemon, id, RunState::Stopped).await;
-            Outcome::Done(describe(daemon, id, (None, None), false, false, false))
+            stop(daemon, id, StoppedBy::Agent).await;
+            Outcome::Done(describe(daemon, id, (None, None), false, false))
         }
         other => Outcome::Refused(format!(
             "refused: run_status has no action {other:?}: its actions are output (the default), \
@@ -1840,11 +2394,7 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             continue;
         };
         let run = view.run;
-        let end = (run.state != RunState::Running).then_some(End {
-            state: run.state,
-            exit_code: run.exit_code,
-            signal: run.signal,
-        });
+        let end = end_of_stored(daemon, &run);
         let label = match &run.name {
             Some(name) => format!("{name} (`{}`)", run.line),
             None => format!("`{}`", run.line),
@@ -1853,9 +2403,12 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             "\n- run {}: {label} in {} {}, started {} ago",
             run.id,
             run.folder.display(),
-            state_text(end, false),
+            state_text(end),
             crate::tree::ago(now.saturating_sub(run.started_at)),
         ));
+        if let Some(said) = needs_said(&needs_stopped(daemon, &run.id)) {
+            text.push_str(&format!(", {said}"));
+        }
         if run.agent.as_deref() != Some(agent)
             && let Some(starter) = run.agent.as_deref()
         {
@@ -1884,6 +2437,252 @@ fn own(daemon: &Daemon, agent: &str, id: &str) -> Result<Run, Outcome> {
     }
 }
 
+/// How a stored run ended, and who stopped it.
+fn stored_end(daemon: &Daemon, run: &Run) -> End {
+    let by = daemon
+        .read(|store| store.run_stopped_by(&run.id))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(StoppedBy::parse);
+    End {
+        state: run.state,
+        exit_code: run.exit_code,
+        signal: run.signal,
+        by,
+    }
+}
+
+/// When a run that failed was refused by the forge for a scope of its token (a push of a workflow
+/// with a `gh` that lacks `workflow`), whose `gh` lacks it and what to run there (#1615): the
+/// machine and the user a run's commands use are the daemon's, and the user's other machines have
+/// their own sign-in.
+fn scope_refusal(daemon: &Daemon, end: Option<End>, output: &str) -> Option<String> {
+    let failed = end.is_some_and(|end| end.exit_code.is_some_and(|code| code != 0));
+    let scope = crate::forge_scopes::refused_for(output).filter(|_| failed)?;
+    // The run's output does not say the host: GitHub's refusal, github.com's.
+    Some(crate::forge_scopes::lacks(
+        crate::across::own_name(daemon),
+        flottille_core::declared::GITHUB,
+        &[scope],
+    ))
+}
+
+/// How a run as the store holds it is: `None` while it runs.
+fn end_of_stored(daemon: &Daemon, run: &Run) -> Option<End> {
+    (run.state != RunState::Running).then(|| stored_end(daemon, run))
+}
+
+// What an agent is told of a task's runs, whoever started them (`docs/tools.md`, "Tasks and
+// runs"): names, places, times and states, never a line, an argument or an output.
+
+/// The runs `tasks show` lists, at most.
+const HISTORY_RUNS: usize = 5;
+/// How long after its end a run is still listed by `tasks show`.
+const HISTORY_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long after its end `run` still says a run of its task in another workspace.
+const RECENT_MS: u64 = 10 * 60 * 1000;
+
+/// A run of a task, as another is told of it.
+struct Told {
+    run: Run,
+    /// `None` while it runs.
+    end: Option<End>,
+    /// The workspace it is in; `None` for the project folder.
+    workspace: Option<String>,
+}
+
+fn told(daemon: &Daemon, run: Run) -> Told {
+    let agent = run
+        .agent
+        .as_deref()
+        .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten());
+    Told {
+        end: end_of_stored(daemon, &run),
+        workspace: crate::run_methods::workspace_of(agent.as_ref(), &run),
+        run,
+    }
+}
+
+/// The runs of the task in the place's project: those running and the `limit` last started of
+/// those that ended at `since` or later, the newest started first.
+fn task_runs(
+    daemon: &Daemon,
+    place: &Place,
+    task: &str,
+    since: u64,
+    limit: usize,
+) -> flottille_core::Result<Vec<Told>> {
+    let runs = daemon.read(|store| store.task_runs(&place.project, task, since, limit))?;
+    Ok(runs.into_iter().map(|run| told(daemon, run)).collect())
+}
+
+fn workspace_said(workspace: Option<&str>) -> String {
+    match workspace {
+        Some(name) => format!("workspace {name}"),
+        None => "main".to_owned(),
+    }
+}
+
+/// Who started a run, as the agent `caller` is told: `you`, `the user`, or the session, by its
+/// title, by its id while it has none.
+fn starter_said(daemon: &Daemon, caller: &str, run: &Run) -> String {
+    let Some(starter) = run.agent.as_deref() else {
+        return "the user".to_owned();
+    };
+    if starter == caller {
+        return "you".to_owned();
+    }
+    let root = crate::tree::root_of(daemon, starter);
+    let title = daemon
+        .read(|store| store.agent(&root))
+        .ok()
+        .flatten()
+        .and_then(|agent| agent.title);
+    match title {
+        Some(title) => format!("session \"{title}\""),
+        // A caller of another machine stood in for here is `<id>@<its machine's key>`.
+        None => format!("session {}", root.split('@').next().unwrap_or(&root)),
+    }
+}
+
+/// A time of the daemon's machine: `14:02`, with its day once it is a day old.
+fn time_said(ms: u64) -> String {
+    let format = match now_ms().saturating_sub(ms) < HISTORY_MS {
+        true => "%H:%M",
+        false => "%Y-%m-%d %H:%M",
+    };
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .map(|at| {
+            at.to_zoned(jiff::tz::TimeZone::system())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and(parts: &[String]) -> String {
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// That the task runs now in other workspaces than the place's, or, for `ended` runs, that it
+/// did, each workspace said once, with its latest run; `None` when no run of `runs` is elsewhere.
+fn elsewhere(place: &Place, runs: &[Told], ended: bool) -> Option<String> {
+    let mut others: Vec<&Told> = runs
+        .iter()
+        .filter(|told| told.workspace != place.workspace && told.end.is_some() == ended)
+        .collect();
+    if ended {
+        others.sort_by_key(|told| std::cmp::Reverse(told.run.ended_at));
+    }
+    let mut seen = Vec::new();
+    let mut parts = Vec::new();
+    for told in others {
+        if seen.contains(&&told.workspace) {
+            continue;
+        }
+        seen.push(&told.workspace);
+        let mut part = format!("in {}", workspace_said(told.workspace.as_deref()));
+        if ended {
+            let at = told.run.ended_at.unwrap_or(told.run.started_at);
+            part.push_str(&format!(" until {}", time_said(at)));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let places = and(&parts);
+    Some(match ended {
+        false => {
+            format!("It runs now {places}: what it changes may change under you until it ends.")
+        }
+        true => format!("It ran {places}: what it changed may have changed under you."),
+    })
+}
+
+/// What `tasks show` says after a task: that it runs now in another workspace, then its last
+/// runs. Empty for a task not run lately.
+pub(crate) fn history_said(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+    task: &str,
+) -> flottille_core::Result<String> {
+    let since = now_ms().saturating_sub(HISTORY_MS);
+    let runs = task_runs(daemon, place, task, since, HISTORY_RUNS)?;
+    let mut text = String::new();
+    if let Some(said) = elsewhere(place, &runs, false) {
+        text.push_str(&format!("\n{said}"));
+    }
+    if !runs.is_empty() {
+        text.push_str("\nLast runs:");
+    }
+    for told in runs.iter().take(HISTORY_RUNS) {
+        text.push_str(&format!(
+            "\n- {}, {}, in {} ({})",
+            time_said(told.run.started_at),
+            state_text(told.end),
+            workspace_said(told.workspace.as_deref()),
+            starter_said(daemon, caller, &told.run),
+        ));
+    }
+    Ok(text)
+}
+
+/// What `tasks list` adds to a task's line, by task: its runs going on now in other workspaces
+/// than the place's, the oldest first.
+pub(crate) fn running_elsewhere(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+) -> flottille_core::Result<BTreeMap<String, String>> {
+    let mut said: BTreeMap<String, String> = BTreeMap::new();
+    for run in daemon.read(|store| store.running_task_runs(&place.project))? {
+        let Some(task) = run.name.clone() else {
+            continue;
+        };
+        let told = told(daemon, run);
+        if told.end.is_some() || told.workspace == place.workspace {
+            continue;
+        }
+        let who = starter_said(daemon, caller, &told.run);
+        said.entry(task).or_default().push_str(&format!(
+            "; running now in {} for {who} since {}",
+            workspace_said(told.workspace.as_deref()),
+            time_said(told.run.started_at),
+        ));
+    }
+    Ok(said)
+}
+
+/// What `run` says before its answer of a task that another workspace runs now, or ran in the
+/// 10 minutes before `from`: the line, with its end of line; empty otherwise.
+fn elsewhere_before(daemon: &Daemon, place: &Place, task: Option<&str>, from: u64) -> String {
+    let Some(task) = task else {
+        return String::new();
+    };
+    // Every one that ended lately: each workspace is said once, with the last end of its runs.
+    let since = from.saturating_sub(RECENT_MS);
+    let runs = match task_runs(daemon, place, task, since, usize::MAX) {
+        Ok(runs) => runs,
+        // The run goes on all the same: its answer is not lost for what it says of others.
+        Err(error) => {
+            eprintln!("flottille daemon: cannot read the runs of the task {task}: {error}");
+            return String::new();
+        }
+    };
+    elsewhere(place, &runs, false)
+        .or_else(|| elsewhere(place, &runs, true))
+        .map(|said| format!("{said}\n"))
+        .unwrap_or_default()
+}
+
 /// What an answer says of a run: its state, then lines of its output, the last `tail` or those
 /// from `start`, with how to read the others.
 fn describe(
@@ -1892,7 +2691,6 @@ fn describe(
     (tail, start): (Option<usize>, Option<usize>),
     raw: bool,
     answer_of_run: bool,
-    by_user: bool,
 ) -> String {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     let (run, end, output, cut) = match &going {
@@ -1903,11 +2701,7 @@ fn describe(
         }
         None => match daemon.read(|store| store.run(id)) {
             Ok(Some(run)) => {
-                let end = End {
-                    state: run.state,
-                    exit_code: run.exit_code,
-                    signal: run.signal,
-                };
+                let end = stored_end(daemon, &run);
                 let output = run.output.clone();
                 (run, Some(end), output, 0)
             }
@@ -1918,13 +2712,22 @@ fn describe(
         Some(name) => format!("{name} (`{}`)", run.line),
         None => format!("`{}`", run.line),
     };
-    let state = state_text(end, by_user);
+    let state = state_text(end);
     let seconds = (run.ended_at.unwrap_or_else(now_ms) - run.started_at) as f64 / 1000.0;
     let mut text = format!("run {}: {label} {state} after {seconds:.1} s", run.id);
+    if let Some(line) = scope_refusal(daemon, end, &output) {
+        text.push_str(&format!("\n{line}"));
+    }
     let told = going
         .as_ref()
         .is_some_and(|going| going.notify.load(Ordering::SeqCst));
     text.push_str(&readiness_text(&run, end.is_none(), told));
+    if end.is_none()
+        && let Some(going) = &going
+        && let Some(said) = needs_said(&going.needs_stopped.lock().unwrap())
+    {
+        text.push_str(&format!("\n{said}"));
+    }
     if end.is_none() && answer_of_run {
         text.push_str(&format!(
             "\nit keeps going: read it with run_status {{\"run\": \"{id}\"}}, stop it with \
@@ -2148,7 +2951,7 @@ pub(crate) async fn service_start(
     let mut env = variables::environment(std::env::vars_os(), &[]);
     let empty = daemon.paths.state.join("empty");
     flottille_core::paths::ensure_private_dir(&empty).map_err(|e| e.to_string())?;
-    defend(&mut env, &empty, false);
+    defend(&mut env, &empty);
     env.remove(&OsString::from("XDG_RUNTIME_DIR"));
     let mut secret_values = Vec::new();
     for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
@@ -2245,6 +3048,8 @@ pub(crate) fn start_service(
         run,
         start.words,
         start.env,
+        None,
+        None,
         start.secrets,
         Phase::Waited,
         Readying {
@@ -2252,8 +3057,136 @@ pub(crate) fn start_service(
             notify: false,
         },
         None,
+        &[],
+        false,
     )?;
     Ok(id)
+}
+
+// What a running task needs (`services::follow_needs`).
+
+/// A run that needs services started or ended: the services page says what running needs them.
+fn needed(daemon: &Daemon, going: &Going, running: bool) {
+    let _ = daemon.emit(
+        "service.needed",
+        json!({"run": going.run.id, "project": going.run.project, "name": going.run.name,
+            "services": going.needs, "running": running}),
+    );
+}
+
+/// A run going on that needs a service.
+pub(crate) struct Needing {
+    pub id: String,
+    pub project: String,
+    /// Its task.
+    pub name: String,
+    pub agent: Option<String>,
+}
+
+/// The runs going on that need the service, through what another service needs included.
+pub(crate) fn needing(daemon: &Daemon, service: &str) -> Vec<Needing> {
+    let mut found: Vec<Needing> = daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|going| going.end.borrow().is_none() && going.needs.iter().any(|n| n == service))
+        .map(|going| Needing {
+            id: going.run.id.clone(),
+            project: going.run.project.clone(),
+            name: going.run.name.clone().unwrap_or_default(),
+            agent: going.run.agent.clone(),
+        })
+        .collect();
+    found.sort_by(|a, b| (&a.project, &a.name, &a.id).cmp(&(&b.project, &b.name, &b.id)));
+    found
+}
+
+/// The services a run needs that stopped while it runs.
+pub(crate) fn needs_stopped(daemon: &Daemon, id: &str) -> Vec<String> {
+    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
+    going.map_or_else(Vec::new, |going| {
+        going.needs_stopped.lock().unwrap().clone()
+    })
+}
+
+/// A service the run needs stopped (`how`, as the agent is told it: `stopped`, `was stopped by
+/// the user`), or runs again (`None`): its state says it, and the agent that started it is told
+/// of the stop, once.
+pub(crate) fn need_changed(daemon: &Arc<Daemon>, id: &str, service: &str, how: Option<&str>) {
+    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
+    let Some(going) = going else { return };
+    let changed = {
+        let mut stopped = going.needs_stopped.lock().unwrap();
+        let had = stopped.iter().any(|s| s == service);
+        match how {
+            Some(_) if !had => stopped.push(service.to_owned()),
+            None if had => stopped.retain(|s| s != service),
+            _ => {}
+        }
+        had != how.is_some()
+    };
+    if !changed {
+        return;
+    }
+    let run = &going.run;
+    let _ = daemon.emit(
+        "run.needs",
+        json!({"agent": run.agent, "project": run.project, "run": run.id,
+            "needs_stopped": going.needs_stopped.lock().unwrap().clone()}),
+    );
+    let Some(agent) = &run.agent else { return };
+    let task = run.name.as_deref().unwrap_or_default();
+    // What is told is the service's last state: a stop or a return still waiting for the agent
+    // (it is in a turn) gives way to this one. The service's name ends with `:` so that `db`
+    // does not take `db-replica`'s.
+    let id = |kind: &str| format!("service-{kind}-{}-{service}:", run.id);
+    let _ = daemon.write(|store| {
+        Ok((
+            (),
+            store.supersede_like(agent, &[&id("stopped"), &id("back")])?,
+        ))
+    });
+    let fresh = |kind: &str| Some(format!("{}{}", id(kind), new_id().unwrap_or_default()));
+    match how {
+        Some(how) => {
+            let body = format!(
+                "{service}, which {task} needs, {how}. Your run {} of {task} goes on without it: \
+                 services {{\"action\": \"start\", \"name\": \"{service}\"}} starts it again.",
+                run.id
+            );
+            deliveries::deliver(
+                daemon,
+                agent,
+                "service-stopped",
+                fresh("stopped"),
+                &body,
+                approval::URGENT,
+            );
+        }
+        // Told it stopped, it is told it is back; nothing is cut for it.
+        None => {
+            let body = format!(
+                "{service}, which {task} needs, runs again. Your run {} of {task} has it back.",
+                run.id
+            );
+            deliveries::deliver(
+                daemon,
+                agent,
+                "service-back",
+                fresh("back"),
+                &body,
+                approval::BETWEEN_TURNS,
+            );
+        }
+    }
+}
+
+/// What a run's state says of the services it needs that stopped: `needs auth, stopped`.
+fn needs_said(stopped: &[String]) -> Option<String> {
+    (!stopped.is_empty()).then(|| format!("needs {}, stopped", stopped.join(", ")))
 }
 
 /// Whether the run is going on.
@@ -2266,6 +3199,22 @@ pub(crate) fn is_going(daemon: &Daemon, id: &str) -> bool {
         .unwrap()
         .get(id)
         .is_some_and(|going| going.end.borrow().is_none())
+}
+
+/// Whether a run goes on that a restart to update would cut (#1548): an agent's or one the user
+/// started, a task that keeps running included (a stop marks it interrupted; nothing starts it
+/// again). A service of the machine (its run is the service's, `services::Live::runs`) is not
+/// one: it stops with the daemon at any stop and is started again on demand.
+pub(crate) fn a_run_goes_on(daemon: &Daemon) -> bool {
+    let services = daemon.services.runs();
+    daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .any(|going| !services.contains(&going.run.id) && going.end.borrow().is_none())
 }
 
 /// Waits until the run is ready, or has ended: whether it is ready. A run that says no ready is
@@ -2311,27 +3260,66 @@ pub fn tell_guarded_at_start(daemon: &Daemon) {
     }
 }
 
-/// At daemon start: kills the run process groups a previous daemon left running, each only when
-/// its leader is still the process it started, and marks their runs interrupted.
+/// At daemon start, before anything starts a run or tries a service: ends what the runs of a
+/// previous daemon left running, and marks them interrupted. A record of another boot is dropped
+/// and nothing is signalled: its pid and start time say nothing of this boot's processes. Of
+/// this boot, a record whose leader is still the process it started (same pid, same start time)
+/// has its process group and session ended whole: Linux gives a living leader's pid to nobody
+/// else. A record whose leader is gone has only the processes of that session ended that carry
+/// the run's marker (`FLOTTILLE_RUN=<run id>` in their environment, set on every line the daemon
+/// records) and started at or after the leader: a session of the user's own whose leader took
+/// that pid since, and also left, is never touched. A leader's pid taken by a living process
+/// since says nothing of ours is left, and nothing is signalled. The records are removed once
+/// this is done: a daemon killed meanwhile leaves them to the next.
 pub async fn settle_at_start(daemon: &Daemon) {
-    let mut left = Vec::new();
-    let result = daemon.read(|store| {
-        for (pid, started) in store.run_processes()? {
-            if start_time(pid) == Some(started) {
-                signal_group(pid, libc::SIGKILL);
-                left.push(pid);
-                eprintln!("flottille daemon: killed the run process {pid} that was left running");
+    let recorded = daemon
+        .read(|store| store.run_processes())
+        .unwrap_or_else(|error| {
+            eprintln!("flottille daemon: reading the runs' processes: {error}");
+            Vec::new()
+        });
+    let ending = recorded.clone();
+    // Outside the store: ending a session reads all of `/proc`.
+    let _ = tokio::task::spawn_blocking(move || {
+        let boot = crate::children::boot();
+        for process in ending {
+            if boot.is_empty() || process.boot != boot {
+                continue;
             }
-            store.remove_run_process(pid)?;
+            let pid = process.pid;
+            match start_time(pid) {
+                Some(started) if started == process.started => {
+                    if crate::children::end_session_led(pid, started) {
+                        eprintln!(
+                            "flottille daemon: ended the run process {pid} left running, and its \
+                             session"
+                        );
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let ended = crate::children::end_session_where(pid, |member| {
+                        crate::children::marked(member, &process.run, process.started)
+                    });
+                    if ended {
+                        eprintln!(
+                            "flottille daemon: ended what the run process {pid} left running in \
+                             its session"
+                        );
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    let removed = daemon.read(|store| {
+        for process in &recorded {
+            store.remove_run_process(process.pid)?;
         }
         Ok(())
     });
-    if let Err(error) = result {
-        eprintln!("flottille daemon: reading the runs' processes: {error}");
-    }
-    // Outside the store: ending a session reads all of `/proc`, more than once.
-    for pid in left {
-        crate::children::end_session(pid).await;
+    if let Err(error) = removed {
+        eprintln!("flottille daemon: removing the runs' processes: {error}");
     }
     let runs = daemon.read(Store::running_runs).unwrap_or_default();
     for run in runs {
@@ -2365,7 +3353,7 @@ pub async fn stop_runs_of(daemon: &Daemon, agent: &str) {
         .filter(|(_, going)| going.run.agent.as_deref() == Some(agent))
         .map(|(id, _)| id.clone())
         .collect();
-    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, RunState::Stopped))).await;
+    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, StoppedBy::Session))).await;
 }
 
 /// The daemon stopping: every run is stopped, and marked interrupted. All at once: each may take
@@ -2380,7 +3368,7 @@ pub async fn stop_all(daemon: &Daemon) {
         .keys()
         .cloned()
         .collect();
-    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, RunState::Interrupted))).await;
+    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, StoppedBy::Daemon))).await;
 }
 
 #[cfg(test)]
@@ -2388,21 +3376,205 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_run_s_pushes_are_walled_unless_it_is_a_push_that_passed_the_gate() {
-        for lift in [false, true] {
-            let mut env = BTreeMap::new();
-            defend(&mut env, Path::new("/state/empty"), lift);
-            let keys: Vec<&str> = (0..3)
-                .filter_map(|n| env.get(&OsString::from(format!("GIT_CONFIG_KEY_{n}"))))
-                .map(|key| key.to_str().unwrap())
-                .collect();
-            assert_eq!(
-                keys.contains(&"url./dev/null/flottille-refused-push/.pushInsteadOf"),
-                !lift,
-                "{keys:?}"
-            );
-            assert!(keys.contains(&"core.hooksPath"));
+    fn a_run_whose_leader_was_reaped_signals_only_its_own_members() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        // A run's session: its leader ends at once, a member of it goes on.
+        let mut leader = std::process::Command::new("sh");
+        leader
+            .args(["-c", "sleep 30 & echo $!"])
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: setsid is async-signal-safe, which is all a pre_exec closure may call.
+        unsafe {
+            leader.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+        };
+        let mut leader = leader.spawn().unwrap();
+        let pid = leader.id();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let member: u32 = line.trim().parse().unwrap();
+        let mut stranger = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        leader.wait().unwrap();
+
+        crate::children::end_session_now(pid);
+
+        let mut waited = 0;
+        while crate::agents::start_time(member).is_some() && waited < 100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waited += 1;
         }
+        let stat = std::fs::read_to_string(format!("/proc/{member}/stat")).unwrap_or_default();
+        assert!(
+            stat.is_empty()
+                || stat
+                    .rsplit_once(')')
+                    .unwrap()
+                    .1
+                    .trim_start()
+                    .starts_with('Z'),
+            "the run's member still runs"
+        );
+        assert!(
+            crate::agents::start_time(stranger.id()).is_some(),
+            "a process that is not the run's was signalled"
+        );
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+        // What follows the leader's reaping signals through pidfds, never by the leader's pid.
+        let source = include_str!("runs.rs");
+        let follow = &source[source.find("async fn follow(").unwrap()..];
+        let ending = &follow[follow.find("What it left in the background").unwrap()..];
+        let ending = &ending[..ending.find("going.display").unwrap()];
+        assert!(
+            !ending.contains("signal_group"),
+            "follow signals a reaped leader's group by its pid:\n{ending}"
+        );
+    }
+
+    /// Of two runs a workspace ended, the one started last is not the one that ended last.
+    #[test]
+    fn a_workspace_is_said_once_with_the_latest_end_of_its_runs() {
+        let now = now_ms();
+        let minutes_ago = |minutes: u64| now - minutes * 60_000;
+        let ran = |started: u64, ended: u64| Told {
+            run: Run {
+                id: format!("r{started}"),
+                agent: None,
+                name: Some("seed".into()),
+                line: "make seed".into(),
+                folder: "/p".into(),
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                started_at: minutes_ago(started),
+                ended_at: Some(minutes_ago(ended)),
+                output: String::new(),
+                dismissed: false,
+                project: "app".into(),
+                ready: None,
+                url: None,
+                url_error: None,
+                workspace: Some("x".into()),
+            },
+            end: Some(End {
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                by: None,
+            }),
+            workspace: Some("x".into()),
+        };
+        let place = Place {
+            project: "app".into(),
+            workspace: None,
+            root: "/p".into(),
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: BTreeMap::new(),
+            home: None,
+        };
+        // The newest started first, as the store gives them.
+        let runs = [ran(3, 2), ran(8, 1)];
+        assert_eq!(
+            elsewhere(&place, &runs, true).unwrap(),
+            format!(
+                "It ran in workspace x until {}: what it changed may have changed under you.",
+                time_said(minutes_ago(1))
+            )
+        );
+    }
+
+    #[test]
+    fn a_run_s_pushes_are_walled() {
+        let mut env = BTreeMap::new();
+        defend(&mut env, Path::new("/state/empty"));
+        let keys: Vec<&str> = (0..3)
+            .filter_map(|n| env.get(&OsString::from(format!("GIT_CONFIG_KEY_{n}"))))
+            .map(|key| key.to_str().unwrap())
+            .collect();
+        assert!(
+            keys.contains(&"url./dev/null/flottille-refused-push/.pushInsteadOf"),
+            "{keys:?}"
+        );
+        assert!(keys.contains(&"core.hooksPath"));
+    }
+
+    #[test]
+    fn a_lifted_push_names_git_s_own_receiving_program() {
+        let words: Vec<String> = ["git", "-C", "app", "push", "origin", "HEAD"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            receiving(&words),
+            [
+                "git",
+                "-C",
+                "app",
+                "push",
+                "--receive-pack=git-receive-pack",
+                "origin",
+                "HEAD"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lifted_push_keeps_the_daemon_s_environment_but_its_hooks() {
+        let env = lifted("'/usr/bin/ssh'".into(), false, true, None);
+        let daemon: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        let count: usize = daemon
+            .get(&OsString::from("GIT_CONFIG_COUNT"))
+            .map_or(0, |count| count.to_str().unwrap().parse().unwrap());
+        for (name, value) in &daemon {
+            let name_text = name.to_str().unwrap_or_default();
+            if !name_text.starts_with("GIT_CONFIG_")
+                && ![
+                    "GIT_SSH_COMMAND",
+                    "GIT_ALLOW_PROTOCOL",
+                    "GIT_PROXY_COMMAND",
+                    "GIT_ASKPASS",
+                    "PATH",
+                ]
+                .contains(&name_text)
+            {
+                assert_eq!(env.get(name), Some(value), "{name:?}");
+            }
+        }
+        let get = |name: String| env[&OsString::from(name)].to_str().unwrap().to_owned();
+        assert_eq!(get(format!("GIT_CONFIG_KEY_{count}")), "core.hooksPath");
+        assert_eq!(get(format!("GIT_CONFIG_VALUE_{count}")), "/dev/null");
+        assert_eq!(get("GIT_SSH_COMMAND".into()), "'/usr/bin/ssh'");
+        // Not `file`: a push to a path runs the target's programs, and goes in the sandbox.
+        assert_eq!(get("GIT_ALLOW_PROTOCOL".into()), "ssh:https:http:git");
+        // The user's own credential helpers alone, never one a repository's settings name.
+        assert_eq!(
+            get(format!("GIT_CONFIG_KEY_{}", count + 1)),
+            "credential.helper"
+        );
+        assert_eq!(get(format!("GIT_CONFIG_VALUE_{}", count + 1)), "");
+        assert_eq!(get("GIT_PROXY_COMMAND".into()), "");
+        assert_eq!(get("GIT_ASKPASS".into()), "");
+        // No push folder, and so no folder of the programs only root may change: none found.
+        assert_eq!(env[&OsString::from("PATH")], crate::git::NO_PATH);
+        let replaced = lifted("ssh".into(), true, true, None);
+        assert!(!replaced.contains_key(&OsString::from("DBUS_SESSION_BUS_ADDRESS")));
+        let unlent = lifted("ssh".into(), false, false, None);
+        assert_eq!(
+            unlent[&OsString::from("GIT_ALLOW_PROTOCOL")],
+            OsString::from("https:http:git")
+        );
+        assert!(!unlent.contains_key(&OsString::from(crate::ssh_agent::VARIABLE)));
     }
 
     #[test]
@@ -2421,16 +3593,16 @@ mod tests {
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
 
-        defend(&mut env, Path::new("/state/empty"), true);
+        defend(&mut env, Path::new("/state/empty"));
 
         let get = |name: &str| env[&OsString::from(name)].to_str().unwrap().to_owned();
         assert_eq!(get("GH_TOKEN"), "");
         assert_eq!(get("GITHUB_TOKEN"), "");
         assert_eq!(get("GH_CONFIG_DIR"), "/state/empty");
-        assert_eq!(get("GIT_CONFIG_COUNT"), "3");
+        assert_eq!(get("GIT_CONFIG_COUNT"), "4");
         assert_eq!(get("GIT_CONFIG_KEY_2"), "core.hooksPath");
         assert_eq!(get("GIT_CONFIG_VALUE_2"), "/dev/null");
-        assert!(!env.contains_key(&OsString::from("GIT_CONFIG_KEY_3")));
+        assert!(!env.contains_key(&OsString::from("GIT_CONFIG_KEY_4")));
         assert_eq!(get("PATH"), "/bin");
         assert!(!env.contains_key(&OsString::from("DBUS_SESSION_BUS_ADDRESS")));
         assert_eq!(

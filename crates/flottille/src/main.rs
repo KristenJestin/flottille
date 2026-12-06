@@ -1,19 +1,29 @@
 // The tool schemas are large `json!` literals: the default limit of 128 is too low for them.
 #![recursion_limit = "256"]
 
+mod about;
 mod acp;
+mod across;
 mod actions;
 mod adf;
 mod agent_command;
 mod agent_folders;
 mod agents;
+mod all_settings;
 mod appearance;
 mod approval_command;
 mod approvals;
+mod blocked;
 mod bridge;
+mod browsers;
+mod changes_command;
 mod chat;
 mod children;
 mod claude;
+/// The rules the unit tests of the tool lists share with the integration tests.
+#[cfg(test)]
+#[path = "../tests/common/claude_drops.rs"]
+mod claude_drops;
 mod claude_import;
 mod client;
 mod codex;
@@ -27,12 +37,20 @@ mod deliveries;
 mod desktop;
 mod developer;
 mod display;
+mod drafts;
+mod exception_command;
+mod exceptions;
 mod extensions;
 mod files;
+mod finding_issues;
+mod findings;
 mod follow;
 mod forge;
+mod forge_scopes;
 mod gate;
+mod ghost;
 mod git;
+mod hub_session;
 mod import_command;
 mod inactive;
 mod inbox;
@@ -40,27 +58,39 @@ mod inbox_command;
 mod items;
 mod judge;
 mod landlock;
+mod launches;
 mod leaves;
+mod link;
 mod locks;
 mod mcp;
 mod message_checks;
 mod models;
+mod mounts;
 mod nofollow;
+mod notifications;
+mod notifications_command;
 mod opencode;
 mod people;
+mod phone;
+mod pictures;
 mod pilot;
 mod place;
 mod posts;
 mod program;
 mod programs;
 mod project_command;
+mod project_map;
 mod projects;
 mod providers;
+mod push_folder;
+mod pushed;
 mod quota;
 mod read_commands;
 mod reads;
 mod ready;
 mod remote;
+mod remote_command;
+mod remote_config;
 mod results;
 mod roles;
 mod rules;
@@ -72,21 +102,39 @@ mod services;
 mod session_name;
 mod session_read;
 mod setup;
+mod shared;
 mod show;
+mod sign_in;
 mod skill_command;
 mod skills;
+mod ssh_agent;
+mod ssh_owned;
+mod subject;
 mod subscriptions;
 mod sweep;
 mod tasks;
+mod test_time;
 mod tickets;
+mod timings;
 mod titles;
+mod travel;
+mod travelled;
+mod travelled_folder;
 mod tree;
+mod tunnel;
+mod tunnel_command;
 mod turn_failures;
 mod update;
+mod updates;
+mod uploads;
+mod usage;
+mod usage_command;
 mod vault;
 mod vault_command;
 mod watchdog;
 mod web;
+mod whatsnew;
+mod who;
 mod workspace_command;
 mod workspaces;
 mod workspaces_folder;
@@ -103,9 +151,11 @@ use crate::agent_command::AgentAction;
 use crate::client::Client;
 use crate::command_command::CommandAction;
 use crate::project_command::ProjectAction;
+use crate::remote_command::RemoteAction;
 use crate::runs_command::RunsAction;
 use crate::service_command::ServiceAction;
 use crate::skill_command::SkillAction;
+use crate::tunnel_command::TunnelAction;
 use crate::vault_command::VaultAction;
 use crate::workspace_command::WorkspaceAction;
 
@@ -114,6 +164,10 @@ pub const VERSION: &str = env!("FLOTTILLE_VERSION");
 #[derive(Parser)]
 #[command(name = "flottille", version = VERSION, about = "Runs coding agents on your own machine")]
 struct Cli {
+    /// Drive the user's machine of this name: each request is signed with this device's key and
+    /// carried by this machine's daemon (`FLOTTILLE_MACHINE` too)
+    #[arg(long, global = true, value_name = "NAME")]
+    machine: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -141,11 +195,16 @@ enum Command {
         #[command(subcommand)]
         action: SkillAction,
     },
-    /// The vault: secrets kept by the keyring, that agents use through Flottille's tools and
-    /// never see
+    /// The vault: secrets kept by the keyring, that agents use through Flottille's tools; in Full
+    /// a command they run can read them
     Vault {
         #[command(subcommand)]
         action: VaultAction,
+    },
+    /// Flottille on the user's other machines: the hub, the members, remote on and off
+    Remote {
+        #[command(subcommand)]
+        action: RemoteAction,
     },
     /// Make, follow and remove the workspaces of a project
     Workspace {
@@ -174,6 +233,12 @@ enum Command {
         #[command(subcommand)]
         action: RunsAction,
     },
+    /// A run's port on another machine reached on a local port (`--machine`): opened, listed,
+    /// closed
+    Tunnel {
+        #[command(subcommand)]
+        action: TunnelAction,
+    },
     /// The services of the machine, shared by every project: listed, written, started, stopped
     Service {
         #[command(subcommand)]
@@ -188,6 +253,11 @@ enum Command {
     },
     /// Deny a request: the agent is told nothing was done
     Deny { number: u64 },
+    /// The rules of the gate you lifted for a session, at its agent's ask: listed, withdrawn
+    Exception {
+        #[command(subcommand)]
+        action: exception_command::ExceptionAction,
+    },
     /// Whether Claude agents can run here: claude, its version and its login
     Doctor {
         #[arg(long)]
@@ -197,6 +267,14 @@ enum Command {
     Developer {
         #[command(subcommand)]
         action: DeveloperAction,
+    },
+    /// Where the time goes: the summary of the timings Developer mode records
+    Timings {
+        /// Only what was recorded in this last while: `90s`, `10m`, `2h`, `1d`
+        #[arg(long, value_parser = timings_since)]
+        since: Option<u64>,
+        #[arg(long)]
+        json: bool,
     },
     /// Enable or disable a provider in providers.toml
     Provider {
@@ -214,6 +292,31 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The notifications Flottille keeps for you, read and unread (`read` marks them read)
+    Notifications {
+        /// Only the unread ones
+        #[arg(long)]
+        unread: bool,
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<NotificationsAction>,
+    },
+    /// What the agents used, in weighted tokens, and the cost per merged task
+    Usage {
+        /// Only this project's
+        #[arg(long, value_name = "P")]
+        project: Option<String>,
+        /// From this many days back (7d) or this day (2026-11-01); the last 30 days without
+        #[arg(long, value_name = "D")]
+        since: Option<String>,
+        /// Split by day, model, provider, role, tuning, effort, purpose or session; two joined
+        /// by a comma (purpose,effort) split each part of the first by the second
+        #[arg(long, value_name = "B", default_value = "day")]
+        by: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the pilot MCP door on standard input and output, for an agent outside Flottille
     Mcp,
     /// Speak ACP on standard input and output in front of an agent CLI: what the daemon starts
@@ -227,9 +330,20 @@ enum Command {
     /// daemon set: what it holds, as JSON
     #[command(name = "read-page", hide = true)]
     ReadPage { kind: String, url: String },
+    /// Hold the network namespace of a connection's browser, which the daemon started it in,
+    /// until the daemon ends it
+    #[command(name = "browser-network", hide = true)]
+    BrowserNetwork,
     /// Open the window: your projects, where their work happens, their sessions, and what waits
     /// for you
-    Window,
+    Window {
+        /// The page to open, as a window that started again from a new build names it
+        #[arg(long, hide = true)]
+        open: Option<String>,
+        /// Started again from a new build: the window says the update once it is in
+        #[arg(long, hide = true)]
+        updated: bool,
+    },
     /// Replace Flottille with the latest build of a channel, its sum checked first
     Update {
         /// stable, beta or alpha; the one last chosen, or this build's, by default
@@ -244,8 +358,32 @@ enum Command {
         #[arg(long, value_name = "X.Y.Z[-PRE]", conflicts_with_all = ["channel", "branch"])]
         version: Option<String>,
         /// Install it even when it is this version, or an older one
-        #[arg(long)]
+        #[arg(long, conflicts_with = "stage")]
         force: bool,
+        /// Download it beside the binary, applied at the daemon's next start, without touching
+        /// what runs
+        #[arg(long)]
+        stage: bool,
+        /// Stage it, and have the daemon restart to apply it once no agent works, this once
+        #[arg(long, conflicts_with = "force")]
+        when_idle: bool,
+        /// What the daemon does of updates by itself: install them once idle, check only, or
+        /// never check
+        #[arg(
+            long,
+            value_name = "WHAT",
+            value_parser = ["install", "check", "never"],
+            conflicts_with_all = ["channel", "branch", "version", "force", "stage", "when_idle"]
+        )]
+        auto: Option<String>,
+    },
+    /// What changed since the version you last ran, or since one you name
+    Changes {
+        /// Count from this version instead of the one last run
+        #[arg(long, value_name = "X.Y.Z[-PRE]")]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Print the daemon's events, one JSON object per line
     Watch {
@@ -262,6 +400,19 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum NotificationsAction {
+    /// Mark a notification read, or all of them
+    Read {
+        /// The notification's number, as `flottille notifications` gives it
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<u64>,
+        /// Mark every notification read
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ProviderAction {
     /// Each provider, whether its agents can run, and the Auto judge
     List {
@@ -272,10 +423,10 @@ enum ProviderAction {
     Enable { name: String },
     /// Start no more agents on it: those running now go on, and fail at their next start
     Disable { name: String },
-    /// Choose the provider, model and effort a new session starts on
+    /// Choose the provider, model and effort, and the mode, a new session starts in
     NewSession {
         /// The provider; with no model or effort, they are the ones it proposes
-        #[arg(required_unless_present = "clear")]
+        #[arg(required_unless_present_any = ["clear", "mode"])]
         provider: Option<String>,
         #[arg(long, requires = "provider")]
         model: Option<String>,
@@ -284,7 +435,26 @@ enum ProviderAction {
         /// Go back to what the provider proposes
         #[arg(long, conflicts_with = "provider")]
         clear: bool,
+        /// The mode a session you start is in: ask, auto or full
+        #[arg(long, value_parser = ["ask", "auto", "full"])]
+        mode: Option<String>,
     },
+}
+
+/// `10m` and the like, in milliseconds.
+fn timings_since(text: &str) -> Result<u64, String> {
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number: u64 = text[..text.len() - unit.len()]
+        .parse()
+        .map_err(|_| format!("{text}: a number then s, m, h or d, as 10m"))?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(format!("{text}: a number then s, m, h or d, as 10m")),
+    };
+    Ok(number * seconds * 1000)
 }
 
 #[derive(Subcommand)]
@@ -298,6 +468,28 @@ enum DeveloperAction {
     On,
     /// Stop logging
     Off,
+    /// The findings agents filed about Flottille itself, with their occurrences
+    Reports {
+        /// The findings as JSON: the export the lead agent reads
+        #[arg(long)]
+        json: bool,
+        /// Write them to a file of the state folder, and say where
+        #[arg(long)]
+        export: bool,
+        #[command(subcommand)]
+        action: Option<ReportsAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReportsAction {
+    /// Mark a finding filed, with the address of its issue
+    Filed {
+        /// The finding's number
+        id: u64,
+        /// The issue's address
+        issue: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -333,6 +525,50 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // What runs here, or is this machine's own process, drives no other: it refuses the flag
+    // and ignores the variable, which a shell may have exported for the commands it aims.
+    let here = match &cli.command {
+        Command::Daemon { action: None } => Some("daemon"),
+        Command::Window { .. } => Some("window"),
+        Command::Update { .. } => Some("update"),
+        Command::Mcp => Some("mcp"),
+        Command::Bridge { .. } => Some("bridge"),
+        Command::Remote { .. } => Some("remote"),
+        // These check this machine alone (its `claude`, its keyring's login, its page reader).
+        Command::Doctor { .. } => Some("doctor"),
+        Command::Vault {
+            action: VaultAction::Provide { .. },
+        } => Some("vault provide"),
+        Command::ReadPage { .. } => Some("read-page"),
+        Command::BrowserNetwork => Some("browser-network"),
+        _ => None,
+    };
+    let flagged = cli.machine.clone().filter(|name| !name.is_empty());
+    // `vault share` and `connection share` are this machine's requests: their --machine names
+    // where the entry or the connection goes.
+    let mut cli = cli;
+    let sharing = match &mut cli.command {
+        Command::Vault {
+            action: VaultAction::Share { machine, .. },
+        }
+        | Command::Extensions(extensions::Command::Connection {
+            action: extensions::ConnectionAction::Share { machine, .. },
+        }) => {
+            *machine = flagged.clone();
+            true
+        }
+        _ => false,
+    };
+    if let (Some(command), Some(_)) = (here, &flagged) {
+        return Err(format!(
+            "flottille {command} is this machine's own: it drives no other (leave out --machine)"
+        )
+        .into());
+    }
+    // Started by the daemon with no environment, in the namespace it holds.
+    if let Command::BrowserNetwork = &cli.command {
+        extensions::browser_network();
+    }
     // The page's reader runs with no environment: it needs no folder of Flottille's.
     if let Command::ReadPage { kind, url } = &cli.command {
         return Ok(web::read_page(kind, url));
@@ -346,8 +582,32 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(extensions::vault_provide(socket));
     }
     let paths = Paths::from_env()?;
+    let machine = flagged.or_else(|| {
+        std::env::var("FLOTTILLE_MACHINE")
+            .ok()
+            .filter(|name| !name.is_empty())
+    });
+    // A tunnel's list and closing are this machine's own: the flag only filters them.
+    let own_tunnels =
+        matches!(&cli.command, Command::Tunnel { action } if tunnel_command::is_local(action));
+    if here.is_none()
+        && !sharing
+        && !own_tunnels
+        && let Some(machine) = machine.clone()
+    {
+        client::aim(machine);
+    }
     match cli.command {
         Command::Daemon { action: None } => daemon::run(&paths)?,
+        Command::Daemon {
+            action: Some(DaemonAction::Stop),
+        } if client::aimed().is_some() => {
+            Client::connect_or_start(&paths)?.request("daemon.stop", json!({}))?;
+            println!(
+                "The daemon of {} is stopping.",
+                client::aimed().unwrap_or_default()
+            );
+        }
         Command::Daemon {
             action: Some(DaemonAction::Stop),
         } => match Client::connect(&paths)? {
@@ -371,6 +631,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Project { action } => return project_command::run(&paths, action),
         Command::Skill { action } => return skill_command::run(&paths, action),
         Command::Vault { action } => return vault_command::run(&paths, action),
+        Command::Remote { action } => return remote_command::run(&paths, action),
         Command::Workspace { action } => return workspace_command::run(&paths, action),
         Command::Agent { action } => return agent_command::run(&paths, action),
         Command::Named { action } => return command_command::run(&paths, action),
@@ -381,13 +642,25 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     provider,
                     model,
                     effort,
-                    clear: _,
+                    clear,
+                    mode,
                 } => {
-                    let answer = Client::connect_or_start(&paths)?.request(
-                        "provider.set_new_session",
-                        serde_json::json!({"provider": provider, "model": model, "effort": effort}),
-                    )?;
-                    print!("{}", providers::new_session_text(&answer["new_session"]));
+                    let mut client = Client::connect_or_start(&paths)?;
+                    // The mode alone leaves what a new session starts on as it is.
+                    if provider.is_some() || clear {
+                        let answer = client.request(
+                            "provider.set_new_session",
+                            serde_json::json!({"provider": provider, "model": model, "effort": effort}),
+                        )?;
+                        print!("{}", providers::new_session_text(&answer["new_session"]));
+                    }
+                    if let Some(mode) = mode {
+                        let answer = client.request(
+                            "provider.set_new_session_mode",
+                            serde_json::json!({"mode": mode}),
+                        )?;
+                        print!("{}", providers::new_session_mode_text(&answer));
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
                 ProviderAction::List { json } => {
@@ -431,6 +704,38 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     client.request("developer.set", json!({"log": false}))?,
                     false,
                 ),
+                DeveloperAction::Reports {
+                    json,
+                    export,
+                    action,
+                } => {
+                    match (action, export) {
+                        (Some(ReportsAction::Filed { id, issue }), _) => {
+                            client.request(
+                                "developer.report_filed",
+                                json!({"id": id, "issue": issue}),
+                            )?;
+                            println!("Finding #{id} is marked filed: {issue}");
+                        }
+                        (None, true) => {
+                            let said = client.request("developer.reports_export", json!({}))?;
+                            println!(
+                                "{} finding(s) written to {}",
+                                said["count"],
+                                said["file"].as_str().unwrap_or_default()
+                            );
+                        }
+                        (None, false) => {
+                            let said = client.request("developer.reports", json!({}))?;
+                            if json {
+                                println!("{said}");
+                            } else {
+                                print!("{}", findings::listing(&said));
+                            }
+                        }
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
             };
             if json {
                 println!("{answer}");
@@ -442,20 +747,59 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 );
             }
         }
+        Command::Timings { since, json } => {
+            let mut client = Client::connect_or_start(&paths)?;
+            let answer = client.request("developer.timings", json!({"since": since}))?;
+            if json {
+                println!("{answer}");
+            } else {
+                for line in answer["text"].as_array().into_iter().flatten() {
+                    println!("{}", line.as_str().unwrap_or_default());
+                }
+                println!("The file: {}", answer["file"].as_str().unwrap_or_default());
+            }
+        }
         Command::Runs { action } => runs_command::run(&paths, action)?,
+        Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,
         Command::Approve { number, discard } => approval_command::approve(&paths, number, discard)?,
         Command::Deny { number } => approval_command::deny(&paths, number)?,
+        Command::Exception { action } => exception_command::run(&paths, action)?,
         Command::Inbox { after, limit, json } => inbox_command::inbox(&paths, after, limit, json)?,
+        Command::Notifications {
+            unread,
+            json,
+            action,
+        } => match action {
+            Some(NotificationsAction::Read { id, all }) => {
+                notifications_command::read(&paths, id, all)?
+            }
+            None => notifications_command::list(&paths, unread, json)?,
+        },
+        Command::Usage {
+            project,
+            since,
+            by,
+            json,
+        } => usage_command::run(&paths, project, since, by, json)?,
         Command::Mcp => pilot::run(&paths)?,
         Command::Extensions(command) => return extensions::run(&paths, command),
+        Command::Changes { since, json } => changes_command::run(&paths, since, json)?,
         Command::Update {
             channel,
             branch,
             version,
             force,
-        } => return update::run(&paths, channel, branch, version, force),
+            stage,
+            when_idle,
+            auto,
+        } => {
+            return match auto {
+                Some(auto) => update::set_auto(&paths, &auto),
+                None => update::run(&paths, channel, branch, version, force, stage, when_idle),
+            };
+        }
         Command::Bridge {
             agent: BridgeAgent::Claude,
         } => return bridge::run(&paths),
@@ -463,7 +807,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             agent: BridgeAgent::Codex,
         } => return codex_bridge::run(&paths),
         Command::ReadPage { .. } => unreachable!("the page's reader returns before the paths"),
-        Command::Window => {
+        Command::BrowserNetwork => unreachable!("the namespace's holder never returns"),
+        Command::Window { open, updated } => {
             // One window: a second command brings the open one to the front and leaves. When
             // that cannot be told (no runtime folder to hold the place), another window is
             // better than none.
@@ -478,6 +823,26 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     None
                 }
             };
+            let device = remote_command::window_device(&paths);
+            // What only the user's device may ask (`vault.share`) is signed with its key, read
+            // when it is asked, as the command line reads it.
+            let signing = paths.clone();
+            flottille_window::link::sign_with(std::sync::Arc::new(move |machine, request| {
+                let key = remote_command::device_key(&signing)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                let signed = flottille_link::Request::sign(
+                    &key,
+                    &request.id,
+                    machine,
+                    &request.method,
+                    &request.params,
+                    std::time::SystemTime::now(),
+                )
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+                serde_json::to_value(signed).map_err(std::io::Error::other)
+            }));
+            // The hold on the update connects only: it never starts a daemon that was stopped.
+            let socket = paths.socket();
             let paths = paths.clone();
             flottille_window::run(
                 std::sync::Arc::new(move || {
@@ -485,14 +850,29 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                         .map(Client::into_stream)
                         .map_err(|error| std::io::Error::other(error.to_string()))
                 }),
+                Some(device),
                 instance,
+                flottille_window::Build {
+                    full: VERSION.to_owned(),
+                    reexec: std::sync::Arc::new(window_again),
+                    program: std::sync::Arc::new(|| program::own(program::Started::Here)),
+                    open,
+                    updated,
+                    hold: std::sync::Arc::new(move || {
+                        std::os::unix::net::UnixStream::connect(&socket)
+                    }),
+                },
             );
+        }
+        Command::Watch { after, forge } if client::aimed().is_some() => {
+            return watch_another(&paths, after, &forge);
         }
         Command::Watch { after, forge } => {
             let mut client = Client::connect_or_start(&paths)?;
             client.watch(WatchParams {
                 after,
                 client: None,
+                forge: None,
             })?;
             // Not waited for: its answer is not an event, and the events of its read come
             // meanwhile.
@@ -513,6 +893,82 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The window becomes `flottille window` of the binary that replaced its own (`docs/releases.md`,
+/// "Updating"), on `page`: false, and nothing done, when the binary was not replaced.
+fn window_again(page: Option<String>) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let new = client::program_to_start(exe.clone());
+    if new == exe {
+        return false;
+    }
+    let mut command = std::process::Command::new(&new);
+    command.args(["window", "--updated"]);
+    if let Some(page) = page {
+        command.args(["--open", &page]);
+    }
+    let error = command.exec();
+    eprintln!(
+        "flottille: the window cannot start again from {}: {error}",
+        new.display()
+    );
+    false
+}
+
+/// `flottille watch` of another machine: its events, carried by this machine's daemon. When the
+/// link drops, or the machine is off, the watch waits and resumes after the last event it printed,
+/// each time with a request signed again.
+fn watch_another(
+    paths: &Paths,
+    after: Option<u64>,
+    forge: &[String],
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut after = after;
+    let mut said: Option<String> = None;
+    let mut stdout = std::io::stdout().lock();
+    loop {
+        let mut client = Client::connect_or_start(paths)?;
+        // The forge is asked for on the watch's own stream: the other machine ends each request
+        // of its own at its answer, and a watch of a workspace lasts as long as its stream.
+        match client.watch(WatchParams {
+            after,
+            client: None,
+            forge: match forge {
+                [project, name] => Some([project.clone(), name.clone()]),
+                _ => None,
+            },
+        }) {
+            Ok(answer) => {
+                said = None;
+                // Without `after`, the stream starts after the number it answered: a resume
+                // starts there too.
+                after = after.or_else(|| answer["after"].as_u64());
+                while let Ok(Some(event)) = client.next_event() {
+                    after = Some(event.seq);
+                    if writeln!(stdout, "{}", serde_json::to_string(&event)?).is_err() {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<client::DaemonError>()
+                    .is_some_and(|error| error.code == "unavailable") =>
+            {
+                let error = error.to_string();
+                if said.as_deref() != Some(error.as_str()) {
+                    eprintln!("flottille: {error}; the watch resumes once it is back");
+                    said = Some(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 fn print_status(status: &Value) {

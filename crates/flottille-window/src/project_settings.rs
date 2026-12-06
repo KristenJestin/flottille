@@ -18,16 +18,17 @@ use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::project::{branch_matches, cycle_sentence};
 use gpui_design_system::motion::{ENTER, MAX_STAGGER, STAGGER};
 use gpui_design_system::{
-    Button, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, PageHeader, Section,
-    Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting, changing, enter,
-    follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
+    Button, ChipOption, ChipPicker, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu,
+    Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
+    changing, enter, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div, px, relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    px, relative,
 };
 use serde_json::{Value, json};
 
@@ -44,7 +45,6 @@ use crate::project_removal::ProjectRemoval;
 use crate::repositories::{ProjectRepositories, RepositoryInfo};
 use crate::rules::RulesEditor;
 use crate::setup::SetupSection;
-use crate::shell::Shell;
 use crate::skills::SkillsSection;
 use crate::tasks::TasksSection;
 use crate::vault::VaultEntry;
@@ -59,6 +59,61 @@ pub fn styled_input(
     let mut field = InputState::new(window, cx).placeholder(placeholder.to_owned());
     follow_theme(&mut field, cx);
     field
+}
+
+/// A value of a project's settings as its row says it, with Edit beside it (#1650): every edit
+/// is a dialog, never a field typed on the page. Its words fade in where the former ones were
+/// when they change; `empty` stands, faint, for a value that is not set.
+pub(crate) fn value_row(
+    id: impl Fn(&str) -> ElementId,
+    value: &str,
+    empty: &'static str,
+    edit: Button,
+    cx: &App,
+) -> AnyElement {
+    let p = palette(cx);
+    let set = !value.trim().is_empty();
+    let said = SharedString::from(if set {
+        value.to_owned()
+    } else {
+        empty.to_owned()
+    });
+    let ink = if set { p.text } else { p.faint };
+    let value_id = id("value");
+    let words = changing(id("value-change"), said, move |said| {
+        div()
+            .id(value_id)
+            .aria_label(said.clone())
+            .mono(12.5)
+            .line_height(px(20.))
+            .text_color(ink)
+            .line_clamp(4)
+            .text_ellipsis()
+            .child(said)
+            .test_support()
+            .into_any_element()
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .child(
+            div()
+                .id(id("box"))
+                .flex_1()
+                .min_w_0()
+                .min_h(px(32.))
+                .px(space::MD)
+                .py(space::XS)
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line2)
+                .flex()
+                .items_center()
+                .child(words),
+        )
+        .child(div().flex_none().child(edit))
+        .into_any_element()
 }
 
 /// A field's frame, `id` for the tests and the captures.
@@ -92,6 +147,18 @@ pub const SECTIONS: [(&str, &str); 6] = [
     ("features", "Features"),
     ("vault", "Vault"),
 ];
+
+/// What *Agents may open windows on my screen* says: what a run is given.
+pub const WINDOWS_HINT: &str = "In Ask and Auto, each run of its agents, a program it builds or \
+     starts, gets a runtime folder of its own holding your session's Wayland socket alone: never \
+     the session bus, the keyring nor your other sockets. Without Wayland it gets X11's display, \
+     and with X11 a program can read the keys you type in other windows and type into them, a \
+     terminal's included. On some Wayland compositors a client can capture the screen and the \
+     clipboard, and on wlroots ones (Hyprland among them) type into other windows too; with X11 a \
+     run can also reach the session's other abstract sockets, a session bus among them. Off, a \
+     run gets no display, though a program that names X11's socket itself may still reach it. In \
+     Full, this setting changes nothing: a command runs as yours, with your own display, session \
+     bus and keyring.";
 
 /// What the Vault tab says it lists.
 pub const VAULT_SENTENCE: &str = "The secrets this project's agents can use: its own first, then \
@@ -343,6 +410,7 @@ enum Saving {
     Forge { path: String, used: bool },
     Tracker,
     BranchPrefix,
+    Windows,
 }
 
 /// The dialogs' fields, made once a window is at hand.
@@ -354,6 +422,8 @@ struct Fields {
     keys: Entity<InputState>,
     /// The base branch to add.
     branch: Entity<InputState>,
+    /// What the picker of dependencies searches the other repositories with.
+    depends: Entity<InputState>,
 }
 
 /// A row of the Repositories section: a repository of the project, or one found in its folder.
@@ -392,7 +462,7 @@ impl Reveal {
 }
 
 pub struct ProjectSettingsPage {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     /// Where it was opened at, when it was.
     revealed: Option<Reveal>,
     /// The tab chosen: the index of its section in [`SECTIONS`]. Kept while the page is open.
@@ -416,6 +486,10 @@ pub struct ProjectSettingsPage {
     forms: Vec<RepositoryForm>,
     tracker: Option<ProjectTracker>,
     obsolete: Vec<String>,
+    /// Why no push an agent asks for is run, as the daemon judges it now.
+    pushes_unlifted: Option<String>,
+    /// Why the user's SSH agent is lent to no push, as the daemon judges it now.
+    pushes_unlent: Option<String>,
     /// The repositories as their checkouts stand, added, removed and detected again.
     repositories: Entity<ProjectRepositories>,
     /// The command lines its forges and tracker need, checked (`docs/protocol.md`).
@@ -449,6 +523,8 @@ pub struct ProjectSettingsPage {
     /// The confirmation of its removal, which reads what the removal would do.
     removal: Entity<ProjectRemoval>,
     narrow: bool,
+    /// The switch of the machines that have the project is open.
+    machine_menu: bool,
     /// This project's own rules (`docs/projects.md`, "Rules").
     rules: Entity<RulesEditor>,
     /// The checks of its agents' messages, under its rules (`docs/projects.md`, "Message checks").
@@ -468,14 +544,21 @@ pub struct ProjectSettingsPage {
     workspaces: Entity<WorkspacesFolder>,
     /// The branch prefix as the file has it, empty for none; none until read.
     branch_prefix: Option<String>,
-    /// Made when first drawn, since a text field needs a window.
+    /// Made when its dialog first opens, since a text field needs a window.
     prefix_field: Option<Entity<InputState>>,
+    /// The branch prefix's dialog is open.
+    prefix_editing: bool,
+    /// Why the daemon refused the prefix, under its field until it is typed again.
+    prefix_error: Option<SharedString>,
+    /// Its agents' runs may open windows on the user's screen: what the file says, or what the
+    /// switch asks while it is saved.
+    windows: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ProjectSettingsPage {
     pub fn new(
-        shell: WeakEntity<Shell>,
+        shell: crate::commands::ShellOf,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -562,6 +645,8 @@ impl ProjectSettingsPage {
             forms: Vec::new(),
             tracker: None,
             obsolete: Vec::new(),
+            pushes_unlifted: None,
+            pushes_unlent: None,
             repositories,
             programs,
             repository_rows: Listing::default(),
@@ -585,6 +670,7 @@ impl ProjectSettingsPage {
             saving: None,
             removal,
             narrow: false,
+            machine_menu: false,
             rules,
             message_checks,
             commit_checks,
@@ -597,6 +683,9 @@ impl ProjectSettingsPage {
             workspaces,
             branch_prefix: None,
             prefix_field: None,
+            prefix_editing: false,
+            prefix_error: None,
+            windows: false,
             _subscriptions: [observed, checked, focused]
                 .into_iter()
                 .chain(counted)
@@ -668,6 +757,56 @@ impl ProjectSettingsPage {
                 .is_some_and(|kept| kept != self.branch_prefix_typed(cx).trim())
     }
 
+    /// Opens the branch prefix's dialog, its field holding the prefix kept.
+    pub fn edit_branch_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.prefix_field(window, cx);
+        let kept = self.branch_prefix.clone().unwrap_or_default();
+        field.update(cx, |field, cx| field.set_value(kept, window, cx));
+        // Its field takes the focus, as every form's dialog gives it.
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.prefix_error = None;
+        self.prefix_editing = true;
+        cx.notify();
+    }
+
+    /// The branch prefix's dialog closed by Cancel, Escape or its scrim: what was typed is
+    /// dropped as it opens again.
+    pub fn close_branch_prefix(&mut self, cx: &mut Context<Self>) {
+        if self.prefix_editing {
+            self.prefix_editing = false;
+            cx.notify();
+        }
+    }
+
+    /// Whether the branch prefix's dialog is open.
+    pub fn is_editing_branch_prefix(&self) -> bool {
+        self.prefix_editing
+    }
+
+    fn prefix_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(field) = self.prefix_field.clone() {
+            return field;
+        }
+        let field =
+            cx.new(|cx| styled_input("none: the branch is the workspace's name", window, cx));
+        if let Some(kept) = self.branch_prefix.clone() {
+            field.update(cx, |field, cx| field.set_value(kept, window, cx));
+        }
+        self._subscriptions
+            .push(cx.subscribe(&field, |this, _, event, cx| match event {
+                // Save follows what is typed, and a refusal leaves once the text changes.
+                InputEvent::Change => {
+                    this.prefix_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.save_branch_prefix(cx),
+                _ => {}
+            }));
+        self.prefix_field = Some(field.clone());
+        field
+    }
+
     pub fn save_branch_prefix(&mut self, cx: &mut Context<Self>) {
         if !self.branch_prefix_savable(cx) {
             return;
@@ -679,11 +818,33 @@ impl ProjectSettingsPage {
             "tracker": self.tracker,
             "branch_prefix": self.branch_prefix_typed(cx).trim(),
         });
+        self.prefix_error = None;
         self.send(settings, Saving::BranchPrefix, cx);
     }
 
     pub fn setup(&self) -> &Entity<SetupSection> {
         &self.setup
+    }
+
+    /// Whether its agents' runs may open windows on the user's screen.
+    pub fn allows_windows(&self) -> bool {
+        self.windows
+    }
+
+    /// The switch of the windows: it moves at once and the file follows; a refused save puts it
+    /// back.
+    pub fn toggle_windows(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() || !self.loaded {
+            return;
+        }
+        self.windows = !self.windows;
+        // Only the setting: the tracker is given as it stands, so the save writes nothing else.
+        let settings = json!({
+            "name": self.name,
+            "tracker": self.tracker,
+            "windows": self.windows,
+        });
+        self.send(settings, Saving::Windows, cx);
     }
 
     /// The command lines its forges and tracker need, checked.
@@ -803,6 +964,9 @@ impl ProjectSettingsPage {
         if saved {
             let saving = self.saving.take();
             wrote_prefix = saving == Some(Saving::BranchPrefix);
+            if saving == Some(Saving::Windows) && read.is_err() {
+                self.windows = !self.windows;
+            }
             // A new forge or tracker may need another program: read them anew.
             if saving.is_some() && read.is_ok() {
                 self.programs.update(cx, |checks, cx| checks.reread(cx));
@@ -817,9 +981,17 @@ impl ProjectSettingsPage {
                 Err(why) if self.dialog.is_some() => {
                     self.dialog_error = Some(why.clone().into());
                 }
+                // A prefix refused is said under its field, and its dialog stays (rule 3).
+                Err(why) if wrote_prefix && self.prefix_editing => {
+                    self.prefix_error = Some(why.clone().into());
+                }
                 Err(why) => toast(Toast::failure("Not saved").detail(why.clone()), cx),
             }
             if let Ok(settings) = &read {
+                // A prefix saved closes its dialog.
+                if wrote_prefix {
+                    self.prefix_editing = false;
+                }
                 self.toast_saved(saving, settings, cx);
             }
         }
@@ -840,6 +1012,8 @@ impl ProjectSettingsPage {
         self.skills
             .update(cx, |section, _| section.set_folder(&folder));
         self.obsolete = strings(&settings["obsolete"]);
+        self.pushes_unlifted = settings["pushes_unlifted"].as_str().map(str::to_owned);
+        self.pushes_unlent = settings["pushes_unlent"].as_str().map(str::to_owned);
         let forge = |value: &Value| serde_json::from_value::<RepositoryForge>(value.clone()).ok();
         self.forms = settings["repositories"]
             .as_array()
@@ -883,6 +1057,7 @@ impl ProjectSettingsPage {
             field.update(cx, |field, cx| field.set_value(kept, window, cx));
         }
         self.branch_prefix = kept;
+        self.windows = settings["windows"] == true;
         cx.notify();
     }
 
@@ -953,6 +1128,14 @@ impl ProjectSettingsPage {
                     }
                 },
             ),
+            Some(Saving::Windows) => match settings["windows"] == true {
+                true => Toast::success("Windows allowed").detail(
+                    "Each run of its agents may open windows on your screen, from its next \
+                     run.",
+                ),
+                false => Toast::success("Windows turned off")
+                    .detail("Its agents' runs open no window on your screen."),
+            },
             None => Toast::success("Settings saved"),
         };
         toast(said, cx);
@@ -1033,6 +1216,7 @@ impl ProjectSettingsPage {
                 site: line("acme.atlassian.net", window, cx),
                 keys: line("ABC, DEF", window, cx),
                 branch: line("develop", window, cx),
+                depends: line("Add a repository…", window, cx),
             };
             self._subscriptions.push(cx.subscribe_in(
                 &fields.branch,
@@ -1081,6 +1265,8 @@ impl ProjectSettingsPage {
         repository_field.update(cx, |f, cx| f.set_value(repository, window, cx));
         let branch_field = self.fields(window, cx).branch.clone();
         branch_field.update(cx, |f, cx| f.set_value("", window, cx));
+        let depends_field = self.fields(window, cx).depends.clone();
+        depends_field.update(cx, |f, cx| f.set_value("", window, cx));
         self.forge_kind = shown.as_ref().map_or(ForgeKind::None, ForgeKind::of);
         self.bases = form.base.clone();
         self.depends = form.depends_on.clone();
@@ -1161,16 +1347,17 @@ impl ProjectSettingsPage {
         self.base_error.as_deref()
     }
 
-    /// Whether the dialog's repository depends on `path`, flipped.
-    pub fn toggle_dependency(&mut self, path: &str, cx: &mut Context<Self>) {
-        match self.depends.iter().position(|d| d == path) {
-            Some(at) => {
-                self.depends.remove(at);
-            }
-            None => self.depends.push(path.to_owned()),
-        }
+    /// The repositories the dialog's repository depends on, as the picker gives them: in the order
+    /// they were added.
+    pub fn set_dependencies(&mut self, depends: Vec<String>, cx: &mut Context<Self>) {
+        self.depends = depends;
         self.dialog_error = None;
         cx.notify();
+    }
+
+    /// The field the picker of dependencies searches the other repositories with.
+    pub fn depends_search(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.depends)
     }
 
     pub fn branch_field(&self) -> Option<&Entity<InputState>> {
@@ -1262,7 +1449,7 @@ impl ProjectSettingsPage {
         seen
     }
 
-    /// What the `Log time with` select offers, each as its key and its label: none first, then
+    /// What the `Jira API access with` select offers, each as its key and its label: none first, then
     /// the entries the project sees (its own and the global ones) and no other use is bound to,
     /// by name, with their username. The entry the file names stays in the list when the project
     /// does not see it, said so.
@@ -1786,80 +1973,83 @@ impl ProjectSettingsPage {
 
     /// The branches of the project's workspaces: the prefix, a field with its Save, empty
     /// allowed, then the format every branch must match.
-    fn branches_section(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let field = match self.prefix_field.clone() {
-            Some(field) => field,
-            None => {
-                let field = cx
-                    .new(|cx| styled_input("none: the branch is the workspace's name", window, cx));
-                if let Some(kept) = self.branch_prefix.clone() {
-                    field.update(cx, |field, cx| field.set_value(kept, window, cx));
-                }
-                self._subscriptions
-                    .push(cx.subscribe(&field, |this, _, event, cx| match event {
-                        // Save follows what is typed.
-                        InputEvent::Change => cx.notify(),
-                        InputEvent::PressEnter { .. } => this.save_branch_prefix(cx),
-                        _ => {}
-                    }));
-                self.prefix_field = Some(field.clone());
-                field
-            }
-        };
+    fn branches_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
-        // Save unfolds beside the field once the prefix differs from the kept one (rule 4).
-        let save = div().flex_none().child(presence(
-            id("save-block"),
-            self.branch_prefix_savable(cx),
-            Button::secondary(id("save"), "Save")
-                .on_click(cx.listener(|this, _, _, cx| this.save_branch_prefix(cx))),
-        ));
-        let said = match self.branch_prefix_typed(cx).trim() {
-            "" => "New workspaces get <name>.".to_owned(),
-            prefix => format!("New workspaces get {prefix}/<name>."),
-        };
-        let warning = self.prefix_refused(cx).map(|prefix| {
-            SharedString::from(format!(
-                "New workspaces get {prefix}/…, which the branch format refuses."
-            ))
-        });
+        let kept = self.branch_prefix.clone().unwrap_or_default();
+        let warning = Self::refused_by_format(kept.trim(), &self.branch_format, cx);
+        let edit = Button::secondary(id("edit"), "Edit")
+            .disabled(self.branch_prefix.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.edit_branch_prefix(window, cx)));
         Section::new(format!("branches-section-{}", self.name), "Branches")
             .sentence("How new workspaces name their branch.")
             .child(
                 Field::new(
                     id("field"),
                     "Prefix",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(field_frame(id("input"), &field, cx)),
-                        )
-                        .child(save),
+                    value_row(id, &kept, "None", edit, cx),
                 )
-                .hint(said)
+                .hint(Self::prefix_said(&kept))
                 .warning(warning),
             )
             .child(self.branch_format.clone())
     }
 
-    /// The prefix typed when the branch a new workspace gets by default, `<prefix>/` and a ticket's
-    /// name, is one the saved branch format refuses.
-    fn prefix_refused(&self, cx: &App) -> Option<String> {
-        let prefix = self.branch_prefix_typed(cx).trim().to_owned();
-        let format = self.branch_format.read(cx).saved().unwrap_or_default();
+    /// What a prefix gives a new workspace's branch.
+    fn prefix_said(prefix: &str) -> String {
+        match prefix.trim() {
+            "" => "New workspaces get <name>.".to_owned(),
+            prefix => format!("New workspaces get {prefix}/<name>."),
+        }
+    }
+
+    /// The branch prefix's dialog, drawn beside the settings' modal: open while editing.
+    fn branch_prefix_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let field = self.prefix_field(window, cx);
+        let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
+        let typed = self.branch_prefix_typed(cx);
+        let warning = Self::refused_by_format(typed.trim(), &self.branch_format, cx);
+        let this = cx.entity().downgrade();
+        crate::dialogs::modal(id("dialog"), "Branch prefix", self.prefix_editing, cx)
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close_branch_prefix(cx))
+                    .ok();
+            })
+            .sentence("How new workspaces name their branch.")
+            .child(
+                Field::new(
+                    id("input-field"),
+                    "Prefix",
+                    field_frame(id("input"), &field, cx),
+                )
+                .optional()
+                .hint(Self::prefix_said(&typed))
+                .warning(warning)
+                .error(self.prefix_error.clone()),
+            )
+            .action(
+                Button::primary(id("save"), "Save")
+                    .disabled(!self.branch_prefix_savable(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_branch_prefix(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The warning of a prefix the saved branch format refuses: the branch a new workspace gets
+    /// by default, `<prefix>/` and a ticket's name, does not match it.
+    fn refused_by_format(
+        prefix: &str,
+        format: &Entity<Convention>,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let format = format.read(cx).saved().unwrap_or_default();
         (!prefix.is_empty()
             && !format.is_empty()
             && !branch_matches(format, &format!("{prefix}/ABC-1-example")))
-        .then_some(prefix)
+        .then(|| {
+            SharedString::from(format!(
+                "New workspaces get {prefix}/…, which the branch format refuses."
+            ))
+        })
     }
 
     fn tracker_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2055,24 +2245,28 @@ impl ProjectSettingsPage {
             .error(self.base_error.clone())
     }
 
-    /// The other repositories of the project, each a switch: the ones this repository depends on.
-    fn depends_field(&self, path: &str, this: WeakEntity<Self>) -> Field {
+    /// The other repositories of the project, in a picker of chips: the ones this repository
+    /// depends on, in the order they were added.
+    fn depends_picker(
+        &self,
+        path: &str,
+        search: &Entity<InputState>,
+        this: WeakEntity<Self>,
+        cx: &App,
+    ) -> gpui_kit::AnyElement {
+        let p = palette(cx);
         let others: Vec<_> = self.forms.iter().filter(|form| form.path != path).collect();
-        let mut control = div().flex().flex_col().gap(space::MD);
-        for form in &others {
-            let label = repository_label(&self.name, &form.path);
-            let remote = match &form.url {
-                Some(url) => short_remote(url, &self.folder),
-                None => "local only".to_owned(),
-            };
-            let (key, on) = (form.path.clone(), self.depends.contains(&form.path));
-            let switch = Switch::new(format!("depends-on-{label}"), on, label).hint(remote);
-            let this = this.clone();
-            control = control.child(switch.on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| this.toggle_dependency(&key, cx))
-                    .ok();
-            }));
-        }
+        let options: Vec<ChipOption> = others
+            .iter()
+            .map(|form| {
+                let remote = match &form.url {
+                    Some(url) => short_remote(url, &self.folder),
+                    None => "local only".to_owned(),
+                };
+                ChipOption::new(form.path.clone(), repository_label(&self.name, &form.path))
+                    .detail(remote)
+            })
+            .collect();
         let hint = match others.is_empty() {
             true => "The project has no other repository.",
             false => {
@@ -2080,7 +2274,53 @@ impl ProjectSettingsPage {
                       that depends on it."
             }
         };
-        Field::new("depends-field", "Depends on", control).hint(hint)
+        let picker = ChipPicker::new(
+            "depends-on",
+            "Depends on",
+            search,
+            options,
+            self.depends.iter().cloned().map(SharedString::from),
+        )
+        .placeholder("Add a repository…")
+        .on_change(move |keys, _, cx| {
+            let depends = keys.iter().map(ToString::to_string).collect();
+            this.update(cx, |this, cx| this.set_dependencies(depends, cx))
+                .ok();
+        });
+        div()
+            .id("depends-field")
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(picker)
+            .child(
+                div()
+                    .id("depends-field-hint")
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .child(hint)
+                    .test_support(),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Whether its agents' runs may open windows on the user's screen: the user's alone.
+    fn windows_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        Section::new(format!("windows-section-{}", self.name), "Windows")
+            .sentence("What its agents' runs may show on your screen.")
+            .child(
+                Switch::new(
+                    "project-windows",
+                    self.windows,
+                    "Agents may open windows on my screen",
+                )
+                .hint(WINDOWS_HINT)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.toggle_windows(cx)).ok();
+                }),
+            )
     }
 
     /// What a merge of this repository's pull requests does with their branch.
@@ -2131,9 +2371,8 @@ impl ProjectSettingsPage {
                 "Where the project's tickets are.".to_owned(),
             ),
         };
-        let modal = Modal::new("settings-modal", title)
+        let modal = crate::dialogs::modal("settings-modal", title, self.dialog.is_some(), cx)
             .sentence(sentence)
-            .open(self.dialog.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close_dialog(cx)).ok();
             });
@@ -2147,7 +2386,7 @@ impl ProjectSettingsPage {
                 let this = cx.entity().downgrade();
                 Some((
                     bases,
-                    self.depends_field(&path, this.clone()),
+                    self.depends_picker(&path, &fields.depends, this.clone(), cx),
                     self.delete_branch_switch(this),
                 ))
             }
@@ -2203,17 +2442,35 @@ impl ProjectSettingsPage {
                         div()
                             .flex()
                             .flex_col()
+                            .gap(space::LG)
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::LG)
-                                    .child(bases)
-                                    .child(depends)
-                                    .child(delete_branch)
-                                    .child(Field::new("forge-kind-field", "Forge", select)),
+                                Section::new("settings-section-branches", "Branches")
+                                    .sentence(
+                                        "Where a workspace starts from, and what a merge does \
+                                         with the branch.",
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(space::LG)
+                                            .child(bases)
+                                            .child(delete_branch),
+                                    ),
                             )
+                            .child(depends)
                             .child(
+                                Section::new("settings-section-forge", "Pull requests")
+                                    .sentence(
+                                        "Where the repository's pull requests are read and \
+                                         opened.",
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(Field::new("forge-kind-field", "Forge", select))
+                                            .child(
                                 presence(
                                     "forge-host-block",
                                     self.forge_kind == ForgeKind::BitbucketDataCenter,
@@ -2261,6 +2518,8 @@ impl ProjectSettingsPage {
                                     },
                                 )
                                 .space(space::LG),
+                            ),
+                                    ),
                             ),
                     )
                     .kept(error)
@@ -2381,7 +2640,7 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// `Log time with`: the vault entry whose token logs time on Jira, and the way to add one.
+    /// `Jira API access with`: the vault entry whose token logs time on Jira, and the way to add one.
     fn worklog_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let options = self.worklog_options();
@@ -2410,8 +2669,8 @@ impl ProjectSettingsPage {
             .flex_col()
             .gap(space::SM)
             .child(
-                Field::new("tracker-worklog-field", "Log time with", select)
-                    .hint("A Jira API token in the vault, its username your Jira e-mail."),
+                Field::new("tracker-worklog-field", "Jira API access with", select)
+                    .hint("A Jira API token in the vault, its username your Jira e-mail: it logs time, replies, mentions and finds people."),
             )
             .child(
                 div().flex().child(hoverable(
@@ -2429,8 +2688,7 @@ impl ProjectSettingsPage {
                                         bound: Some(flottille_core::vault::worklog(&project)),
                                         ..VaultEntry::default()
                                     };
-                                    let back = Some((project.clone(), Reveal::Tracker));
-                                    shell.add_vault_entry(&prefill, None, back, window, cx)
+                                    shell.add_vault_entry(&prefill, None, window, cx)
                                 })
                                 .ok();
                         }),
@@ -2478,7 +2736,11 @@ impl ProjectSettingsPage {
                     cx.background_executor().now() + STAGGER * MAX_STAGGER as u32 + ENTER,
                 ));
             }
-            _ => self.scroll.set_offset(Point::default()),
+            // A scroll to the tracker still under way is dropped: this tab starts at its top.
+            _ => {
+                self.scroll_to = None;
+                self.scroll.set_offset(Point::default());
+            }
         }
         self.revealed = Some(at);
         cx.notify();
@@ -2551,7 +2813,7 @@ impl ProjectSettingsPage {
             .collect();
         let mut list = ListCard::new("project-vault-list");
         for (key, placement, entry) in drawn {
-            let (shell, project, name) = (self.shell.clone(), self.name.clone(), key.clone());
+            let (shell, name) = (self.shell.clone(), key.clone());
             let row = crate::vault::entry_row(
                 ElementId::Name(format!("project-vault-{key}").into()),
                 &entry,
@@ -2560,7 +2822,7 @@ impl ProjectSettingsPage {
             .on_click(move |_, window, cx| {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.replace_vault_entry_for(&project, &name, window, cx)
+                        shell.replace_vault_entry_for(&name, window, cx)
                     })
                     .ok();
             });
@@ -2586,8 +2848,7 @@ impl ProjectSettingsPage {
                                     project: Some(project.clone()),
                                     ..VaultEntry::default()
                                 };
-                                let back = Some((project.clone(), Reveal::Vault));
-                                shell.add_vault_entry(&prefill, None, back, window, cx)
+                                shell.add_vault_entry(&prefill, None, window, cx)
                             })
                             .ok();
                     }),
@@ -2613,8 +2874,9 @@ impl ProjectSettingsPage {
                                 "no-project-vault",
                                 Icon::Key,
                                 "No entry this project sees yet. Add a secret its agents need, \
-                                 such as a tracker's token: they use it through Flottille's tools \
-                                 and never see it.",
+                                 such as a tracker's token. In Ask and Auto they use it through \
+                                 Flottille's tools without seeing it. In Full, a command they run \
+                                 can read it.",
                             ),
                         )
                         .space(space::MD),
@@ -2761,37 +3023,134 @@ fn shown_folder(folder: &str) -> String {
     }
 }
 
+/// What the settings say when no push an agent asks for is run: why, and what to do.
+fn unlifted_said(why: &str) -> SharedString {
+    SharedString::from(format!(
+        "No push an agent asks for is run: it would run outside the sandbox, signed in as you, \
+         and {why}. Push from a terminal of your own; flottille doctor says the same."
+    ))
+}
+
+/// What the settings say when the user's SSH agent is lent to no push: why, and what to do.
+fn unlent_said(why: &str) -> SharedString {
+    SharedString::from(format!(
+        "Pushes over SSH are refused: your SSH agent is lent to no push, since {why}. Fix that \
+         and the next push is lent it again; flottille doctor says the same."
+    ))
+}
+
+impl ProjectSettingsPage {
+    /// Whose settings of the project these are, on the title's line (#1266): the machines that
+    /// have it, this one first, each with its state; choosing one shows its settings of the
+    /// project (`Shell::choose_machine`). None while the project is on one machine only.
+    fn machine_chooser(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = crate::machines::shown_machine(cx);
+        let choices = self
+            .shell
+            .upgrade()
+            .and_then(|shell| {
+                let shell = shell.read(cx);
+                let homes = shell.project_homes(&self.name);
+                let machines = shell.machines().read(cx).machines()?;
+                Some(crate::machines::project_choices(
+                    machines,
+                    &homes,
+                    shown.as_deref(),
+                ))
+            })
+            .unwrap_or_default();
+        let (choices, present) =
+            crate::machines::kept("project-settings-machine-kept", choices, window, cx);
+        let chosen = choices
+            .iter()
+            .position(|choice| choice.name == shown)
+            .unwrap_or(0);
+        let (page, shell) = (cx.entity().downgrade(), self.shell.clone());
+        let toggle = page.clone();
+        let picker = (!choices.is_empty()).then(|| {
+            crate::machines::picker(
+                "project-settings-machine",
+                "project-settings-machine",
+                &choices,
+                chosen,
+                self.machine_menu,
+                move |_, cx| {
+                    toggle
+                        .update(cx, |page, cx| {
+                            page.machine_menu = !page.machine_menu;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                move |name, window, cx| {
+                    page.update(cx, |page, cx| {
+                        page.machine_menu = false;
+                        cx.notify();
+                    })
+                    .ok();
+                    shell
+                        .update(cx, |shell, cx| shell.choose_machine(name, window, cx))
+                        .ok();
+                },
+            )
+        });
+        let picker = div()
+            .id("project-settings-machine-field")
+            .aria_label("Settings of")
+            .flex_none()
+            .pl(space::LG)
+            .children(picker)
+            .test_support();
+        // It narrows and fades away once the project is on one machine only, and widens in when
+        // another machine comes to have it.
+        crate::machines::narrowing(
+            "project-settings-machine-fold",
+            present,
+            picker.into_any_element(),
+            window,
+            cx,
+        )
+    }
+}
+
+impl ProjectSettingsPage {
+    /// What the modal's header holds beside the project's name: its folder under it, and its
+    /// menu and the machine's picker on its right.
+    pub fn modal_header(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
+        let p = palette(cx);
+        let folder = SharedString::from(shown_folder(&self.folder));
+        let path = div()
+            .id("project-settings-header-path")
+            .aria_label(folder.clone())
+            .mono(12.)
+            .text_color(p.mute)
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(folder)
+            .test_support()
+            .into_any_element();
+        let actions = self
+            .machine_chooser(window, cx)
+            .into_iter()
+            .chain(std::iter::once(self.more.clone().into_any_element()))
+            .collect();
+        (path, actions)
+    }
+}
+
 impl Render for ProjectSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let pad = if self.narrow { space::LG } else { space::XXL };
-        let crumb = {
-            let shell = self.shell.clone();
-            let back_to = self.name.clone();
-            hoverable(
-                div()
-                    .id("settings-crumb")
-                    .aria_label(SharedString::from(format!("{} /", self.name)))
-                    .cursor_pointer()
-                    .child(SharedString::from(format!("{} /", self.name)))
-                    .on_click(move |_, window, cx| {
-                        let selection = crate::shell::Selection::Project(back_to.clone());
-                        shell
-                            .update(cx, |shell, cx| shell.open(selection, window, cx))
-                            .ok();
-                    }),
-                move |d, t| d.text_color(gpui_design_system::color::mix(p.faint, p.text, t)),
-            )
-        };
+        // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
+        // are the modal's header; what the page says of its read stays above the tabs.
         let header = div()
             .flex()
             .flex_col()
-            .child(
-                PageHeader::new("project-settings-header", "Settings")
-                    .crumb(crumb)
-                    .path(SharedString::from(shown_folder(&self.folder)))
-                    .more(self.more.clone()),
-            )
             .child(
                 presence_of(
                     "project-settings-unread-block",
@@ -2804,6 +3163,27 @@ impl Render for ProjectSettingsPage {
                     move |line| {
                         div()
                             .id("project-settings-unread")
+                            .aria_label(line.clone())
+                            .text_size(px(12.5))
+                            .text_color(p.wait)
+                            .child(line)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    "project-settings-unlent-block",
+                    // Where no push is run, the agent's lending to one is moot.
+                    match self.pushes_unlifted.as_deref() {
+                        Some(why) => Some(unlifted_said(why)),
+                        None => self.pushes_unlent.as_deref().map(unlent_said),
+                    },
+                    move |line| {
+                        div()
+                            .id("project-settings-unlent")
                             .aria_label(line.clone())
                             .text_size(px(12.5))
                             .text_color(p.wait)
@@ -2852,13 +3232,13 @@ impl Render for ProjectSettingsPage {
             ],
             "workspaces" => vec![
                 ("workspaces", self.workspaces.clone().into_any_element()),
-                (
-                    "branches",
-                    self.branches_section(window, cx).into_any_element(),
-                ),
+                ("branches", self.branches_section(cx).into_any_element()),
                 ("setup", self.setup.clone().into_any_element()),
             ],
-            "tasks" => vec![("tasks", self.tasks.clone().into_any_element())],
+            "tasks" => vec![
+                ("tasks", self.tasks.clone().into_any_element()),
+                ("windows", self.windows_section(cx).into_any_element()),
+            ],
             "instructions" => vec![
                 ("rules", self.rules.clone().into_any_element()),
                 ("commands", self.commands.clone().into_any_element()),
@@ -2896,8 +3276,6 @@ impl Render for ProjectSettingsPage {
                 .flex_none()
                 .child(element)
         };
-        let modal = self.dialog_modal(cx).into_any_element();
-        let confirm = self.removal.clone();
         // The header and the tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
@@ -2905,7 +3283,6 @@ impl Render for ProjectSettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XXL)
             .child(column(
                 enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
@@ -2925,14 +3302,14 @@ impl Render for ProjectSettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XL)
             .pb(space::XXXL)
             .children(blocks.into_iter().enumerate().map(|(n, (part, section))| {
                 column(enter(key(part), 2 + n, section).into_any_element())
                     .when(n > 0, |d| d.mt(space::XXL))
-            }))
-            .test_support();
+            }));
+        // Held after its blocks: what it adds comes after them, and a block's place stays its own.
+        let page = crate::machines::hold(page, window, cx).test_support();
         div()
             .size_full()
             .flex()
@@ -2940,9 +3317,46 @@ impl Render for ProjectSettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
-            .child(modal)
-            .child(self.repositories.clone())
-            .child(confirm)
+    }
+}
+
+impl ProjectSettingsPage {
+    /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
+    /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
+    pub fn dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let workspaces = self
+            .workspaces
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
+        let message_checks = self
+            .message_checks
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
+        let commit_checks = self
+            .commit_checks
+            .update(cx, |section, cx| section.dialog(window, cx))
+            .into_any_element();
+        let conventions = [
+            self.branch_format.clone(),
+            self.pull_request_template.clone(),
+        ]
+        .map(|convention| {
+            convention
+                .update(cx, |section, cx| section.dialog(window, cx))
+                .into_any_element()
+        });
+        vec![
+            self.dialog_modal(cx).into_any_element(),
+            workspaces,
+            self.branch_prefix_dialog(window, cx),
+            message_checks,
+            commit_checks,
+            self.repositories.clone().into_any_element(),
+            self.removal.clone().into_any_element(),
+        ]
+        .into_iter()
+        .chain(conventions)
+        .collect()
     }
 }
 

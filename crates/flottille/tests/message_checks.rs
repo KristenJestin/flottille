@@ -5,7 +5,7 @@
 //! repository; the agent is the fake ACP agent, the forges the fake `gh` and `bkt`, in throwaway
 //! repositories and temporary XDG folders.
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -797,7 +797,6 @@ fn a_push_to_a_remote_rewritten_for_reads_on_the_line_is_refused() {
 #[test]
 fn a_push_to_a_remote_rewritten_for_reads_in_the_repository_is_refused() {
     let user = User::with_fake_agent();
-    // From before the workspace, so that the remote still leads where it led.
     prepared(&user, |folder| {
         for key in rewrites(&user) {
             user.git(folder, &["config", &key, &remote(&user)]);
@@ -1114,6 +1113,97 @@ fn a_check_stops_with_the_call_that_is_given_up() {
     });
     assert!(given_up.elapsed() < Duration::from_secs(20));
     assert_eq!(subjects(&user).lines().count(), 1, "{}", subjects(&user));
+}
+
+/// A note pinned while a call waits that cannot answer early for it (a commit's check), then
+/// given up as its turn is cancelled for a message sent at once: the call has no one to read it,
+/// so it is not taken there and goes in the next prompt (#1548, #1558).
+#[test]
+fn a_call_given_up_takes_no_note() {
+    let user = User::with_fake_agent();
+    prepared(&user, |_| {});
+    let slow = script(
+        &user,
+        "slow.sh",
+        "#!/bin/sh\necho started > \"$(dirname \"$0\")/started\"\nsleep 30\n",
+    );
+    declare(&user, &[format!("{} {{message}}", slow.display())]);
+    user.fake_script(json!({"turns": [
+        {"when": "commit it", "do": [{"mcp": {"tool": "run",
+            "arguments": {"line": "git commit -m 'fix: a good change'", "timeout": 60},
+            "keyed": true, "cancellable": true}}]}
+    ]}));
+    let opened = user.received_requests("session/new").len();
+    let started = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": "login", "message": "hello"}),
+        )
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    staged(&user, &mcp);
+    // Full: the commit is not held, and its check waits under the call.
+    let output = user.run(&["agent", "mode", &id, "full"]);
+    assert!(output.status.success(), "{output:?}");
+    let prompts = || -> Vec<String> {
+        user.received_requests("session/prompt")
+            .iter()
+            .map(|p| p["params"]["prompt"].to_string())
+            .collect()
+    };
+    eventually("the first turn's end", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    user.call("agent.send", json!({"agent": id, "message": "commit it"}))
+        .unwrap();
+    let check = user.path("checks/started");
+    eventually("the check to wait", || check.exists());
+    // A command of the agent's that outlives its call: its end is an urgent note, pinned.
+    let other = mcp.call("run", json!({"line": "sleep 2", "timeout": 1}));
+    assert!(!other.error, "{}", other.text);
+    let other = other.text.split(':').next().unwrap().replace("run ", "");
+    eventually("the other command's end", || {
+        user.call("run.list", json!({"tree": id, "ended": true}))
+            .unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| run["run"] == other.as_str() && run["state"] == "exited")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let delivery = user
+        .call(
+            "agent.send",
+            json!({"agent": id, "message": "Look at this first."}),
+        )
+        .unwrap()["delivery"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    user.call("agent.send_now", json!({"agent": id, "delivery": delivery}))
+        .unwrap();
+
+    eventually("the call given up", || {
+        user.received()
+            .iter()
+            .any(|record| record["mcp"]["cancelled"] == true)
+    });
+    eventually("the note in a prompt", || {
+        prompts()
+            .iter()
+            .any(|p| p.contains("[flottille:command-ended]") && p.contains(&other))
+    });
+    assert!(
+        !user
+            .received()
+            .iter()
+            .filter(|record| record["mcp"]["status"].is_u64())
+            .any(|record| record["mcp"]["body"].to_string().contains(&other)),
+        "the note went in an answer"
+    );
 }
 
 // The forge: the title of a pull request, the message of a squash merge.

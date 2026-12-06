@@ -4,13 +4,11 @@
 //! filtered. The program is the fake `cargo`, which prints recorded outputs; the agent is the
 //! fake ACP agent, in a throwaway repository and temporary XDG folders.
 
-mod common;
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::User;
-use common::mcp::{Answer, Mcp, server_of};
+use crate::common::User;
+use crate::common::mcp::{Answer, Mcp, server_of};
 use serde_json::json;
 
 /// A project `app` over a throwaway repository holding `noise.txt`, a file that looks like the

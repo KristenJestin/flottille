@@ -54,14 +54,22 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .and_then(|agent| agent.parent)
+        // A child an agent of another machine launched: that agent, stood in for here, holds it,
+        // whose machine is told, or gives it to the user while it is off. One stored before it had
+        // its parent here is held by that agent's id.
+        .and_then(|agent| {
+            agent
+                .parent
+                .clone()
+                .or_else(|| crate::across::caller_of(daemon, &agent, "child"))
+        })
         .unwrap_or_else(|| approval::USER.to_owned())
 }
 
 /// Writes the request for a held call, or finds the one its call key already made, and answers
 /// the agent at once. `says` is what it changes, in words, for the user; `judgement` what the
 /// judge said of it, in Auto; `digest`, for a workspace's removal, the workspace's state read
-/// before its card.
+/// before its card, and for an exception's ask what it covers (`approval::Scope`).
 #[allow(clippy::too_many_arguments)]
 pub fn ask(
     daemon: &Arc<Daemon>,
@@ -92,7 +100,16 @@ pub fn ask(
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
         arguments: args.clone(),
-        shown: mcp::record_of(args, &grant.place),
+        shown: {
+            let mut shown = mcp::record_of(args, &grant.place);
+            // What the window signs on Allow is the card's, whole.
+            if actions::sets_about_for_all(tool, args) {
+                for (key, text) in actions::about_fields(args) {
+                    shown[key] = mcp::masked(&text, &grant.place).into();
+                }
+            }
+            shown
+        },
         reasons: ask
             .reasons
             .iter()
@@ -131,10 +148,16 @@ pub fn ask(
                 _ => format!("agent {session}"),
             };
             return (
-                Outcome::Refused(format!(
-                    "refused: request #{number} already asks the user to let you write to \
-                     {named}; this message was not sent: send it once its answer came"
-                )),
+                Outcome::Refused(match tool {
+                    "session_read" => format!(
+                        "refused: request #{number} already asks the user to let you read \
+                         {named}; read it once its answer came"
+                    ),
+                    _ => format!(
+                        "refused: request #{number} already asks the user to let you write to \
+                         {named}; this message was not sent: send it once its answer came"
+                    ),
+                }),
                 None,
             );
         }
@@ -143,14 +166,29 @@ pub fn ask(
     };
     match written {
         Ok(request) if request.held_by == approval::USER => {
-            (Outcome::Held(waiting(request.number)), Some(request.number))
+            let mut said = waiting(request.number);
+            // A connection's request is told up front what its vault entries must be.
+            if tool == "connections"
+                && let Some(note) = crate::extensions::family_held_note(args)
+            {
+                said.push(' ');
+                said.push_str(&note);
+            }
+            (Outcome::Held(said), Some(request.number))
         }
         Ok(request) => {
             tree::asks_parent(daemon, &request);
-            (
-                Outcome::Held(waiting_on_parent(request.number)),
-                Some(request.number),
-            )
+            // Its parent's machine is off: it went to the user at once.
+            let users = daemon
+                .read(|store| store.request(request.number))
+                .ok()
+                .flatten()
+                .is_some_and(|request| request.held_by == approval::USER);
+            let said = match users {
+                true => waiting(request.number),
+                false => waiting_on_parent(request.number),
+            };
+            (Outcome::Held(said), Some(request.number))
         }
         Err(error) => {
             eprintln!(
@@ -178,10 +216,15 @@ fn asking_leave(store: &Store, asked: &Request) -> flottille_core::Result<Option
         .into_iter()
         .chain(store.unsettled_requests()?)
         .find(|request| {
+            // One leave covers reading and writing across projects: a read and a message for the
+            // same pair are one card.
             request.agent == asked.agent
-                && request.tool == asked.tool
+                && matches!(request.tool.as_str(), "session_send" | "session_read")
                 && request.arguments["session"] == asked.arguments["session"]
-                && request.reasons.iter().any(|reason| reason == gate::LEAVE)
+                && request
+                    .reasons
+                    .iter()
+                    .any(|reason| reason == gate::LEAVE || reason == gate::READ_LEAVE)
                 && (request.call_key.is_none() || request.call_key != asked.call_key)
         })
         .map(|request| request.number))
@@ -243,11 +286,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
-            decide(&daemon, asked.number, Decision::Once, asked.discard)
+            decide(&daemon, asked.number, Decision::Once, asked.discard).await
         }
         "approval.deny" => {
             let asked: Deny = serde_json::from_value(params)?;
-            decide(&daemon, asked.number, Decision::Deny, false)
+            decide(&daemon, asked.number, Decision::Deny, false).await
         }
         method => Err(Failure::new(
             "unknown-method",
@@ -259,7 +302,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
 /// The user's decision: refused for a request they do not hold, and one already decided. A denial is answered to the agent now; an allowed
 /// request is performed in the background, and the user is answered once it is decided. `discard`
 /// answers only a workspace's removal.
-fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: bool) -> Answer {
+async fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: bool) -> Answer {
     let request = daemon
         .read(|store| store.request(number))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no request #{number}")))?;
@@ -299,12 +342,46 @@ fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: bool) 
             .unwrap_or(request);
         return Err(already(&request));
     };
+    // Another machine's launch: its answer is for no agent of this machine.
+    if let Some(launch) = crate::launches::held_by_request(daemon, number) {
+        crate::launches::decided(daemon, launch, &request, decision != Decision::Deny);
+        return Ok(json!({"request": request.to_json()}));
+    }
+    // After a launch: its caller there is told by the launch's answer, never as a lead.
+    crate::subscriptions::request_answered(
+        daemon,
+        &request.agent,
+        crate::subscriptions::kind_of(&request.tool),
+        number,
+        &crate::subscriptions::request_said(&request),
+        match decision {
+            Decision::Deny => "denied it",
+            _ => "allowed it",
+        },
+    );
     if decision == Decision::Deny {
         let body = format!(
             "Request #{number} ({}) was refused by the user. Nothing was done.",
             request.tool
         );
         store_answer(daemon, &request, "refused", &body);
+    } else if request.tool == "connections" {
+        // A connection's write is waited for, as the user's own Save is: the answer says whether
+        // the connection now waits for the user's review, so that the window leads into it. The
+        // task is the daemon's, not the call's: a window that goes away does not cancel it.
+        let settled = tokio::spawn(settle(daemon.clone(), request.clone(), discard)).await;
+        let mut answer = json!({"request": request.to_json()});
+        if let Ok((outcome, body, connection)) = settled {
+            // What the write came to, said as it is: a write that failed is not "being saved".
+            answer["outcome"] = json!(outcome);
+            if outcome != "done" {
+                answer["failure"] = json!(body);
+            }
+            if let Some(connection) = connection {
+                answer["connection"] = connection;
+            }
+        }
+        return Ok(answer);
     } else {
         tokio::spawn(settle(daemon.clone(), request.clone(), discard));
     }
@@ -324,9 +401,21 @@ fn already(request: &Request) -> Failure {
 }
 
 /// Checks an allowed request again, performs it, and stores its answer.
-async fn settle(daemon: Arc<Daemon>, request: Request, discard: bool) {
+///
+/// A connection's write answers what became of the connection (`family_settled`), and how the
+/// write ended.
+async fn settle(
+    daemon: Arc<Daemon>,
+    request: Request,
+    discard: bool,
+) -> (&'static str, String, Option<Value>) {
     let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
     store_answer_with(&daemon, &request, outcome, &body, &pictures);
+    let connection = match request.tool == "connections" {
+        true => crate::extensions::family_settled(&daemon, &request, outcome == "done"),
+        false => None,
+    };
+    (outcome, body, connection)
 }
 
 /// The agent of an allowed request, while it may still be performed: why not otherwise.
@@ -369,13 +458,33 @@ async fn performed(
         Ok(agent) => agent,
         Err(why) => return not_executed(why),
     };
-    let grant = match mcp::grant_of(daemon, &agent) {
+    // A caller of another machine is given the grant its call was played with.
+    let grant = match crate::across::is_stand_in(&agent.id) {
+        true => Ok(crate::across::stand_in_grant_for(
+            daemon,
+            &agent,
+            crate::across::removal_launch(request.call_key.as_deref()),
+            tool,
+            &request.arguments,
+        )),
+        false => mcp::grant_of(daemon, &agent),
+    };
+    let grant = match grant {
         Ok(grant) => Arc::new(grant),
         Err(why) => return not_executed(format!("{why}.")),
     };
     if !grant.tools.contains(&tool) {
         return not_executed(format!("the agent has no tool {tool}."));
     }
+    // An exception the user accepted is the session's from now on, whatever becomes of the call:
+    // its check below finds the call without the rule it lifts.
+    crate::exceptions::grant(
+        daemon,
+        &request.agent,
+        &request.reasons,
+        request.digest.as_deref(),
+        number,
+    );
     // The situation may have changed since the request was made.
     let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &request.arguments).await;
     // A connection's write compares once more, where it writes, what it does with what the user
@@ -409,10 +518,21 @@ async fn performed(
     // command was edited, its skill removed) is not done.
     // A verdict on a pull request is read as it stood: its card says the head it was given on.
     // A ticket created in a milestone goes in the one its card named, not one merely named so now.
+    // A reply goes out with the quote its card showed, not with the comment as edited since.
+    // A worklog is changed or deleted as its card showed it, not as it became since.
     let review = gate::decides_a_review(tool, &request.arguments);
-    if request.kind == Kind::Action
+    // A change of all machines' About you stands only once the values carry it: the daemon's
+    // approval alone shares nothing (the user's device signs it), and a change signed after it
+    // stands instead.
+    if actions::sets_about_for_all(tool, &request.arguments) {
+        if let Err(why) = actions::about_carried(daemon, &request.arguments) {
+            return not_executed(why);
+        }
+    } else if request.kind == Kind::Action
         || review
         || gate::creates_in_a_milestone(tool, &request.arguments)
+        || gate::replies_to_a_comment(tool, &request.arguments)
+        || gate::changes_a_worklog(tool, &request.arguments)
     {
         match actions::prepared(daemon, &grant, tool, &request.arguments).await {
             Err(
@@ -493,8 +613,11 @@ async fn performed(
     .await;
     // The user allowed the first message of a pair: the leave is the pair's from now on.
     if matches!(outcome, Outcome::Done(_))
-        && tool == "session_send"
-        && request.reasons.iter().any(|reason| reason == gate::LEAVE)
+        && matches!(tool, "session_send" | "session_read")
+        && request
+            .reasons
+            .iter()
+            .any(|reason| reason == gate::LEAVE || reason == gate::READ_LEAVE)
         && let Some(session) = request.arguments["session"].as_str()
     {
         tree::grant_leave(daemon, &request.agent, session, number);
@@ -544,6 +667,10 @@ fn store_answer_with(
             "flottille daemon: request #{}: its answer cannot be stored: {error}",
             request.number
         );
+        return;
+    }
+    // A caller of another machine is told on its machine, as it would be here.
+    if crate::across::answer_back(daemon, request, body) {
         return;
     }
     deliveries::ring(daemon, &request.agent);

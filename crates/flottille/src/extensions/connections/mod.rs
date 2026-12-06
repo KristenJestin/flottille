@@ -9,11 +9,14 @@ mod adapters;
 mod bounded;
 mod client;
 pub mod command;
+pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
 
-use std::collections::BTreeMap;
+pub use oauth::Waiting as SignInWaiting;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use flottille_core::Result;
@@ -34,6 +37,25 @@ use crate::projects::Failure;
 
 pub use adapters::{in_clear, provide, site};
 pub use client::{Live, stop_all};
+
+/// The browsers a daemon that died left, shown or hidden, closed before any server or login of
+/// theirs starts: agent-browser's daemon outlives the daemon that started it, a shown one confined
+/// with the display folder this daemon removed (`display::clean`) and makes again, a folder out of
+/// its reach (#1040), and every one with its vault folder within its reach, under a mode the
+/// user's switch may have changed since. Each is closed the way a stop closes it, by its socket
+/// folder; one that does not answer is no error.
+pub async fn close_left_at_start(daemon: &Daemon) {
+    adapters::swept_at_start(&daemon.paths);
+    let Ok(declared) = declarations(&daemon.paths) else {
+        return;
+    };
+    let left: Vec<adapters::Browser> = declared
+        .iter()
+        .filter_map(|declaration| adapters::left(daemon, declaration))
+        .collect();
+    // At once, as `stop_all` does: each close is bounded.
+    futures::future::join_all(left.iter().map(|browser| adapters::close(daemon, browser))).await;
+}
 pub use oauth::secrets_in;
 
 pub const EXTENSION: Extension = Extension {
@@ -99,6 +121,7 @@ pub const EXTENSION: Extension = Extension {
     }),
     needs_you: &[
         ("connection.cut_off", cut_off_text),
+        ("connection.awaiting_review", awaiting_review_text),
         ("connection.version_moved", version_moved_text),
         ("connection.signed_out", signed_out_text),
         ("connection.tokens_unsaved", tokens_unsaved_text),
@@ -158,12 +181,6 @@ pub struct Declaration {
     pub except: Vec<String>,
     /// The OAuth client id the user registered with the server's authorization server, for a URL.
     pub client_id: Option<String>,
-    /// Hosts the user adds to the sites an adapter keeps the browser to, beside those of the
-    /// vault entries: a single sign-on's, which a sign-in goes through.
-    pub sites: Vec<String>,
-    /// Whether an adapter's browser is shown: its server also gets the daemon's display
-    /// variables, and the adapter writes `headed` in the configuration it writes.
-    pub headed: bool,
 }
 
 /// A vault entry a URL connection's requests carry, and where.
@@ -502,7 +519,10 @@ const KEYS: &[&str] = &[
     "only",
     "except",
     "client_id",
+    // Read and ignored: it added hosts to a list of the browser's sites that is gone (#1041), and
+    // a declaration written while it existed still loads.
     "sites",
+    // The same: showing the browser is the agent's, a call at a time (#1066).
     "headed",
 ];
 
@@ -690,30 +710,6 @@ impl Declaration {
                 return Err(format!("{at}.client_id: must be a client id, on one line"));
             }
         }
-        let sites = match table.get("sites") {
-            None => Vec::new(),
-            Some(value) => value
-                .as_array()
-                .and_then(|hosts| {
-                    hosts
-                        .iter()
-                        .map(|host| host.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<String>>>()
-                })
-                .ok_or_else(|| format!("{at}.sites: must be a list of hosts"))?,
-        };
-        if let Some(host) = sites.iter().find(|host| !adapters::is_site(host)) {
-            return Err(format!(
-                "{at}.sites: {host:?} is no host of a site: one host each, as \"sso.example.com\", \
-                 in lower case, with no scheme, port, path, comma, wildcard or space"
-            ));
-        }
-        let headed = match table.get("headed") {
-            None => false,
-            Some(value) => value
-                .as_bool()
-                .ok_or_else(|| format!("{at}.headed: must be true or false"))?,
-        };
         Ok(Declaration {
             name,
             about,
@@ -724,8 +720,6 @@ impl Declaration {
             only,
             except,
             client_id,
-            sites,
-            headed,
         })
     }
 
@@ -773,18 +767,12 @@ impl Declaration {
         if let Some(id) = &self.client_id {
             table["client_id"] = json!(id);
         }
-        if !self.sites.is_empty() {
-            table["sites"] = json!(self.sites);
-        }
-        if self.headed {
-            table["headed"] = json!(true);
-        }
         table
     }
 
-    /// What trust is given to: how the server is reached, what it is given, the limits, and the
-    /// hosts an adapter adds to the browser's sites, and whether it is shown. An edit of any of them is another server as
-    /// far as trust goes; the sentence, the switch and the projects left out are not.
+    /// What trust is given to: how the server is reached, what it is given and the limits. An edit
+    /// of any of them is another server as far as trust goes; the sentence and the
+    /// projects left out are not.
     fn digest(&self) -> String {
         let reach = match &self.reach {
             Reach::Command(words) => json!({"command": words}),
@@ -803,15 +791,6 @@ impl Declaration {
             "only": self.only});
         if let Some(others) = json.get("secrets") {
             trusted["secrets"] = others.clone();
-        }
-        // Only when there are some: the digest of a connection without sites, pinned before
-        // they existed, stays the one it was pinned for.
-        if !self.sites.is_empty() {
-            trusted["sites"] = json!(self.sites);
-        }
-        // As the sites: a connection that is not shown keeps the digest it was pinned for.
-        if self.headed {
-            trusted["headed"] = json!(true);
         }
         crate::files::sha256(trusted.to_string().as_bytes())
     }
@@ -1026,8 +1005,159 @@ fn check(tables: &[Value], at: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// What the user declared, checked; nothing when the file cannot be read.
+/// The name of the value of all machines that is the connections shared with every machine.
+pub const SHARED: &str = "connections";
+
+/// The connections all machines share, as their value says them: a JSON list of declarations, each
+/// reached over `https://`, naming no vault entry, no program and no variable. Each machine signs
+/// in to each for itself; nothing of a sign-in is ever part of one.
+pub fn shared_check(value: &str) -> std::result::Result<Vec<Declaration>, String> {
+    let tables: Vec<Value> =
+        serde_json::from_str(value).map_err(|_| "must be a list of connections".to_owned())?;
+    let mut all: Vec<Declaration> = Vec::new();
+    for (n, table) in tables.iter().enumerate() {
+        let at = format!("connections[{n}]");
+        let table = table
+            .as_object()
+            .ok_or_else(|| format!("{at}: must be a table"))?;
+        let declaration = Declaration::of(table, &at)?;
+        let name = &declaration.name;
+        let https = match &declaration.reach {
+            Reach::Url(url) => url.starts_with("https://"),
+            Reach::Command(_) => false,
+        };
+        if !https || declaration.url_fault().is_some() {
+            return Err(format!(
+                "{name}: only a connection reached at an https:// address with no secret in it is \
+                 shared with all machines"
+            ));
+        }
+        if declaration.entries().next().is_some() {
+            return Err(format!(
+                "{name}: it names a vault entry, which is this machine's: a connection shared with \
+                 all machines names none, each machine signing in for itself"
+            ));
+        }
+        if all.iter().any(|other| other.name == *name) {
+            return Err(format!("{name} is declared twice"));
+        }
+        all.push(declaration);
+    }
+    Ok(all)
+}
+
+/// All machines' connections: none without a hub, or when the value cannot be read.
+fn of_all(paths: &Paths) -> Vec<Declaration> {
+    flottille_core::all_machines::value(paths, SHARED)
+        .and_then(|value| shared_check(&value).ok())
+        .unwrap_or_default()
+}
+
+/// The names of the connections all machines share.
+pub fn shared_names(paths: &Paths) -> BTreeSet<String> {
+    of_all(paths).into_iter().map(|d| d.name).collect()
+}
+
+/// The names of this machine's own declarations that stand for another than all machines' of
+/// that name.
+pub fn overrides(paths: &Paths) -> std::result::Result<Vec<String>, String> {
+    let all = of_all(paths);
+    Ok(own_declarations(paths)?
+        .into_iter()
+        .filter(|own| {
+            all.iter()
+                .any(|shared| shared.name == own.name && shared != own)
+        })
+        .map(|own| own.name)
+        .collect())
+}
+
+/// Drops this machine's own declaration of a connection all machines share: theirs applies again.
+/// Its sign-in and what was reviewed of it go with it when it reached another address.
+pub fn drop_own(daemon: &Arc<Daemon>, name: &str) -> std::result::Result<(), Failure> {
+    let invalid = |why| Failure::new("invalid-config", why);
+    let shared = of_all(&daemon.paths)
+        .into_iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| Failure::refused(format!("{name} is no connection of all machines")))?;
+    let Some(own) = own_declarations(&daemon.paths)
+        .map_err(invalid)?
+        .into_iter()
+        .find(|d| d.name == name)
+    else {
+        return Ok(());
+    };
+    super::rewrite(daemon, &EXTENSION, |table| {
+        servers(table)?.retain(|table| table.get("name").and_then(|n| n.as_str()) != Some(name));
+        Ok(())
+    })?;
+    if own.reach != shared.reach {
+        let daemon = daemon.clone();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            forget_all_of(&daemon, &name).await;
+            changed_event(&daemon, &name, None);
+            pin_at_once(&daemon, &name).await;
+        });
+    }
+    Ok(())
+}
+
+/// What the daemon holds of a connection that is declared no more: its server, its browser and
+/// profile, what was reviewed of it and its sign-in.
+async fn forget_all_of(daemon: &Arc<Daemon>, name: &str) {
+    client::stop(daemon, name).await;
+    client::vault_removed(daemon, name).await;
+    crate::browsers::remove(&daemon.paths, name);
+    if let Err(error) = forget_row(daemon, name) {
+        eprintln!("flottille daemon: connection {name}: {error}");
+    }
+    if let Err(why) = oauth::forget(daemon, name).await {
+        eprintln!("flottille daemon: connection {name}: {why}");
+    }
+}
+
+/// All machines' connections changed: one taken away leaves this machine as a removed one does,
+/// unless it declares it itself, and each one new here is given to agents as an added one is.
+pub fn shared_changed(daemon: &Arc<Daemon>) {
+    let now = shared_names(&daemon.paths);
+    let before = std::mem::replace(&mut *daemon.shared_connections.lock().unwrap(), now.clone());
+    crate::projects::tools_changed(daemon);
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        for name in before.difference(&now) {
+            if declarations(&daemon.paths).is_ok_and(|all| all.iter().all(|d| d.name != *name)) {
+                forget_all_of(&daemon, name).await;
+                changed_event(&daemon, name, None);
+            }
+        }
+        for name in now {
+            changed_event(&daemon, &name, None);
+            pin_at_once(&daemon, &name).await;
+        }
+        crate::projects::tools_changed(&daemon);
+    });
+}
+
+/// Whether this machine declares nothing of the connection `name` it runs: all machines' alone.
+fn from_all_alone(paths: &Paths, name: &str) -> bool {
+    own_declarations(paths).is_ok_and(|own| own.iter().all(|declaration| declaration.name != name))
+}
+
+/// What this machine runs with: its own declarations, and all machines' of the names it declares
+/// none of; nothing when its file cannot be read.
 fn declarations(paths: &Paths) -> std::result::Result<Vec<Declaration>, String> {
+    let mut all = own_declarations(paths)?;
+    for shared in of_all(paths) {
+        if all.iter().all(|own| own.name != shared.name) {
+            all.push(shared);
+        }
+    }
+    Ok(all)
+}
+
+/// What the user declared on this machine, checked; nothing when the file cannot be read.
+fn own_declarations(paths: &Paths) -> std::result::Result<Vec<Declaration>, String> {
     super::declared(paths, &EXTENSION)?
         .iter()
         .enumerate()
@@ -1440,20 +1570,20 @@ fn now_of(daemon: &Daemon, name: &str) -> Option<(Declaration, Row, State)> {
 }
 
 /// The setting of an action as it applies: what the user set, but off where the adapter that
-/// applies to the pin keeps it off.
+/// applies to the pin keeps it off; with no setting, judged, or off where that adapter does not
+/// know the action.
 fn setting_of<'a>(row: &'a Row, action: &str) -> &'a str {
-    if row
-        .pin
-        .as_ref()
-        .and_then(adapters::applying)
-        .is_some_and(|adapter| adapter.locks(action))
-    {
+    let adapter = row.pin.as_ref().and_then(adapters::applying);
+    if adapter.is_some_and(|adapter| adapter.locks(action)) {
         return "off";
     }
     row.settings
         .get(action)
         .map(String::as_str)
-        .unwrap_or("judged")
+        .unwrap_or_else(|| match adapter {
+            Some(adapter) if !adapter.knows(action) => "off",
+            _ => "judged",
+        })
 }
 
 // ── The tool ─────────────────────────────────────────────────────────────────────────────────
@@ -1541,6 +1671,21 @@ fn made(name: String, description: String) -> &'static Definition {
     definition
 }
 
+/// A connection's tool under the longest name a connection takes, for the test of every
+/// definition: no connection is declared for it.
+#[cfg(test)]
+pub(super) fn sample() -> &'static Definition {
+    Box::leak(Box::new(Definition {
+        name: Box::leak(format!("{PREFIX}{}", "a".repeat(NAME_CHARS)).into_boxed_str()),
+        title: "Connection",
+        description: "A connection.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: tool_schema,
+    }))
+}
+
 /// The tools of the connections that are ready, for an agent of `project`.
 fn given(daemon: &Daemon, project: &Project) -> Vec<&'static Definition> {
     let Ok(all) = declarations(&daemon.paths) else {
@@ -1618,6 +1763,7 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                          always asked: a third party's server acts with the user's rights, and \
                          what this action does is not something the judge can read"
                     )],
+                    base: 1,
                     class: Class::Base,
                     kind: approval::Kind::Call,
                 }),
@@ -1626,6 +1772,7 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                         "it calls {action} of the connection {name}, a third party's MCP server: \
                          every call of it is judged unless the user marked the action as passing"
                     )],
+                    base: 0,
                     class: Class::Judge,
                     kind: approval::Kind::Call,
                 }),
@@ -1695,7 +1842,12 @@ fn decide<'a>(
             action.name, action.name
         )
     })?;
-    if let Some(why) = adapter.and_then(|adapter| adapter.refuses_url(&action.name, &arguments)) {
+    if let Some(why) = adapter.and_then(|adapter| {
+        adapter
+            .refuses_url(&action.name, &arguments)
+            .or_else(|| adapter.refuses_files(&action.name, &arguments))
+            .or_else(|| adapter.refuses_idle(&action.name, &arguments))
+    }) {
         return Err(why);
     }
     limits(declaration, action, &arguments)?;
@@ -1883,10 +2035,16 @@ fn help(declaration: &Declaration, row: &Row, of: Option<&str>, entries: &[Strin
             Some(action) => Outcome::Done(format!(
                 "The action {} of {tool}, as its server describes it ({says}):\n\
                  <connection_text>\n{}\n</connection_text>\nIts arguments, as JSON Schema \
-                 (arguments of the call):\n<connection_text>\n{}\n</connection_text>",
+                 (arguments of the call):\n<connection_text>\n{}\n</connection_text>{}",
                 action.name,
                 framed(&cut(&action.description, HELP_CHARS)),
-                framed(&action.schema.to_string())
+                framed(&action.schema.to_string()),
+                adapter
+                    .and_then(|adapter| adapter.shows)
+                    .filter(|(opens, _)| *opens == action.name)
+                    .map_or(String::new(), |(_, words)| format!(
+                        "\nFlottille's own words, not the server's: {words}"
+                    ))
             )),
             None => Outcome::Refused(format!("refused: {tool} has no action {action:?}")),
         },
@@ -1910,6 +2068,27 @@ fn cut_off(daemon: &Daemon, name: &str, changed: &[String]) {
     }
     crate::projects::tools_changed(daemon);
     changed_event(daemon, name, Some(&why));
+}
+
+/// An edit an agent asked for was accepted and its server now announces actions nobody read: the
+/// connection gives agents none of them until the user reviews it (#1031).
+fn awaiting_review_text(data: &Value) -> String {
+    let name = data["name"].as_str().unwrap_or_default();
+    let actions: Vec<&str> = data["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let what = match actions.is_empty() {
+        true => "its change".to_owned(),
+        false => format!("its new actions ({})", actions.join(", ")),
+    };
+    format!(
+        "The connection {name} waits for your review of {what}: until then agents get none of \
+         them. Review it (`flottille connection review {name}`), or in Settings, Features, \
+         Connections."
+    )
 }
 
 fn cut_off_text(data: &Value) -> String {
@@ -2034,6 +2213,230 @@ fn changed_event(daemon: &Daemon, name: &str, why: Option<&str>) {
     }
 }
 
+// ── Shared with another machine ──────────────────────────────────────────────────────────────
+
+/// What a client that does not sign is answered for `connection.share`.
+pub const SHARE_NOT_SIGNED: &str = "sharing a connection is signed by the user's device: ask it with `flottille connection share`, or from the window's Settings, Connections";
+
+/// Why the connection `declaration` cannot go to another machine: a command, or a URL on this
+/// machine, is this machine's own (`docs/remote.md`, "Connections"); `None` for an `https://`
+/// connection.
+fn own_to_this_machine(declaration: &Declaration) -> Option<String> {
+    let remote = match &declaration.reach {
+        Reach::Url(url) => {
+            declaration.url_fault().is_none()
+                && url::Url::parse(url).is_ok_and(|url| {
+                    // A name is not resolved: what it resolves to at the share proves nothing
+                    // of later (`docs/remote.md`, "Connections").
+                    let here = match url.host() {
+                        Some(url::Host::Domain(name)) => {
+                            let name = name.to_ascii_lowercase();
+                            let name = name.strip_suffix('.').unwrap_or(&name);
+                            name == "localhost" || name.ends_with(".localhost")
+                        }
+                        Some(url::Host::Ipv4(address)) => {
+                            address.is_loopback() || address.is_unspecified()
+                        }
+                        // `[::ffff:127.0.0.1]` is the loopback, `[::]` every address of here.
+                        Some(url::Host::Ipv6(address)) => {
+                            address.is_loopback()
+                                || address.is_unspecified()
+                                || address
+                                    .to_ipv4()
+                                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+                        }
+                        None => true,
+                    };
+                    url.scheme() == "https" && !here
+                })
+        }
+        Reach::Command(_) => false,
+    };
+    (!remote).then(|| {
+        format!(
+            "the connection {} is this machine's own: only an https:// connection is shared",
+            declaration.name
+        )
+    })
+}
+
+/// Why the entries `entries` cannot go with the connection `declaration` to `machine`: its OAuth
+/// tokens never do, and an entry it does not name is not shared through it.
+fn entries_shareable(
+    declaration: &Declaration,
+    entries: &[String],
+    machine: &str,
+) -> std::result::Result<(), String> {
+    // Another connection's tokens too: the suffix is what marks an entry as a sign-in's.
+    if entries
+        .iter()
+        .any(|entry| *entry == oauth::entry(&declaration.name) || entry.ends_with(".oauth"))
+    {
+        return Err(format!(
+            "OAuth tokens are never shared: {machine} signs in for itself"
+        ));
+    }
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| !declaration.entries().any(|named| named == *entry))
+    {
+        return Err(format!(
+            "the connection {} names no vault entry {entry}",
+            declaration.name
+        ));
+    }
+    Ok(())
+}
+
+/// `connection.share {name, machine, entries?}`: the user's `https://` connection sent to their
+/// machine `machine`, with the vault entries it names that they chose (`entries`), only as the
+/// request their device signed, which goes with it for that machine to check.
+async fn share(daemon: &Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ShareWith {
+        name: String,
+        machine: String,
+        #[serde(default)]
+        entries: Vec<String>,
+    }
+    let asked = crate::daemon::asked()
+        .filter(|asked| {
+            serde_json::from_str::<Value>(&asked.signed)
+                .is_ok_and(|request| request["signed"]["method"] == "connection.share")
+        })
+        .ok_or_else(|| Failure::refused(SHARE_NOT_SIGNED))?;
+    let ShareWith {
+        name,
+        machine,
+        entries,
+    } = serde_json::from_value(params)?;
+    let declaration = declaration(&daemon.paths, &name)?;
+    if let Some(why) = own_to_this_machine(&declaration) {
+        return Err(Failure::refused(why));
+    }
+    entries_shareable(&declaration, &entries, &machine).map_err(Failure::refused)?;
+    let mut copies = Vec::new();
+    for entry in &entries {
+        let (metadata, secret) = crate::vault::copy_of(daemon, entry).await?;
+        copies.push(flottille_link::SharedEntry {
+            entry: metadata,
+            secret: flottille_link::Secret(secret),
+        });
+    }
+    let message = flottille_link::ConnectionShare {
+        request: serde_json::from_str(&asked.signed)?,
+        connection: declaration.json(),
+        entries: copies,
+    };
+    let masked = |why: String| {
+        message.entries.iter().fold(why, |why, copy| {
+            why.replace(copy.secret.0.as_str(), "[masked]")
+        })
+    };
+    crate::link::share_connection(daemon, &machine, message.clone())
+        .await
+        .map_err(|why| Failure::refused(masked(why)))?;
+    eprintln!(
+        "flottille daemon: the connection {name} was shared with {machine}, asked by {}",
+        asked.device
+    );
+    Ok(json!({"name": name, "machine": machine, "entries": entries}))
+}
+
+/// The connection `connection` another machine of the user's, `from`, shared with this one,
+/// `here`, its user's request checked already (`link::Remote::shared_connection`), with the
+/// vault entries `entries` the request names: checked here as this machine's own Save checks it,
+/// never taken on the sender's word. The entries go to the vault as shared ones do
+/// (`vault::receive`), then the connection is declared as the user's own Save declares it. A
+/// connection this machine has already is never replaced.
+pub async fn receive(
+    daemon: &Arc<Daemon>,
+    connection: &Value,
+    entries: &[flottille_link::SharedEntry],
+    from: &str,
+    here: &str,
+) -> std::result::Result<(), String> {
+    let table = connection
+        .as_object()
+        .ok_or("refused: this is not a connection's declaration")?;
+    let declaration =
+        Declaration::of(table, "connection").map_err(|why| format!("refused: {why}"))?;
+    if let Some(why) = own_to_this_machine(&declaration) {
+        return Err(format!("refused: {why}"));
+    }
+    let names: Vec<String> = entries
+        .iter()
+        .map(|copy| copy.entry["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    entries_shareable(&declaration, &names, here).map_err(|why| format!("refused: {why}"))?;
+    // The entries as the declaration will find them, checked before any is kept: `add` would
+    // refuse them only once they are in the vault.
+    let this = flottille_core::vault::connection(&declaration.name);
+    for (copy, name) in entries.iter().zip(&names) {
+        let entry = flottille_core::vault::Entry {
+            name: name.clone(),
+            project: copy.entry["project"].as_str().map(str::to_owned),
+            bound: copy.entry["for"].as_str().map(str::to_owned),
+            description: None,
+            url: None,
+            username: None,
+            updated_at: 0,
+            shared_from: None,
+        };
+        entry_checked(&entry, &this).map_err(|why| format!("refused: {why}"))?;
+    }
+    let name = declaration.name.clone();
+    // One share at a time: two of the same connection never both pass the check below and both
+    // keep entries, the one `add` refuses then removing what the other needs.
+    static RECEIVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _receiving = RECEIVING.lock().await;
+    if declaration_exists(daemon, &name) {
+        return Err(format!(
+            "refused: {here} has its own connection {name}: remove or rename it there first"
+        ));
+    }
+    // The copies this share adds, removed if the connection is not declared after all; one that
+    // replaced a copy `from` shared before stays, as a share of that entry alone would leave it.
+    let kept_before: Vec<String> = daemon
+        .read(|store| store.vault_entries())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    let mut added = Vec::new();
+    let mut kept = Ok(());
+    for (copy, entry) in entries.iter().zip(&names) {
+        kept = crate::vault::receive(daemon, &copy.entry, &copy.secret.0, from).await;
+        if kept.is_err() {
+            break;
+        }
+        if !kept_before.contains(entry) {
+            added.push(entry.clone());
+        }
+    }
+    let declared = match kept {
+        Ok(()) => add(daemon, connection.clone())
+            .await
+            .map(|_| ())
+            .map_err(|failure| failure.message),
+        Err(why) => Err(why),
+    };
+    if let Err(why) = declared {
+        for entry in &added {
+            crate::vault::forget_copy(daemon, entry, from).await;
+        }
+        return Err(why);
+    }
+    eprintln!("flottille daemon: the connection {name} was shared from {from}");
+    Ok(())
+}
+
+/// The sign-in of the connection `name` that waits for the browser, if one does.
+pub fn sign_in_waiting(daemon: &Daemon, name: &str) -> Option<SignInWaiting> {
+    oauth::waiting(daemon, name)
+}
+
 // ── The user's door ──────────────────────────────────────────────────────────────────────────
 
 fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
@@ -2042,7 +2445,8 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             Value::Null => json!({}),
             params => params,
         };
-        match method.as_str() {
+        let name = params["name"].as_str().map(str::to_owned);
+        let answered = match method.as_str() {
             "connection.list" => list(&daemon),
             "connection.add" => add(&daemon, params).await,
             "connection.edit" => edit(&daemon, params).await,
@@ -2050,12 +2454,28 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             "connection.review" => review(&daemon, params).await,
             "connection.accept" => accept(&daemon, params).await,
             "connection.login" => login(&daemon, params).await,
+            "connection.share" => share(&daemon, params).await,
             "connection.proposed" => requests::proposed(&daemon, &params),
+            "connection.share_entry" | "connection.bind_entry" => {
+                requests::widened(&daemon, &method, &params).await
+            }
             method => Err(Failure::new(
                 "unknown-method",
                 format!("unknown method `{method}`"),
             )),
+        };
+        // A connection that waited for a review an agent's request led to, and is now reviewed,
+        // removed or turned off: the agent is told.
+        if answered.is_ok()
+            && matches!(
+                method.as_str(),
+                "connection.add" | "connection.edit" | "connection.remove" | "connection.accept"
+            )
+            && let Some(name) = name
+        {
+            requests::review_closed(&daemon, &name);
         }
+        answered
     })
 }
 
@@ -2071,6 +2491,10 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
     let state = state_of(on, declaration, &row);
     let mut entry = declaration.served();
     entry["tool"] = json!(declaration.tool());
+    // All machines share a connection of this name; this machine runs its own when it differs.
+    entry["all"] = json!(shared_names(&daemon.paths).contains(&declaration.name));
+    // Declared by all machines alone: nothing here removes it.
+    entry["from_all"] = json!(from_all_alone(&daemon.paths, &declaration.name));
     entry["state"] = json!(state.word());
     entry["review_due"] = json!(
         matches!(state, State::Awaiting | State::CutOff)
@@ -2132,15 +2556,25 @@ fn entries_checked(daemon: &Daemon, declaration: &Declaration) -> std::result::R
         let Some(entry) = entries.iter().find(|entry| &entry.name == name) else {
             continue;
         };
-        if let Some(project) = &entry.project {
-            return Err(Failure::refused(format!(
-                "the vault entry {name} is the project {project}'s alone: a connection is given to \
-                 every project, so the entries it names are every project's"
-            )));
-        }
-        entry.usable_for(&this).map_err(Failure::refused)?;
+        entry_checked(entry, &this).map_err(Failure::refused)?;
     }
     Ok(())
+}
+
+/// Refuses the vault entry `entry` for the connection whose use is `this` (`connection:<name>`):
+/// one project's alone, or bound to another use.
+fn entry_checked(
+    entry: &flottille_core::vault::Entry,
+    this: &str,
+) -> std::result::Result<(), String> {
+    if let Some(project) = &entry.project {
+        return Err(format!(
+            "the vault entry {} is the project {project}'s alone: a connection is given to every \
+             project, so the entries it names are every project's",
+            entry.name
+        ));
+    }
+    entry.usable_for(this)
 }
 
 /// Whether the connection `name` is declared; why it cannot be told when the declarations cannot
@@ -2167,6 +2601,17 @@ pub fn names(daemon: &Daemon, name: &str, entry: &str) -> std::result::Result<bo
     Ok(declarations(&daemon.paths)?
         .iter()
         .any(|declaration| declaration.name == name && declaration.entries().any(|e| e == entry)))
+}
+
+/// Whether the server of the connection `name` is given the vault entry `entry` when it starts
+/// (its declaration names it, or it holds the tokens of its OAuth sign-in): that server serves
+/// every project's agents, so it cannot check whose agent the secret is for.
+pub fn given_to_server(
+    daemon: &Daemon,
+    name: &str,
+    entry: &str,
+) -> std::result::Result<bool, String> {
+    Ok(entry == oauth::entry(name) || names(daemon, name, entry)?)
 }
 
 fn table_of(declaration: &Declaration) -> std::result::Result<toml_edit::Table, Failure> {
@@ -2231,6 +2676,7 @@ async fn add_if(
         // that decided it first is the one that writes, and this Save writes nothing.
         still()?;
         if let Some(number) = request {
+            requests::saved_checked(daemon, None, &declaration)?;
             claimed = Some(requests::claimed(daemon, number)?);
         }
         servers(table)?.push(new);
@@ -2345,22 +2791,29 @@ async fn edit_if(
     entries_checked(daemon, &new)?;
     let written = table_of(&new)?;
     let mut claimed = None;
+    let shared = shared_names(&daemon.paths).contains(&name);
     let rewritten = super::rewrite(daemon, &EXTENSION, |table| {
         let servers = servers(table)?;
-        let at = (0..servers.len())
-            .find(|at| {
-                servers
-                    .get(*at)
-                    .and_then(|table| table.get("name")?.as_str())
-                    == Some(name.as_str())
-            })
-            .ok_or_else(|| Failure::new("not-found", format!("no connection {name}")))?;
+        let at = (0..servers.len()).find(|at| {
+            servers
+                .get(*at)
+                .and_then(|table| table.get("name")?.as_str())
+                == Some(name.as_str())
+        });
+        // A connection of all machines edited here is this machine's own from now on.
+        if at.is_none() && !shared {
+            return Err(Failure::new("not-found", format!("no connection {name}")));
+        }
         still()?;
         // Decided under the file's lock, as an add's.
         if let Some(number) = request {
+            requests::saved_checked(daemon, Some(&old), &new)?;
             claimed = Some(requests::claimed(daemon, number)?);
         }
-        *servers.get_mut(at).expect("found") = written;
+        match at {
+            Some(at) => *servers.get_mut(at).expect("found") = written,
+            None => servers.push(written),
+        }
         Ok(())
     });
     if let (Some(claimed), Err(failure)) = (&claimed, &rewritten) {
@@ -2406,6 +2859,10 @@ fn edited(old: &Declaration, params: &Value) -> std::result::Result<Declaration,
             Value::Null => {
                 table.remove(key);
             }
+            // The window cannot send a `null`: an empty client id takes the saved one away.
+            Value::String(id) if key == "client_id" && id.is_empty() => {
+                table.remove(key);
+            }
             value => {
                 table.insert(key.clone(), value.clone());
             }
@@ -2434,6 +2891,12 @@ async fn remove_if(
 ) -> std::result::Result<Value, Failure> {
     let name = named(&params)?;
     declaration(&daemon.paths, &name)?;
+    if from_all_alone(&daemon.paths, &name) {
+        return Err(Failure::refused(format!(
+            "the connection {name} is all machines': take it away on All machines, or turn it \
+             off here"
+        )));
+    }
     super::rewrite(daemon, &EXTENSION, |table| {
         still()?;
         let servers = servers(table)?;
@@ -2441,11 +2904,18 @@ async fn remove_if(
         Ok(())
     })?;
     client::stop(daemon, &name).await;
+    client::vault_removed(daemon, &name).await;
+    // Its browser closed with the server: its profile, the sign-ins made in it, goes with it.
+    crate::browsers::remove(&daemon.paths, &name);
     forget_row(daemon, &name)?;
     oauth::forget(daemon, &name)
         .await
         .map_err(|why| Failure::new("unavailable", why))?;
     changed_event(daemon, &name, None);
+    // All machines' connection of that name applies here again, given as an added one is.
+    if shared_names(&daemon.paths).contains(&name) {
+        pin_at_once(daemon, &name).await;
+    }
     Ok(json!({"name": name, "removed": true}))
 }
 
@@ -2472,16 +2942,8 @@ async fn review(daemon: &Arc<Daemon>, params: Value) -> std::result::Result<Valu
     changed_event(daemon, &name, None);
     let row = row(daemon, &name);
     let config = adapters::config_of(daemon, &name);
-    let sites = adapters::sites(daemon, &declaration);
     let in_clear = adapters::in_clear_entries(daemon, &declaration);
-    Ok(diff(
-        &declaration,
-        &row,
-        &listing,
-        &config,
-        &sites,
-        &in_clear,
-    ))
+    Ok(diff(&declaration, &row, &listing, &config, &in_clear))
 }
 
 /// The review: the pin against what the server announces now, each action whole where it is new,
@@ -2493,7 +2955,6 @@ fn diff(
     row: &Row,
     now: &Listing,
     config: &std::path::Path,
-    sites: &[String],
     in_clear: &[String],
 ) -> Value {
     let empty = Listing::default();
@@ -2551,7 +3012,7 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, now, &proposed, config, sites, in_clear),
+        "adapter": adapter_said(declaration, now, &proposed, config, in_clear),
     })
 }
 
@@ -2563,7 +3024,6 @@ fn adapter_said(
     now: &Listing,
     proposed: &BTreeMap<String, String>,
     config: &std::path::Path,
-    sites: &[String],
     in_clear: &[String],
 ) -> Value {
     match adapters::of(&now.server) {
@@ -2588,9 +3048,11 @@ fn adapter_said(
             }
             if let Reach::Command(words) = &declaration.reach
                 && let Some(why) = adapter
-                    .drops_allowlist(words, &declaration.env)
-                    .or_else(|| adapter.own_config(words, &declaration.env))
+                    .own_config(words)
                     .or_else(|| adapter.sends_elsewhere(words, &declaration.env))
+                    .or_else(|| adapter.unsafe_start(words, &declaration.env))
+                    .or_else(|| adapter.moves_folders(words, &declaration.env))
+                    .or_else(|| adapter.launched(words, &declaration.env))
             {
                 said.push_str(&format!(" {why}."));
             }
@@ -2599,7 +3061,7 @@ fn adapter_said(
             }
             json!({"name": adapter.server, "range": adapter.range, "applies": true,
                 "actions": adapter.actions.iter().map(|own| own.name).collect::<Vec<_>>(),
-                "changed": adapter.changed(config, sites, declaration.headed), "said": said})
+                "changed": adapter.changed(config), "said": said})
         }
         adapters::Found::OtherVersion(adapter) => json!({"name": adapter.server,
         "range": adapter.range, "applies": false,
@@ -2640,6 +3102,13 @@ async fn accept_checked(
             (Some(seen), Some(seen_for)) if *seen_for == digest => seen.clone(),
             _ => return Err(review_first(&name)),
         };
+        // A listing seen before the command was checked at each start is not pinned with it.
+        if let (Some(adapter), Reach::Command(words)) =
+            (adapters::applying(&listing), &declaration.reach)
+            && let Some(why) = adapter.command_refused(words, &declaration.env)
+        {
+            return Err(Failure::refused(format!("{name} is not accepted: {why}")));
+        }
         let settings = settings_of_accept(&row, &listing, &params)?;
         let pin = || {
             // A review that started a server before the pin is written would be met against the
@@ -2708,8 +3177,9 @@ fn review_first(name: &str) -> Failure {
 }
 
 /// The settings `accept` writes for `listing`: kept where the action did not change from the pin
-/// of `row`, judged where it is new or changed (or as the adapter that applies says at the first
-/// pin), then those the user named; off where that adapter keeps it off, whatever is named.
+/// of `row`, judged where it is new or changed (or as the adapter that applies says, at every pin
+/// the same: off for an action it keeps off, runs a script or writes a file by design, or does not
+/// know), then those the user named; off where that adapter keeps it off, whatever is named.
 fn settings_of_accept(
     row: &Row,
     listing: &Listing,
@@ -2724,9 +3194,7 @@ fn settings_of_accept(
             .and_then(|pin| pin.action(&action.name))
             .filter(|had| *had == action)
             .map(|_| setting_of(row, &action.name).to_owned());
-        let first = adapter
-            .filter(|_| row.pin.is_none())
-            .and_then(|adapter| adapter.first(&action.name));
+        let first = adapter.and_then(|adapter| adapter.first(&action.name));
         let setting = match adapter.is_some_and(|adapter| adapter.locks(&action.name)) {
             true => "off".to_owned(),
             false => kept.unwrap_or_else(|| first.unwrap_or("judged").to_owned()),

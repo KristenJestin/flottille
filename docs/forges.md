@@ -23,7 +23,10 @@ would send a read or a write to another host than the one the declaration was ch
 
 - **Flottille never reads, keeps nor prints a token.** It never runs `gh auth token` nor
   `--show-token`, never reads `gh`'s configuration folder. Of `gh auth status --hostname
-  github.com` it reads the exit code alone: 0 is signed in.
+  github.com` it reads the exit code, and, when that is not 0, whether the command line says it
+  holds no login (below); when it is 0, the account in use (shown masked to its first letter, as
+  every account is) and the names of its token's scopes ("Which `gh`, which scopes", below):
+  nothing else it prints is kept.
 - **What `gh` and `bkt` print is masked** before it is shown or stored (titles, comments, errors),
   as every output is (`flottille_core::secrets`).
 - **Agents never get that environment.** An agent's process and its command runs have the forge
@@ -53,6 +56,23 @@ with the system's default handler.
 | `bkt`, Data Center | the same | the same | `bkt auth login https://<host> --web-token`, then `bkt context create <host>-<project> --host <host> --project <PROJECT>` |
 | `acli` | <https://developer.atlassian.com/cloud/acli/guides/install-acli/> | none | `acli jira auth login`; signed in to another site: `acli jira auth switch --site <site>` |
 
+**A check says one of three things** (#1315), for `gh`, `glab`, `acli` and `bkt` alike: **signed in**
+(exit 0, or for `bkt` a context for the host), **not signed in** (the command line says it holds no
+login: `gh auth status` says `You are not logged into any GitHub hosts`, or its `- Error:` line is a
+401, bad credentials or an expired token, `acli` and `glab` that they are not logged in or not
+authenticated, a `bkt` listing with no context for the host), and **could not check** (any other
+failure: the network, a service that is down, a rate limit, a command that gives no answer in 30 s).
+`gh` prints every failure of its API call but a timeout in the shape of a bad token (`X Failed to
+log in…`, `- The token in keyring is invalid.`), with the real cause on its `- Error:` line, so for
+`gh` that line, not the shape, says which it is. When unsure, a failure that is not a clear "not
+logged in" is "could not check": it says nothing of who is signed in, and is never answered with a
+sign-in. It carries the command line's `- Error:` line for `gh`, else its first error line (for
+`glab`, what its failed call answered), masked, with no login said, or `no answer in N s`; the
+daemon's log says the same line (`gh could not be checked: <line>; what is shown could not be
+refreshed`). A write that finds the check could not be made says nothing was written instead. What the projects show of a forge or a tracker (pull requests, tickets) keeps its
+last known state when a check could not be made, and says it could not be refreshed, rather than
+"not signed in".
+
 The `bkt` commands are the ones its README gives (Cloud by the browser, Data Center by a personal
 access token), with the workspace or the project of the repository that declares the forge, and the
 context named after the host and that workspace or project, its letters and digits and the rest a
@@ -69,6 +89,42 @@ on the line of a program that is not ready (Check again); never in a loop and ne
 `project.programs` (`docs/protocol.md`), the window below, and `flottille doctor`
 (`docs/cli.md`), which names the programs of the registered projects only, a missing one a warning
 and never a failure.
+
+### Which `gh`, which scopes
+
+**The sign-in of a command line is that of the machine and the user that run the daemon** (#1615).
+On a server where Flottille runs as a system user of its own (`flottille`, home `/home/flottille`),
+`gh` is that user's sign-in, not the one on the user's PC; a session in Full runs the real `gh` of
+that machine and that user, no other. So what is said of `gh` always says whose it is, in the same
+words wherever it is said (the machine's name among the user's when it has one, else the host's own,
+then the user the daemon runs as):
+
+- **A refusal for a scope.** A run that failed and whose output holds GitHub's refusal of a token
+  without a scope (`refusing to allow an OAuth App to create or update workflow … without `workflow`
+  scope`) is answered with one more line, the output kept as it was: `gh on server (user flottille)
+  lacks the workflow scope: run `gh auth refresh -s workflow` there`. Only GitHub's own refusal
+  counts, on one line: words alone in a failed run's output (a test that prints them) say nothing,
+  and nor does the refusal of a Personal Access Token (one a credential helper gives), which
+  `gh auth refresh` does not change.
+- **The account and what it lacks.** `flottille doctor` and the Forge row of the project's Settings
+  (on the machine shown: the daemon of that machine reads it and says it) show the account `gh` is
+  signed in with, and warn when the token lacks a scope Flottille's pushes need: `repo`, and
+  `workflow` only for a repository that has `.github/workflows/` and is pushed over HTTPS (over SSH
+  there is no token to check; the same line). The line names the host unless it is `github.com`
+  (`gh auth refresh -h <host> -s workflow`). A token that lists
+  no scopes (a fine-grained one) says nothing is missing: nothing is known of it. Only `gh auth
+  status`'s account and scope names are read, never a token.
+- **The agent's guide** (the project's map) says on which machine, as which user, its commands run,
+  and that a sign-in refused there is that one's: it says which command was refused, there, and
+  what it said, rather than guessing (a copy of a login, the vault).
+
+### Signing in from the window
+
+The window's Settings, Agents, list `gh`, `glab`, `acli` and `bkt` under **Forges and trackers**
+(those the projects use first), each with its version and whether it is signed in, and start their
+own sign-in on the machine shown: `docs/agents.md`, "Signing in", which says each command, what it
+shows and what it keeps (nothing but the address and the code, in memory, while it runs). The
+checks above are unchanged; `glab`'s is its own `glab auth status --hostname <host>`.
 
 ## The forge of a repository
 
@@ -140,7 +196,17 @@ itself (`gh pr view <n> -R github.com/owner/name --json …`):
   and the checks as one mark: `failing` when one fails, else `pending` when one runs, else
   `passing` (skipped ones count as passing in the mark, but a merge needs one that passed: a pull
   request whose checks were all skipped is refused like one with none); none when there are no
-  checks;
+  checks. **Each check counts once, its latest run**: GitHub lists every run of a check on the
+  head (a run again, a workflow run superseded or cancelled and started again, the same name
+  twice). A check is a job of its workflow (`workflowName` and `name`) or a commit status (its
+  `context`), so two workflows with a job of one name, or a status and a run of one name, are
+  two checks. Of the runs of a check, the one that started last (`startedAt`, else `createdAt`;
+  of two that started together the one listed last) is the check, whatever the others said; a
+  run with no start (queued) is placed by the listing alone, the latest when listed after the
+  other. A check is `pending` only when that run is queued or runs, and a cancelled run that is
+  the latest still fails. `forge` `show`, `forge` `merge` and the items read the checks through
+  that one rule; `forge` `checks` runs again the latest run of each workflow of the
+  head (`gh run list … --json …,createdAt`) when it failed, and refuses when none did;
 - its comments (their number; `forge` `show` gives their text, and the reviews');
 - with `detail: full`, its **review threads** ("Review threads" below), counted otherwise where
   they were read;
@@ -358,9 +424,10 @@ server (nothing here calls Bitbucket). Files are the repository's, lines those o
   required` while one has not decided, else `approved`; none when nobody was asked. It is not
   Bitbucket's merge check.
 - **A check is a commit status of the pull request's source commit**, which is where Pipelines
-  and the other build tools report: `SUCCESSFUL` is `passing`, `FAILED`, `STOPPED` and the like
-  are `failing`, anything else (`INPROGRESS`) is `pending`. Pipelines are on Cloud only
-  (`pkg/cmd/pipeline/pipeline.go:20-27`).
+  and the other build tools report: `SUCCESSFUL` is `passing`, `STOPPED` is `stopped`, `FAILED`
+  and the like are `failing`, anything else (`INPROGRESS`) is `pending`. A stop is neither a
+  failure nor a check that runs, and the mark of the checks as one is `failing`, else `pending`,
+  else `stopped`, else `passing`. Pipelines are on Cloud only (`pkg/cmd/pipeline/pipeline.go:20-27`).
 - **Which statuses count (Cloud).** A Pipelines build leaves its statuses on the commit, and
   a rerun leaves new ones beside the earlier build's, so the statuses are told apart by the pipeline
   each links to (`…/pipelines/results/<build>`, found among the newest 50 pipelines of the API):
@@ -371,10 +438,32 @@ server (nothing here calls Bitbucket). Files are the repository's, lines those o
   `ref_name`), its `selector.type` and `selector.pattern`, and, for a pull request's, its
   `destination`: one branch can be the source of two pull requests, and a passing build for one
   does not hide a failed build for the other. A status no pipeline of the list explains (another
-  CI's, an older build) is kept. When the pipelines cannot be read, the statuses are shown as `bkt`
-  gives them. **Known limits**: only the newest 50 pipelines are read (no second page), so a status
-  of an older build is kept as it is; and a "re-run failed steps" in Bitbucket's page keeps the
-  build number, so the statuses of the build are all that are read. Both fail safe.
+  CI's, an older build) is kept, and of several such statuses of one key (another CI's runs of
+  one check; two jobs that show one name have two keys, so they are two checks), the latest made
+  (`created_on`, Data Center `dateAdded`) counts alone, as on GitHub. When the pipelines cannot
+  be read, the statuses are shown as `bkt` gives them. **Known limits**: only the newest 50
+  pipelines are read (no second page), so a status of an older build is kept as it is; and a
+  "re-run failed steps" in Bitbucket's page keeps the build number, so the statuses of the build
+  are all that are read. Both fail safe.
+- **A status is checked against its pipeline (Cloud).** Bitbucket leaves the status of a stopped
+  build at `INPROGRESS`, which would be `pending` for ever. A status that still says it runs
+  takes the word of its pipeline when that ended (`state.name` `COMPLETED`: its
+  `state.result.name`, `SUCCESSFUL`, `FAILED`, `ERROR` or `STOPPED`) or stopped (`IN_PROGRESS`
+  with `state.stage.name` `STOPPING`: `STOPPED`); a status that already says how it
+  ended is kept. A `PAUSED` stage (a manual step waits) and a `HALTED` one are not a stop and stay
+  `pending`: Bitbucket's API says a halted pipeline can be resumed (the scope `pipeline:write`
+  "resumes halted pipelines"; its pipeline `status` filter lists `HALTED` beside `PAUSED`).
+  **Assumed**: a `STOPPING` pipeline ends `STOPPED`; the stage is not in Bitbucket's published API
+  schema (its stages are `RUNNING` and `PAUSED`). A build with a failed step is never put aside as
+  stopped, whatever its pipeline says.
+  **A stop is not a verdict**: a stopped build does not take the place of the latest build of its
+  pipeline on the head while another build of it has statuses there, so a green #603 stands when
+  #606 of the same pipeline was stopped, and a failed one stands too. A stopped build that is the
+  only one says `stopped`, and the merge is refused saying `its checks were stopped (…): run them
+  again with forge checks`. Bitbucket Data Center has no pipelines: its statuses are read as `bkt`
+  gives them, a `STOPPED` one being `stopped`. **Open**: whether Bitbucket's own merge checks
+  count a `STOPPED` status against the merge is not known without a real Bitbucket; Flottille
+  refuses on it either way, which tells the agent to run the pipeline again.
 - **Flottille's own rerun is a branch run.** `bkt` has no way to start a pull request's pipeline:
   `forge` `checks` runs the branch with `--selector-type pull-requests`, which Bitbucket records as
   a branch run (`pipeline_ref_target`) of the pull requests' definition. It has no `BITBUCKET_PR_*`
@@ -397,9 +486,9 @@ server (nothing here calls Bitbucket). Files are the repository's, lines those o
 ### `forge`'s writes on Bitbucket
 
 The three actions of [`commands.md`](commands.md), under the same classes and the same checks
-(the remote leads where it led when the workspace was created; the repository is one of the
-workspace's; the pull request is the workspace's own branch's, from the repository itself, into
-the base the repository started from: its rule's, or the `base` the workspace was made with,
+(the remote leads where the forge is declared; the repository is one of the workspace's; the
+pull request is the workspace's own branch's, from the repository itself, into the base the
+repository started from: its rule's, or the `base` the workspace was made with,
 `docs/workspaces.md`, "The base of each branch"):
 
 - `create`: `bkt pr create … --source <branch> --target <base>`, a `--reviewer` for each of
@@ -421,23 +510,33 @@ the base the repository started from: its rule's, or the `base` the workspace wa
   `--message M` (subject and body in one text, as Bitbucket takes it); left out, the server writes
   its own. Not yet seen on a real server: that Cloud and Data Center keep it as the squashed
   commit's message. When the server refuses the merge, the
-  strategies the repository allows are read (Cloud: `destination.branch.merge_strategies` of the
-  pull request's own page; Data Center: the `enabled` ones of `mergeConfig.strategies[].id` in
-  `/rest/api/1.0/projects/{key}/repos/{repo}/settings/pull-requests`, both through `bkt api`,
-  **assumed shapes**) and, when the method is not among them, the refusal names the methods they
-  allow, then the strategies it allows that no method reaches (`ff`, `squash-ff-only`,
-  `fast_forward`…) as it names them; otherwise the server's own refusal is the result. Before it, as for GitHub, it is refused
+  answer says first what `bkt pr merge` said (its message, masked, up to 600 characters), then
+  Flottille's reading of it: the strategies the repository allows are read (Cloud:
+  `destination.branch.merge_strategies` of the pull request's own page; Data Center: the `enabled`
+  ones of `mergeConfig.strategies[].id` in `/rest/api/1.0/projects/{key}/repos/{repo}/settings/pull-requests`,
+  both through `bkt api`, **assumed shapes**) and, when the method is not among them, the reading
+  names the methods they allow, then the strategies it allows that no method reaches (`ff`,
+  `squash-ff-only`, `fast_forward`…) as it names them; when the method is among them, the server's
+  own refusal is the result. **A list that is absent, empty or unreadable is "unknown", never "none
+  allowed"**: the answer gives the server's refusal alone and says that which methods the
+  repository allows could not be read. "None of squash, merge and rebase" is said only when the
+  list is present and holds strategies that no method reaches. A `bkt pr merge` that does not
+  answer within the time of the forge's calls (30 s) is said as a timeout (`the merge did not
+  answer within N s: it may have happened; check the pull request`) and the pull request's page is
+  read back before anything else is said: it says `merged` (the answer is that it was merged), or
+  the state it is still in (so it was not merged yet), and a read back that fails says so, claiming
+  neither. Before the merge, as for GitHub, it is refused
   when no check ran on the pull request (`bkt pr checks` lists none, or answers `"statuses": null`
   for a commit with no status; an answer without `statuses` is not that: the checks could not be
   read, and nothing is merged), while a check of the pull
-  request fails or runs, or while the review is `changes requested`
+  request fails, runs or was stopped, or while the review is `changes requested`
   (Data Center: a reviewer's `NEEDS_WORK` in the list; Cloud: a participant's `changes_requested`
   on the pull request's own page, read with `bkt api`), unless the user waives it.
 - `checks`: **Cloud only**; `bkt` has no re-run of one pipeline, only `pipeline run`, which starts
   one again. The newest 50 pipelines of the repository are read from the API (`sort=-created_on`,
   see the table), and the branch's are the ones whose `target.ref_name` is the branch (pushed) or
   whose `target.source` is (a pull request's). It is done when the newest of them (the highest
-  `build_number`) ended `FAILED` or `ERROR`; otherwise it is refused. A branch's pipeline is run
+  `build_number`) ended `FAILED`, `ERROR` or `STOPPED`; otherwise it is refused. A branch's pipeline is run
   again with `--ref <branch>`; a pull request's with `--ref <branch> --selector-type pull-requests
   --selector-pattern <its target.selector.pattern>` (`**` when it says none). **Assumed, and the
   maintainer checks it**: that Bitbucket runs the pull request's pipeline for a branch trigger
@@ -563,6 +662,22 @@ assumed from the forges' REST documentation and `bkt`'s help (v0.37.0), not seen
 and the maintainer checks them.** What was posted is recorded like a comment (the body and each
 comment on a line), so that it is read back as an agent's.
 
+### A pull request for a review
+
+Review reads a pull request of the project's forge, by its number, to review it (`docs/tools.md`,
+"Review", `review {action: start, pull_request}`, #1091). The repository is the one the call names
+or the project's only one, its forge declared and checked against its remote as for any read; one
+with no forge is refused (`no forge set for this repository`), a pull request the forge does not
+have is refused (`acme/app has no pull request #99`), before anything is fetched. Reading it gives
+the branch it merges into and where its head is fetched from, with the user's own `git` over
+the repository's remote (`git::output_remote`, no shell, `--end-of-options` before the remote and
+the refspecs): GitHub's `refs/pull/<n>/head`, which a fork's pull request has too; Bitbucket Data
+Center's `refs/pull-requests/<n>/from`; Bitbucket Cloud has no ref of a pull request, so its
+source branch, `refs/heads/<branch>`, which a pull request from a fork has not (refused, and so is
+a branch name git does not take). The head and the base branch are fetched into refs of Flottille's
+own (`refs/flottille/review/…`, deleted as soon as the place holds the head), never into the user's
+branches nor their remote-tracking refs. Nothing is written on the forge.
+
 ### Review threads
 
 A comment on a line of the diff and its replies are a **review thread**. `forge show` with
@@ -635,8 +750,8 @@ from the forges' API documentation, not seen on a real server, and the maintaine
 
 ### Agents never run `bkt`
 
-The gate refuses every `bkt` line an agent runs, reads included, as it does `acli`
-(`docs/tools.md`). `bkt`'s token is in the OS keychain, or in an encrypted file under the user's
+The gate makes every `bkt` line an agent runs a base call, reads included (`acli` and `gh` have
+their reads pass, `docs/tools.md`, "`acli` in a run"). `bkt`'s token is in the OS keychain, or in an encrypted file under the user's
 configuration folder (`internal/secret/store.go:17`, `:295`, `:404`), keyed by the host
 (`host/<host>/token`); no variable of ours moves either. `BKT_CONFIG_DIR` moves only the file
 that lists hosts and contexts (`internal/config/config.go:245-253`), and a configuration that
@@ -665,6 +780,60 @@ same rules: spawned by the daemon, the repository named, its output masked, no t
 It never reaches a repository outside the agent's place, and is listed to every agent of a
 project whose repository declares a forge, in `main` as in a workspace. Until #141 it was
 `forge_read` and `forge_write`.
+
+### A workspace's base
+
+A workspace's pull request goes into the base its repository started from (`docs/workspaces.md`,
+"The base of each branch"), and `merge` takes only the open pull request of the workspace's own
+branch into that base: an agent never merges into a branch it chose. A stacked workspace, started
+from another ticket's branch, would be stuck once that branch is merged and deleted, so the base
+moves, and only when the forge says so:
+
+- **A `forge edit` of `base` that succeeded** on the workspace's own pull request (from the
+  repository itself, of the branch the workspace's worktree is on): the base of that repository
+  becomes the new one, **only when the repository's base rule allows a merge into it**: the new
+  base is one of the rule's branches, or where the workspace's own stacked base went (the base of
+  its merged pull request, once that base is gone from the forge and the forge has the new one).
+  Any other base the forge took (`edit` of a base is judged as the gate judges it, and in Full or
+  a lenient Auto no one approves it) is the forge's: the workspace's base stays, the answer says
+  the merge into it will be refused and why, and `merge` refuses as before. A pull request that is
+  not the workspace's own, a refused edit and a failed one leave it too.
+- **A base branch gone from the forge** (merged and deleted, most often). Before a `create` of
+  any base, and before a `merge` of a base that is not one of the repository's base rule (a
+  stacked one, started with `--base`), the forge is asked whether it still has the branch (`gh
+  api repos/<repository>/branches/<b>`; Bitbucket Cloud's `refs/branches/<b>`; Data Center's
+  listing `branches?filterText=<b>`), never the local clone, which may still hold it. When it has
+  not, the base goes where the branch went: the base of its merged pull request (`gh pr list
+  --head <b> --state merged`; `bkt pr list --state MERGED`) when the forge has that base. Else it
+  is the project's base branch: the first branch of the repository's base rule that the forge
+  confirms it has, else the forge's default branch (`gh api repos/<repository>`'s
+  `default_branch`; Cloud's `mainbranch`; Data Center's `default-branch`), the answer saying
+  which, and that the branch was not found, not merged and deleted. A forge's answer that is not
+  a clear "not found" (`HTTP 404` / `Not Found`, never a bare `404`: a branch named `fix/1404-x`
+  is in the URL a dropped call prints; and a 404 may also be a repository the sign-in cannot see;
+  on Data Center, a listing that was read and does not hold the branch) for the base, and a clear
+  "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
+  base, and only into it (GitHub retargets a pull request there itself when its base branch is
+  deleted); a pull request into any other branch is refused as before, and so is one into the
+  project's base while the branch is still there.
+- Nothing else: not a pull request retargeted on the forge by hand, not text an agent gives, not
+  a `forge create` with a `base`.
+
+`create` takes an optional `base`, the branch the pull request goes into in place of the
+workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened
+when the forge has no such branch, and it does not change the workspace's base. Without it, a
+workspace whose base branch is gone from the forge opens the pull request into where that branch
+went, else into the project's base branch, as above, and says so in the answer.
+
+A move is made from the base its decision was read at: written only if the record still holds
+that base (one transaction), else the record is left and the answer says the base moved meanwhile
+(two sessions of one workspace, a `merge` and a `forge edit`, cannot undo each other).
+
+Each move is recorded (`workspace.base_changed`, `docs/events.md`), shown under the repository on
+the workspace's card as its base's note (`moved from chore/2-start: …`), and told to the
+workspace's sessions as a delivery (`[flottille:workspace-base]`), which is the line in their
+history: `The base of . in the workspace login moved from chore/2-start to main: …. Its pull
+requests go into main now.` There is no `workspace` action to set a base by hand.
 
 ## The CI family
 
@@ -783,7 +952,10 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
   (Bitbucket `successful`, `failed`, `error`, `stopped`; GitHub `success`, `failure`, `cancelled`…)
   and its duration (Bitbucket `created_on` to `completed_on`; GitHub `startedAt` to `updatedAt`),
   and for a failure the failed steps (jobs) by name, no log: `run_logs` reads it. The following is
-  then over.
+  then over. Its session keeps the run and its result as the last followed run that ended, which
+  its tree's line says (`run`, `docs/protocol.md`) and its pilot counts as a red check when it
+  ended red (`docs/design.md` §10, "A pilot sums up"), until the next one that ends; a run
+  `follow_run` finds over already takes its place the same way.
 - **A wait wakes it once**: a Bitbucket run paused on a manual step (the step named, someone
   starting it on the run's page), a GitHub run held by its environment's reviewers. The following
   goes on until the run ends; the same wait is not said twice.
@@ -973,7 +1145,9 @@ it, after the checks.
   newest five of a round at most;
 - `merged`, `closed` (`item.merged`, `item.closed`): the pull request's state became that; either
   ends every subscription to it, said (`The pull request #12 of api was merged: your subscription
-  to checks is over.`).
+  to checks is over.`); on GitHub it says who did it (`was merged by maya`), as the issue's events
+  give it (`docs/items.md`, "Who did it"), and `by someone the forge does not name` when they
+  cannot be read.
 
 `forge subscribe` reads the pull request once and stores it before the subscription opens: what
 is already so is no event. It finds the pull request by the workspace's branch, or by `number` and
@@ -1076,7 +1250,12 @@ store keeps, for each post that succeeded: the project, the forge or tracker (`g
 `bitbucket`, `jira`), the repository (the repository's path in the project for a pull request, the
 tracker's repository for a GitHub issue, none for Jira), the pull request's number or the ticket's
 key, whether it is a `comment` or the item's own `body` (its description), the comment's id when
-the forge answered one, a hash of the text and the time. A post that failed is not recorded. The
+the forge answered one, a hash of the text and the time. A post that failed is not recorded. A
+change an agent's tool made (a closing, a reopening, a status, the assignees put on or taken off,
+a merge, a draft made ready) is recorded the same way, once the forge or the tracker took it, as a
+post of kind `change`: its text is what changed (`state:closed`, `merged`, `assignees:+maya`), with
+the agent and the time, so that a round says the change was an agent's (`docs/items.md`, "Who did
+it"). The
 record survives a restart of the daemon, and reading a comment back asks the forge nothing more
 than it did.
 

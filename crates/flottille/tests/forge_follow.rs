@@ -4,7 +4,7 @@
 //! (`docs/items.md`), which each test starts itself (`items.refresh`). Through the fake `gh` and
 //! the fake `bkt`; no test ever calls GitHub nor Bitbucket.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 
@@ -970,4 +970,182 @@ fn following_a_run_its_repository_does_not_have_is_refused() {
         "{}",
         refused.text
     );
+}
+
+/// The fake `gh` with the pull request #12 of `web` on `app/login`, its rollup `checks`.
+fn gh_with_pull(user: &User, checks: Value) {
+    let mut script = gh_script();
+    script["pulls"] = json!({"acme/web": {"app/login": {
+        "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+        "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+        "url": "https://github.com/acme/web/pull/12",
+        "statusCheckRollup": checks, "comments": [], "reviews": []
+    }}});
+    user.gh_script(script);
+}
+
+#[test]
+fn following_a_pull_request_with_no_check_says_so() {
+    let (user, id, mcp) = setup();
+    // A check that ended is no check that runs or waits.
+    gh_with_pull(
+        &user,
+        json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED",
+            "conclusion": "SUCCESS"}]),
+    );
+    set_mode(&user, &id, "full");
+    idle(&user, &id);
+
+    let answer = read(
+        &mcp,
+        json!({"action": "subscribe", "repository": "web", "events": ["checks"]}),
+    );
+
+    assert!(
+        answer.contains("No check runs on it now; you will be told if one starts."),
+        "{answer}"
+    );
+    assert!(!answer.contains("running as you subscribed"), "{answer}");
+}
+
+#[test]
+fn a_follow_tells_once_that_nothing_started_after_a_change() {
+    let (user, follower, mcp) = setup();
+    gh_with_pull(&user, json!([]));
+    set_mode(&user, &follower, "full");
+    idle(&user, &follower);
+    read(
+        &mcp,
+        json!({"action": "subscribe", "repository": "web", "number": 12, "events": ["checks"]}),
+    );
+    // Another agent of the project changes the pull request's title: its workflows ignore it.
+    let (writer, other) = agent(&user);
+    set_mode(&user, &writer, "full");
+    idle(&user, &writer);
+
+    let answer = read(
+        &other,
+        json!({"action": "edit", "repository": "web", "number": 12, "title": "feat: login page"}),
+    );
+    assert!(
+        answer.contains("No check started since the change"),
+        "{answer}"
+    );
+
+    let told = |user: &User| {
+        delivered(user, &follower)
+            .into_iter()
+            .filter(|body| body.contains("No check started since the change"))
+            .count()
+    };
+    eventually("the follower told", || told(&user) == 1);
+    // A round later, nothing more: once for the change.
+    a_round(&user);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told(&user), 1, "{:?}", delivered(&user, &follower));
+    // The follow goes on: a check that starts later still wakes it.
+    assert_eq!(subscriptions(&user).len(), 1);
+}
+
+/// What the session's line of `agent.list` says of the last run it followed that ended.
+fn run_said(user: &User, agent: &str) -> Value {
+    user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["id"] == agent)
+        .map(|line| line["run"].clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_followed_run_that_ended_is_said_on_its_session_s_line() {
+    let (user, id, mcp) = setup();
+    assert_eq!(run_said(&user, &id), Value::Null, "no run followed yet");
+    let gh_with = |status: &str, conclusion: &str| {
+        let mut script = gh_script();
+        script["run_views"]["acme/web"]["91"] = json!({
+            "databaseId": 91, "workflowName": "Nightly", "status": status,
+            "conclusion": conclusion, "headBranch": "app/login",
+            "url": "https://github.com/acme/web/actions/runs/91",
+            "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z",
+            "jobs": [{"databaseId": 901, "name": "e2e", "status": status,
+                "conclusion": conclusion}]
+        });
+        user.gh_script(script);
+    };
+    gh_with("in_progress", "");
+    let answer = follow_run(&user, &id, &mcp, "web", 91);
+    assert!(answer.contains("Followed until it ends"), "{answer}");
+    a_round(&user);
+    assert_eq!(run_said(&user, &id), Value::Null, "a run still running");
+
+    // It ends red: the session's line says so, with what names it.
+    gh_with("completed", "failure");
+    a_round(&user);
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 91, "{said}");
+    assert_eq!(said["forge"], "github", "{said}");
+    assert_eq!(said["project"], "app", "{said}");
+    assert_eq!(said["repository"], "web", "{said}");
+    assert_eq!(said["result"], "failure", "{said}");
+    assert_eq!(
+        said["link"], "https://github.com/acme/web/actions/runs/91",
+        "{said}"
+    );
+
+    // The next run it follows that ends takes its place: a green one clears the red.
+    bkt_with_run(
+        &user,
+        running(),
+        json!([step("{step-e2e}", "e2e", "IN_PROGRESS", "")]),
+    );
+    follow_run(&user, &id, &mcp, "api", 43);
+    bkt_with_run(
+        &user,
+        completed("SUCCESSFUL"),
+        json!([step("{step-e2e}", "e2e", "COMPLETED", "SUCCESSFUL")]),
+    );
+    a_round(&user);
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 43, "{said}");
+    assert_eq!(said["repository"], "api", "{said}");
+    assert_eq!(said["result"], "successful", "{said}");
+}
+
+#[test]
+fn a_run_over_before_it_is_followed_takes_the_place_of_a_red_one() {
+    let (user, id, mcp) = setup();
+    // The run 91 is followed to its end, red.
+    let mut script = gh_script();
+    script["run_views"]["acme/web"]["91"] = json!({
+        "databaseId": 91, "workflowName": "Nightly", "status": "in_progress",
+        "conclusion": "", "headBranch": "app/login",
+        "url": "https://github.com/acme/web/actions/runs/91",
+        "startedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:02:05Z", "jobs": []
+    });
+    user.gh_script(script.clone());
+    follow_run(&user, &id, &mcp, "web", 91);
+    script["run_views"]["acme/web"]["91"]["status"] = json!("completed");
+    script["run_views"]["acme/web"]["91"]["conclusion"] = json!("failure");
+    user.gh_script(script);
+    a_round(&user);
+    assert_eq!(run_said(&user, &id)["result"], "failure");
+
+    // The run 43 is green before the agent follows it: it is answered at once, and it is the last
+    // run of the session that ended, read once, no other call.
+    bkt_with_run(
+        &user,
+        completed("SUCCESSFUL"),
+        json!([step("{step-e2e}", "e2e", "COMPLETED", "SUCCESSFUL")]),
+    );
+    let answer = follow_run(&user, &id, &mcp, "api", 43);
+    assert!(
+        answer.contains("Nothing is followed: it has ended."),
+        "{answer}"
+    );
+    let said = run_said(&user, &id);
+    assert_eq!(said["run"], 43, "{said}");
+    assert_eq!(said["repository"], "api", "{said}");
+    assert_eq!(said["result"], "successful", "{said}");
 }

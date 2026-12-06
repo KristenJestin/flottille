@@ -5,7 +5,7 @@
 //! tools are called through the MCP server the daemon gave its session, temporary XDG folders,
 //! throwaway projects, a fake `acli` for the ticket.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,30 @@ fn done(answer: Answer) -> String {
 fn refused(answer: Answer) -> String {
     assert!(answer.error, "not refused: {}", answer.text);
     answer.text
+}
+
+#[test]
+fn a_default_of_full_lends_nothing_to_the_session_an_extension_starts_for_a_spec() {
+    let user = with_specs(User::with_fake_agent());
+    user.call("provider.set_new_session_mode", json!({"mode": "full"}))
+        .unwrap();
+
+    let (spec, _) = new_spec(&user);
+
+    // The spec's writer is no session the user started with `agent.start`: it stays in Auto.
+    let listed = user.call("agent.list", json!({})).unwrap()["agents"].clone();
+    let writer = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"].as_str().is_some_and(|t| t.starts_with("Spec ")))
+        .unwrap_or_else(|| panic!("no writer for spec {}: {listed}", spec_id(&spec)))
+        .clone();
+    assert_eq!(
+        user.call("agent.show", json!({"agent": writer["id"]}))
+            .unwrap()["agent"]["gate_mode"],
+        "auto"
+    );
 }
 
 /// A question as the writing session asks it: two options, the second recommended.
@@ -1092,4 +1116,47 @@ fn ready_stays_the_user_s_gesture() {
     assert_eq!(show(&user, spec)["status"], "draft");
     user.call("spec.ready", json!({"spec": spec})).unwrap();
     assert_eq!(show(&user, spec)["status"], "ready");
+}
+
+/// The usage rows of `agent`'s turns.
+fn turns_of(user: &User, agent: &str) -> Vec<flottille_core::agent::TurnUsage> {
+    flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .turn_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.agent == agent)
+        .collect()
+}
+
+#[test]
+fn a_turn_of_the_session_writing_a_spec_and_of_its_child_is_counted_as_spec() {
+    let user = with_specs(User::with_fake_agent());
+    let (answer, mcp) = new_spec(&user);
+    let writer = answer["agent"].as_str().unwrap().to_owned();
+    eventually("the writer's first turn", || {
+        !turns_of(&user, &writer).is_empty()
+    });
+
+    done(mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Read the code", "brief": "Read the login code."}),
+    ));
+    let child = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Read the code")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the child's turn", || !turns_of(&user, &child).is_empty());
+
+    for agent in [&writer, &child] {
+        for row in turns_of(&user, agent) {
+            assert_eq!(row.purpose.as_deref(), Some("spec"), "{row:?}");
+            assert_eq!(row.session, writer, "{row:?}");
+        }
+    }
 }

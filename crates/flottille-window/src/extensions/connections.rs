@@ -19,22 +19,58 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _,
-    WeakEntity, Window, div, px, relative,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window,
+    div, px, relative,
 };
 use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    boxed, line_field, perform_later, problem_line, section_blocks, spaced, stack,
+    boxed, line_field, optional_line, perform_later, problem_line, section_blocks, spaced, stack,
 };
-use crate::shell::Shell;
+use crate::modals::Modals;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
 pub const NAME: &str = "connections";
+/// What the row of a connection says that all machines declare and this machine does not.
+const FROM_ALL: &str = "From all machines";
+
+/// The ids of the section's two dialogs, the ones the window's host holds: the server's form, and
+/// the review of a connection.
+pub const FORM_MODAL: &str = "connection-modal";
+pub const REVIEW_MODAL: &str = "connection-review";
+/// The dialog that shares a connection with another machine of the user's.
+pub const SHARE_MODAL: &str = "connection-share-modal";
+
+/// What the sharing dialog says under its title.
+pub const SHARE_SENTENCE: &str = "Its declaration goes to the machine you choose, which signs in \
+                                  for itself: the tokens of a sign-in here stay here.";
+
+/// What the sharing dialog says when no runner of the user's is online.
+pub const NO_RUNNER: &str = "No other machine of yours that runs agents is online.";
+
+/// How the copy of a connection shared from this window is on the machine it went to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    SignedOut,
+    SigningIn,
+    SignedIn,
+}
+
+impl Elsewhere {
+    fn said(self, machine: &str) -> String {
+        match self {
+            Elsewhere::SignedOut => format!("On {machine}: not signed in yet"),
+            Elsewhere::SigningIn => {
+                format!("On {machine}: signing in, finish it in your browser")
+            }
+            Elsewhere::SignedIn => format!("On {machine}: signed in"),
+        }
+    }
+}
 
 /// What the list of servers is for.
 pub const SENTENCE: &str = "Each server is one tool of every agent once you have reviewed what \
@@ -50,22 +86,18 @@ pub const FORM_SENTENCE: &str = "Flottille starts it and talks to it; agents onl
 
 /// What the variables' field says: where their values come from.
 pub const VARIABLES_HINT: &str = "Each one's value is a vault entry every project sees, put \
-                                  where it goes when the server starts. Agents never see it.";
+                                  where it goes when the server starts. In Ask and Auto, agents do \
+                                  not see it; in Full, a command they run can read it.";
+
+/// What the secrets' field says: where their values come from and go.
+pub const SECRETS_HINT: &str = "Each one's value is a vault entry every project sees, put in a \
+                                header (after its prefix, such as \"Bearer \"), a query parameter, \
+                                a cookie or basic authentication of every request. In Ask and \
+                                Auto, agents do not see it; in Full, a command they run can read it.";
 
 /// What the limits' field says.
 pub const LIMITS_HINT: &str = "An argument of that name may take only these values, in every \
                                action that has it.";
-
-/// What *Show the browser* says: what it gives the server.
-pub const HEADED_HINT: &str = "Shows the browser an agent drives on your screen. A change stops \
-     the server that runs, and the next start applies it. With X11 the browser can read the keys \
-     you type in other windows and type into them, a terminal's included; on some Wayland \
-     compositors a client can capture the screen and the clipboard.";
-
-/// What the sites' field says: what a sign-in's extra hosts are for.
-pub const SITES_HINT: &str = "Hosts a sign-in goes through besides the sites of its entries, such \
-                              as a single sign-on's. The browser Flottille signs in with may \
-                              reach them. One host each, in lower case, with no scheme or port.";
 
 /// The radio's label of what happens when an agent calls an action.
 pub const WHEN_CALLED: &str = "When an agent calls it";
@@ -82,7 +114,7 @@ fn slot_of(word: &str) -> usize {
 /// The four answers to it, in the order of the pill's list: the daemon's word, the word said,
 /// the sentence under it, and how the pill is drawn while it is the one chosen.
 const SETTINGS: [(&str, &str, &str, Tone); 4] = [
-    ("off", "Off", "Agents never see it.", Tone::Outline),
+    ("off", "Off", "Hidden from agents.", Tone::Outline),
     (
         "passes",
         "Allowed",
@@ -108,9 +140,47 @@ const SETTINGS: [(&str, &str, &str, Tone); 4] = [
 const GROUPS: [(&str, &str, &str); 4] = [
     ("asked", "Asked", "Always a card for you."),
     ("passes", "Allowed", "Run without asking."),
-    ("off", "Off", "Agents never see them."),
+    ("off", "Off", "Hidden from agents."),
     ("judged", "Judged", "The judge decides in Auto, you in Ask."),
 ];
+
+/// Where a secret goes in a URL's requests: the words of `secrets = [{in, ..}]`, with the labels
+/// the form's select says them in.
+const PLACES: [(&str, &str); 4] = [
+    ("header", "Header"),
+    ("query", "Query parameter"),
+    ("cookie", "Cookie"),
+    ("basic", "Basic authentication"),
+];
+
+/// A line of a connection's `secrets`: the vault entry, never its value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerSecret {
+    /// `header`, `query`, `cookie` or `basic`.
+    pub place: String,
+    /// The header's, the query parameter's or the cookie's name; empty for basic.
+    pub name: String,
+    /// Written before the secret in a header (`Bearer `).
+    pub prefix: String,
+    pub entry: String,
+}
+
+impl ServerSecret {
+    /// The line a card says it in: where it goes, its prefix, and the entry it is read from.
+    pub fn said(&self) -> String {
+        let place = match self.place.as_str() {
+            "header" => format!("the header {}", self.name),
+            "query" => format!("the query parameter {}", self.name),
+            "cookie" => format!("the cookie {}", self.name),
+            _ => "basic authentication".to_owned(),
+        };
+        let prefix = match self.prefix.is_empty() {
+            true => String::new(),
+            false => format!(" after {:?}", self.prefix),
+        };
+        format!("{place}{prefix} from the vault entry {}", self.entry)
+    }
+}
 
 /// A connection, as `connection.list` says it.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,15 +193,12 @@ pub struct Server {
     /// Each variable (or header, for a URL) and the vault entry it names.
     pub env: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
-    /// The vault entries of its other secrets: a query parameter, a cookie, basic authentication.
-    pub secrets: Vec<String>,
+    /// The other secrets of its requests, each with where it goes: a header with a prefix, a
+    /// query parameter, a cookie, basic authentication.
+    pub secrets: Vec<ServerSecret>,
     pub only: BTreeMap<String, Vec<String>>,
-    /// The hosts a sign-in also needs.
-    pub sites: Vec<String>,
-    /// Whether an adapter's browser is shown on the screen.
-    pub headed: bool,
-    /// Why the browser of its running server is not shown though it is meant to be.
-    pub headless: Option<String>,
+    /// The OAuth client id registered with the authorization server of its URL.
+    pub client_id: Option<String>,
     /// `off`, `awaiting review`, `cut off` or `ready`.
     pub state: String,
     /// What changed when it was cut off.
@@ -146,6 +213,8 @@ pub struct Server {
     pub version: Option<String>,
     /// Each action accepted and its setting (`judged`, `passes`, `asked` or `off`).
     pub actions: Vec<(String, String)>,
+    /// All machines declare it and this machine does not: nothing here removes it.
+    pub from_all: bool,
 }
 
 impl Server {
@@ -173,7 +242,12 @@ impl Server {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|secret| text(&secret["entry"]))
+                .map(|secret| ServerSecret {
+                    place: text(&secret["in"]),
+                    name: text(&secret["name"]),
+                    prefix: text(&secret["prefix"]),
+                    entry: text(&secret["entry"]),
+                })
                 .collect(),
             only: value["only"]
                 .as_object()
@@ -184,20 +258,14 @@ impl Server {
                     (argument.clone(), values)
                 })
                 .collect(),
-            sites: value["sites"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(text)
-                .collect(),
-            headed: value["headed"] == true,
-            headless: value["headless"].as_str().map(str::to_owned),
+            client_id: value["client_id"].as_str().map(str::to_owned),
             state: text(&value["state"]),
             cut_off: value["cut_off"].as_str().map(str::to_owned),
             failing: value["failing"].as_str().map(str::to_owned),
             url_fault: value["url_fault"].as_str().map(str::to_owned),
             signed_out: value["signed_out"].as_str().map(str::to_owned),
             version: value["server"]["version"].as_str().map(str::to_owned),
+            from_all: value["from_all"] == true,
             actions: value["actions"]
                 .as_array()
                 .into_iter()
@@ -525,7 +593,7 @@ pub enum Writing {
 /// Whether the window opens `url` to sign in: the daemon gives an `https` address, or an `http`
 /// one on this machine, and the system's handler is never handed anything else (a `file:` path, a
 /// program's own scheme), whatever the answer says.
-fn sign_in_address(url: &str) -> Result<(), &'static str> {
+pub fn sign_in_address(url: &str) -> Result<(), &'static str> {
     if url.trim().is_empty() {
         return Err("there is no address to open");
     }
@@ -579,6 +647,23 @@ pub enum Then {
     SignIn {
         name: String,
     },
+    /// `remote.machines`, for the sharing dialog.
+    ShareMachines,
+    /// `connection.share` of `name` with `machine`.
+    Shared {
+        name: String,
+        machine: String,
+    },
+    /// The sign-in of `name` on `machine` begun there: the address to open in the browser.
+    SignInOpened {
+        name: String,
+        machine: String,
+    },
+    /// How the sign-in of `name` on `machine` ended.
+    SignedInOn {
+        name: String,
+        machine: String,
+    },
 }
 
 /// How the server is reached.
@@ -603,6 +688,8 @@ pub struct FormFields {
     pub about: Entity<InputState>,
     pub command: Entity<InputState>,
     pub url: Entity<InputState>,
+    /// The OAuth client id, for a URL.
+    pub client_id: Entity<InputState>,
 }
 
 /// A variable of the form (a header, for a URL): its name typed, its entry picked.
@@ -612,18 +699,23 @@ struct Variable {
     entry: Option<String>,
 }
 
+/// A secret of a URL's requests in the form: where it goes, its name and prefix typed, its entry
+/// picked.
+struct SecretLine {
+    key: String,
+    /// One of `PLACES`' words.
+    place: &'static str,
+    name: Entity<InputState>,
+    /// Typed as it is: `Bearer ` ends with a space.
+    prefix: Entity<InputState>,
+    entry: Option<String>,
+}
+
 /// A limit of the form: an argument and the values it may take, separated by commas.
 struct Limit {
     key: String,
     argument: Entity<InputState>,
     values: Entity<InputState>,
-}
-
-/// A site of the form: the host a sign-in also needs.
-#[derive(Clone)]
-struct Site {
-    key: String,
-    host: Entity<InputState>,
 }
 
 /// The review open, or the last one while it fades out.
@@ -821,13 +913,48 @@ fn eased(id: ElementId, target: f32, window: &mut Window, cx: &mut gpui_kit::App
     motion.value(now)
 }
 
+/// The entries a line of the form may be given and the options of the select that picks among
+/// them: "Pick an entry" first, then each entry with what it is for. An entry the declaration
+/// names that is no longer offered still says itself. `chosen` is the option's index.
+fn entry_options(
+    offered: &[VaultEntry],
+    own: Option<&String>,
+) -> (Vec<String>, Vec<SelectOption>, usize) {
+    let mut entries: Vec<String> = offered.iter().map(|e| e.name.clone()).collect();
+    if let Some(own) = own
+        && !entries.contains(own)
+    {
+        entries.push(own.clone());
+    }
+    let mut options = vec![SelectOption::new("none", "Pick an entry")];
+    options.extend(entries.iter().map(|name| {
+        let line = offered
+            .iter()
+            .find(|e| &e.name == name)
+            .and_then(|e| e.description.clone())
+            .unwrap_or_default();
+        SelectOption::new(
+            SharedString::from(name.clone()),
+            SharedString::from(name.clone()),
+        )
+        .line(SharedString::from(line))
+    }));
+    let chosen = own
+        .and_then(|own| entries.iter().position(|e| e == own))
+        .map_or(0, |at| at + 1);
+    (entries, options, chosen)
+}
+
 pub struct ConnectionsSection {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
+    /// The window's host of dialogs: the form and the review open through it, over any page.
+    modals: Entity<Modals>,
     vault: Entity<VaultSection>,
     listed: Option<Vec<Server>>,
     rows: Listing<Server>,
-    /// Each row's menu, and whether the server was on when it was made: its entries follow.
-    menus: HashMap<String, ((bool, bool), Entity<Menu>)>,
+    /// Each row's menu, and what its entries follow: whether the server was on, whether it is a
+    /// URL and an `https://` one, and the machine its copy is on.
+    menus: HashMap<String, (MenuMade, Entity<Menu>)>,
     problem: Option<SharedString>,
     asked: u64,
     listed_at: u64,
@@ -836,12 +963,10 @@ pub struct ConnectionsSection {
     reach: Reach,
     variables: Vec<Variable>,
     variable_rows: Listing<String>,
+    secrets: Vec<SecretLine>,
+    secret_rows: Listing<String>,
     limits: Vec<Limit>,
     limit_rows: Listing<String>,
-    sites: Vec<Site>,
-    site_rows: Listing<Site>,
-    /// The form's *Show the browser*.
-    headed: bool,
     made: u64,
     saving: bool,
     form_error: Option<SharedString>,
@@ -850,6 +975,9 @@ pub struct ConnectionsSection {
     url_fault: Option<SharedString>,
     review: Option<Review>,
     review_open: bool,
+    /// The review was opened by the user's Accept of an agent's request (#1031): closed without
+    /// being accepted, it says the connection still waits.
+    review_after_request: bool,
     confirming: Option<String>,
     /// The servers whose sign-in waits for the browser.
     signing: std::collections::HashSet<String>,
@@ -857,13 +985,32 @@ pub struct ConnectionsSection {
     asked_name: String,
     /// The agent's request the form answers, when it was opened from its dialog's Edit.
     request: Option<u64>,
+    /// The connection the sharing dialog shares, while it is open.
+    sharing: Option<String>,
+    /// Its name, kept while the dialog fades away.
+    shared_name: String,
+    /// The runners online the dialog offers, once read.
+    share_machines: Option<Result<Vec<String>, String>>,
+    share_rows: Listing<String>,
+    /// Whether the vault entries the connection names go with it.
+    share_entries: bool,
+    share_busy: bool,
+    /// The connections this window shared, by name: the machine and the copy's state there.
+    elsewhere: HashMap<String, (String, Elsewhere)>,
     _subscriptions: Vec<Subscription>,
 }
 
+type MenuMade = (bool, bool, bool, bool, Option<String>);
+
 impl ConnectionsSection {
-    pub fn new(shell: WeakEntity<Shell>, vault: Entity<VaultSection>) -> Self {
+    pub fn new(
+        shell: crate::commands::ShellOf,
+        vault: Entity<VaultSection>,
+        modals: Entity<Modals>,
+    ) -> Self {
         Self {
             shell,
+            modals,
             vault,
             listed: None,
             rows: Listing::default(),
@@ -876,26 +1023,231 @@ impl ConnectionsSection {
             reach: Reach::Command,
             variables: Vec::new(),
             variable_rows: Listing::default(),
+            secrets: Vec::new(),
+            secret_rows: Listing::default(),
             limits: Vec::new(),
             limit_rows: Listing::default(),
-            sites: Vec::new(),
-            site_rows: Listing::default(),
-            headed: false,
             made: 0,
             saving: false,
             form_error: None,
             url_fault: None,
             review: None,
             review_open: false,
+            review_after_request: false,
             confirming: None,
             signing: Default::default(),
             asked_name: String::new(),
             request: None,
+            sharing: None,
+            shared_name: String::new(),
+            share_machines: None,
+            share_rows: Listing::default(),
+            share_entries: false,
+            share_busy: false,
+            elsewhere: HashMap::new(),
             _subscriptions: Vec::new(),
         }
     }
 
+    pub fn is_sharing(&self) -> bool {
+        self.sharing.is_some()
+    }
+
+    /// The runners the sharing dialog offers, once read.
+    pub fn share_machines(&self) -> Option<&Result<Vec<String>, String>> {
+        self.share_machines.as_ref()
+    }
+
+    /// Opens the dialog that shares `name` with another machine, and reads which runners are
+    /// online.
+    pub fn share_with(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.sharing = Some(name.to_owned());
+        self.shared_name = name.to_owned();
+        self.share_machines = None;
+        self.share_entries = false;
+        self.share_busy = false;
+        self.ask("remote.machines", json!({}), Then::ShareMachines, cx);
+        self.modals
+            .update(cx, |modals, cx| modals.open(SHARE_MODAL, cx));
+        cx.notify();
+    }
+
+    fn close_share(&mut self, cx: &mut Context<Self>) {
+        self.sharing = None;
+        self.share_busy = false;
+        cx.notify();
+    }
+
+    /// The vault entries the server `name` names, in the order of its declaration.
+    fn named_entries(&self, name: &str) -> Vec<String> {
+        let mut named: Vec<String> = Vec::new();
+        if let Some(server) = self.server(name) {
+            let all = server
+                .env
+                .values()
+                .chain(server.headers.values())
+                .chain(server.secrets.iter().map(|secret| &secret.entry));
+            for entry in all {
+                if !named.contains(entry) {
+                    named.push(entry.clone());
+                }
+            }
+        }
+        named
+    }
+
+    fn share_to(&mut self, machine: &str, cx: &mut Context<Self>) {
+        let Some(name) = self.sharing.clone() else {
+            return;
+        };
+        if self.share_busy {
+            return;
+        }
+        self.share_busy = true;
+        let entries = match self.share_entries {
+            true => self.named_entries(&name),
+            false => Vec::new(),
+        };
+        let command = Command::Signed {
+            machine: None,
+            method: "connection.share".into(),
+            params: json!({"name": name, "machine": machine, "entries": entries}),
+            then: super::Then::Connections(Then::Shared {
+                name: name.clone(),
+                machine: machine.to_owned(),
+            }),
+        };
+        perform_later(&self.shell, command, cx);
+        cx.notify();
+    }
+
+    /// Begins the sign-in of `name`'s copy on `machine`: that machine runs it, and its redirect
+    /// comes back through a tunnel to this one.
+    pub fn sign_in_on(&mut self, name: &str, machine: &str, cx: &mut Context<Self>) {
+        self.elsewhere
+            .insert(name.to_owned(), (machine.to_owned(), Elsewhere::SigningIn));
+        perform_later(
+            &self.shell,
+            Command::SignInOn {
+                name: name.to_owned(),
+                machine: machine.to_owned(),
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The dialog that shares a connection: its entries' switch, and the user's runners that are
+    /// online, one row each; choosing one shares the connection with it.
+    pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
+        let this = cx.entity().downgrade();
+        let modal = crate::dialogs::modal(
+            SHARE_MODAL,
+            format!("Share the connection {} with…", self.shared_name),
+            self.sharing.is_some(),
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.close_share(cx)).ok();
+        })
+        .sentence(SHARE_SENTENCE);
+        let names = match &self.share_machines {
+            Some(Ok(names)) => names.clone(),
+            _ => Vec::new(),
+        };
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        self.share_rows.sync(
+            names.into_iter().map(|name| (name.clone(), name)),
+            now,
+            reduce,
+        );
+        let drawn: Vec<_> = self
+            .share_rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let faint = palette(cx).faint;
+        let mut list = ListCard::new("connection-share-machines");
+        for (key, placement, machine) in drawn {
+            let to = machine.clone();
+            let row = ListRow::new(
+                ElementId::Name(format!("connection-share-to-{machine}").into()),
+                SharedString::from(machine.clone()),
+            )
+            .leading(icon(Icon::Service).size(px(14.)).text_color(faint))
+            .line("Online")
+            .on_click(cx.listener(move |this, _, _, cx| this.share_to(&to, cx)));
+            list = list.item(
+                ElementId::Name(format!("connection-share-item-{key}").into()),
+                placement,
+                row,
+            );
+        }
+        let entries = self.named_entries(&self.shared_name);
+        let switch = Switch::new(
+            "connection-share-entries",
+            self.share_entries,
+            "Share its vault entries too",
+        )
+        .hint(match entries.len() {
+            1 => format!(
+                "{}: its secret goes into the keyring of the machine you choose.",
+                entries[0]
+            ),
+            _ => format!(
+                "{}: their secrets go into the keyring of the machine you choose.",
+                entries.join(", ")
+            ),
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.share_entries = !this.share_entries;
+            cx.notify();
+        }));
+        let none = matches!(&self.share_machines, Some(Ok(names)) if names.is_empty());
+        let problem = match &self.share_machines {
+            Some(Err(why)) => Some(SharedString::from(why.clone())),
+            _ => None,
+        };
+        modal.cancel_label("Close").child(
+            div()
+                .flex()
+                .flex_col()
+                .child(presence(
+                    "connection-share-entries-block",
+                    !entries.is_empty(),
+                    div().pb(space::MD).child(switch),
+                ))
+                .child(presence(
+                    "connection-share-list-block",
+                    !self.share_rows.is_empty(),
+                    list,
+                ))
+                .child(
+                    presence(
+                        "connection-share-none-block",
+                        none,
+                        EmptyLine::new("connection-share-none", Icon::Service, NO_RUNNER),
+                    )
+                    .space(space::MD),
+                )
+                .child(problem_line(
+                    "connection-share-problem",
+                    problem,
+                    space::MD,
+                    cx,
+                )),
+        )
+    }
+
     /// The servers as last listed; `None` until the daemon has said.
+    /// What the section says of `name`'s copy on another machine.
+    pub fn elsewhere_said(&self, name: &str) -> Option<String> {
+        self.elsewhere
+            .get(name)
+            .map(|(machine, state)| state.said(machine))
+    }
+
     pub fn servers(&self) -> Option<&[Server]> {
         self.listed.as_deref()
     }
@@ -916,6 +1268,13 @@ impl ConnectionsSection {
         self.variables.get(at).map(|v| v.name.clone())
     }
 
+    /// The name and prefix fields of the secret's line at `at` of the form.
+    pub fn secret_fields(&self, at: usize) -> Option<(Entity<InputState>, Entity<InputState>)> {
+        self.secrets
+            .get(at)
+            .map(|line| (line.name.clone(), line.prefix.clone()))
+    }
+
     /// The argument and values fields of the limit at `at` of the form.
     pub fn limit_fields(&self, at: usize) -> Option<(Entity<InputState>, Entity<InputState>)> {
         self.limits
@@ -923,24 +1282,9 @@ impl ConnectionsSection {
             .map(|l| (l.argument.clone(), l.values.clone()))
     }
 
-    /// The host field of the site at `at` of the form.
-    pub fn site_field(&self, at: usize) -> Option<Entity<InputState>> {
-        self.sites.get(at).map(|s| s.host.clone())
-    }
-
     /// What the form says is wrong, under its fields.
     pub fn form_error(&self) -> Option<String> {
         self.form_error.as_ref().map(ToString::to_string)
-    }
-
-    /// Under the switch, while it is on: why the browser of the server that runs is not shown.
-    pub fn headless_said(&self) -> Option<String> {
-        let Form::Editing(Some(name)) = &self.form else {
-            return None;
-        };
-        let why = self.server(name)?.headless?;
-        (self.headed && self.reach == Reach::Command)
-            .then(|| format!("The browser is not shown, it runs headless: {why}"))
     }
 
     /// The review's search field, once the dialog has drawn it.
@@ -1027,6 +1371,96 @@ impl ConnectionsSection {
                     review.found.query = None;
                 }
             }
+            Then::ShareMachines => {
+                if self.sharing.is_some() {
+                    self.share_machines = Some(answer.map(|listed| {
+                        listed["machines"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|machine| machine["state"] == "online")
+                            // A connection is shared with a runner: another would refuse it.
+                            .filter(|machine| machine["role"] == "runner")
+                            .filter_map(|machine| machine["name"].as_str().map(str::to_owned))
+                            .collect()
+                    }));
+                }
+            }
+            Then::Shared { name, machine } => {
+                self.share_busy = false;
+                self.sharing = None;
+                match answer {
+                    Ok(_) => {
+                        self.elsewhere
+                            .insert(name.clone(), (machine.clone(), Elsewhere::SignedOut));
+                        let this = cx.entity().downgrade();
+                        let (to_sign, on) = (name.clone(), machine.clone());
+                        // Clicked once another machine is in front: still this section's, which
+                        // asks its own machine.
+                        toast(
+                            Toast::success(format!("Connection {name} shared with {machine}"))
+                                .detail(format!("It signs in on {machine} for itself."))
+                                .action(format!("Sign in on {machine}"), move |_, cx| {
+                                    this.update(cx, |this, cx| this.sign_in_on(&to_sign, &on, cx))
+                                        .ok();
+                                }),
+                            cx,
+                        );
+                    }
+                    Err(why) => toast(
+                        Toast::failure(format!("Connection {name} was not shared")).detail(why),
+                        cx,
+                    ),
+                }
+            }
+            Then::SignInOpened { name, machine } => match answer {
+                Ok(begun) => {
+                    let url = begun["url"].as_str().unwrap_or_default().to_owned();
+                    match sign_in_address(&url) {
+                        Ok(()) => {
+                            let shell = self.shell.clone();
+                            cx.defer(move |cx| {
+                                shell.update(cx, |shell, _| shell.open_link(&url)).ok();
+                            });
+                        }
+                        // The tunnel ends with the sign-in, which nobody can finish now.
+                        Err(why) => {
+                            self.elsewhere
+                                .insert(name.clone(), (machine.clone(), Elsewhere::SignedOut));
+                            toast(
+                                Toast::failure(format!("{name} was not signed in on {machine}"))
+                                    .detail(why),
+                                cx,
+                            );
+                        }
+                    }
+                }
+                Err(why) => {
+                    self.elsewhere
+                        .insert(name.clone(), (machine.clone(), Elsewhere::SignedOut));
+                    toast(
+                        Toast::failure(format!("{name} was not signed in on {machine}"))
+                            .detail(why),
+                        cx,
+                    );
+                }
+            },
+            Then::SignedInOn { name, machine } => {
+                let (state, said) = match answer {
+                    Ok(_) => (
+                        Elsewhere::SignedIn,
+                        Toast::success(format!("Signed in to {name} on {machine}"))
+                            .detail(format!("{machine} reaches its server with your account.")),
+                    ),
+                    Err(why) => (
+                        Elsewhere::SignedOut,
+                        Toast::failure(format!("{name} was not signed in on {machine}"))
+                            .detail(why),
+                    ),
+                };
+                self.elsewhere.insert(name, (machine, state));
+                toast(said, cx);
+            }
             Then::SignIn { name } => match answer {
                 Ok(begun) => {
                     let url = begun["url"].as_str().unwrap_or_default().to_owned();
@@ -1063,6 +1497,7 @@ impl ConnectionsSection {
                 match answer {
                     Ok(_) => {
                         self.review_open = false;
+                        self.review_after_request = false;
                         toast(
                             Toast::success(format!("Server {name} accepted"))
                                 .detail("Agents get its tool while it is on."),
@@ -1240,8 +1675,15 @@ impl ConnectionsSection {
                 about: line_field("The notes and decisions I keep", window, cx),
                 command: line_field("almanac mcp", window, cx),
                 url: line_field("https://notes.example.com/mcp", window, cx),
+                client_id: line_field("the id the server gave you", window, cx),
             };
-            for input in [&fields.name, &fields.about, &fields.command, &fields.url] {
+            for input in [
+                &fields.name,
+                &fields.about,
+                &fields.command,
+                &fields.url,
+                &fields.client_id,
+            ] {
                 self.watch(input, cx);
             }
             self.fields = Some(fields);
@@ -1296,6 +1738,10 @@ impl ConnectionsSection {
                     .and_then(|s| s.url.clone())
                     .unwrap_or_default(),
             ),
+            (
+                &fields.client_id,
+                server.and_then(|s| s.client_id.clone()).unwrap_or_default(),
+            ),
         ] {
             field.update(cx, |f, cx| f.set_value(value, window, cx));
         }
@@ -1304,29 +1750,32 @@ impl ConnectionsSection {
             false => Reach::Command,
         };
         self.variables.clear();
+        self.secrets.clear();
         self.limits.clear();
-        self.sites.clear();
-        self.headed = server.is_some_and(|s| s.headed);
         if let Some(server) = server {
-            let entries = match self.reach {
-                Reach::Command => &server.env,
-                Reach::Url => &server.headers,
-            };
-            for (name, entry) in entries.clone() {
+            for (name, entry) in server.env.clone() {
                 self.new_variable(Some((name, entry)), window, cx);
+            }
+            // The old header lines are header secrets with no prefix, first: the order they are
+            // written back in.
+            let headers = server.headers.iter().map(|(name, entry)| ServerSecret {
+                place: "header".into(),
+                name: name.clone(),
+                prefix: String::new(),
+                entry: entry.clone(),
+            });
+            for secret in headers.chain(server.secrets.clone()) {
+                self.new_secret(Some(secret), window, cx);
             }
             for (argument, values) in server.only.clone() {
                 self.new_limit(Some((argument, values.join(", "))), window, cx);
-            }
-            for host in server.sites.clone() {
-                self.new_site(Some(host), window, cx);
             }
         }
         // The rows the dialog opens with are there at once, at rest: a plain list plays the
         // entrance of every row on its first sync. Rows added afterwards still unfold.
         self.variable_rows = Listing::default().at_rest();
+        self.secret_rows = Listing::default().at_rest();
         self.limit_rows = Listing::default().at_rest();
-        self.site_rows = Listing::default().at_rest();
         self.form = Form::Editing(server.map(|s| s.name.clone()));
         self.form_error = None;
         self.url_fault = server
@@ -1342,7 +1791,27 @@ impl ConnectionsSection {
         .read(cx)
         .focus_handle(cx);
         window.focus(&focus, cx);
+        // Over whatever page is shown, above the dialogs already open.
+        self.modals
+            .update(cx, |modals, cx| modals.open(FORM_MODAL, cx));
         cx.notify();
+    }
+
+    /// Whether the server's form is open.
+    pub fn form_is_open(&self) -> bool {
+        self.form != Form::Closed
+    }
+
+    /// Whether a connection's review is open.
+    pub fn review_is_open(&self) -> bool {
+        self.review_open
+    }
+
+    /// Where the focus goes when the form is the dialog on top: its first field.
+    pub fn form_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.fields
+            .as_ref()
+            .map(|fields| fields.name.read(cx).focus_handle(cx))
     }
 
     /// "Edit" on the dialog of an agent's request: the form on the declaration it proposes, a new
@@ -1386,6 +1855,41 @@ impl ConnectionsSection {
         cx.notify();
     }
 
+    fn new_secret(
+        &mut self,
+        given: Option<ServerSecret>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = line_field("Authorization", window, cx);
+        let prefix = line_field("Bearer ", window, cx);
+        let given = given.unwrap_or_else(|| ServerSecret {
+            place: "header".into(),
+            name: String::new(),
+            prefix: String::new(),
+            entry: String::new(),
+        });
+        let (typed, before) = (given.name.clone(), given.prefix.clone());
+        name.update(cx, |f, cx| f.set_value(typed, window, cx));
+        prefix.update(cx, |f, cx| f.set_value(before, window, cx));
+        self.watch(&name, cx);
+        self.watch(&prefix, cx);
+        let place = PLACES
+            .iter()
+            .map(|(word, _)| *word)
+            .find(|word| *word == given.place)
+            .unwrap_or("header");
+        let key = self.next_key();
+        self.secrets.push(SecretLine {
+            key,
+            place,
+            name,
+            prefix,
+            entry: Some(given.entry).filter(|entry| !entry.is_empty()),
+        });
+        cx.notify();
+    }
+
     fn new_limit(
         &mut self,
         given: Option<(String, String)>,
@@ -1405,17 +1909,6 @@ impl ConnectionsSection {
             argument,
             values,
         });
-        cx.notify();
-    }
-
-    fn new_site(&mut self, given: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let host = line_field("sso.example.com", window, cx);
-        host.update(cx, |f, cx| {
-            f.set_value(given.unwrap_or_default(), window, cx)
-        });
-        self.watch(&host, cx);
-        let key = self.next_key();
-        self.sites.push(Site { key, host });
         cx.notify();
     }
 
@@ -1464,18 +1957,6 @@ impl ConnectionsSection {
         if name.is_empty() || about.is_empty() {
             return Err("A server needs a name and a sentence on what it is for.".into());
         }
-        let mut entries = Map::new();
-        for variable in &self.variables {
-            let typed = value(&variable.name);
-            match (&variable.entry, typed.is_empty()) {
-                (None, true) => {}
-                (Some(entry), false) => {
-                    entries.insert(typed, json!({"vault": entry}));
-                }
-                (None, false) => return Err(format!("Pick the vault entry {typed} is given.")),
-                (Some(_), true) => return Err("Name each variable its entry is given as.".into()),
-            }
-        }
         let mut only = Map::new();
         for limit in &self.limits {
             let argument = value(&limit.argument);
@@ -1492,13 +1973,6 @@ impl ConnectionsSection {
                 _ => return Err("A limit needs an argument and the values it may take.".into()),
             }
         }
-        // The daemon says why a host is not one: nothing is checked here.
-        let sites: Vec<String> = self
-            .sites
-            .iter()
-            .map(|site| value(&site.host))
-            .filter(|host| !host.is_empty())
-            .collect();
         let editing = original.is_some();
         // In an edit, an empty table removes what was there: the link drops a `null`, so `{}` is
         // what says "none".
@@ -1510,19 +1984,29 @@ impl ConnectionsSection {
                     return Err("Say the command that starts the server.".into());
                 }
                 let words = flottille_core::command::split_line(&line)?;
+                let mut entries = Map::new();
+                for variable in &self.variables {
+                    let typed = value(&variable.name);
+                    match (&variable.entry, typed.is_empty()) {
+                        (None, true) => {}
+                        (Some(entry), false) => {
+                            entries.insert(typed, json!({"vault": entry}));
+                        }
+                        (None, false) => {
+                            return Err(format!("Pick the vault entry {typed} is given."));
+                        }
+                        (Some(_), true) => {
+                            return Err("Name each variable its entry is given as.".into());
+                        }
+                    }
+                }
                 params["command"] = json!(words);
                 params["env"] = Value::Object(entries);
-                // An empty list in an edit takes the sites away: the window's link leaves a
-                // `null` out of the request, so the list is what says it.
-                if editing || !sites.is_empty() {
-                    params["sites"] = json!(sites);
-                }
-                if editing || self.headed {
-                    params["headed"] = json!(self.headed);
-                }
                 if editing {
                     params["headers"] = json!({});
                     params["secrets"] = json!([]);
+                    // Only a URL signs in with OAuth: an empty id takes a saved one away.
+                    params["client_id"] = json!("");
                 }
             }
             Reach::Url => {
@@ -1531,11 +2015,21 @@ impl ConnectionsSection {
                     return Err("Say the URL of the server.".into());
                 }
                 params["url"] = json!(url);
-                params["headers"] = Value::Object(entries);
+                // Both are always sent: an edit that gave `headers` alone would leave `secrets`
+                // as they were, and one that gave `secrets` alone would drop the header lines.
+                let (headers, secrets) = self.secret_lines(cx)?;
+                params["headers"] = Value::Object(headers);
+                params["secrets"] = json!(secrets);
                 if editing {
                     params["env"] = json!({});
-                    params["sites"] = json!([]);
-                    params["headed"] = json!(false);
+                }
+                let client_id = value(&fields.client_id);
+                if client_id.chars().any(char::is_control) {
+                    return Err("A client id is one line, with no control character.".into());
+                }
+                // An empty id in an edit takes the saved one away.
+                if editing || !client_id.is_empty() {
+                    params["client_id"] = json!(client_id);
                 }
             }
         }
@@ -1546,12 +2040,62 @@ impl ConnectionsSection {
                     params.as_object_mut().unwrap().remove(key);
                 }
             }
+            if params["secrets"].as_array().is_some_and(Vec::is_empty) {
+                params.as_object_mut().unwrap().remove("secrets");
+            }
         }
         let writing = match original {
             Some(_) => Writing::Edited(name),
             None => Writing::Added(name),
         };
         Ok((params, writing))
+    }
+
+    /// The lines of a URL's secrets as the daemon takes them: the header lines with no prefix as
+    /// the old `headers` always were, the others as `secrets`, each in the order of the form.
+    fn secret_lines(&self, cx: &Context<Self>) -> Result<(Map<String, Value>, Vec<Value>), String> {
+        let mut headers = Map::new();
+        let mut others = Vec::new();
+        for line in &self.secrets {
+            let name = line.name.read(cx).value().trim().to_owned();
+            // As typed: a prefix such as `Bearer ` ends with the space.
+            let prefix = line.prefix.read(cx).value().to_string();
+            let Some(entry) = &line.entry else {
+                if name.is_empty() && prefix.is_empty() {
+                    continue;
+                }
+                return Err(format!(
+                    "Pick the vault entry {} is read from.",
+                    if name.is_empty() {
+                        "each secret"
+                    } else {
+                        &name
+                    }
+                ));
+            };
+            if name.is_empty() && line.place != "basic" {
+                return Err("Name each secret's header, query parameter or cookie.".into());
+            }
+            if line.place == "header" && prefix.is_empty() {
+                if headers
+                    .insert(name.clone(), json!({"vault": entry}))
+                    .is_some()
+                {
+                    return Err(format!("The header {name} is given twice."));
+                }
+                continue;
+            }
+            let mut secret = json!({"in": line.place});
+            if !name.is_empty() {
+                secret["name"] = json!(name);
+            }
+            if !prefix.is_empty() {
+                secret["prefix"] = json!(prefix);
+            }
+            secret["entry"] = json!(entry);
+            others.push(secret);
+        }
+        Ok((headers, others))
     }
 
     // ── A row's gestures ─────────────────────────────────────────────────────────────────────
@@ -1589,6 +2133,7 @@ impl ConnectionsSection {
 
     /// Opens the review of `name`: the daemon starts its server and says what it announces.
     pub fn open_review(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.review_after_request = false;
         self.review = Some(Review {
             name: name.to_owned(),
             answer: None,
@@ -1610,6 +2155,8 @@ impl ConnectionsSection {
             folding: HashMap::new(),
         });
         self.review_open = true;
+        self.modals
+            .update(cx, |modals, cx| modals.open(REVIEW_MODAL, cx));
         // The entry a refused header names is listed by the time its dialog is asked for.
         self.vault.update(cx, |vault, cx| vault.read(cx));
         self.ask(
@@ -1623,20 +2170,41 @@ impl ConnectionsSection {
         cx.notify();
     }
 
+    /// The review the user's Accept of an agent's request leads into: closed without an Accept,
+    /// the connection still waits, and a toast says so with a way back.
+    pub fn open_review_after_request(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.open_review(name, cx);
+        self.review_after_request = true;
+    }
+
+    /// The user closed the review without accepting it.
+    fn review_left(&mut self, cx: &mut Context<Self>) {
+        self.review_open = false;
+        if std::mem::take(&mut self.review_after_request)
+            && let Some(name) = self.review.as_ref().map(|review| review.name.clone())
+        {
+            let section = cx.weak_entity();
+            let again = name.clone();
+            let said = Toast::success(format!("The server {name} still waits for your review"))
+                .detail("Agents get none of its new actions until you review it.")
+                .action("Review", move |_, cx| {
+                    section
+                        .update(cx, |this, cx| this.open_review_after_request(&again, cx))
+                        .ok();
+                });
+            toast(said, cx);
+        }
+        cx.notify();
+    }
+
     /// "Edit entry": the review closes, and the vault's dialog opens on the entry, its secret to
     /// type again. The review is opened again from the row once it is replaced.
     fn edit_entry(&mut self, entry: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.review_open = false;
+        self.review_after_request = false;
         let entry = entry.to_owned();
-        // After this update: the shell opens Settings, which holds this section.
-        let shell = self.shell.clone();
-        window.defer(cx, move |window, cx| {
-            shell
-                .update(cx, |shell, cx| {
-                    shell.replace_vault_entry(&entry, window, cx)
-                })
-                .ok();
-        });
+        self.vault
+            .update(cx, |vault, cx| vault.replace(&entry, window, cx));
         cx.notify();
     }
 
@@ -1658,8 +2226,19 @@ impl ConnectionsSection {
 
     fn menu(&mut self, server: &Server, cx: &mut Context<Self>) -> Entity<Menu> {
         let url = server.url.is_some();
-        if let Some((made, menu)) = self.menus.get(&server.name)
-            && *made == (server.enabled, url)
+        // Only an `https://` connection goes to another machine: the others are this one's own.
+        let remote = server
+            .url
+            .as_deref()
+            .is_some_and(|url| url.to_ascii_lowercase().starts_with("https://"));
+        let elsewhere = self
+            .elsewhere
+            .get(&server.name)
+            .map(|(machine, _)| machine.clone());
+        let from_all = server.from_all;
+        let made = (server.enabled, url, remote, from_all, elsewhere.clone());
+        if let Some((was, menu)) = self.menus.get(&server.name)
+            && *was == made
         {
             return menu.clone();
         }
@@ -1717,17 +2296,53 @@ impl ConnectionsSection {
                 }
                 false => menu,
             };
-            menu.danger(
-                format!("remove-connection-{name}"),
-                "Remove…",
-                move |_, cx| {
-                    remove
-                        .update(cx, |this, cx| this.remove(&to_remove, cx))
-                        .ok();
-                },
-            )
+            let menu = match remote {
+                true => {
+                    let (share, to_share) = (this.clone(), name.clone());
+                    menu.entry(
+                        format!("share-connection-{name}"),
+                        "Share with…",
+                        Some(Icon::Lucide("share-2")),
+                        move |_, cx| {
+                            share
+                                .update(cx, |this, cx| this.share_with(&to_share, cx))
+                                .ok();
+                        },
+                    )
+                }
+                false => menu,
+            };
+            // The copy this window shared: signed in from here, on its machine.
+            let menu = match elsewhere {
+                Some(machine) => {
+                    let (sign, to_sign) = (this.clone(), name.clone());
+                    menu.entry(
+                        format!("sign-in-connection-{name}-on-{machine}"),
+                        format!("Sign in on {machine}"),
+                        Some(Icon::Service),
+                        move |_, cx| {
+                            sign.update(cx, |this, cx| this.sign_in_on(&to_sign, &machine, cx))
+                                .ok();
+                        },
+                    )
+                }
+                None => menu,
+            };
+            // One of all machines alone is taken away there, not here.
+            match from_all {
+                true => menu,
+                false => menu.danger(
+                    format!("remove-connection-{name}"),
+                    "Remove…",
+                    move |_, cx| {
+                        remove
+                            .update(cx, |this, cx| this.remove(&to_remove, cx))
+                            .ok();
+                    },
+                ),
+            }
         });
-        self.menus.insert(name, ((on, url), menu.clone()));
+        self.menus.insert(name, (made, menu.clone()));
         menu
     }
 
@@ -1748,7 +2363,59 @@ impl ConnectionsSection {
             true => "Signing in: finish it in your browser".to_owned(),
             false => server.line(),
         };
+        // The copy of it on another machine, once this window shared it: its state there unfolds
+        // under the row, and its words fade from one state to the next.
+        let mute = p.mute;
+        let elsewhere = presence_of(
+            SharedString::from(format!("connection-elsewhere-block-{name}")),
+            self.elsewhere
+                .get(&name)
+                .map(|(machine, state)| SharedString::from(state.said(machine))),
+            {
+                let name = name.clone();
+                move |said| {
+                    changing(
+                        SharedString::from(format!("connection-elsewhere-fade-{name}")),
+                        said,
+                        move |said| {
+                            div()
+                                .id(SharedString::from(format!("connection-elsewhere-{name}")))
+                                .aria_label(said.clone())
+                                .text_size(px(12.5))
+                                .text_color(mute)
+                                .child(said)
+                                .test_support()
+                                .into_any_element()
+                        },
+                    )
+                    .into_any_element()
+                }
+            },
+        );
+        // Said once, under the row: it unfolds when this machine's own declaration goes, and
+        // folds away once there is one.
+        let from_all = presence_of(
+            SharedString::from(format!("connection-from-all-block-{name}")),
+            server.from_all.then(|| SharedString::from(FROM_ALL)),
+            {
+                let name = name.clone();
+                move |said| {
+                    div()
+                        .id(SharedString::from(format!("connection-from-all-{name}")))
+                        .aria_label(said.clone())
+                        .flex()
+                        .pt(space::XS)
+                        .child(Tag::new(
+                            SharedString::from(format!("connection-from-all-tag-{name}")),
+                            said,
+                        ))
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        );
         row.line(SharedString::from(line))
+            .below(div().flex().flex_col().child(from_all).child(elsewhere))
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.saving {
@@ -1760,25 +2427,29 @@ impl ConnectionsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked_name.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("connection-removal", format!("Remove the server {name}?"))
-            .sentence(
-                "Its tool leaves every agent, its server is stopped, and what you accepted of it \
+        crate::dialogs::confirm(
+            "connection-removal",
+            format!("Remove the server {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(
+            "Its tool leaves every agent, its server is stopped, and what you accepted of it \
                  is forgotten.",
-            )
-            .action("Remove server")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        )
+        .action("Remove server")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     // ── The form dialog ──────────────────────────────────────────────────────────────────────
@@ -1805,31 +2476,7 @@ impl ConnectionsSection {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("connection-variable-{at}");
-        let mut entries: Vec<String> = offered.iter().map(|e| e.name.clone()).collect();
-        // An entry the declaration names that is no longer offered still says itself.
-        if let Some(own) = &variable.entry
-            && !entries.contains(own)
-        {
-            entries.push(own.clone());
-        }
-        let mut options = vec![SelectOption::new("none", "Pick an entry")];
-        options.extend(entries.iter().map(|name| {
-            let line = offered
-                .iter()
-                .find(|e| &e.name == name)
-                .and_then(|e| e.description.clone())
-                .unwrap_or_default();
-            SelectOption::new(
-                SharedString::from(name.clone()),
-                SharedString::from(name.clone()),
-            )
-            .line(SharedString::from(line))
-        }));
-        let chosen = variable
-            .entry
-            .as_ref()
-            .and_then(|own| entries.iter().position(|e| e == own))
-            .map_or(0, |at| at + 1);
+        let (entries, options, chosen) = entry_options(offered, variable.entry.as_ref());
         let key = variable.key.clone();
         let this = cx.entity().downgrade();
         let select = Select::new(SharedString::from(format!("{id}-entry")), options, chosen)
@@ -1855,10 +2502,6 @@ impl ConnectionsSection {
             this.variables.retain(|v| v.key != key);
             cx.notify();
         }));
-        let (name, entry) = match self.reach {
-            Reach::Command => ("Variable", "Vault entry"),
-            Reach::Url => ("Header", "Vault entry"),
-        };
         div()
             .id(SharedString::from(id.clone()))
             .flex()
@@ -1866,15 +2509,131 @@ impl ConnectionsSection {
             .gap(space::SM)
             .child(div().flex_1().min_w_0().child(Field::new(
                 SharedString::from(format!("{id}-name-field")),
-                name,
+                "Variable",
                 boxed(format!("{id}-name"), Input::new(&variable.name), cx),
             )))
             .child(div().flex_1().min_w_0().child(Field::new(
                 SharedString::from(format!("{id}-entry-field")),
-                entry,
+                "Vault entry",
                 select,
             )))
             .child(remove)
+            .into_any_element()
+    }
+
+    /// A secret of a URL's requests: where it goes, its name, its prefix (a header's), its entry.
+    fn secret_row(
+        &self,
+        at: usize,
+        line: &SecretLine,
+        offered: &[VaultEntry],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("connection-secret-{at}");
+        let this = cx.entity().downgrade();
+        let key = line.key.clone();
+        let place = Select::new(
+            SharedString::from(format!("{id}-place")),
+            PLACES
+                .iter()
+                .map(|(word, said)| SelectOption::new(*word, *said))
+                .collect::<Vec<_>>(),
+            PLACES
+                .iter()
+                .position(|(word, _)| *word == line.place)
+                .unwrap_or(0),
+        )
+        .on_choose(move |index, window, cx| {
+            let Some((word, _)) = PLACES.get(index) else {
+                return;
+            };
+            let key = key.clone();
+            this.update(cx, |this, cx| {
+                if let Some(line) = this.secrets.iter_mut().find(|l| l.key == key) {
+                    line.place = *word;
+                    // What the place takes no more is not kept: the daemon would refuse it.
+                    let mut gone = Vec::new();
+                    if *word == "basic" {
+                        gone.push(line.name.clone());
+                    }
+                    if *word != "header" {
+                        gone.push(line.prefix.clone());
+                    }
+                    for field in gone {
+                        field.update(cx, |f, cx| f.set_value("", window, cx));
+                    }
+                }
+                this.form_error = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        let (entries, options, chosen) = entry_options(offered, line.entry.as_ref());
+        let this = cx.entity().downgrade();
+        let key = line.key.clone();
+        let entry = Select::new(SharedString::from(format!("{id}-entry")), options, chosen)
+            .on_choose(move |index, _, cx| {
+                let entry = index.checked_sub(1).and_then(|i| entries.get(i).cloned());
+                let key = key.clone();
+                this.update(cx, |this, cx| {
+                    if let Some(line) = this.secrets.iter_mut().find(|l| l.key == key) {
+                        line.entry = entry;
+                    }
+                    this.form_error = None;
+                    cx.notify();
+                })
+                .ok();
+            });
+        let key = line.key.clone();
+        let remove = Button::icon(
+            SharedString::from(format!("{id}-remove")),
+            Icon::Close,
+            "Remove this secret",
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.secrets.retain(|l| l.key != key);
+            cx.notify();
+        }));
+        // A basic line has no name, and only a header takes a prefix: each folds away where it
+        // does not apply.
+        let name = div().child(Field::new(
+            SharedString::from(format!("{id}-name-field")),
+            "Name",
+            boxed(format!("{id}-name"), Input::new(&line.name), cx),
+        ));
+        let prefix = div().w(px(260.)).child(Field::new(
+            SharedString::from(format!("{id}-prefix-field")),
+            "Prefix",
+            boxed(format!("{id}-prefix"), Input::new(&line.prefix), cx),
+        ));
+        div()
+            .id(SharedString::from(id.clone()))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(space::SM)
+                    .child(div().w(px(150.)).child(Field::new(
+                        SharedString::from(format!("{id}-place-field")),
+                        "Place",
+                        place,
+                    )))
+                    .child(div().flex_1().min_w_0().child(Field::new(
+                        SharedString::from(format!("{id}-entry-field")),
+                        "Vault entry",
+                        entry,
+                    )))
+                    .child(remove),
+            )
+            .child(
+                presence(format!("{id}-name-block"), line.place != "basic", name).space(space::SM),
+            )
+            .child(
+                presence(format!("{id}-prefix-block"), line.place == "header", prefix)
+                    .space(space::SM),
+            )
             .into_any_element()
     }
 
@@ -1909,41 +2668,27 @@ impl ConnectionsSection {
             .into_any_element()
     }
 
-    fn site_row(&self, id: String, site: &Site, cx: &mut Context<Self>) -> AnyElement {
-        let key = site.key.clone();
-        let remove = Button::icon(
-            SharedString::from(format!("{id}-remove")),
-            Icon::Close,
-            "Remove this site",
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.sites.retain(|s| s.key != key);
-            cx.notify();
-        }));
-        div()
-            .id(SharedString::from(id.clone()))
-            .flex()
-            .items_end()
-            .gap(space::SM)
-            .child(div().flex_1().min_w_0().child(Field::new(
-                SharedString::from(format!("{id}-host-field")),
-                "Host",
-                boxed(format!("{id}-host"), Input::new(&site.host), cx),
-            )))
-            .child(remove)
-            .into_any_element()
-    }
-
-    fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
+    /// The server's form, open or closing: the window's host draws it over the page shown.
+    pub fn form_dialog(&mut self, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let title = match &self.form {
             Form::Editing(Some(name)) => format!("Edit {name}"),
             _ => "New server".to_owned(),
         };
-        let modal = Modal::new("connection-modal", title)
+        // A form that answers an agent's request says so, and what Save and Cancel do to it.
+        let (title, sentence) = match self.request {
+            Some(number) => (
+                format!("Request #{number}: {title}"),
+                format!(
+                    "This answers the agent's request #{number}: Save writes your values and \
+                     answers it, Cancel leaves it waiting for you."
+                ),
+            ),
+            None => (title, FORM_SENTENCE.to_owned()),
+        };
+        let modal = crate::dialogs::modal(FORM_MODAL, title, self.form != Form::Closed, cx)
             .wide()
-            .open(self.form != Form::Closed)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -1962,17 +2707,17 @@ impl ConnectionsSection {
             .collect();
         self.variable_rows.sync(keys, now, reduce);
         let keys: Vec<(String, String)> = self
+            .secrets
+            .iter()
+            .map(|l| (l.key.clone(), l.key.clone()))
+            .collect();
+        self.secret_rows.sync(keys, now, reduce);
+        let keys: Vec<(String, String)> = self
             .limits
             .iter()
             .map(|l| (l.key.clone(), l.key.clone()))
             .collect();
         self.limit_rows.sync(keys, now, reduce);
-        let keys: Vec<(String, Site)> = self
-            .sites
-            .iter()
-            .map(|s| (s.key.clone(), s.clone()))
-            .collect();
-        self.site_rows.sync(keys, now, reduce);
 
         let name = match &original {
             Some(name) => div()
@@ -2040,6 +2785,16 @@ impl ConnectionsSection {
         )
         .hint("https://, or http:// on this machine.")
         .error(url_fault);
+        let client_id = Field::new(
+            "connection-client-id-field",
+            "OAuth client id",
+            boxed("connection-client-id", Input::new(&fields.client_id), cx),
+        )
+        .optional()
+        .hint(
+            "The id you registered with the server's authorization server, when it takes no \
+             registration of its own.",
+        );
         let offered = self.offered(original.as_deref().unwrap_or_default(), cx);
         let mut variables = div().flex().flex_col();
         for row in self
@@ -2057,6 +2812,27 @@ impl ConnectionsSection {
             variables = variables.child(
                 gpui_design_system::Item::new(
                     ElementId::Name(format!("connection-variable-item-{key}").into()),
+                    placement,
+                    content,
+                )
+                .gap(space::SM),
+            );
+        }
+        let mut secrets = div().flex().flex_col();
+        for (key, placement) in self
+            .secret_rows
+            .rows()
+            .map(|r| (r.key.to_owned(), r.placement))
+            .collect::<Vec<_>>()
+        {
+            let at = self.secrets.iter().position(|l| l.key == key);
+            let content = match at {
+                Some(at) => self.secret_row(at, &self.secrets[at], &offered, cx),
+                None => div().into_any_element(),
+            };
+            secrets = secrets.child(
+                gpui_design_system::Item::new(
+                    ElementId::Name(format!("connection-secret-item-{key}").into()),
                     placement,
                     content,
                 )
@@ -2084,64 +2860,50 @@ impl ConnectionsSection {
                 .gap(space::SM),
             );
         }
-        let mut sites = div().flex().flex_col();
-        for (key, site, placement) in self
-            .site_rows
-            .rows()
-            .map(|r| (r.key.to_owned(), r.value.clone(), r.placement))
-            .collect::<Vec<_>>()
-        {
-            // A row that left keeps its text while it folds away.
-            let id = match self.sites.iter().position(|s| s.key == key) {
-                Some(at) => format!("connection-site-{at}"),
-                None => format!("connection-site-gone-{key}"),
-            };
-            let content = self.site_row(id, &site, cx);
-            sites = sites.child(
-                gpui_design_system::Item::new(
-                    ElementId::Name(format!("connection-site-item-{key}").into()),
-                    placement,
-                    content,
-                )
-                .gap(space::SM),
-            );
-        }
-        let (variables_label, add_label) = match self.reach {
-            Reach::Command => ("Variables of its environment", "New variable"),
-            Reach::Url => ("Headers of its requests", "New header"),
-        };
-        let new_variable = Button::secondary("connection-new-variable", add_label)
+        let new_variable = Button::secondary("connection-new-variable", "New variable")
             .leading(Icon::Plus)
             .on_click(cx.listener(|this, _, window, cx| this.new_variable(None, window, cx)));
+        let new_secret = Button::secondary("connection-new-secret", "New secret")
+            .leading(Icon::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.new_secret(None, window, cx)));
         let new_limit = Button::secondary("connection-new-limit", "New limit")
             .leading(Icon::Plus)
             .on_click(cx.listener(|this, _, window, cx| this.new_limit(None, window, cx)));
-        let new_site = Button::secondary("connection-new-site", "New site")
-            .leading(Icon::Plus)
-            .on_click(cx.listener(|this, _, window, cx| this.new_site(None, window, cx)));
-        let sites = Field::new(
-            "connection-sites-field",
-            "Sites a sign-in also needs",
+        let variables_field = Field::new(
+            "connection-variables-field",
+            "Variables of its environment",
             div()
                 .flex()
                 .flex_col()
                 .items_start()
-                .child(div().w_full().child(sites))
-                .child(div().pt(space::SM).child(new_site)),
+                .child(div().w_full().child(variables))
+                .child(div().pt(space::SM).child(new_variable)),
         )
-        .optional()
-        .hint(SITES_HINT);
-        let headed = Switch::new("connection-headed", self.headed, "Show the browser")
-            .hint(HEADED_HINT)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.headed = !this.headed;
-                cx.notify();
-            }));
-        let why_headless = self.headless_said().map(SharedString::from);
+        .hint(VARIABLES_HINT);
+        let secrets_field = Field::new(
+            "connection-secrets-field",
+            "Secrets of its requests",
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().w_full().child(secrets))
+                .child(div().pt(space::SM).child(new_secret)),
+        )
+        .hint(SECRETS_HINT);
+        let limits_field = Field::new(
+            "connection-limits-field",
+            "Limits on arguments",
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().w_full().child(limits))
+                .child(div().pt(space::SM).child(new_limit)),
+        )
+        .hint(LIMITS_HINT);
         let body = div()
             .id("connection-form")
-            .max_h(window.viewport_size().height - px(240.))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -2150,107 +2912,87 @@ impl ConnectionsSection {
                     .flex_col()
                     .gap(space::LG)
                     .child(
-                        Field::new("connection-name-field", "Name", name).hint(
-                            "Lower-case letters, digits and _; its tool is conn_ and this name.",
+                        Section::new("connection-section-what", "What it is")
+                            .tag("required")
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::LG)
+                                    .child(Field::new("connection-name-field", "Name", name).hint(
+                                        "Lower-case letters, digits and _; its tool is conn_ \
+                                             and this name.",
+                                    ))
+                                    .child(Field::new(
+                                        "connection-about-field",
+                                        "What it is for",
+                                        boxed("connection-about", Input::new(&fields.about), cx),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Section::new("connection-section-reach", "How it is reached").child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(reach)
+                                .child(
+                                    presence(
+                                        "connection-command-block",
+                                        self.reach == Reach::Command,
+                                        command,
+                                    )
+                                    .space(space::LG),
+                                )
+                                .child(
+                                    presence("connection-url-block", self.reach == Reach::Url, url)
+                                        .space(space::LG),
+                                ),
                         ),
                     )
-                    .child(Field::new(
-                        "connection-about-field",
-                        "What it is for",
-                        boxed("connection-about", Input::new(&fields.about), cx),
-                    ))
-                    .child(Field::new(
-                        "connection-reach-field",
-                        "How it is reached",
-                        reach,
-                    )),
+                    .child(optional_line("connection-optional", cx)),
             )
             .child(
                 presence(
-                    "connection-command-block",
+                    "connection-variables-block",
                     self.reach == Reach::Command,
-                    command,
-                )
-                .space(space::LG),
-            )
-            .child(presence("connection-url-block", self.reach == Reach::Url, url).space(space::LG))
-            .child(spaced(
-                space::LG,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::LG)
-                    .child(
-                        Field::new(
-                            "connection-variables-field",
-                            variables_label,
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .child(div().w_full().child(variables))
-                                .child(div().pt(space::SM).child(new_variable)),
-                        )
-                        .optional()
-                        .hint(VARIABLES_HINT),
-                    )
-                    .child(
-                        Field::new(
-                            "connection-limits-field",
-                            "Limits on arguments",
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .child(div().w_full().child(limits))
-                                .child(div().pt(space::SM).child(new_limit)),
-                        )
-                        .optional()
-                        .hint(LIMITS_HINT),
-                    ),
-            ))
-            .child(
-                presence(
-                    "connection-sites-block",
-                    self.reach == Reach::Command,
-                    sites,
+                    variables_field,
                 )
                 .space(space::LG),
             )
             .child(
                 presence(
-                    "connection-headed-block",
-                    self.reach == Reach::Command,
-                    headed,
+                    "connection-secrets-block",
+                    self.reach == Reach::Url,
+                    secrets_field,
                 )
                 .space(space::LG),
             )
-            .child(problem_line(
-                "connection-headed-why",
-                why_headless,
-                space::LG,
-                cx,
-            ))
+            .child(
+                presence(
+                    "connection-client-id-block",
+                    self.reach == Reach::Url,
+                    client_id,
+                )
+                .space(space::LG),
+            )
+            .child(spaced(space::LG, limits_field))
             .test_support();
         // What a modal keeps in sight is a column without a gap: nothing to fold but the line.
         let error = problem_line("connection-error", self.form_error.clone(), px(0.), cx);
-        modal
-            .sentence(FORM_SENTENCE)
-            .child(body)
-            .kept(error)
-            .action(
-                Button::primary(
-                    "save-connection",
-                    match (self.saving, original.is_some()) {
-                        (true, true) => "Saving…",
-                        (true, false) => "Adding…",
-                        (false, true) => "Save",
-                        (false, false) => "Add",
-                    },
-                )
-                .disabled(self.saving)
-                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+        modal.sentence(sentence).child(body).kept(error).action(
+            Button::primary(
+                "save-connection",
+                match (self.saving, original.is_some()) {
+                    (true, true) => "Saving…",
+                    (true, false) => "Adding…",
+                    (false, true) => "Save",
+                    (false, false) => "Add",
+                },
             )
+            .disabled(self.saving)
+            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+        )
     }
 
     // ── The review dialog ────────────────────────────────────────────────────────────────────
@@ -3146,22 +3888,19 @@ impl ConnectionsSection {
         }
     }
 
-    fn review_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
+    /// The review of a connection, open or closing: the window's host draws it over the page
+    /// shown.
+    pub fn review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
         let title = self
             .review
             .as_ref()
             .map_or_else(String::new, |r| format!("Review {}", r.name));
-        let modal = Modal::new("connection-review", title)
+        let modal = crate::dialogs::modal(REVIEW_MODAL, title, self.review_open, cx)
             .wide()
             .takes_focus()
-            .open(self.review_open)
             .on_close(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.review_open = false;
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, |this, cx| this.review_left(cx)).ok();
             });
         let Some(mut review) = self.review.take() else {
             return modal;
@@ -3326,7 +4065,9 @@ impl ConnectionsSection {
                     .server(&review.name)
                     .map(|server| {
                         let headers = server.headers.values().cloned();
-                        headers.chain(server.secrets.clone()).collect::<Vec<_>>()
+                        headers
+                            .chain(server.secrets.iter().map(|secret| secret.entry.clone()))
+                            .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
                 {
@@ -3419,7 +4160,7 @@ impl ConnectionsSection {
 }
 
 impl Render for ConnectionsSection {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         if let Some(listed) = self.listed.clone() {
             let now = cx.background_executor().now();
@@ -3443,8 +4184,6 @@ impl Render for ConnectionsSection {
         }
         let count = self.rows.len();
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
-        let modal = self.modal(window, cx);
-        let review = self.review_modal(window, cx);
         let section = Section::new("connection-servers", "Servers")
             .count(count.to_string())
             .sentence(SENTENCE)
@@ -3477,8 +4216,6 @@ impl Render for ConnectionsSection {
         div()
             .text_color(p.text)
             .child(section)
-            .child(modal)
-            .child(review)
             .child(self.confirm(cx))
     }
 }

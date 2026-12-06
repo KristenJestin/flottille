@@ -3,8 +3,9 @@
 //! when it is not. Read for the project's Settings (`project.programs`) and for `flottille
 //! doctor`. Signed in is what `docs/forges.md` and `docs/tickets.md` say it is: `gh auth status`'s
 //! exit code, `acli jira auth status`'s exit code, a `bkt` context for the host. Nothing here
-//! reads a program's configuration folder, runs `bkt auth` nor prints what a program prints of the
-//! account; Flottille installs nothing, it says how.
+//! reads a program's configuration folder nor runs `bkt auth`; of what `gh auth status` prints it
+//! keeps the account, masked, and the scopes' names (`forge_scopes`), never a token. Flottille
+//! installs nothing, it says how.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,8 @@ use flottille_core::project::Project;
 use flottille_core::registry::Registry;
 use serde_json::{Value, json};
 
-use crate::forge::{self, Gh, masked};
+use crate::forge::{self, masked};
+use crate::forge_scopes::{Account, account_of};
 
 /// `<program> --version` is given this long.
 const VERSION_TIME: Duration = Duration::from_secs(5);
@@ -112,6 +114,8 @@ pub struct Need {
     /// repository, empty for the others.
     pub scope: String,
     pub used: Use,
+    /// Whether the repository has workflows to push, which `gh` needs its `workflow` scope for.
+    pub workflows: bool,
 }
 
 /// The programs a project's declarations need, and for what. Nothing is guessed: a repository
@@ -130,11 +134,15 @@ pub fn needs(project: &Project) -> Vec<Need> {
             Program::Bkt => forge.owner_and_name().0.to_owned(),
             _ => String::new(),
         };
+        let folder = project.folder.join(&repository.path);
         needs.push(Need {
             program,
             host: forge.host().to_owned(),
             scope,
             used: Use::Repository(repository.path.clone()),
+            // Over SSH there is no token to lack the scope of.
+            workflows: crate::forge_scopes::has_workflows(&folder)
+                && !crate::forge_scopes::pushes_over_ssh(&folder, &repository.remote),
         });
     }
     match &project.tracker {
@@ -143,12 +151,14 @@ pub fn needs(project: &Project) -> Vec<Need> {
             host: declared::GITHUB.to_owned(),
             scope: String::new(),
             used: Use::Tracker,
+            workflows: false,
         }),
         Some(ProjectTracker::Jira { site, .. }) => needs.push(Need {
             program: Program::Acli,
             host: site.clone(),
             scope: String::new(),
             used: Use::Tracker,
+            workflows: false,
         }),
         None => {}
     }
@@ -169,7 +179,7 @@ fn locate(name: &str) -> Option<PathBuf> {
 }
 
 /// `<program> --version`: the first dotted number it prints, none when it prints none.
-async fn version_of(program: &Path) -> Option<String> {
+pub(crate) async fn version_of(program: &Path) -> Option<String> {
     let child = crate::children::spawn(
         tokio::process::Command::new(program)
             .arg("--version")
@@ -210,23 +220,45 @@ enum SignIn {
     Elsewhere(String),
 }
 
-/// Whether the program is signed in to `host`; the sentence of why it could not be said otherwise.
-async fn signed_in(program: Program, host: &str) -> Result<SignIn, String> {
-    let ran = |result: Result<(bool, String, String), Gh>| match result {
-        Ok((ok, stdout, _)) => Ok((ok, stdout)),
-        Err(Gh::Missing) => Err(format!("{} went missing", program.name())),
-        Err(Gh::Failed(why)) => Err(masked(&why)),
+/// `gh`'s sign-in for `host`, and the account and scopes its status prints when it is signed in
+/// (never its token, which is not read).
+async fn gh_signed_in(host: &str) -> (Result<SignIn, String>, Option<Account>) {
+    let ran = forge::gh(&["auth", "status", "--hostname", host]).await;
+    let account = match &ran {
+        Ok((true, stdout, stderr)) => Some(account_of(&format!("{stderr}\n{stdout}"))),
+        _ => None,
     };
-    let yes_or_no = |ok| if ok { SignIn::Yes } else { SignIn::No };
+    let signed = match forge::auth_of("gh", ran) {
+        forge::Auth::SignedIn => Ok(SignIn::Yes),
+        forge::Auth::NotSignedIn => Ok(SignIn::No),
+        forge::Auth::Unchecked(why) => Err(why),
+    };
+    (signed, account)
+}
+
+/// Whether the program is signed in to `host`: no only when its own status says it holds no
+/// login; the sentence of why it could not be said otherwise (#1315).
+async fn signed_in(program: Program, host: &str) -> Result<SignIn, String> {
+    let yes_or_no = |auth| match auth {
+        forge::Auth::SignedIn => Ok(SignIn::Yes),
+        forge::Auth::NotSignedIn => Ok(SignIn::No),
+        forge::Auth::Unchecked(why) => Err(why),
+    };
     match program {
-        Program::Gh => ran(forge::gh(&["auth", "status", "--hostname", host]).await)
-            .map(|(ok, _)| yes_or_no(ok)),
-        Program::Bkt => forge::has_bitbucket_context(host).await.map(yes_or_no),
+        Program::Gh => gh_signed_in(host).await.0,
+        Program::Bkt => forge::has_bitbucket_context(host)
+            .await
+            .map(|has| match has {
+                true => SignIn::Yes,
+                false => SignIn::No,
+            })
+            .map_err(|why| masked(&why)),
         Program::Acli => {
-            let (ok, stdout) = ran(crate::tickets::acli(&["jira", "auth", "status"]).await)?;
-            if !ok {
-                return Ok(SignIn::No);
-            }
+            let ran = crate::tickets::acli(&["jira", "auth", "status"]).await;
+            let stdout = match &ran {
+                Ok((true, stdout, _)) => stdout.clone(),
+                _ => return yes_or_no(forge::auth_of("acli", ran)),
+            };
             // The tickets' own reading of the `Site:` line, so that both say the same.
             match crate::tickets::signed_in_site(&stdout) {
                 Some(active) if active.eq_ignore_ascii_case(host) => Ok(SignIn::Yes),
@@ -244,7 +276,9 @@ async fn signed_in(program: Program, host: &str) -> Result<SignIn, String> {
 /// One program's state for `host`, as the protocol says it:
 /// `{program, host, found, path, version, signed_in, signed_in_to, install, sign_in, problem}`.
 /// `signed_in` is null when the program is not found or could not say (`problem` then says why);
-/// `signed_in_to` is the other site `acli` is signed in to, when it is; `install` is there when it
+/// `signed_in_to` is the other site `acli` is signed in to, when it is; `account` (masked to its
+/// first letter) and `scopes` are `gh`'s, as its status prints them, `scopes` null when the token
+/// lists none; `install` is there when it
 /// is not found, `sign_in` when it is found and signed out (or signed in elsewhere). The version
 /// and the sign-in are asked together, each with its own time.
 pub async fn check(program: Program, host: &str, scope: &str) -> Value {
@@ -256,6 +290,8 @@ pub async fn check(program: Program, host: &str, scope: &str) -> Value {
         "version": null,
         "signed_in": null,
         "signed_in_to": null,
+        "account": null,
+        "scopes": null,
         "install": null,
         "sign_in": null,
         "problem": null,
@@ -269,8 +305,18 @@ pub async fn check(program: Program, host: &str, scope: &str) -> Value {
     };
     state["found"] = json!(true);
     state["path"] = json!(path.display().to_string());
-    let (version, signed) = tokio::join!(version_of(&path), signed_in(program, host));
+    let signing = async {
+        match program {
+            Program::Gh => gh_signed_in(host).await,
+            _ => (signed_in(program, host).await, None),
+        }
+    };
+    let (version, (signed, account)) = tokio::join!(version_of(&path), signing);
     state["version"] = json!(version);
+    if let Some(account) = account {
+        state["account"] = json!(account.login);
+        state["scopes"] = json!(account.scopes);
+    }
     match signed {
         Ok(SignIn::Yes) => state["signed_in"] = json!(true),
         Ok(SignIn::No) => {
@@ -317,15 +363,39 @@ async fn checks(needs: &[Need]) -> HashMap<Key, Value> {
         .collect()
 }
 
+/// Says on a `gh` state which of the scopes Flottille's pushes need its token lacks
+/// (`missing_scopes`, `repo`, and `workflow` for a repository with workflows), and in one line
+/// where and how to fix it (`scope_warning`, null when nothing is missing). `machine` is the name
+/// of this machine among the user's, when it has one. A token that lists no scopes lacks none.
+fn scoped(state: &mut Value, workflows: bool, machine: Option<String>) {
+    if state["program"] != "gh" {
+        return;
+    }
+    let scopes: Option<Vec<String>> =
+        serde_json::from_value(state["scopes"].clone()).unwrap_or(None);
+    let lacking = crate::forge_scopes::missing(scopes.as_deref(), workflows);
+    state["scope_warning"] = match lacking.is_empty() {
+        true => Value::Null,
+        false => {
+            let host = state["host"].as_str().unwrap_or(declared::GITHUB);
+            json!(crate::forge_scopes::lacks(machine, host, &lacking))
+        }
+    };
+    state["missing_scopes"] = json!(lacking);
+}
+
 /// `project.programs`: `{"repositories": [{"repository", …state}], "tracker": state | null}`, for the
-/// repositories that declare a forge and the tracker the project declares.
-pub async fn of_project(project: &Project) -> Value {
+/// repositories that declare a forge and the tracker the project declares. `machine` is this
+/// machine's name among the user's, when it has one: a `gh` that lacks a scope is said as this
+/// machine's.
+pub async fn of_project(project: &Project, machine: Option<String>) -> Value {
     let needs = needs(project);
     let known = checks(&needs).await;
     let mut repositories = Vec::new();
     let mut tracker = Value::Null;
     for need in &needs {
         let mut state = known[&key_of(need)].clone();
+        scoped(&mut state, need.workflows, machine.clone());
         match &need.used {
             Use::Repository(path) => {
                 state["repository"] = json!(path);
@@ -344,7 +414,7 @@ pub fn doctor(paths: &Paths) -> Vec<Value> {
         return Vec::new();
     };
     let mut needs = Vec::new();
-    let mut used: Vec<(Key, Vec<String>)> = Vec::new();
+    let mut used: Vec<(Key, Vec<String>, bool)> = Vec::new();
     for project in &loaded.projects {
         for need in self::needs(project) {
             let what = match &need.used {
@@ -352,10 +422,13 @@ pub fn doctor(paths: &Paths) -> Vec<Value> {
                 Use::Tracker => format!("{}: tracker", project.name),
             };
             let key = key_of(&need);
-            match used.iter_mut().find(|(known, _)| *known == key) {
-                Some((_, by)) => by.push(what),
+            match used.iter_mut().find(|(known, _, _)| *known == key) {
+                Some((_, by, workflows)) => {
+                    by.push(what);
+                    *workflows |= need.workflows;
+                }
                 None => {
-                    used.push((key, vec![what]));
+                    used.push((key, vec![what], need.workflows));
                     needs.push(need);
                 }
             }
@@ -370,8 +443,10 @@ pub fn doctor(paths: &Paths) -> Vec<Value> {
         .expect("a runtime for the checks");
     let known = runtime.block_on(checks(&needs));
     used.into_iter()
-        .map(|(key, by)| {
+        .map(|(key, by, workflows)| {
             let mut state = known[&key].clone();
+            // No daemon runs here: the machine is named as its host names it.
+            scoped(&mut state, workflows, None);
             state["used_by"] = json!(by);
             state["warning"] = json!(warning(&state));
             state
@@ -423,7 +498,9 @@ pub fn warning(state: &Value) -> Option<String> {
             commands.join(", then ")
         ));
     }
-    None
+    state["scope_warning"]
+        .as_str()
+        .map(|line| format!("{line}{by}"))
 }
 
 /// The part of `flottille doctor`'s text for these entries, and the warnings it already says.
@@ -436,13 +513,19 @@ pub fn doctor_text(entries: &[Value]) -> String {
         let text = |key: &str| state[key].as_str().unwrap_or_default();
         match state["warning"].as_str() {
             Some(warning) => shown.push_str(&format!("warn {warning}\n")),
-            None => shown.push_str(&format!(
-                "ok   {}: {} ({}), signed in to {}\n",
-                text("program"),
-                state["version"].as_str().unwrap_or("version unknown"),
-                text("path"),
-                text("host"),
-            )),
+            None => {
+                let account = state["account"]
+                    .as_str()
+                    .map(|account| format!(" as {account}"))
+                    .unwrap_or_default();
+                shown.push_str(&format!(
+                    "ok   {}: {} ({}), signed in to {}{account}\n",
+                    text("program"),
+                    state["version"].as_str().unwrap_or("version unknown"),
+                    text("path"),
+                    text("host"),
+                ));
+            }
         }
     }
     shown
@@ -451,6 +534,17 @@ pub fn doctor_text(entries: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_warning_of_a_gh_on_another_host_names_that_host() {
+        let mut state = json!({"program": "gh", "host": "ghe.example.com", "scopes": ["repo"]});
+        scoped(&mut state, true, Some("server".into()));
+        let warning = state["scope_warning"].as_str().unwrap();
+        assert!(
+            warning.ends_with("run `gh auth refresh -h ghe.example.com -s workflow` there"),
+            "{warning}"
+        );
+    }
 
     #[test]
     fn a_version_is_the_first_dotted_number_a_program_prints() {

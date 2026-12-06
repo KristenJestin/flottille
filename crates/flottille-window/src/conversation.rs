@@ -116,10 +116,14 @@ pub enum Block {
         text: String,
         moved: bool,
     },
-    /// The agent asked the user for a vault entry (`vault.asked`): what it, or the feature that
-    /// names the entry, prefilled, and its reason. `open` until the daemon says it was answered
-    /// (`vault.ask_answered`).
+    /// The agent asked the user for a vault entry (`vault.asked`): the conversation records it in
+    /// one line and the card, with its buttons, is in the rail's "Waiting for you". `outcome`
+    /// once the daemon says it was answered (`vault.ask_answered`).
     VaultAsk(VaultAsk),
+    /// A connection waits for the user's review of the new actions the agent's accepted request
+    /// gave it (`connection.review_waits`), until it is reviewed, removed or turned off
+    /// (`connection.review_done`).
+    ConnectionReview(ConnectionReview),
     /// A command's result.
     Command(CommandCard),
     /// A request whose answer came as a card below: the line that told it was asked and decided
@@ -134,6 +138,8 @@ pub enum Block {
 pub struct VaultAsk {
     /// The number of its `vault.asked` event: the request's number.
     pub seq: u64,
+    /// The agent that asked.
+    pub agent: String,
     pub name: String,
     /// The project of the agent that asked.
     pub project: String,
@@ -147,7 +153,117 @@ pub struct VaultAsk {
     pub username: Option<String>,
     /// The one use it is for.
     pub bound: Option<String>,
+    /// The connection it is for: the entry is every project's.
+    pub connection: Option<String>,
     pub why: String,
+    /// An agent's proposed edit of an entry that exists, instead of a new one: each field
+    /// changed, in the order the card says them. Empty for a new entry.
+    pub edit: Vec<VaultChange>,
+    /// How it ended, once answered.
+    pub outcome: Option<VaultOutcome>,
+}
+
+/// A field of a vault entry an agent proposes to change, as the daemon says it (`vault.asks`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultChange {
+    /// `url`, `username`, `description`, `project` or `for`.
+    pub field: String,
+    /// Left out: empty (a project's: every project).
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// How a request for a vault entry was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultOutcome {
+    /// The user saved the entry.
+    Saved,
+    /// The user accepted the proposed edit as it was.
+    Accepted,
+    /// The user dismissed the request.
+    Dismissed,
+}
+
+impl VaultOutcome {
+    fn of(data: &Value) -> Self {
+        match data["outcome"].as_str() {
+            Some("dismissed") => Self::Dismissed,
+            Some("accepted") => Self::Accepted,
+            _ => Self::Saved,
+        }
+    }
+}
+
+impl VaultAsk {
+    /// Waiting for the user.
+    pub fn open(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// An agent's proposed edit of an entry, not a request for a new one.
+    pub fn proposes(&self) -> bool {
+        !self.edit.is_empty()
+    }
+
+    /// A request as the daemon lists it (`vault.asks`, or the `vault.asked` event): never a secret.
+    /// `seq` is its number.
+    pub fn of(seq: u64, data: &Value) -> Self {
+        let text = |field: &str| data[field].as_str().unwrap_or_default().to_owned();
+        let option = |field: &str| data[field].as_str().map(str::to_owned);
+        VaultAsk {
+            seq,
+            agent: text("agent"),
+            name: text("name"),
+            project: text("project"),
+            every: data["every"] == true,
+            description: option("description"),
+            url: option("url"),
+            host: option("host"),
+            username: option("username"),
+            bound: option("for"),
+            connection: option("connection"),
+            why: text("why"),
+            edit: ["url", "username", "description", "project", "for"]
+                .into_iter()
+                .filter_map(|field| {
+                    let change = data["edit"].get(field)?;
+                    let side = |side: &str| change[side].as_str().map(str::to_owned);
+                    Some(VaultChange {
+                        field: field.to_owned(),
+                        before: side("before"),
+                        after: side("after"),
+                    })
+                })
+                .collect(),
+            outcome: None,
+        }
+    }
+
+    /// The one line the conversation keeps of it, in its own style: no button, the card being in
+    /// the rail while it waits.
+    pub fn said(&self) -> String {
+        let end = match self.outcome {
+            None => "waiting for you",
+            Some(VaultOutcome::Saved) => "saved",
+            Some(VaultOutcome::Accepted) => "accepted",
+            Some(VaultOutcome::Dismissed) => "dismissed",
+        };
+        match self.proposes() {
+            true => format!("proposed an edit of the vault entry {} · {end}", self.name),
+            false => format!("asked for the vault entry {} · {end}", self.name),
+        }
+    }
+}
+
+/// A connection waiting for the user's review after an accepted request of the agent, as its
+/// card shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionReview {
+    /// The number of the request that led to it.
+    pub request: u64,
+    pub name: String,
+    /// The new or changed actions the server announces.
+    pub actions: Vec<String>,
     pub open: bool,
 }
 
@@ -158,6 +274,10 @@ pub struct ShownLink {
     pub title: Option<String>,
     pub whence: String,
     pub target: String,
+    /// The agent that showed it, and the number of the event that did: what names the file to
+    /// the machine that serves it (`agent.file`).
+    pub agent: String,
+    pub seq: u64,
 }
 
 impl ShownLink {
@@ -173,8 +293,33 @@ pub enum Ending {
     Running,
     Exited(i32),
     Killed(i32),
-    Stopped,
+    Stopped(Stopper),
     Interrupted,
+}
+
+/// Who stopped a command, as the daemon says it (`stopped_by`): the line that shows it stopped
+/// says who, never only that it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopper {
+    /// A run stopped before the daemon kept who stopped it.
+    Unknown,
+    Agent,
+    User,
+    Session,
+    Workspace,
+}
+
+impl Stopper {
+    /// From the daemon's `stopped_by`.
+    pub fn of(by: Option<&str>) -> Stopper {
+        match by {
+            Some("agent") => Stopper::Agent,
+            Some("user") => Stopper::User,
+            Some("session") => Stopper::Session,
+            Some("workspace") => Stopper::Workspace,
+            _ => Stopper::Unknown,
+        }
+    }
 }
 
 impl Ending {
@@ -184,8 +329,12 @@ impl Ending {
             Ending::Running => "running".into(),
             Ending::Exited(code) => format!("exit {code}"),
             Ending::Killed(signal) => format!("signal {signal}"),
-            Ending::Stopped => "stopped".into(),
-            Ending::Interrupted => "interrupted".into(),
+            Ending::Stopped(Stopper::Unknown) => "stopped".into(),
+            Ending::Stopped(Stopper::Agent) => "stopped by the agent".into(),
+            Ending::Stopped(Stopper::User) => "stopped by you".into(),
+            Ending::Stopped(Stopper::Session) => "stopped when its session ended".into(),
+            Ending::Stopped(Stopper::Workspace) => "stopped when its workspace was removed".into(),
+            Ending::Interrupted => "interrupted when Flottille stopped".into(),
         }
     }
 }
@@ -297,6 +446,7 @@ pub fn in_sight(block: &Block) -> bool {
                 "failed"
                     | "ended"
                     | "resumed"
+                    | REPLACED_KIND
                     | COMPACTED_KIND
                     | COMPACTION_FAILED_KIND
                     | TIME_LOGGING_KIND
@@ -306,13 +456,17 @@ pub fn in_sight(block: &Block) -> bool {
     }
 }
 
-/// The kind of the line that says a time was not logged for want of the project's vault entry,
+/// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
-pub const TIME_LOGGING_KIND: &str = "time logging";
+pub const TIME_LOGGING_KIND: &str = "jira api";
 
 /// What that line says: the window first, the file second (`docs/tickets.md`, "Logging time").
-const TIME_LOGGING_TEXT: &str = "Not logged: this project has no vault entry to log time with. \
+const TIME_LOGGING_TEXT: &str = "Not done: this project has no Jira API vault entry. \
     Choose one in its Settings, Tracker, or write worklog_token in its file.";
+
+/// The kind of the line that says the session runs on another model or effort than the one it
+/// was stored on: the agent no longer offers that one.
+pub const REPLACED_KIND: &str = "replaced";
 
 /// The kind of the line a compaction of the conversation is.
 pub const COMPACTED_KIND: &str = "compacted";
@@ -487,6 +641,8 @@ pub struct Conversation {
     me: String,
     /// Its parent's name; `None` for the root.
     parent: Option<String>,
+    /// The project the agent works in, once known: a session started in another is said with it.
+    project: Option<String>,
     /// The names of the agents of the tree, by id, to say which child reported.
     names: HashMap<String, String>,
     /// A child was launched since the last row that was not a tool call: its list follows the
@@ -499,7 +655,9 @@ pub struct Conversation {
     /// The title of each session for the user an `agent_launch` call starts, by the call's id,
     /// then, once held, by its request: it is no sub-agent, and is said as a session.
     sessions: HashMap<String, String>,
-    held_sessions: HashMap<u64, String>,
+    /// Each machine counts its own requests: a held session is keyed by its request and the
+    /// machine it is held on, `None` for this one.
+    held_sessions: HashMap<(u64, Option<String>), String>,
     /// The arguments of each `fs_edit` call still running, for its diff once it is done: its
     /// updates do not repeat them.
     edits: HashMap<String, Value>,
@@ -546,6 +704,7 @@ impl Conversation {
             last_at: None,
             me,
             parent,
+            project: None,
             names: HashMap::new(),
             launched: false,
             has_sub_agents: false,
@@ -631,6 +790,11 @@ impl Conversation {
             }
         }
         Activity::Thinking
+    }
+
+    /// The project the agent works in.
+    pub fn set_project(&mut self, project: String) {
+        self.project = Some(project);
     }
 
     pub fn set_names(&mut self, names: HashMap<String, String>) {
@@ -968,6 +1132,8 @@ impl Conversation {
                     title: shown.title,
                     whence: shown.whence,
                     target: shown.target,
+                    agent: shown.agent,
+                    seq: event.seq,
                 };
                 let mut changes = self.close(Some(event.at));
                 // Links shown in a row are one card: only thoughts, and the calls that show them,
@@ -1033,19 +1199,7 @@ impl Conversation {
             }
             "vault.asked" => {
                 let mut changes = self.close(Some(event.at));
-                changes.extend(self.push(Block::VaultAsk(VaultAsk {
-                    seq: event.seq,
-                    name: text("name"),
-                    project: text("project"),
-                    every: data["every"] == true,
-                    description: data["description"].as_str().map(str::to_owned),
-                    url: data["url"].as_str().map(str::to_owned),
-                    host: data["host"].as_str().map(str::to_owned),
-                    username: data["username"].as_str().map(str::to_owned),
-                    bound: data["for"].as_str().map(str::to_owned),
-                    why: text("why"),
-                    open: true,
-                })));
+                changes.extend(self.push(Block::VaultAsk(VaultAsk::of(event.seq, data))));
                 changes
             }
             "vault.ask_answered" => {
@@ -1055,7 +1209,39 @@ impl Conversation {
                 match at {
                     Some(at) => {
                         if let Block::VaultAsk(ask) = &mut self.blocks[at] {
-                            ask.open = false;
+                            ask.outcome = Some(VaultOutcome::of(data));
+                        }
+                        vec![Change::Changed(at)]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            "connection.review_waits" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(
+                    self.push(Block::ConnectionReview(ConnectionReview {
+                        request: data["request"].as_u64().unwrap_or_default(),
+                        name: text("name"),
+                        actions: data["actions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|action| action.as_str().map(str::to_owned))
+                            .collect(),
+                        open: true,
+                    })),
+                );
+                changes
+            }
+            "connection.review_done" => {
+                let request = data["request"].as_u64();
+                let at = self.blocks.iter().position(|block| {
+                    matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
+                });
+                match at {
+                    Some(at) => {
+                        if let Block::ConnectionReview(review) = &mut self.blocks[at] {
+                            review.open = false;
                         }
                         vec![Change::Changed(at)]
                     }
@@ -1112,6 +1298,12 @@ impl Conversation {
                 kind: "resumed".into(),
                 text: "by you, on its own session".into(),
             }),
+            // A model or an effort the agent no longer offers: the session runs on what replaced
+            // it, said once.
+            "agent.options_replaced" => self.push(Block::Notice {
+                kind: REPLACED_KIND.into(),
+                text: text("reason"),
+            }),
             _ => Vec::new(),
         }
     }
@@ -1121,8 +1313,19 @@ impl Conversation {
     /// `kind`), which is not one.
     fn launch(&mut self, id: String, input: &Value) {
         if input["root"] == true || matches!(input["kind"].as_str(), Some("led" | "handed")) {
-            let title = input["title"].as_str().unwrap_or_default().to_owned();
-            self.sessions.insert(id.clone(), title);
+            // `Started the session "X" in kit`: the project is named only when it is another one
+            // than the project this conversation's agent works in (its own is said by the page).
+            let title =
+                gpui_design_system::quoted_title(input["title"].as_str().unwrap_or_default());
+            let said = match input["project"].as_str().map(str::trim) {
+                Some(project)
+                    if !project.is_empty() && self.project.as_deref() != Some(project) =>
+                {
+                    format!("\"{title}\" in {project}")
+                }
+                _ => format!("\"{title}\""),
+            };
+            self.sessions.insert(id.clone(), said);
             if self.child_launches.remove(&id) && self.child_launches.is_empty() {
                 self.launched = false;
             }
@@ -1356,8 +1559,11 @@ impl Conversation {
             strings(&data["raw_output"], &mut texts);
             if texts.iter().any(|text| text.contains(STARTED_SESSION)) {
                 changes.extend(self.push(started_session(title)));
-            } else if let Some(number) = texts.iter().find_map(|text| held_request(text)) {
-                self.held_sessions.insert(number, title);
+            } else if texts.iter().any(|text| approved_before_return(text)) {
+                // The user there allowed it before this call returned: no held entry waits for it.
+                changes.extend(self.push(started_session(title)));
+            } else if let Some(held) = texts.iter().find_map(|text| held_launch(text)) {
+                self.held_sessions.insert(held, title);
             }
         }
         // A report, or the end of a command, delivered as a note on the result.
@@ -1402,8 +1608,8 @@ impl Conversation {
                     }
                 }
                 changes.extend(self.push(block));
-                if let Some(title) = launched_after_approval(&body)
-                    .and_then(|number| self.held_sessions.remove(&number))
+                if let Some(title) =
+                    launched_after_approval(&body).and_then(|held| self.held_sessions.remove(&held))
                 {
                     changes.extend(self.push(started_session(title)));
                 }
@@ -1554,76 +1760,7 @@ impl Conversation {
     }
 }
 
-/// The line that says what woke the agent, from the text of a `subscription` delivery
-/// (`subscriptions.rs` of the daemon): `checks of #12 ended, 1 failed`, `the timer: <why>`.
-pub fn woken_by(body: &str) -> String {
-    if let Some(rest) = body.strip_prefix("Woken by the timer: ") {
-        return format!("the timer: {}", rest.lines().next().unwrap_or_default());
-    }
-    let number = |text: &str| {
-        let rest = &text[text.find("pull request #")? + "pull request #".len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        (!digits.is_empty()).then(|| format!("#{digits}"))
-    };
-    let pull = number(body).unwrap_or_else(|| "the pull request".into());
-    // A deadline the agent gave: `Nothing came in 5 min: your subscription to checks of …`.
-    let deadline = |rest: &str| {
-        let minutes = rest.split(" min").next().unwrap_or_default().to_owned();
-        let events = rest
-            .split_once("your subscription to ")
-            .and_then(|(_, rest)| rest.split(" of ").next())
-            .unwrap_or_default()
-            .to_owned();
-        (minutes, events)
-    };
-    if let Some(rest) = body.strip_prefix("Nothing came in ") {
-        let (minutes, events) = deadline(rest);
-        return format!("nothing came for the {events} of {pull} after {minutes} min");
-    }
-    if let Some(rest) = body.strip_prefix("Its deadline, ") {
-        let (minutes, events) = deadline(rest);
-        return format!("the deadline for the {events} of {pull} passed after {minutes} min");
-    }
-    if let Some(rest) = body.strip_prefix("Your subscription to ") {
-        let events = rest.split(" of pull request").next().unwrap_or_default();
-        let minutes = rest
-            .split_once("ended after ")
-            .and_then(|(_, rest)| rest.split_once(" min"))
-            .map_or_else(String::new, |(minutes, _)| format!(" after {minutes} min"));
-        return format!("nothing came for the {events} of {pull}{minutes}");
-    }
-    let mut said: Vec<String> = Vec::new();
-    for line in body.lines() {
-        let line = line.trim();
-        let one = if let Some(rest) = line.strip_prefix("The checks ended: ") {
-            let failed = rest
-                .trim_end_matches('.')
-                .split(", ")
-                .find_map(|part| part.strip_suffix(" failed"))
-                .filter(|count| *count != "0");
-            match failed {
-                Some(count) => format!("checks of {pull} ended, {count} failed"),
-                None => format!("checks of {pull} ended, all passed"),
-            }
-        } else if let Some(rest) = line.strip_prefix("A review by ") {
-            let who = rest.split([',', ':']).next().unwrap_or_default();
-            format!("review of {pull} by {who}")
-        } else if let Some(rest) = line.strip_prefix("A comment by ") {
-            let who = rest.split(':').next().unwrap_or_default();
-            format!("comment on {pull} by {who}")
-        } else if line.starts_with("The pull request #") && line.contains(" was ") {
-            let state = line.rsplit(" was ").next().unwrap_or_default();
-            format!("{pull} {}", state.split(':').next().unwrap_or_default())
-        } else {
-            continue;
-        };
-        said.push(one);
-    }
-    match said.is_empty() {
-        true => format!("news of {pull}"),
-        false => said.join("; "),
-    }
-}
+pub use flottille_protocol::words::woken_by;
 
 /// What follows the sender's name on the first line of a `session` delivery (the daemon's
 /// `tree::SESSION_WROTE`).
@@ -1649,30 +1786,57 @@ fn sent_to(text: &str) -> Option<(String, Option<String>)> {
     Some(peer_of(named))
 }
 
-/// What `agent_launch` answers when it started a session for the user (`tree.rs`).
-const STARTED_SESSION: &str = "Started a session for the user";
+/// What `agent_launch` answers when it started a session for the user, handed or led
+/// (`tree.rs`).
+const STARTED_SESSION: &str = "Started a session ";
 
 /// The kind of the line that says what woke the agent: the only notice that folds its text.
 pub const WOKEN_BY_KIND: &str = "woken by";
 
 /// The kind of the line that says a session was started for the user, before its title.
-pub const STARTED_SESSION_KIND: &str = "started session";
+pub const STARTED_SESSION_KIND: &str = "started the session";
 
-fn started_session(title: String) -> Block {
+/// The notice of a started session: its title as `launch` said it, with its project when it is
+/// another's.
+fn started_session(said: String) -> Block {
     Block::Notice {
         kind: STARTED_SESSION_KIND.into(),
-        text: gpui_design_system::quoted_title(&title),
+        text: said,
     }
 }
 
 /// An `agent_launch` the user allowed and the daemon performed, which started a session: its
-/// request.
-fn launched_after_approval(body: &str) -> Option<u64> {
+/// request, and the machine it was held on when it is another.
+fn launched_after_approval(body: &str) -> Option<(u64, Option<String>)> {
     let rest = body.strip_prefix("Request #")?;
     let (number, rest) = rest.split_once(" (agent_launch) ")?;
     let (_, result) = rest.split_once("has now done it. Its result:\n\n")?;
     result.contains(STARTED_SESSION).then_some(())?;
-    number.parse().ok()
+    // A launch held on another machine names it: `#4 on server`.
+    match number.split_once(" on ") {
+        Some((number, machine)) => Some((number.parse().ok()?, Some(machine.to_owned()))),
+        None => Some((number.parse().ok()?, None)),
+    }
+}
+
+/// The request a held `agent_launch` answers (`… request #4 …`), and the machine it is held on
+/// when it is another (`… request #4 on server. …`).
+fn held_launch(text: &str) -> Option<(u64, Option<String>)> {
+    let number = held_request(text)?;
+    let (_, rest) = text.split_once(&format!("request #{number}"))?;
+    // The name may hold spaces and dots: it ends where the sentence's fixed ending begins
+    // (`approvals::waiting`).
+    let machine = rest
+        .strip_prefix(" on ")
+        .and_then(|rest| rest.split_once(". This action"))
+        .map(|(machine, _)| machine.to_owned());
+    Some((number, machine))
+}
+
+/// Whether `text` is what `agent_launch` answers when the user of the other machine allowed the
+/// launch before the call returned (`launches.rs`, `answer_to_caller`).
+fn approved_before_return(text: &str) -> bool {
+    text.contains("(agent_launch) was approved by the user there before this call returned")
 }
 
 /// The request a held call's answer names (`… request #4 …`).
@@ -1698,6 +1862,11 @@ fn sent_after_approval(body: &str) -> Option<(u64, String, Option<String>)> {
 pub fn command_card(text: &str) -> Option<CommandCard> {
     // A note pinned on the result is not part of it.
     let text = text.split(NOTE_START).next().unwrap_or(text).trim();
+    // Nor what the agent is told of the task's runs elsewhere, before it (`runs.rs`).
+    let text = match text.split_once('\n') {
+        Some((said, answer)) if said_elsewhere(said) => answer,
+        _ => text,
+    };
     let (run, rest) = text.strip_prefix("run ")?.split_once(": ")?;
     let (header, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let open = header.find('`')?;
@@ -1742,18 +1911,28 @@ pub fn command_card(text: &str) -> Option<CommandCard> {
     })
 }
 
+/// Whether a line is the daemon's of a task another workspace runs or ran (`runs.rs`).
+fn said_elsewhere(line: &str) -> bool {
+    line.starts_with("It runs now in ") || line.starts_with("It ran in ")
+}
+
 /// How a command is, as the daemon says it (`runs.rs`, `state_text`).
 fn ending_of(how: &str) -> Option<Ending> {
     Some(match how {
         "is running" => Ending::Running,
-        "was stopped" | "was stopped by the user" => Ending::Stopped,
+        "was stopped" => Ending::Stopped(Stopper::Unknown),
+        "was stopped by the user" => Ending::Stopped(Stopper::User),
+        "was stopped by the agent that started it" => Ending::Stopped(Stopper::Agent),
+        "was stopped because its session ended" => Ending::Stopped(Stopper::Session),
+        "was stopped because its workspace was removed" => Ending::Stopped(Stopper::Workspace),
         how if how.starts_with("was interrupted") => Ending::Interrupted,
         how => match (
             how.strip_prefix("exited with code "),
             how.strip_prefix("was killed by signal "),
         ) {
             (Some(code), _) => Ending::Exited(code.parse().ok()?),
-            (_, Some(signal)) => Ending::Killed(signal.parse().ok()?),
+            // What follows the number says where the signal came from.
+            (_, Some(signal)) => Ending::Killed(signal.split(' ').next()?.parse().ok()?),
             _ => return None,
         },
     })
@@ -2410,8 +2589,65 @@ mod tests {
             c.blocks()[1],
             Block::Notice {
                 kind: STARTED_SESSION_KIND.into(),
-                text: "Docs".into()
+                text: "\"Docs\"".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_session_started_in_another_project_is_said_with_that_project() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.set_project("app".into());
+        c.apply(&event(
+            1,
+            "agent.tool_call",
+            json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                "raw_input": {"kind": "led", "project": "kit",
+                    "title": "Make the fonts settable", "brief": "Go"}}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.tool_call",
+            json!({"id": "l", "update": true, "status": "completed",
+                "raw_output": "Waiting for the user's approval, request #4."}),
+        ));
+        c.apply(&event(
+            3,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #4 (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session led by you, \"Make the fonts settable\" (agent 0123456789ab), on Claude, in main, the project folder of project kit."}),
+        ));
+        assert_eq!(
+            c.blocks().last(),
+            Some(&Block::Notice {
+                kind: STARTED_SESSION_KIND.into(),
+                text: "\"Make the fonts settable\" in kit".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_started_in_the_conversation_s_own_project_is_not_said_with_it() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.set_project("kit".into());
+        c.apply(&event(
+            1,
+            "agent.tool_call",
+            json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                "raw_input": {"kind": "led", "project": "kit",
+                    "title": "Make the fonts settable", "brief": "Go"}}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.tool_call",
+            json!({"id": "l", "update": true, "status": "completed",
+                "raw_output": "Started a session led by you, \"Make the fonts settable\" (agent 0123456789ab), on Claude, in main."}),
+        ));
+        assert_eq!(
+            c.blocks().last(),
+            Some(&Block::Notice {
+                kind: STARTED_SESSION_KIND.into(),
+                text: "\"Make the fonts settable\"".into()
+            })
         );
     }
 
@@ -2442,8 +2678,173 @@ mod tests {
             c.blocks().last(),
             Some(&Block::Notice {
                 kind: STARTED_SESSION_KIND.into(),
-                text: "Docs".into()
+                text: "\"Docs\"".into()
             })
+        );
+    }
+
+    #[test]
+    fn a_session_held_on_another_machine_then_allowed_is_said_once_it_started() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.apply(&event(
+            1,
+            "agent.tool_call",
+            json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                "raw_input": {"kind": "led", "machine": "server", "title": "Docs", "brief": "Go"}}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.tool_call",
+            json!({"id": "l", "update": true, "status": "completed",
+                "raw_output": "Waiting for the user's approval, request #4 on server. This action has not happened; do not assume it did.\nIt will run on server in workspace w there, once allowed."}),
+        ));
+        c.apply(&event(
+            3,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #4 on server (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session led by you, \"Docs\" (agent 0123456789ab), on server, in workspace w there."}),
+        ));
+        assert_eq!(
+            c.blocks().last(),
+            Some(&Block::Notice {
+                kind: STARTED_SESSION_KIND.into(),
+                text: "\"Docs\"".into()
+            })
+        );
+        assert!(c.held_sessions.is_empty(), "{:?}", c.held_sessions);
+    }
+
+    #[test]
+    fn request_numbers_of_two_machines_never_overwrite_each_other() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        // Each machine counts its own requests: a #4 here and a #4 on server.
+        for (n, (id, title, machine, waiting)) in [
+            ("here", "Local", None, "request #4."),
+            ("there", "Remote", Some("server"), "request #4 on server."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut asked = json!({"kind": "led", "title": title, "brief": "Go"});
+            if let Some(machine) = machine {
+                asked["machine"] = machine.into();
+            }
+            c.apply(&event(
+                2 * n as u64 + 1,
+                "agent.tool_call",
+                json!({"id": id, "title": "mcp__flottille__agent_launch",
+                    "status": "in_progress", "raw_input": asked}),
+            ));
+            c.apply(&event(
+                2 * n as u64 + 2,
+                "agent.tool_call",
+                json!({"id": id, "update": true, "status": "completed",
+                    "raw_output": format!("Waiting for the user's approval, {waiting} This \
+                        action has not happened; do not assume it did.")}),
+            ));
+        }
+        let started = |text: &str| Block::Notice {
+            kind: STARTED_SESSION_KIND.into(),
+            text: text.into(),
+        };
+
+        c.apply(&event(
+            5,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #4 on server (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session led by you, \"Remote\" (agent 0123456789ab), on server, in workspace w there."}),
+        ));
+        assert_eq!(c.blocks().last(), Some(&started("\"Remote\"")));
+        c.apply(&event(
+            6,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #4 (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session led by you, \"Local\" (agent 0123456789ac), in w."}),
+        ));
+        assert_eq!(c.blocks().last(), Some(&started("\"Local\"")));
+        assert!(c.held_sessions.is_empty(), "{:?}", c.held_sessions);
+    }
+
+    #[test]
+    fn a_session_held_on_a_machine_named_with_spaces_is_said_once_it_started() {
+        // A machine's name may hold inner spaces and dots.
+        for machine in ["Kris laptop", "srv.lan"] {
+            let mut c = Conversation::new("the conversation".into(), None);
+            c.apply(&event(
+                1,
+                "agent.tool_call",
+                json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                    "raw_input": {"kind": "led", "machine": machine, "title": "Docs", "brief": "Go"}}),
+            ));
+            c.apply(&event(
+                2,
+                "agent.tool_call",
+                json!({"id": "l", "update": true, "status": "completed",
+                    "raw_output": format!("Waiting for the user's approval, request #4 on {machine}. This action has not happened; do not assume it did.")}),
+            ));
+            c.apply(&event(
+                3,
+                "agent.prompted",
+                json!({"text": format!("[flottille:approval]\nRequest #4 on {machine} (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session led by you, \"Docs\" (agent 0123456789ab), on {machine}, in workspace w there.")}),
+            ));
+            assert_eq!(
+                c.blocks().last(),
+                Some(&Block::Notice {
+                    kind: STARTED_SESSION_KIND.into(),
+                    text: "\"Docs\"".into()
+                }),
+                "{machine}"
+            );
+            assert!(
+                c.held_sessions.is_empty(),
+                "{machine}: {:?}",
+                c.held_sessions
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_approved_before_its_launch_returned_is_said_once_it_started() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.apply(&event(
+            1,
+            "agent.tool_call",
+            json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                "raw_input": {"kind": "led", "machine": "server", "title": "Docs", "brief": "Go"}}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.tool_call",
+            json!({"id": "l", "update": true, "status": "completed",
+                "raw_output": "Request #4 on server (agent_launch) was approved by the user there before this call returned: its result was handed to you."}),
+        ));
+        assert_eq!(
+            c.blocks().last(),
+            Some(&Block::Notice {
+                kind: STARTED_SESSION_KIND.into(),
+                text: "\"Docs\"".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_refused_before_its_launch_returned_is_not_said_started() {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.apply(&event(
+            1,
+            "agent.tool_call",
+            json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress",
+                "raw_input": {"kind": "led", "machine": "server", "title": "Docs", "brief": "Go"}}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.tool_call",
+            json!({"id": "l", "update": true, "status": "completed",
+                "raw_output": "Request #4 on server (agent_launch) was refused by the user there before this call returned. Nothing was done; the reason was handed to you."}),
+        ));
+        assert!(
+            !c.blocks()
+                .iter()
+                .any(|b| matches!(b, Block::Notice { kind, .. } if kind == STARTED_SESSION_KIND)),
+            "{:?}",
+            c.blocks()
         );
     }
 
@@ -2583,11 +2984,13 @@ mod tests {
         )
     }
 
-    fn line(target: &str, title: Option<&str>) -> ShownLink {
+    fn line(seq: u64, target: &str, title: Option<&str>) -> ShownLink {
         ShownLink {
             title: title.map(str::to_owned),
             whence: target.trim_start_matches("https://").to_owned(),
             target: target.to_owned(),
+            agent: "a1".to_owned(),
+            seq,
         }
     }
 
@@ -2599,7 +3002,7 @@ mod tests {
         assert_eq!(
             &c.blocks()[1..],
             [Block::Links {
-                links: vec![line("https://example.org/t/42", Some("Ticket 42"))]
+                links: vec![line(2, "https://example.org/t/42", Some("Ticket 42"))]
             }]
         );
     }
@@ -2636,9 +3039,9 @@ mod tests {
         assert_eq!(
             links,
             &[
-                line("https://example.org/1", Some("One")),
-                line("https://example.org/2", Some("Two")),
-                line("https://example.org/3", None),
+                line(2, "https://example.org/1", Some("One")),
+                line(5, "https://example.org/2", Some("Two")),
+                line(6, "https://example.org/3", None),
             ]
         );
         // The card is drawn again, not added again.
@@ -2658,7 +3061,7 @@ mod tests {
             .collect();
         assert_eq!(cards.len(), 2);
         assert!(
-            matches!(cards[1], Block::Links { links } if links == &[line("https://example.org/2", None)])
+            matches!(cards[1], Block::Links { links } if links == &[line(3, "https://example.org/2", None)])
         );
     }
 
@@ -2861,7 +3264,7 @@ mod tests {
     #[test]
     fn a_shared_link_stays_in_sight_between_the_groups() {
         let link = Block::Links {
-            links: vec![line("https://example.org", None)],
+            links: vec![line(1, "https://example.org", None)],
         };
         assert!(in_sight(&link));
     }
@@ -3469,7 +3872,65 @@ mod tests {
             json!({"text": ended_delivery("was stopped by the user")}),
         ));
 
-        assert_eq!(cards(&c)[0].ending, Ending::Stopped);
+        assert_eq!(cards(&c)[0].ending, Ending::Stopped(Stopper::User));
+    }
+
+    #[test]
+    fn a_command_s_card_says_who_stopped_it() {
+        for (how, said) in [
+            ("was stopped by the user", "stopped by you"),
+            (
+                "was stopped by the agent that started it",
+                "stopped by the agent",
+            ),
+            (
+                "was stopped because its session ended",
+                "stopped when its session ended",
+            ),
+            (
+                "was stopped because its workspace was removed",
+                "stopped when its workspace was removed",
+            ),
+            ("was stopped", "stopped"),
+        ] {
+            let mut c = root();
+            running_card(&mut c);
+
+            c.apply(&event(
+                20,
+                "agent.prompted",
+                json!({"text": ended_delivery(how)}),
+            ));
+
+            assert_eq!(cards(&c)[0].ending.said(), said, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_command_killed_from_outside_flottille_ends_its_card_killed() {
+        for (how, signal) in [
+            (
+                "was killed by signal 9 (SIGKILL) from outside Flottille: the system's \
+                 out-of-memory killer, or a kill",
+                9,
+            ),
+            (
+                "was killed by signal 15 (SIGTERM) from outside Flottille",
+                15,
+            ),
+            ("was killed by signal 1 from outside Flottille", 1),
+        ] {
+            let mut c = root();
+            running_card(&mut c);
+
+            c.apply(&event(
+                20,
+                "agent.prompted",
+                json!({"text": ended_delivery(how)}),
+            ));
+
+            assert_eq!(cards(&c)[0].ending, Ending::Killed(signal), "{how}");
+        }
     }
 
     #[test]
@@ -3827,6 +4288,8 @@ mod tests {
             ready: None,
             url: None,
             service: false,
+            needs_stopped: Vec::new(),
+            stopped_by: None,
         }
     }
 
@@ -4096,6 +4559,23 @@ mod tests {
         ]);
         assert_eq!((said.failed, said.retried), (1, 0), "{said:?}");
         assert!(!calls[0].retried);
+    }
+
+    #[test]
+    fn a_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
+        for said in [
+            "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It ran in main until 14:02: what it changed may have changed under you.",
+        ] {
+            let answer = format!(
+                "{said}\nrun 1a2b: seed (`./seed.sh`) exited with code 0 after 1.0 s\n\
+                 (lines 1-1 of 1)\nseeded"
+            );
+            let card = command_card(&answer).expect("a command's card");
+            assert_eq!(card.run, "1a2b");
+            assert_eq!(card.lines, ["seeded"]);
+        }
+        assert!(command_card("It runs now in the terminal.").is_none());
     }
 
     #[test]

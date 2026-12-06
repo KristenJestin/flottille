@@ -4,7 +4,7 @@
 //! refused. The trackers are the fake `acli` and the fake `gh`; the remotes are throwaway bare
 //! repositories; the escalating programs are fakes, first on the daemon's `PATH`, and none runs.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -15,6 +15,36 @@ use flottille_core::store::Store;
 use serde_json::{Value, json};
 
 const SITE: &str = "example.atlassian.net";
+/// What the daemon reads to send its Jira calls to a server of this machine (a debug build only).
+const BASE: &str = "FLOTTILLE_TEST_JIRA_BASE";
+
+/// A site of this machine whose comment list holds the comments 20000 to 20002, none a reply: the
+/// card of a Jira reply reads the thread of the comment it answers there (#1068). No test reaches
+/// a real site.
+fn site() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut chunk = [0u8; 4096];
+            let _ = stream.read(&mut chunk);
+            let said = json!({"startAt": 0, "maxResults": 5000, "total": 3, "comments": [
+                {"id": "20000"}, {"id": "20001"}, {"id": "20002"}]})
+            .to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{said}",
+                    said.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    base
+}
 
 fn user() -> User {
     User::with_fake_agent()
@@ -70,6 +100,21 @@ fn on_jira(user: &User) {
         user,
         json!({"kind": "jira", "site": SITE, "projects": ["ABC", "DEF"]}),
     );
+}
+
+/// A Jira tracker with the vault entry a Jira reply needs (#1068): it is posted through Jira's API.
+fn on_jira_with_entry(user: &User) {
+    fixture(
+        user,
+        json!({"kind": "jira", "site": SITE, "projects": ["ABC", "DEF"],
+            "worklog_token": "jira-time"}),
+    );
+    user.call(
+        "vault.set",
+        json!({"name": "jira-time", "secret": "an-api-token", "username": "dev@example.com",
+            "project": "app"}),
+    )
+    .unwrap();
 }
 
 fn on_github(user: &User) {
@@ -728,13 +773,14 @@ fn an_agent_edits_its_own_comment() {
         &mcp,
         json!({"action": "show", "ticket": "ABC-1", "detail": "full"}),
     );
-    // The agent finds the comment by the id the read gives it, and only its own has one shown.
+    // The agent finds the comment by the id the read gives it. Every comment has one shown (#934,
+    // to reply to it); `comment_edit` and `comment_delete` still take an agent's own alone.
     let posted = shown
         .lines()
         .find(|line| line.contains("Fixed on app/login"))
         .unwrap();
     assert!(posted.contains("[comment 10100]"), "{shown}");
-    assert!(!shown.contains("[comment 20000]"), "{shown}");
+    assert!(shown.contains("[comment 20000]"), "{shown}");
 
     let edited = written(
         &user,
@@ -1010,7 +1056,8 @@ fn a_person_s_comment_with_an_agent_s_words_is_not_the_agent_s() {
             .lines()
             .find(|line| line.ends_with(&format!(": {text}")))
             .unwrap_or_else(|| panic!("{shown}"));
-        assert!(!line.contains("[comment"), "{shown}");
+        // Its id is shown like any comment's (#934), what says it is an agent's is the record.
+        assert!(line.contains(&format!("[comment {id}]")), "{shown}");
         assert!(!line.contains("by an agent"), "{shown}");
         let said = refused_at_once(
             &user,
@@ -1160,5 +1207,508 @@ fn a_call_prepared_while_its_agent_is_replaced_is_refused() {
     assert!(
         !calls.iter().any(|call| call.contains("--method PATCH")),
         "{calls:?}"
+    );
+}
+
+/// A comment of a person on a Jira work item, with the account id Jira gives its author.
+fn person_with_account(id: &str, text: &str) -> Value {
+    let mut comment = person(id, text);
+    comment["author"]["accountId"] = "5b10ac8d82e05b22cc7d4ef5".into();
+    comment
+}
+
+#[test]
+fn a_ticket_shows_the_ids_of_every_comment() {
+    let user = user();
+    on_jira(&user);
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([
+            person("20000", "I can reproduce"), person("20001", "Same here")]))}}),
+    );
+    let mcp = root_in(&user);
+    let shown = read(
+        &user,
+        &mcp,
+        json!({"action": "show", "ticket": "ABC-1", "detail": "full"}),
+    );
+    for (id, text) in [("20000", "I can reproduce"), ("20001", "Same here")] {
+        let line = shown.lines().find(|l| l.contains(text)).unwrap();
+        assert!(line.contains(&format!("[comment {id}]")), "{shown}");
+    }
+
+    let github = self::user();
+    on_github(&github);
+    github.gh_script(json!({"issues": {"acme/app": {"1": {
+    "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+        {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z",
+         "body": "I can reproduce", "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+    ]}}}}));
+    let mcp = root_in(&github);
+    let shown = read(
+        &github,
+        &mcp,
+        json!({"action": "show", "ticket": "#1", "detail": "full"}),
+    );
+    assert!(shown.contains("[comment issuecomment-500]"), "{shown}");
+}
+
+#[test]
+fn show_gives_each_comment_author_s_account_id() {
+    let user = user();
+    on_jira(&user);
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([
+            person_with_account("20000", "I can reproduce"),
+            person("20001", "Same here")]))}}),
+    );
+    let mcp = root_in(&user);
+    let shown = read(
+        &user,
+        &mcp,
+        json!({"action": "show", "ticket": "ABC-1", "detail": "full"}),
+    );
+    // The account id is on the comment's line, so an agent answering Ana can mention her.
+    let line = shown
+        .lines()
+        .find(|l| l.contains("I can reproduce"))
+        .unwrap();
+    assert!(line.contains("5b10ac8d82e05b22cc7d4ef5"), "{shown}");
+    // A comment whose author Jira gives no account for says none.
+    let line = shown.lines().find(|l| l.contains("Same here")).unwrap();
+    assert!(!line.contains("account"), "{shown}");
+}
+
+#[test]
+fn a_mention_read_in_a_comment_keeps_its_account_id() {
+    let user = user();
+    on_jira(&user);
+    let mut comment = person("20000", "");
+    comment["body"] = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph",
+        "content": [{"type": "text", "text": "Thanks "},
+            {"type": "mention", "attrs": {"id": "5b10ac8d82e05b22cc7d4ef5", "text": "@Ana Example"}}]}]});
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([comment]))}}),
+    );
+    let mcp = root_in(&user);
+    let shown = read(
+        &user,
+        &mcp,
+        json!({"action": "show", "ticket": "ABC-1", "detail": "full"}),
+    );
+    assert!(
+        shown.contains("Thanks [@Ana Example](mention:5b10ac8d82e05b22cc7d4ef5)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_reply_to_a_jira_comment_that_is_not_there_or_restricted_writes_nothing() {
+    let user = user();
+    on_jira_with_entry(&user);
+    let mut internal = person_with_account("20001", "Internal: the key is rotated");
+    internal["visibility"] = json!({"type": "role", "value": "Administrators"});
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([
+            person_with_account("20000", "I can reproduce"), internal]))}}),
+    );
+    let mcp = root_in(&user);
+
+    // Refused before the user is asked, as `comment_edit` is.
+    for (comment, why) in [
+        ("99", "ABC-1 has no comment 99"),
+        ("20001", "restricted to Administrators"),
+    ] {
+        let said = refused_at_once(
+            &user,
+            &mcp,
+            json!({"action": "reply", "ticket": "ABC-1", "comment": comment, "body": "ok"}),
+        );
+        assert!(said.contains(why), "{comment}: {said}");
+    }
+    assert!(
+        acli_calls(&user)
+            .iter()
+            .all(|c| !c.starts_with("jira workitem comment create")),
+        "{:?}",
+        acli_calls(&user)
+    );
+}
+
+#[test]
+fn a_reply_to_a_github_issue_comment_quotes_it() {
+    let user = user();
+    on_github(&user);
+    user.gh_script(json!({"issues": {"acme/app": {"1": {
+        "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+            {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z",
+             "body": "I can reproduce\nit fails twice", "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+        ]}}}, "commented": 501}));
+    let mcp = root_in(&user);
+
+    let done = written(
+        &user,
+        &mcp,
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500",
+            "body": "Thanks, a fix is on app/login"}),
+    );
+
+    assert!(
+        done.contains("The reply to the comment issuecomment-500 of #1"),
+        "{done}"
+    );
+    let calls = gh_calls(&user);
+    let call = calls
+        .iter()
+        .find(|c| c.starts_with("issue comment 1 -R ") && c.contains(" --body "))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    assert!(
+        call.ends_with(
+            "> @alice wrote:\n> I can reproduce\n> it fails twice\n\nThanks, a fix is on app/login"
+        ),
+        "{call}"
+    );
+    // A comment that is not there is refused with nothing written.
+    let said = refused_at_once(
+        &user,
+        &mcp,
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-9", "body": "x"}),
+    );
+    assert!(said.contains("#1 has no comment issuecomment-9"), "{said}");
+    assert_eq!(
+        gh_calls(&user)
+            .iter()
+            .filter(|c| c.starts_with("issue comment"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_reply_names_the_ticket_the_comment_and_its_words() {
+    let user = user();
+    on_jira(&user);
+    jira_script(&user, json!({}));
+    let mcp = root_in(&user);
+
+    for (args, missing) in [
+        (
+            json!({"action": "reply", "ticket": "ABC-1", "body": "x"}),
+            "comment",
+        ),
+        (
+            json!({"action": "reply", "ticket": "ABC-1", "comment": "1"}),
+            "body",
+        ),
+        (
+            json!({"action": "reply", "comment": "1", "body": "x"}),
+            "ticket",
+        ),
+    ] {
+        let said = refused_at_once(&user, &mcp, args.clone());
+        assert!(said.contains(missing), "{args}: {said}");
+    }
+}
+
+/// The words of the card of the last request, one per line.
+fn card_of_the_last(user: &User) -> String {
+    requests(user).last().unwrap()["says"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|said| said.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_card_of_a_reply_shows_what_is_posted_and_who_is_notified() {
+    // A Jira reply posts no quote: its card is in `ticket_jira_replies.rs`. Here the GitHub ones.
+    let github = self::user();
+    on_github(&github);
+    github.gh_script(json!({"issues": {"acme/app": {"1": {
+    "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+        {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z",
+         "body": "I can reproduce\nit fails twice",
+         "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+    ]}}}}));
+    let mcp = root_in(&github);
+    held(&mcp.call(
+        "tickets",
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "Fixed"}),
+    ));
+    let card = card_of_the_last(&github);
+    assert!(
+        card.contains("> @alice wrote:\n> I can reproduce\n> it fails twice\n\nFixed"),
+        "{card}"
+    );
+    assert!(
+        card.contains("It mentions alice, who is notified"),
+        "{card}"
+    );
+    assert!(!card.contains("Its body:"), "{card}");
+
+    // A deleted user has no login: nobody is mentioned, nobody is said to be notified.
+    let ghost = self::user();
+    on_github(&ghost);
+    ghost.gh_script(json!({"issues": {"acme/app": {"1": {
+    "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+        {"author": {"login": ""}, "createdAt": "2026-10-01T10:00:00Z", "body": "I can reproduce",
+         "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+    ]}}}}));
+    let mcp = root_in(&ghost);
+    held(&mcp.call(
+        "tickets",
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "Fixed"}),
+    ));
+    let card = card_of_the_last(&ghost);
+    assert!(
+        card.contains("> A deleted user wrote:\n> I can reproduce\n\nFixed"),
+        "{card}"
+    );
+    assert!(!card.contains('@') && !card.contains("notified"), "{card}");
+}
+
+#[test]
+fn a_reply_to_an_internal_note_or_a_hidden_comment_is_refused() {
+    let user = user().with_env(BASE, &site());
+    on_jira_with_entry(&user);
+    let mut note = person_with_account("20001", "Internal: the key is rotated");
+    note["jsdPublic"] = json!(false);
+    let mut public = person_with_account("20002", "A public answer");
+    public["jsdPublic"] = json!(true);
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([note, public]))}}),
+    );
+    let mcp = root_in(&user);
+    let said = refused_at_once(
+        &user,
+        &mcp,
+        json!({"action": "reply", "ticket": "ABC-1", "comment": "20001", "body": "ok"}),
+    );
+    assert!(said.contains("an internal note"), "{said}");
+    // A comment the service desk marks public is answered.
+    held(&mcp.call(
+        "tickets",
+        json!({"action": "reply", "ticket": "ABC-1", "comment": "20002", "body": "ok"}),
+    ));
+    assert!(
+        acli_calls(&user)
+            .iter()
+            .all(|c| !c.starts_with("jira workitem comment create")),
+        "{:?}",
+        acli_calls(&user)
+    );
+
+    let github = self::user();
+    on_github(&github);
+    github.gh_script(json!({"issues": {"acme/app": {"1": {
+    "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+        {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z",
+         "body": "spam", "isMinimized": true, "minimizedReason": "SPAM",
+         "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+    ]}}}}));
+    let mcp = root_in(&github);
+    let said = refused_at_once(
+        &github,
+        &mcp,
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "ok"}),
+    );
+    assert!(said.contains("hidden"), "{said}");
+    assert!(
+        gh_calls(&github)
+            .iter()
+            .all(|c| !c.starts_with("issue comment")),
+        "{:?}",
+        gh_calls(&github)
+    );
+}
+
+#[test]
+fn a_comment_of_another_issue_is_not_one_to_reply_to() {
+    let user = user();
+    on_jira_with_entry(&user);
+    jira_script(
+        &user,
+        json!({"items": {
+            "ABC-1": commented("ABC-1", json!([person_with_account("20000", "On the first")])),
+            "ABC-2": commented("ABC-2", json!([person_with_account("30000", "On the second")]))}}),
+    );
+    let mcp = root_in(&user);
+    let said = refused_at_once(
+        &user,
+        &mcp,
+        json!({"action": "reply", "ticket": "ABC-1", "comment": "30000", "body": "ok"}),
+    );
+    assert!(said.contains("ABC-1 has no comment 30000"), "{said}");
+
+    let github = self::user();
+    on_github(&github);
+    let issue = |number: u64, id: u64, text: &str| {
+        json!({"number": number, "title": "An issue", "state": "OPEN", "body": "", "comments": [
+            {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z", "body": text,
+             "url": format!("https://github.com/acme/app/issues/{number}#issuecomment-{id}")}]})
+    };
+    github.gh_script(json!({"issues": {"acme/app": {
+        "1": issue(1, 500, "On the first"), "2": issue(2, 600, "On the second")}}}));
+    let mcp = root_in(&github);
+    let said = refused_at_once(
+        &github,
+        &mcp,
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-600", "body": "ok"}),
+    );
+    assert!(
+        said.contains("#1 has no comment issuecomment-600"),
+        "{said}"
+    );
+    assert!(
+        gh_calls(&github)
+            .iter()
+            .all(|c| !c.starts_with("issue comment")),
+        "{:?}",
+        gh_calls(&github)
+    );
+}
+
+#[test]
+fn a_comment_that_goes_or_is_restricted_after_the_card_is_not_answered() {
+    let user = user().with_env(BASE, &site());
+    on_jira_with_entry(&user);
+    let script = |comments: Value| {
+        jira_script(
+            &user,
+            json!({"items": {"ABC-1": commented("ABC-1", comments)}}),
+        );
+    };
+    script(json!([person_with_account("20000", "I can reproduce")]));
+    let mcp = root_in(&user);
+    let reply = json!({"action": "reply", "ticket": "ABC-1", "comment": "20000", "body": "Fixed"});
+
+    // The comment is deleted between the card and the user's answer.
+    let number = held(&mcp.call("tickets", reply.clone()));
+    script(json!([]));
+    let answer = allow(&user, number);
+    assert!(answer.contains("has no comment 20000"), "{answer}");
+
+    // It is there again, but restricted to a role.
+    script(json!([person_with_account("20000", "I can reproduce")]));
+    let number = held(&mcp.call("tickets", reply));
+    let mut restricted = person_with_account("20000", "I can reproduce");
+    restricted["visibility"] = json!({"type": "role", "value": "Administrators"});
+    script(json!([restricted]));
+    let answer = allow(&user, number);
+    assert!(answer.contains("restricted to Administrators"), "{answer}");
+
+    assert!(
+        acli_calls(&user)
+            .iter()
+            .all(|c| !c.starts_with("jira workitem comment create")),
+        "{:?}",
+        acli_calls(&user)
+    );
+}
+
+fn github_issue_with(comment: &str) -> Value {
+    json!({"issues": {"acme/app": {"1": {
+    "number": 1, "title": "The login fails", "state": "OPEN", "body": "", "comments": [
+        {"author": {"login": "alice"}, "createdAt": "2026-10-01T10:00:00Z", "body": comment,
+         "url": "https://github.com/acme/app/issues/1#issuecomment-500"}
+    ]}}}})
+}
+
+#[test]
+fn a_comment_edited_after_the_card_is_not_answered() {
+    let user = user().with_env(BASE, &site());
+    on_jira_with_entry(&user);
+    let script = |text: &str| {
+        jira_script(
+            &user,
+            json!({"items": {"ABC-1": commented("ABC-1", json!([
+                person_with_account("20000", text)]))}}),
+        );
+    };
+    script("I can reproduce");
+    let mcp = root_in(&user);
+    // The comment is edited between the card and the user's answer: the quote they read is gone.
+    let number = held(&mcp.call(
+        "tickets",
+        json!({"action": "reply", "ticket": "ABC-1", "comment": "20000", "body": "Fixed"}),
+    ));
+    script("Actually it was my mistake");
+    let answer = allow(&user, number);
+    assert!(
+        answer.contains("what it does changed since the user allowed it"),
+        "{answer}"
+    );
+    assert!(
+        acli_calls(&user)
+            .iter()
+            .all(|c| !c.starts_with("jira workitem comment create")),
+        "{:?}",
+        acli_calls(&user)
+    );
+
+    let github = self::user();
+    on_github(&github);
+    github.gh_script(github_issue_with("I can reproduce"));
+    let mcp = root_in(&github);
+    let number = held(&mcp.call(
+        "tickets",
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "Fixed"}),
+    ));
+    github.gh_script(github_issue_with("Actually it was my mistake"));
+    let answer = allow(&github, number);
+    assert!(
+        answer.contains("what it does changed since the user allowed it"),
+        "{answer}"
+    );
+    assert!(
+        gh_calls(&github)
+            .iter()
+            .all(|c| !c.starts_with("issue comment")),
+        "{:?}",
+        gh_calls(&github)
+    );
+}
+
+#[test]
+fn a_comment_that_cannot_be_read_gets_no_card() {
+    let user = user();
+    on_jira(&user);
+    jira_script(
+        &user,
+        json!({"items": {"ABC-1": commented("ABC-1", json!([
+            person_with_account("20000", "I can reproduce")]))},
+            "fail": {"ABC-1": "Error: the work item could not be fetched"}}),
+    );
+    let mcp = root_in(&user);
+    // A card without its quote would say less than what is posted: nothing is asked of the user.
+    refused_at_once(
+        &user,
+        &mcp,
+        json!({"action": "reply", "ticket": "ABC-1", "comment": "20000", "body": "Fixed"}),
+    );
+
+    let github = self::user();
+    on_github(&github);
+    let mut script = github_issue_with("I can reproduce");
+    script["view_fail"] = json!({"acme/app": {"1": "HTTP 502: Bad Gateway"}});
+    github.gh_script(script);
+    let mcp = root_in(&github);
+    refused_at_once(
+        &github,
+        &mcp,
+        json!({"action": "reply", "ticket": "#1", "comment": "issuecomment-500", "body": "Fixed"}),
+    );
+    assert!(
+        gh_calls(&github)
+            .iter()
+            .all(|c| !c.starts_with("issue comment")),
+        "{:?}",
+        gh_calls(&github)
     );
 }

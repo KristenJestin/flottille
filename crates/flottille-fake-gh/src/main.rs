@@ -21,7 +21,11 @@
 //!  "fail": {"acme/api": "HTTP 502: Bad Gateway"}}
 //! ```
 //!
-//! `signed_in: false` makes `gh auth status` end with 1. `pulls` gives, by repository and branch,
+//! `signed_in: false` makes `gh auth status` end with 1, saying it is not logged in; `status_fail`
+//! (`"error connecting to api.github.com"`) makes it end with 1 in the shape gh prints for any
+//! failure of its API call (`X Failed to log in…`, `- The token in keyring is invalid.`, `- Error:`
+//! then that text), as a check that could not reach the service does (#1315); the fake `glab` prints
+//! it as `x gitlab.com: API call failed: <text>`. `pulls` gives, by repository and branch,
 //! the object `gh pr view --json` answers (`gh pr list --json` answers the fields it asks that the
 //! object has); a branch with none has no pull request. `fail` makes every `pr` call on that
 //! repository end with 1, saying its text. `issues` gives, by repository and number, the object
@@ -86,13 +90,26 @@
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
 //! lists (`{"acme/app": {"7": [{"event": "merged", "actor": {"login": "bob"}, "created_at":
 //! "2026-01-01T10:00:00Z"}]}}`), `[]` without; with a `--jq`, the `merged` and `closed` ones as
-//! tab-separated lines (`event`, login, time), the filter Flottille asks.
+//! tab-separated lines (`event`, login, time), the filter Flottille asks for a closing comment, or,
+//! when the filter names `assignee`, the events that say who made a change, one object a line.
+//! Each event is GitHub's as documented (`actor.type` is `User` or `Bot`; an `assigned` or `unassigned` one names its
+//! `assignee`). `events_fail` (`{"acme/app": "HTTP 403: Resource not accessible"}`) makes the
+//! events of that repository fail that way.
 //!
 //! The people of a repository (#795, `docs/tools.md`, "People"): `assignees` and `collaborators` give,
 //! by repository, what `gh api repos/<owner>/<name>/assignees` and `…/collaborators` list
 //! (`{"assignees": {"acme/app": [{"login": "jdoe"}]}}`), a page of `-F per_page=N -F page=M` at a time when asked; a repository with none is not found.
 //! The name a person set is on the pull requests (`author`, `reviews`, `reviewRequests`,
 //! `assignees`: `{"login": "jdoe", "name": "Jane Doe"}`), which `pr list --json` gives.
+//!
+//! `releases` (`{"acme/app": ["v0.4.5", {"tag": "v0.5.0-beta.1", "prerelease": true}]}`) is what
+//! `api repos/<owner>/<name>/releases?per_page=<n>&page=<p>` lists, newest first, a page at a
+//! time as the forge pages it (`per_page` at most 100, `page` from 1). A line is `tag`, `draft`
+//! and `prerelease` separated by tabs, which is what the `--jq` Flottille gives prints. `contains`
+//! (`{"acme/app": {"v0.4.5": ["abc123"]}}`) is the commits each tag holds, which `api
+//! repos/<owner>/<name>/compare/<commit>...<tag> --jq .status` says (`ahead`, or `diverged` for a
+//! commit the tag does not hold). A pull request's `mergeCommit` is part of the object `pulls`
+//! gives.
 //!
 //! `run_fail` (`{"acme/app": "HTTP 502: Bad Gateway"}`) makes `run list` alone fail that way, the
 //! pull request calls still working.
@@ -106,6 +123,23 @@
 //! link of the run it started (numbered `dispatched`, 1 by default), as `gh` does when GitHub gives
 //! it, and `run cancel <id>` that the cancel was asked. `run list --branch <b>` keeps the runs whose
 //! `headBranch` is that branch (a run with none is kept).
+//!
+//! `edit_starts` (`{"acme/app": {"12": [{"__typename": "CheckRun", "name": "build", …}]}}`) adds
+//! those checks to the `statusCheckRollup` that `pr view` answers for that pull request once a
+//! `pr edit`, `pr ready` or `pr reopen` was received: the checks a change starts (a workflow
+//! that runs on it), none for a repository whose workflows ignore it.
+//!
+//! `view_fail_after_write` (`{"acme/app": "HTTP 502: Bad Gateway"}`) makes `pr view` of that
+//! repository fail that way once such a write was received.
+//!
+//! `branch_fail` (`{"acme/app": {"fix/1404-x": "Get \"https://api.github.com/…\": i/o timeout"}}`)
+//! makes the `api repos/<owner>/<name>/branches/<branch>` of that branch alone fail that way, as a
+//! network that drops does; a branch the script's `branches` does not list is `Not Found (HTTP
+//! 404)`, and the path is percent-decoded as a server does (`%25` is a `%` of the name; a `%`
+//! that starts no escape is `Bad Request (HTTP 400)`).
+//!
+//! `default_branch` (`{"acme/api": "develop"}`) is what `api repos/<owner>/<name> --jq
+//! .default_branch` answers; a repository it does not name is `Not Found (HTTP 404)`.
 //!
 //! `issue list` keeps the issues of `--state` (`open` by default), with a `--label` and an
 //! `--assignee` (`labels[].name`, `assignees[].login`) when given and, for `--search`, those whose
@@ -130,16 +164,36 @@
 //! [{"id": "F_s", "name": "Status", "options": [{"id": "o1", "name": "Todo"}]}]}`); `project
 //! item-edit` answers nothing. `missing_scope: true` makes every `project` call, and an `issue
 //! view` asking `projectItems`, fail as `gh` does without the `project` scope.
+//!
+//! `scopes` (`["repo", "read:org"]`) is what `auth status` lists as `- Token scopes:` after the
+//! token, as gh does for a classic token; without it no such line is printed (a fine-grained
+//! token has none to list).
+//!
+//! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
+//! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
+//! which every fake program shares. Called through a link named `glab`, the fake is GitLab's
+//! `glab` for its version and its sign-in alone, its folder `FLOTTILLE_FAKE_GLAB_DIR`.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+mod sign_in;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let dir =
-        PathBuf::from(std::env::var_os("FLOTTILLE_FAKE_GH_DIR").expect("FLOTTILLE_FAKE_GH_DIR"));
+    // Called as `glab` (a link named so), it is GitLab's command line, for its sign-in alone, in
+    // a folder of its own.
+    let called = std::env::args_os()
+        .next()
+        .and_then(|zero| Path::new(&zero).file_name().map(|name| name.to_owned()));
+    let glab_called = called.as_deref() == Some(std::ffi::OsStr::new("glab"));
+    let variable = match glab_called {
+        true => "FLOTTILLE_FAKE_GLAB_DIR",
+        false => "FLOTTILLE_FAKE_GH_DIR",
+    };
+    let dir = PathBuf::from(std::env::var_os(variable).expect(variable));
     let env: Map<String, Value> = ["GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "GH_HOST"]
         .iter()
         .filter_map(|name| Some((name.to_string(), Value::from(std::env::var(name).ok()?))))
@@ -163,7 +217,153 @@ fn main() {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({}));
+    if glab_called {
+        std::process::exit(glab(&dir, &script, &args));
+    }
+    if let Some(code) = auth(&dir, &script, &args) {
+        std::process::exit(code);
+    }
     std::process::exit(answer(&script, &args));
+}
+
+/// The login of the account the fake is signed in as: the script's `user`, else `someone`.
+fn login_name(script: &Value) -> String {
+    script["user"]["login"]
+        .as_str()
+        .unwrap_or("someone")
+        .to_owned()
+}
+
+/// `gh auth status`, `login` and `logout`, as `gh` 2.60 prints them (`internal/authflow/flow.go`
+/// for the sign-in: a terminal-less `--web` prints the code and the address, and waits); none for
+/// any other command. `status_token` is the masked token line `gh auth status` prints, which
+/// Flottille must never keep.
+fn auth(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let code = match words.as_slice() {
+        ["auth", "status", ..] => {
+            wait(script);
+            // `status_fail` is the cause of a failed check; gh prints every failure of its API call
+            // but a timeout in the shape of a bad token (cli/cli, `auth/status/status.go`), the
+            // cause last, whether it is a refused connection, a 502 or a 401.
+            if let Some(why) = script["status_fail"].as_str() {
+                eprintln!(
+                    "github.com\n  X Failed to log in to github.com account {} (keyring)\n  - \
+                     Active account: true\n  - The token in keyring is invalid.\n  - Error: {why}",
+                    login_name(script)
+                );
+                return Some(1);
+            }
+            if !sign_in::signed_in(dir, script) {
+                eprintln!(
+                    "You are not logged into any GitHub hosts. To log in, run: gh auth login"
+                );
+                return Some(1);
+            }
+            let token = script["status_token"]
+                .as_str()
+                .unwrap_or("gho_************************************");
+            eprintln!(
+                "github.com\n  ✓ Logged in to github.com account {} (keyring)\n  - Active account: \
+                 true\n  - Git operations protocol: https\n  - Token: {token}",
+                login_name(script)
+            );
+            // As gh lists a classic token's scopes; a token that has none to list (a fine-grained
+            // one) prints no line.
+            if let Some(scopes) = script["scopes"].as_array() {
+                let scopes: Vec<String> = scopes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|scope| format!("'{scope}'"))
+                    .collect();
+                eprintln!("  - Token scopes: {}", scopes.join(", "));
+            }
+            0
+        }
+        ["auth", "login", ..] => sign_in::login(dir, script, args, |address, code| {
+            // `sign_in.wording`: what each version of gh prints (observed: 2.104.0 without a
+            // clipboard utility; the parentheses are the wording the issue of #1248 reports).
+            match script["sign_in"]["wording"].as_str() {
+                Some("older") => eprintln!("! First copy your one-time code: {code}"),
+                Some("no clipboard") => {
+                    eprintln!("\n! Failed to copy one-time code to clipboard");
+                    eprintln!(
+                        "  No clipboard utilities available. Please install xsel, xclip, \
+                         wl-clipboard or Termux:API add-on for termux-clipboard-get/set."
+                    );
+                    eprintln!("! First copy your one-time code: {code}");
+                }
+                // A program that shows no code the dialog could read.
+                Some("no code") => eprintln!("\n! One-time code copied to clipboard"),
+                _ => eprintln!("\n! One-time code ({code}) copied to clipboard"),
+            }
+            eprintln!("Open this URL to continue in your web browser: {address}");
+        }),
+        ["auth", "logout", ..] => {
+            let code = sign_in::logout(dir, args);
+            eprintln!("✓ Logged out of github.com account {}", login_name(script));
+            code
+        }
+        _ => return None,
+    };
+    if code == 0 && words.get(1) == Some(&"login") {
+        eprintln!(
+            "✓ Authentication complete.\n✓ Logged in as {}",
+            login_name(script)
+        );
+    }
+    Some(code)
+}
+
+/// The fake as `glab`: its version, and its sign-in as glab's device flow prints it
+/// (`internal/oauth2/device.go`: the code, then the address, on its error output).
+fn glab(dir: &Path, script: &Value, args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["--version"] => {
+            println!("glab 1.53.0 (2026-01-01)");
+            0
+        }
+        ["auth", "status", ..] => {
+            // As glab prints a check whose API call failed: a lowercase `x`, the host, the cause.
+            if let Some(why) = script["status_fail"].as_str() {
+                eprintln!("gitlab.com\n  x gitlab.com: API call failed: {why}");
+                return 1;
+            }
+            if sign_in::signed_in(dir, script) {
+                eprintln!("gitlab.com\n  ✓ Logged in to gitlab.com as someone");
+                0
+            } else {
+                eprintln!("gitlab.com\n  x gitlab.com: API call failed: 401 Unauthorized");
+                1
+            }
+        }
+        ["auth", "login", ..] => sign_in::login(dir, script, args, |address, code| {
+            eprintln!("\nFirst copy your one-time code: {code}");
+            eprintln!("Then open this URL on any device to authorize: {address}\n");
+            eprintln!("Waiting for authorization...");
+        }),
+        ["auth", "logout", ..] => sign_in::logout(dir, args),
+        _ => {
+            eprintln!("fake glab: unknown command {words:?}");
+            2
+        }
+    }
+}
+
+/// Whether a `pr edit`, `pr ready` or `pr reopen` was received.
+fn written_yet() -> bool {
+    std::env::var_os("FLOTTILLE_FAKE_GH_DIR")
+        .and_then(|dir| std::fs::read_to_string(PathBuf::from(dir).join("received.jsonl")).ok())
+        .is_some_and(|record| {
+            record
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|call| {
+                    call["args"][0] == "pr"
+                        && matches!(call["args"][1].as_str(), Some("edit" | "ready" | "reopen"))
+                })
+        })
 }
 
 /// The fields `--json` asks of each object that it has (`number` when none is asked), and
@@ -514,6 +714,67 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             }
             0
         }
+        ["api", path, rest @ ..]
+            if path.starts_with("repos/")
+                && path
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with("/releases")) =>
+        {
+            // The releases of a repository, newest first, one page of them (`releases`: see the
+            // top of this file), each as `tag<TAB>draft<TAB>prerelease`.
+            let _ = rest;
+            let (route, query) = path.split_once('?').unwrap_or((path, ""));
+            let parts: Vec<&str> = route.split('/').collect();
+            let [_, owner, name, "releases"] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some(releases) = script["releases"][format!("{owner}/{name}")].as_array() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            let number = |key: &str, default: usize| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(default)
+            };
+            let per_page = number("per_page", 30).clamp(1, 100);
+            let page = number("page", 1).max(1);
+            for release in releases.iter().skip((page - 1) * per_page).take(per_page) {
+                let (tag, draft, prerelease) = match release {
+                    Value::String(tag) => (tag.as_str(), false, false),
+                    object => (
+                        object["tag"].as_str().unwrap_or_default(),
+                        object["draft"].as_bool().unwrap_or(false),
+                        object["prerelease"].as_bool().unwrap_or(false),
+                    ),
+                };
+                println!("{tag}\t{draft}\t{prerelease}");
+            }
+            0
+        }
+        ["api", path, ..] if path.starts_with("repos/") && path.contains("/compare/") => {
+            // `repos/<owner>/<name>/compare/<commit>...<tag>`: the `--jq .status` of the tag
+            // against the commit, `ahead` when the script's `contains` says the tag holds the
+            // commit, `diverged` when it does not.
+            let parts: Vec<&str> = path.split('/').collect();
+            let [_, owner, name, "compare", range] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some((commit, tag)) = range.split_once("...") else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let held = script["contains"][format!("{owner}/{name}")][tag]
+                .as_array()
+                .is_some_and(|commits| commits.iter().any(|held| held == commit));
+            println!("{}", if held { "ahead" } else { "diverged" });
+            0
+        }
         ["api", "graphql", ..] => graphql(script, &words),
         ["api", path, rest @ ..] if path.starts_with("repos/") && path.ends_with("/reviews") => {
             let parts: Vec<&str> = path.split('/').collect();
@@ -597,11 +858,47 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 return 2;
             };
             let key = format!("{owner}/{name}");
+            if let Some(failure) = script["events_fail"][&key].as_str() {
+                eprintln!("{failure}");
+                return 1;
+            }
             let events = script["events"][&key][number].clone();
             let events = if events.is_null() { json!([]) } else { events };
-            // The one `--jq` Flottille gives, which the fake does not run: the `merged` and
-            // `closed` events as `event`, the actor's login and the time, tab-separated.
-            if words.contains(&"--jq") {
+            // The two `--jq` Flottille gives, which the fake does not run. The one that names
+            // `assignee` keeps what says who made a change (`who`): each such event, as one
+            // object a line, with the fields it keeps.
+            let jq = words
+                .iter()
+                .position(|w| *w == "--jq")
+                .and_then(|at| words.get(at + 1))
+                .copied();
+            if jq.is_some_and(|jq| jq.contains("assignee")) {
+                let kept = [
+                    "closed",
+                    "reopened",
+                    "merged",
+                    "assigned",
+                    "unassigned",
+                    "ready_for_review",
+                    "convert_to_draft",
+                ];
+                for event in events.as_array().into_iter().flatten() {
+                    if event["event"].as_str().is_some_and(|e| kept.contains(&e)) {
+                        println!(
+                            "{}",
+                            json!({
+                                "event": event["event"],
+                                "created_at": event["created_at"],
+                                "actor": {"login": event["actor"]["login"],
+                                          "type": event["actor"]["type"]},
+                                "assignee": {"login": event["assignee"]["login"]}
+                            })
+                        );
+                    }
+                }
+            // The other: the `merged` and `closed` events as `event`, the actor's login and the
+            // time, tab-separated.
+            } else if jq.is_some() {
                 for event in events.as_array().into_iter().flatten() {
                     if matches!(event["event"].as_str(), Some("merged" | "closed")) {
                         println!(
@@ -658,14 +955,32 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             }
             0
         }
+        ["api", path, .., "--jq", ".default_branch"] if path.starts_with("repos/") => {
+            let Some(branch) = script["default_branch"][&path["repos/".len()..]].as_str() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            println!("{branch}");
+            0
+        }
         ["api", path, ..] if path.starts_with("repos/") && path.contains("/branches/") => {
             // `repos/<owner>/<name>/branches/<branch>`: a branch the script lists, else any when
             // it lists none.
             let (repository, branch) = path["repos/".len()..]
                 .split_once("/branches/")
                 .unwrap_or_default();
+            // A server decodes the path (`%25` is a `%` of the branch's name) and answers a bad
+            // escape with a 400.
+            let Some(branch) = percent_decoded(branch) else {
+                eprintln!("gh: Bad Request (HTTP 400)");
+                return 1;
+            };
+            if let Some(failure) = script["branch_fail"][repository][&branch].as_str() {
+                eprintln!("{failure}");
+                return 1;
+            }
             let known = match script["branches"][repository].as_array() {
-                Some(branches) => branches.iter().any(|b| b == branch),
+                Some(branches) => branches.iter().any(|b| *b == branch),
                 None => true,
             };
             if !known {
@@ -684,17 +999,6 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 Value::Null => println!("{}", json!({"login": "someone"})),
                 user => println!("{user}"),
             }
-            0
-        }
-        ["auth", "status", ..] => {
-            wait(script);
-            if script["signed_in"] == false {
-                eprintln!(
-                    "You are not logged into any GitHub hosts. To log in, run: gh auth login"
-                );
-                return 1;
-            }
-            eprintln!("github.com\n  ✓ Logged in to github.com account someone (keyring)");
             0
         }
         ["issue", "view", number, ..] => {
@@ -1091,6 +1395,12 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             if let Some(ms) = script["view_delay_ms"].as_u64() {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
+            if written_yet()
+                && let Some(failure) = script["view_fail_after_write"][repository].as_str()
+            {
+                eprintln!("{failure}");
+                return 1;
+            }
             let number: u64 = rest.first().and_then(|n| n.parse().ok()).unwrap_or(0);
             let found = pulls
                 .as_object()
@@ -1112,6 +1422,17 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                             pull.as_object_mut().map(|fields| fields.remove(field));
                         }
                     }
+                    if written_yet()
+                        && let Some(started) =
+                            script["edit_starts"][repository][number.to_string()].as_array()
+                    {
+                        let mut rollup = pull["statusCheckRollup"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        rollup.extend(started.iter().cloned());
+                        pull["statusCheckRollup"] = Value::from(rollup);
+                    }
                     println!("{pull}");
                     0
                 }
@@ -1126,4 +1447,22 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// `text` with its `%XX` escapes decoded, none when one is not an escape.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = text.get(at + 1..at + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }

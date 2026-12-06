@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::agent::{Agent, AgentState};
+use flottille_core::agent::{Agent, AgentState, GateMode};
 use flottille_core::approval::{self, Decision, Request};
 use flottille_core::protocol::AgentTrees;
 use flottille_core::question;
@@ -66,6 +66,10 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
         Ok(None) => return Outcome::Failed(format!("there is no agent {}", grant.agent)),
         Err(error) => return Outcome::Failed(error.to_string()),
     };
+    // A session it started on another machine is reached through its daemon.
+    if let Some(outcome) = crate::across::call(daemon, &caller, &grant.place, tool, &args).await {
+        return outcome;
+    }
     let done = match tool {
         "agent_launch" => launch(daemon, &caller, args).await,
         "agent_send" => send(daemon, &caller, args),
@@ -94,6 +98,9 @@ fn failed(error: impl std::fmt::Display) -> Outcome {
 
 /// How an agent is named to another: its title and its id.
 pub fn named(agent: &Agent) -> String {
+    if let Some(named) = crate::across::stand_in_name(agent) {
+        return named;
+    }
     match &agent.title {
         Some(title) => format!("\"{title}\" (agent {})", agent.id),
         None => format!("agent {}", agent.id),
@@ -104,7 +111,7 @@ pub fn named(agent: &Agent) -> String {
 fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     match daemon.read(|store| store.agent(id)) {
         Ok(Some(agent))
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && !crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Ok(agent)
@@ -138,6 +145,12 @@ struct Launch {
     base: Option<workspaces::BaseChoice>,
     /// Which agent the launch starts (`docs/tools.md`, "The tree's tools"): never guessed.
     kind: Option<LaunchKind>,
+    /// With `led` or `handed`: the registered project the session is started in, the caller's
+    /// when left out (`docs/tools.md`, "Sessions an agent starts").
+    project: Option<String>,
+    /// Another of the user's machines, a runner, to start it on, in a copy of the caller's place
+    /// (`docs/remote.md`, "Starting a session on another machine"); this one when left out.
+    machine: Option<String>,
 }
 
 /// What `agent_launch` starts: a child in the caller's place, a session the caller leads, or a
@@ -154,7 +167,7 @@ pub enum LaunchKind {
 const KINDS: &str = "child: a part of your own task, in your place, that you direct and that \
     reports to you; led: an autonomous job of its own (its own workspace or main) that you pilot, \
     a real session the user sees under you and may talk to, which asks you its questions and wakes \
-    you when it asks, reports or ends; handed: a session you start for the user and let go, \
+    you at each end of its turns; handed: a session you start for the user and let go, \
     which is theirs and of which you hear nothing more unless it writes to you";
 
 /// What a launch without `kind` is told.
@@ -209,9 +222,30 @@ pub fn names_main(daemon: &Daemon, project: &str, name: &str) -> bool {
 
 /// The refusals of a launch that need nothing looked up but the caller's place: checked before
 /// the gate is asked, and again when the launch is performed.
-pub fn launch_refusal(workspace: Option<&str>, args: &Value) -> Result<(), Outcome> {
+pub fn launch_refusal(project: &str, workspace: Option<&str>, args: &Value) -> Result<(), Outcome> {
     let asked = Launch::of(args.clone())?;
+    asked.elsewhere_refusal(project)?;
+    asked.machine_refusal()?;
     asked.place(workspace).map(|_| ())
+}
+
+/// The other project a launch starts its session in, when it names one that is not the caller's
+/// (`docs/tools.md`, "Sessions an agent starts"): held for the user in every mode.
+pub fn launched_elsewhere<'a>(caller_project: &str, args: &'a Value) -> Option<&'a str> {
+    args["project"]
+        .as_str()
+        .map(str::trim)
+        .filter(|project| !project.is_empty() && *project != caller_project)
+}
+
+/// The mode of a session an agent starts in another project: the mode that project gives a new
+/// session, never above the caller's tree's (`docs/design.md` §7.1). A project gives a new
+/// session Auto; Full is the user's choice for one tree, never carried to another project.
+pub fn mode_elsewhere(caller: GateMode) -> GateMode {
+    match caller {
+        GateMode::Ask => GateMode::Ask,
+        GateMode::Auto | GateMode::Full => GateMode::default(),
+    }
 }
 
 impl Launch {
@@ -230,6 +264,47 @@ impl Launch {
 
     fn kind(&self) -> LaunchKind {
         self.kind.unwrap_or(LaunchKind::Child)
+    }
+
+    /// A child works in its parent's project: only a session is started in another.
+    fn elsewhere_refusal(&self, caller_project: &str) -> Result<(), Outcome> {
+        let elsewhere = self
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|project| !project.is_empty() && *project != caller_project);
+        match elsewhere {
+            Some(project) if !self.session() => Err(refused(format!(
+                "refused: a child works in your project, never in another: project {project} is \
+                 for a session there, agent_launch {{\"kind\": \"led\", \"project\": \
+                 \"{project}\", \"title\": \"...\", \"brief\": \"...\"}}, held for the user"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// On another machine, the agent works in a copy of the caller's place there: no other place
+    /// is taken with `machine`.
+    fn machine_refusal(&self) -> Result<(), Outcome> {
+        if self.machine.is_none() {
+            return Ok(());
+        }
+        let given = [
+            ("workspace", self.workspace.is_some()),
+            ("new_workspace", self.new_workspace.is_some()),
+            ("repositories", self.repositories.is_some()),
+            ("branch", self.branch.is_some()),
+            ("base", self.base.is_some()),
+            ("project", self.project.is_some()),
+        ];
+        match given.iter().find(|(_, given)| *given) {
+            Some((field, _)) => Err(refused(format!(
+                "refused: {field} is not taken with machine: the agent works there in a new \
+                 workspace, a copy of your place (your branch and your uncommitted changes): \
+                 drop {field}"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Whether it starts a session rather than a child.
@@ -294,11 +369,19 @@ impl Launch {
 async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked = Launch::of(args)?;
     let session = asked.session();
-    // Checked again here, as the request was: only a root starts a root.
-    if session && caller.parent.is_some() {
+    // Checked again here, as the request was: only a root starts a root. A child an agent of
+    // another machine launched has no parent here, and is a child: its depth says it.
+    if session && (caller.parent_here().is_some() || caller.depth > 0) {
         return Err(refused(crate::actions::CHILD_ROOTS));
     }
     let led = asked.kind() == LaunchKind::Led;
+    asked.elsewhere_refusal(&caller.project)?;
+    let elsewhere = asked
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|project| !project.is_empty() && *project != caller.project)
+        .map(str::to_owned);
     let choice = asked.place(caller.workspace.as_deref())?;
     if !session && caller.depth + 1 > DEPTH_LIMIT {
         return Err(refused(format!(
@@ -322,7 +405,24 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             asked.role.as_deref().unwrap_or_default()
         ))
     })?;
-    let project = projects::load_project(daemon, &caller.project).map_err(|f| failed(f.message))?;
+    asked.machine_refusal()?;
+    if let Some(machine) = &asked.machine {
+        let remote = crate::launches::Asked {
+            kind: asked.kind(),
+            title: asked.title.trim().to_owned(),
+            brief: asked.brief.clone(),
+            provider: asked.provider.unwrap_or_else(|| caller.provider.clone()),
+            model: asked.model.clone(),
+            effort: asked.effort.clone(),
+            role: role.name.to_owned(),
+        };
+        return crate::launches::launch(daemon, caller, machine, remote).await;
+    }
+    let project = match &elsewhere {
+        Some(name) => projects::load_project(daemon, name)
+            .map_err(|f| refused(format!("refused: {}", f.message)))?,
+        None => projects::load_project(daemon, &caller.project).map_err(|f| failed(f.message))?,
+    };
     // A child runs on its parent's provider unless it names another.
     let provider = asked.provider.or_else(|| Some(caller.provider.clone()));
     let asked_provider = providers::Asked {
@@ -340,7 +440,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     };
     let in_main = matches!(&choice, WorkspaceChoice::Existing(name)
         if names_main(daemon, &project.name, name));
+    // In another project, the caller's own place is none of that project's: its folder is meant.
+    let in_main = in_main || (elsewhere.is_some() && matches!(choice, WorkspaceChoice::Own));
     let (workspace, preparing) = match choice {
+        WorkspaceChoice::Own if elsewhere.is_some() => (None, false),
         WorkspaceChoice::Own => (caller.workspace.clone(), false),
         WorkspaceChoice::Existing(_) if in_main => (None, false),
         WorkspaceChoice::Existing(name) => (Some(name), false),
@@ -391,7 +494,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             // A child's is not read: a tree runs in its root's mode (`judge::mode`). A new root
             // takes the mode of the tree that started it, never a looser one: in Full, the caller
             // could already do all the new session would do.
-            gate_mode: Some(crate::judge::mode(daemon, &caller.id)),
+            gate_mode: Some(match &elsewhere {
+                Some(_) => mode_elsewhere(crate::judge::mode(daemon, &caller.id)),
+                None => crate::judge::mode(daemon, &caller.id),
+            }),
             launched_by: session.then(|| caller.id.clone()),
             led,
             launched: None,
@@ -415,6 +521,19 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         (_, true) => "main, the project folder".to_owned(),
         (Some(w), _) => format!("workspace {w}"),
         (None, _) => "your own place".to_owned(),
+    };
+    // A session of another project: its place is that project's, and writing to it asks the user
+    // once, though the caller started it.
+    let (place, leave) = match &elsewhere {
+        Some(name) => (
+            format!("{place} of project {name}"),
+            format!(
+                " It is a session of project {name}, a lead there with that project's tools: you \
+                 do not act in its places yourself, and your first message to it with \
+                 session_send asks the user once."
+            ),
+        ),
+        None => (place, String::new()),
     };
     // What the answer says it runs on is what its session took: a model or an effort left out is
     // the agent's own to take, which only its session says.
@@ -446,9 +565,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "Started a session led by you, {}, on {runs}, in {place}. It is a real session, not your child: \
              the user sees it under you and may talk to it, and the agent_* tools do not reach \
              it. It asks you its questions: a delivery [flottille:session-turn-ended] wakes you \
-             when it asks, reports or ends, with its last message. Answer with session_send, \
+             at each end of its turns, with its last message. Answer with session_send, \
              relay to the user with ask, or do nothing; forge unsubscribe with its session stops \
-             the wakes.",
+             the wakes.{leave}",
             named(&child)
         )));
     }
@@ -457,7 +576,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "Started a session for the user, {}, on {runs}, in {place}, handed over. It is the \
              user's, not your child: the user follows it in the window and the agent_* tools do not reach \
              it. You hear nothing more of it unless it writes to you; you can write to it with \
-             session_send.",
+             session_send.{leave}",
             named(&child)
         )));
     }
@@ -521,13 +640,13 @@ impl Drop for Opening<'_> {
 
 /// A slot of a project's children cap, taken by a launch until its child exists (and counts as a
 /// live child), or the launch fails.
-struct Slot<'a> {
+pub(crate) struct Slot<'a> {
     daemon: &'a Daemon,
     project: String,
 }
 
 impl<'a> Slot<'a> {
-    fn take(daemon: &'a Daemon, project: &str, cap: u8) -> Result<Slot<'a>, Outcome> {
+    pub(crate) fn take(daemon: &'a Daemon, project: &str, cap: u8) -> Result<Slot<'a>, Outcome> {
         let mut launching = daemon.launching.lock().unwrap();
         let taken = launching.get(project).copied().unwrap_or(0);
         let running = daemon
@@ -576,11 +695,13 @@ pub fn launch_for_extension(
     brief: &str,
     instructions: String,
     provider: providers::Asked,
+    at: Option<std::path::PathBuf>,
     before: impl FnOnce(&Agent) -> Result<(), String>,
 ) -> Result<Agent, Failure> {
     let launcher = crate::extensions::launched(daemon, &parent.id);
     let allowed = match launcher {
-        None => parent.parent.is_none(),
+        // A child an agent of another machine launched has no parent here, and is no session.
+        None => parent.parent_here().is_none() && parent.depth == 0,
         Some((owner, _)) => owner.name == extension,
     };
     if !allowed {
@@ -615,7 +736,10 @@ pub fn launch_for_extension(
         &project,
         New {
             id: None,
-            workspace: parent.workspace.clone(),
+            workspace: match at {
+                Some(_) => None,
+                None => parent.workspace.clone(),
+            },
             preparing: false,
             role: &roles::LAUNCHED,
             parent: Some((parent.id.clone(), parent.depth)),
@@ -631,6 +755,7 @@ pub fn launch_for_extension(
                 extension,
                 kind,
                 instructions,
+                at,
             }),
         },
     )?;
@@ -658,6 +783,19 @@ pub fn brief(daemon: &Arc<Daemon>, child: &Agent) {
     );
 }
 
+/// Whether the first message of `agent` was delivered.
+pub fn briefed(daemon: &Daemon, agent: &Agent) -> bool {
+    let key = format!("brief-{}-{}", agent.id, agent.epoch);
+    // A compaction's new session was given its brief again under the replay's id: given all
+    // the same, it is never given a third time as news.
+    let replay = flottille_core::prompt::replay_id(&key);
+    [&key, &replay].into_iter().any(|id| {
+        daemon
+            .read(|store| store.delivery(id))
+            .is_ok_and(|d| d.is_some())
+    })
+}
+
 /// At start: an agent whose first message was never delivered (a daemon stopped while its new
 /// workspace was preparing, and the wait for it lived in memory only, or before an extension's
 /// session was sent its first message) gets it, once its workspace is ready. The delivery's id is the key, so one stored already is not stored twice.
@@ -671,18 +809,15 @@ pub fn brief_at_start(daemon: &Arc<Daemon>) {
     };
     for agent in agents {
         // A session the user started has its message delivered where it is made, as theirs.
-        let launched = agent.parent.is_some()
+        let launched = agent.parent_here().is_some()
             || agent.launched_by.is_some()
             || agent.detached_from.is_some()
-            || crate::extensions::started(daemon, &agent.id);
+            || crate::extensions::started(daemon, &agent.id)
+            || crate::launches::started_here(daemon, &agent.id);
         if agent.state.is_final() || agent.brief.is_none() || !launched {
             continue;
         }
-        let key = format!("brief-{}-{}", agent.id, agent.epoch);
-        if daemon
-            .read(|store| store.delivery(&key))
-            .is_ok_and(|d| d.is_some())
-        {
+        if briefed(daemon, &agent) {
             continue;
         }
         match agent.workspace {
@@ -704,9 +839,35 @@ pub const LAUNCHED: &str = " started this session for the user with this message
 pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     let brief = agent.brief.clone().unwrap_or_default();
     // Detached, it is still that agent's words.
+    // Started for an agent of another machine: that agent's words, never the user's, and masked
+    // of the secrets of the place it is given, as every text from afar is.
+    if let Some((caller, machine, kind)) = crate::launches::launched_from(daemon, &agent.id) {
+        let brief = crate::across::masked_for(daemon, agent, &brief, false);
+        if kind == "child" {
+            return ("brief", brief);
+        }
+        // Led from there, it is told where its questions go as a session led here is; the off case
+        // stays inside that paragraph, which the window cuts whole.
+        let guide = match agent.led {
+            true => format!(
+                "\n\n{WHERE_QUESTIONS_GO} this session is led by agent {caller} of {machine}: \
+                 what you need answered goes through ask, which reaches it, and its answer comes \
+                 as [flottille:session]; the user may also write to you directly. A question \
+                 left in a report or in your last message is a follow-up, not a wait: nobody is \
+                 told to answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
+                 user's inbox instead."
+            ),
+            false => String::new(),
+        };
+        return (
+            "launched",
+            format!("agent {caller} of {machine}{LAUNCHED}\n\n{brief}{guide}"),
+        );
+    }
     let Some(launcher) = agent.launched_by.as_ref().or(agent.detached_from.as_ref()) else {
         // An extension's session was not started with the user's words.
-        let theirs = agent.parent.is_none() && !crate::extensions::started(daemon, &agent.id);
+        let theirs =
+            agent.parent_here().is_none() && !crate::extensions::started(daemon, &agent.id);
         let kind = if theirs { "user" } else { "brief" };
         return (kind, brief);
     };
@@ -846,6 +1007,10 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
 #[serde(deny_unknown_fields)]
 pub struct SessionSend {
     pub session: String,
+    /// Another registered project, whose root sessions a title is matched among
+    /// (`session_name`): by then `session` is the id.
+    #[allow(dead_code)]
+    pub project: Option<String>,
     pub text: String,
 }
 
@@ -869,9 +1034,11 @@ pub fn session_of(
     caller: &Agent,
     asked: &SessionSend,
 ) -> Result<(Agent, Relation), Outcome> {
+    // A caller of another machine stood in for here runs nothing: it is no session.
     let found = daemon
         .read(|store| store.agent(&asked.session))
-        .map_err(failed)?;
+        .map_err(failed)?
+        .filter(|agent| !crate::across::is_stand_in(&agent.id));
     let id = &asked.session;
     let session = match found {
         None => {
@@ -885,34 +1052,42 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             return Err(refused(format!(
                 "refused: {id} is one of your children: they are written to with agent_send"
             )));
         }
-        Some(agent) if agent.parent.is_some() => {
+        // A child an agent of another machine launched here has no parent here, and is one.
+        Some(agent)
+            if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
+        {
             return Err(refused(format!(
                 "refused: {id} is a child of another session: it is written to by its parent, \
                  never with session_send"
             )));
         }
-        Some(agent) if agent.project != caller.project => {
-            return Err(refused(format!(
-                "refused: {id} is a session of another project, {}, not of {}: an agent writes \
-                 only to the sessions of its own project",
-                agent.project, caller.project
-            )));
-        }
         Some(agent) => agent,
     };
+    let leave = || {
+        daemon
+            .read(|store| store.has_leave(&caller.id, &session.id))
+            .map_err(failed)
+    };
+    // Across projects, even a session the caller started is written to with the user's leave,
+    // once per pair (`docs/tools.md`, "Sessions that talk to each other").
+    let elsewhere = session.project != caller.project;
     let relation = if session.launched_by.as_deref() == Some(caller.id.as_str()) {
-        Relation::Started
-    } else if caller.launched_by.as_deref() == Some(session.id.as_str()) {
-        Relation::StartedYou
-    } else if daemon
-        .read(|store| store.has_leave(&caller.id, &session.id))
-        .map_err(failed)?
+        match !elsewhere || leave()? {
+            true => Relation::Started,
+            false => Relation::NoLeave,
+        }
+    } else if caller.launched_by.as_deref() == Some(session.id.as_str())
+        || crate::across::launcher_here(daemon, &caller.id).as_deref() == Some(session.id.as_str())
     {
+        Relation::StartedYou
+    } else if leave()? {
         Relation::Leave
     } else {
         Relation::NoLeave
@@ -954,6 +1129,27 @@ pub fn needs_leave(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<bool,
     }
 }
 
+/// The pair a leave across projects is asked for, as the user reads it on a request: both
+/// sessions, each with its project, and who started the one reached.
+pub fn sessions_across(daemon: &Daemon, caller: &Agent, session: &Agent) -> (String, String) {
+    let starter = match session.launched_by.as_deref() {
+        Some(id) if id == caller.id => "started by this agent".to_owned(),
+        None => "started by you, not by this agent".to_owned(),
+        Some(id) => match daemon.read(|store| store.agent(id)) {
+            Ok(Some(agent)) => format!("started by {}, not by this agent", named(&agent)),
+            _ => format!("started by agent {id}, not by this agent"),
+        },
+    };
+    (
+        format!("{} of project {}", named(caller), caller.project),
+        format!(
+            "the session {} of project {} ({starter})",
+            named(session),
+            session.project
+        ),
+    )
+}
+
 /// A session another agent acts on, as the user reads it on a request: its name, and who started
 /// it, which is never the agent asking.
 pub fn other_session(daemon: &Daemon, session: &Agent) -> String {
@@ -986,17 +1182,37 @@ pub const SESSION_WROTE: &str = " wrote to this session:";
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
 fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: SessionSend = arguments("session_send", args)?;
-    let (session, relation) = session_of(daemon, caller, &asked)?;
+    let (session, _) = session_of(daemon, caller, &asked)?;
     // A following ties a session to the one that started it; two sessions a leave joins have none.
-    let following = match relation {
-        Relation::Started => Some((caller.id.as_str(), &session)),
-        Relation::StartedYou => Some((session.id.as_str(), caller)),
-        Relation::Leave | Relation::NoLeave => None,
+    // Told by who started whom, not by the relation: across projects the first message of a pair
+    // is performed once the user allowed it, before the leave is kept, as `NoLeave`, and it counts.
+    // A session of another machine its launcher here started writes as its stand-in
+    // `<session>@<machine>`: the following is the launcher's of that session, as across.
+    let following = if session.launched_by.as_deref() == Some(caller.id.as_str()) {
+        Some((caller.id.as_str(), session.id.as_str()))
+    } else if caller.launched_by.as_deref() == Some(session.id.as_str()) {
+        Some((session.id.as_str(), caller.id.as_str()))
+    } else if crate::across::launcher_here(daemon, &caller.id).as_deref()
+        == Some(session.id.as_str())
+    {
+        let (stood_in, _) = caller.id.split_once('@').unwrap_or((&caller.id, ""));
+        Some((session.id.as_str(), stood_in))
+    } else {
+        None
     };
     if let Some((starter, followed)) = following
-        && crate::subscriptions::paused(daemon, starter, &followed.id)
+        && crate::subscriptions::paused(daemon, starter, followed)
     {
         return Err(refused(crate::subscriptions::PAUSED));
+    }
+    // The user answered the session's question while its pilot was still to read it: what this
+    // writes may be its own answer, which the session would get twice.
+    if let Some(told) = crate::subscriptions::pilot_answer_refusal(daemon, &caller.id, &session.id)
+    {
+        return Err(refused(format!(
+            "refused: {told}\n\nNothing was sent: if you still have something to say, send it \
+             again."
+        )));
     }
     let id = flottille_core::agent::new_id().map_err(failed)?;
     deliveries::deliver(
@@ -1008,8 +1224,7 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {
-        let answered = relation == Relation::StartedYou;
-        crate::subscriptions::exchanged(daemon, starter, followed, answered);
+        crate::subscriptions::exchanged(daemon, starter, followed);
     }
     Ok(Outcome::Done(format!(
         "Sent to {}: it reaches it on its next tool result, or as a new turn. An answer comes \
@@ -1192,7 +1407,7 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
     match agent.state {
         AgentState::Working => "in a turn".into(),
         _ if agent.reported_at.is_some() => "reported".into(),
-        _ if agent.waiting_on_answer && agent.parent.is_some() => {
+        _ if agent.waiting_on_answer && agent.parent_here().is_some() => {
             "waiting for its parent's answer".into()
         }
         _ if agent.waiting_on_answer && waits_on_pilot(daemon, agent) => {
@@ -1218,7 +1433,7 @@ pub(crate) fn ago(ms: u64) -> String {
     }
 }
 
-fn cut(text: &str, limit: usize) -> String {
+pub(crate) fn cut(text: &str, limit: usize) -> String {
     let count = text.chars().count();
     if count <= limit {
         return text.to_owned();
@@ -1254,15 +1469,23 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
         .unwrap_or_default();
     events.retain(|event| event.seq > after);
     // Pieces of one message share its id: an event the daemon recorded between them does not
-    // split it. Without an id, the pieces of one follow each other: a gap in the numbers starts
-    // another message.
+    // split it. Without an id, the pieces of one follow each other among the agent's own events:
+    // another of its events between them starts another message. The numbers of the store are
+    // everyone's, so a gap in them says nothing: the daemon records other things meanwhile, and
+    // a reply held back in two pieces (`agents::Speech`) is parted by any of them.
+    let follows = |last: u64, seq: u64| {
+        daemon
+            .read(|store| store.agent_events(agent, last, 1))
+            .is_ok_and(|next| next.first().is_some_and(|next| next.seq == seq))
+    };
     let mut messages: Vec<(u64, Option<&str>, String)> = Vec::new();
     for event in events.iter().rev() {
         let text = event.data["text"].as_str().unwrap_or_default();
         let id = message_id(&event.data);
         match messages.last_mut() {
             Some((last, current, message))
-                if id == *current && (id.is_some() || event.seq == *last + 1) =>
+                if id == *current
+                    && (id.is_some() || event.seq == *last + 1 || follows(*last, event.seq)) =>
             {
                 message.push_str(text);
                 *last = event.seq;
@@ -1482,9 +1705,14 @@ enum Stopped {
 }
 
 /// What `agent_stop` ends, or the refusal, before anything is asked: the caller itself, a child
-/// of another session, a session of another project, an unknown id or a session that ended.
+/// of another session, an unknown id or a session that ended. A session of another project is
+/// ended as one of the caller's: its own when it leads it, the user's to allow otherwise.
 fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome> {
-    let found = daemon.read(|store| store.agent(id)).map_err(failed)?;
+    // A caller of another machine stood in for here runs nothing: it is no agent to stop.
+    let found = daemon
+        .read(|store| store.agent(id))
+        .map_err(failed)?
+        .filter(|agent| !crate::across::is_stand_in(&agent.id));
     match found {
         None => Err(refused(format!(
             "refused: {id} names no agent: agent_stop ends one of your children or a session of \
@@ -1492,28 +1720,29 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         ))),
         // The agents an extension launched under the caller are the extension's, not its children.
         Some(agent)
-            if agent.parent.as_deref() == Some(caller.id.as_str())
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
             Err(refused(format!(
                 "refused: {id} is not one of your children: agent_status lists them"
             )))
         }
-        Some(agent) if agent.parent.as_deref() == Some(caller.id.as_str()) => {
+        Some(agent)
+            if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
+        {
             Ok(Stopped::Child(agent))
         }
         Some(agent) if agent.id == caller.id => Err(refused(format!(
             "refused: {id} is your own session: agent_stop ends another; end your turn instead"
         ))),
-        Some(agent) if agent.parent.is_some() => Err(refused(format!(
-            "refused: {id} is a child of another session: it is stopped by its parent, never by \
-             you"
-        ))),
-        Some(agent) if agent.project != caller.project => Err(refused(format!(
-            "refused: {id} is a session of another project, {}, not of {}: an agent ends only \
-             the sessions of its own project",
-            agent.project, caller.project
-        ))),
+        Some(agent)
+            if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
+        {
+            Err(refused(format!(
+                "refused: {id} is a child of another session: it is stopped by its parent, never \
+                 by you"
+            )))
+        }
         Some(agent) if agent.state.is_final() => Err(refused(format!(
             "refused: {} has {} already",
             named(&agent),
@@ -1533,7 +1762,11 @@ fn caller_of(daemon: &Daemon, grant: &Grant) -> Result<Agent, Outcome> {
 /// What `agent_stop` does, in words, for a session the user is asked to end: the session, where
 /// it works, who started it, and what ending does; nothing for a child, stopped as ever. A call
 /// that names nothing it may end is the refusal, before anything is asked.
-pub fn stop_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>, Outcome> {
+pub async fn stop_says(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    args: &Value,
+) -> Result<Vec<String>, Outcome> {
     let asked: StopChild = arguments("agent_stop", args.clone())?;
     let caller = caller_of(daemon, grant)?;
     let Stopped::Session(session) = stopped(daemon, &caller, &asked.agent_id)? else {
@@ -1542,6 +1775,10 @@ pub fn stop_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Str
     let place = match &session.workspace {
         Some(name) => format!("the workspace {name}"),
         None => "main".to_owned(),
+    };
+    let place = match session.project == caller.project {
+        true => place,
+        false => format!("{place} of project {}", session.project),
     };
     let starter = match session.launched_by.as_deref() {
         Some(id) if id == caller.id && session.led => "this agent, which leads it".to_owned(),
@@ -1552,11 +1789,36 @@ pub fn stop_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Str
             _ => format!("agent {id}, not by this agent"),
         },
     };
-    Ok(vec![format!(
+    let mut says = vec![format!(
         "End the session {}, in {place}, started by {starter}: its tree, its runs and what was \
          queued for it are stopped; its workspace stays",
         named(&session)
-    )])
+    )];
+    // The sessions it leads end with it: the user reads them here, as the window's confirmation
+    // lists them (`agent.ending`), before the end is allowed.
+    let ending = ending(daemon, &session.id)
+        .await
+        .map_err(|failure| failed(failure.message))?;
+    for led in ending["sessions"].as_array().into_iter().flatten() {
+        let title = match led["title"].as_str() {
+            Some(title) => format!(
+                "\"{title}\" (agent {})",
+                led["id"].as_str().unwrap_or_default()
+            ),
+            None => format!("agent {}", led["id"].as_str().unwrap_or_default()),
+        };
+        let unsaved = match led["state"].as_str() {
+            Some("clean") | None => String::new(),
+            Some("uncommitted") => ", which holds uncommitted changes".to_owned(),
+            Some("unpushed") => ", which holds commits not pushed".to_owned(),
+            Some(_) => ", whose work cannot be checked".to_owned(),
+        };
+        says.push(format!(
+            "It ends with it the session {title}, in project {}{unsaved}",
+            led["project"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(says)
 }
 
 /// Whether an `agent_stop` ends a session that is neither one of the caller's children nor one
@@ -1656,7 +1918,9 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
              the report names"
         )));
     }
-    if caller.reported_at.is_some() && caller.parent.is_some() {
+    // A child of an agent of another machine reports to it as to a parent here.
+    let parented = caller.parent_here().is_some() || crate::across::remote_child(daemon, caller);
+    if caller.reported_at.is_some() && parented {
         return Err(refused(
             "refused: you reported already: your session ends with this turn, end it now",
         ));
@@ -1668,7 +1932,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
             let (_, event) = store.change_agent(
                 &caller.id,
                 AgentChange {
-                    reported_at: caller.parent.is_some().then_some(Some(now_ms())),
+                    reported_at: parented.then_some(Some(now_ms())),
                     ..AgentChange::default()
                 },
                 Some(("agent.reported", json!({"agent": caller.id, "text": text}))),
@@ -1676,10 +1940,14 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
             Ok(((), event))
         })
         .map_err(failed)?;
-    if caller.parent.is_none() {
+    if !parented {
         return Ok(Outcome::Done("Your report was shown to the user.".into()));
     }
-    let mut body = format!("reported:\n\n{text}\n\n");
+    // Its words are data: only the daemon names a ref its commits came back into.
+    let mut body = format!(
+        "reported:\n\n{}\n\n",
+        flottille_core::prompt::unforged(&text)
+    );
     body.push_str(&format!(
         "It worked in {}.",
         caller
@@ -1755,11 +2023,24 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
         .collect();
     let question = question::text(&questions);
     let pilot = pilot_of(daemon, caller);
-    let to = match (&caller.parent, &pilot) {
-        (Some(_), _) => "parent",
-        (None, Some(_)) => "pilot",
-        (None, None) => "user",
+    // The machine of the agent of another machine that started it, while it is off: the question
+    // goes to the user instead.
+    let mut offline = ["child", "led"]
+        .into_iter()
+        .find_map(|kind| crate::across::starter(daemon, caller, kind))
+        .and_then(Result::err);
+    let parented = caller.parent_here().is_some()
+        || (crate::across::remote_child(daemon, caller) && offline.is_none());
+    let to = match (parented, &pilot) {
+        (true, _) => "parent",
+        (false, Some(_)) => "pilot",
+        (false, None) => "user",
     };
+    let mut asked = json!({"agent": caller.id, "question": question, "questions": questions,
+        "to": to, "pilot": pilot});
+    if let Some(machine) = &offline {
+        asked["offline"] = json!(machine);
+    }
     daemon
         .write(|store| {
             let (_, event) = store.change_agent(
@@ -1768,23 +2049,41 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
                     waiting_on_answer: Some(true),
                     ..AgentChange::default()
                 },
-                Some((
-                    "agent.asked",
-                    json!({"agent": caller.id, "question": question, "questions": questions,
-                        "to": to, "pilot": pilot}),
-                )),
+                Some(("agent.asked", asked.clone())),
             )?;
             Ok(((), event))
         })
         .map_err(failed)?;
-    if let Some(pilot) = pilot {
+    // The pilot's machine may have gone off between the check and the write, its questions moved
+    // before this one was written: checked again, and moved too.
+    let gone = pilot
+        .as_ref()
+        .and_then(|_| crate::across::starter(daemon, caller, "led"))
+        .and_then(Result::err);
+    if let (Some(pilot), Some(machine)) = (&pilot, gone) {
+        if let Ok(Some(session)) = daemon.read(|store| store.agent(&caller.id)) {
+            questions_to_user(daemon, &session, pilot, Some(&machine));
+        }
+        offline = Some(machine);
+    } else if let Some(pilot) = pilot {
         return Ok(Outcome::Done(format!(
             "Your question went to agent {pilot}, which leads this session: it is told when your \
              turn ends, and its answer comes later as [flottille:session]. Go on with what does \
              not depend on it, or end your turn saying what you wait for."
         )));
     }
-    if caller.parent.is_none() {
+    if let Some(machine) = &offline {
+        let whose = match crate::across::remote_child(daemon, caller) {
+            true => "your parent",
+            false => "the agent that leads this session",
+        };
+        return Ok(Outcome::Done(format!(
+            "Your question was given to the user, as {machine} is offline, the machine of {whose}; \
+             the answer comes later as a message. Go on with what does not depend on it, or end \
+             your turn saying what you wait for."
+        )));
+    }
+    if !parented {
         return Ok(Outcome::Done(
             "Your question was given to the user; the answer comes later as a message. Go on \
              with what does not depend on it, or end your turn saying what you wait for."
@@ -1813,6 +2112,11 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
 /// (`docs/tools.md`, "Where a question goes"). A pilot that ended its subscription, or whose
 /// following is paused, is not woken, so the session's questions go to the user.
 pub fn pilot_of(daemon: &Daemon, agent: &Agent) -> Option<String> {
+    // An agent of another machine leads it while the link to that machine is up, and it still
+    // follows it.
+    if let Some(Ok(pilot)) = crate::across::starter(daemon, agent, "led") {
+        return crate::across::followed(daemon, agent).then_some(pilot);
+    }
     let pilot = agent.launched_by.as_ref().filter(|_| agent.led)?;
     crate::subscriptions::following(daemon, pilot, Some(&agent.id))
         .iter()
@@ -1869,14 +2173,30 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
         Ok(((), events))
     })?;
     daemon.mcp.detached(&session.id);
-    let moved = questions_to_user(daemon, &session, &starter);
+    // A pilot of another machine was asked its questions under its own id there.
+    let remote = crate::across::caller_of(daemon, &session, "led");
+    let moved = questions_to_user(
+        daemon,
+        &session,
+        remote.as_deref().unwrap_or(&starter),
+        None,
+    );
     let title = session.title.clone().unwrap_or_else(|| session.id.clone());
     let starter_alive = daemon
         .read(|store| store.agent(&starter))
         .ok()
         .flatten()
         .is_some_and(|agent| !agent.state.is_final());
-    if starter_alive {
+    // Its pilot there is told on its machine, and the launch is the user's on both: its pilot
+    // reaches it no more as the session it leads.
+    let starter_named = match crate::across::detached(daemon, &session, &title) {
+        Some(named) => named,
+        None => format!("agent {starter}"),
+    };
+    // The starter of a session started from another machine is a stand-in here, which nobody
+    // reads: a handed session's pilot is told nothing, and a led one's was told across.
+    let stood_in = crate::launches::launched_from(daemon, &session.id).is_some();
+    if starter_alive && remote.is_none() && !stood_in {
         deliveries::deliver(
             daemon,
             &starter,
@@ -1897,9 +2217,9 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
             "detached",
             Some(format!("detached-{}", session.id)),
             &format!(
-                "The user detached this session from agent {starter}: it is now the user's alone. \
-                 What you need answered goes through ask to the user, and writing to agent \
-                 {starter} now asks the user's leave.{}",
+                "The user detached this session from {starter_named}: it is now the user's alone. \
+                 What you need answered goes through ask to the user, and writing to \
+                 {starter_named} now asks the user's leave.{}",
                 moved_said(moved)
             ),
             approval::BETWEEN_TURNS,
@@ -1913,23 +2233,29 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
 /// The pilot no longer reads `session` (it stopped following it, it ended, or the user detached
 /// the session): the questions still open to it are asked again of the user (`agent.asked` to
 /// the user, `moved_from` the pilot), which closes the pilot's, so that the session waits on the
-/// user and the inbox shows them. How many went.
-pub fn questions_to_user(daemon: &Daemon, session: &Agent, pilot: &str) -> usize {
-    if session.parent.is_some() || !session.waiting_on_answer || session.state.is_final() {
+/// user and the inbox shows them. How many went. `offline` names the pilot's machine when they
+/// go because it is off (`docs/remote.md`, "Where a question goes when the parent is off").
+pub fn questions_to_user(
+    daemon: &Daemon,
+    session: &Agent,
+    pilot: &str,
+    offline: Option<&str>,
+) -> usize {
+    if session.parent_here().is_some() || !session.waiting_on_answer || session.state.is_final() {
         return 0;
     }
     let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
     for question in &open {
+        let mut asked = json!({"agent": session.id, "question": question["question"],
+            "questions": question["questions"], "to": "user", "pilot": null, "moved_from": pilot});
+        if let Some(machine) = offline {
+            asked["offline"] = json!(machine);
+        }
         let _ = daemon.write(|store| {
             let (_, event) = store.change_agent(
                 &session.id,
                 AgentChange::default(),
-                Some((
-                    "agent.asked",
-                    json!({"agent": session.id, "question": question["question"],
-                        "questions": question["questions"], "to": "user",
-                        "pilot": null, "moved_from": pilot}),
-                )),
+                Some(("agent.asked", asked.clone())),
             )?;
             Ok(((), event))
         });
@@ -1954,6 +2280,8 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
         return;
     };
     let Ok(Some(session)) = daemon.read(|store| store.agent(id)) else {
+        // A session it leads on another machine: that machine is told.
+        crate::across::following(daemon, &following.agent, id, "ended");
         return;
     };
     if session.state.is_final()
@@ -1962,7 +2290,7 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
     {
         return;
     }
-    let moved = questions_to_user(daemon, &session, &following.agent);
+    let moved = questions_to_user(daemon, &session, &following.agent, None);
     let name = match daemon.read(|store| store.agent(&following.agent)) {
         Ok(Some(pilot)) => named(&pilot),
         _ => format!("agent {}", following.agent),
@@ -1981,47 +2309,117 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
     );
 }
 
-/// The pilot ended: the sessions it led go on, handed to the user, each told once.
-fn hand_over(daemon: &Arc<Daemon>, pilot: &Agent) {
-    let Ok(agents) = daemon.read(|store| store.agents()) else {
-        return;
-    };
-    for session in agents
-        .into_iter()
-        .filter(|agent| agent.led && agent.launched_by.as_deref() == Some(pilot.id.as_str()))
-    {
-        let _ = daemon.write(|store| {
-            let (_, event) = store.change_agent(
-                &session.id,
-                AgentChange {
-                    led: Some(false),
-                    ..AgentChange::default()
-                },
-                Some((
-                    "agent.handed",
-                    json!({"agent": session.id, "from": pilot.id}),
-                )),
-            )?;
-            Ok(((), event))
-        });
-        if session.state.is_final() {
-            continue;
+/// The pilot ended for good: the sessions it leads end with it, in its project and in others,
+/// and each one's own led sessions in turn, since it ends as any session does. A led session the
+/// user kept was detached before and is no one's to end. A pilot that failed ends nothing: it can
+/// be resumed, and its sessions go on led by it.
+fn end_led(daemon: &Arc<Daemon>, pilot: &Agent) {
+    for session in led_by_pilot(daemon, &pilot.id) {
+        stop_tree(daemon, &session.id, ITS_PILOT_ENDED);
+    }
+}
+
+/// Why a led session ended with its pilot.
+pub const ITS_PILOT_ENDED: &str = "its pilot ended";
+/// Why a child ended with its parent.
+pub const ITS_PARENT_STOPPED: &str = "its parent stopped";
+/// Why a child ended as its parent failed.
+pub const ITS_PARENT_FAILED: &str = "its parent failed";
+/// Why a child that reported ends: its report told its parent, and brought its commits back.
+const REPORTED: &str = "it reported";
+
+/// The sessions that end with `pilot`'s end, its led sessions and theirs in turn, the oldest
+/// first: what the user is told before they confirm.
+fn led_by_pilot(daemon: &Daemon, pilot: &str) -> Vec<Agent> {
+    let agents = daemon.read(|store| store.agents()).unwrap_or_default();
+    let mut found: Vec<Agent> = Vec::new();
+    let mut pilots = vec![pilot.to_owned()];
+    while let Some(pilot) = pilots.pop() {
+        let sessions: Vec<&Agent> = agents
+            .iter()
+            .filter(|agent| {
+                agent.led
+                    && agent.launched_by.as_deref() == Some(pilot.as_str())
+                    && !agent.state.is_final()
+            })
+            .collect();
+        for session in sessions {
+            pilots.push(session.id.clone());
+            found.push(session.clone());
         }
-        let moved = questions_to_user(daemon, &session, &pilot.id);
-        deliveries::deliver(
-            daemon,
-            &session.id,
-            "handed",
-            Some(format!("handed-{}-{}", session.id, pilot.id)),
-            &format!(
-                "{}, which led this session, ended. The session goes on, handed to the user: what \
-                 you need answered now goes through ask to the user, and that agent no longer \
-                 reads you.{}",
-                named(pilot),
-                moved_said(moved)
-            ),
-            approval::BETWEEN_TURNS,
-        );
+    }
+    found
+}
+
+/// `agent.ending`: the led sessions the end of `id` would end, by title and project, each with
+/// what its workspace holds that is not saved (`clean`, `uncommitted`, `unpushed` or `unknown`,
+/// as `project.removal` says it). Nothing is changed.
+pub async fn ending(daemon: &Arc<Daemon>, id: &str) -> Result<Value, Failure> {
+    let mut sessions = Vec::new();
+    for session in led_by_pilot(daemon, id) {
+        let (state, losses) = losses_of(daemon, &session).await;
+        sessions.push(json!({
+            "id": session.id,
+            "title": session.title,
+            "project": session.project,
+            "workspace": session.workspace,
+            "state": state,
+            "losses": losses,
+        }));
+    }
+    // Those it leads on other machines end there with it: their work is read there, each machine
+    // asked at once, the answer awaited no longer than a bounded wait.
+    let pilots = std::iter::once(id.to_owned()).chain(
+        led_by_pilot(daemon, id)
+            .into_iter()
+            .map(|session| session.id),
+    );
+    let elsewhere: Vec<_> = pilots
+        .flat_map(|pilot| crate::across::led_elsewhere_by(daemon, &pilot))
+        .collect();
+    let until = tokio::time::Instant::now() + crate::across::LOSSES_WAIT;
+    let answers = futures::future::join_all(
+        elsewhere
+            .iter()
+            .map(|(launch, _)| crate::across::losses_there(daemon, launch, until)),
+    )
+    .await;
+    for ((launch, machine), answer) in elsewhere.iter().zip(answers) {
+        let (state, losses) = answer.unwrap_or_else(|| {
+            (
+                "unknown".to_owned(),
+                vec![format!("unknown (on {machine})")],
+            )
+        });
+        sessions.push(json!({
+            "id": launch.agent,
+            "title": launch.asked["title"],
+            "project": launch.asked["there"]["project"].as_str().unwrap_or(&launch.project),
+            "workspace": launch.workspace,
+            "machine": machine,
+            "state": state,
+            "losses": losses,
+        }));
+    }
+    Ok(json!({"agent": id, "sessions": sessions}))
+}
+
+/// What the workspace of the session `session` holds that is not saved, as `project.removal` says
+/// it (`clean`, `uncommitted`, `unpushed` or `unknown`), each loss as a sentence.
+pub(crate) async fn losses_of(daemon: &Daemon, session: &Agent) -> (&'static str, Vec<String>) {
+    let workspace = match &session.workspace {
+        Some(name) => daemon
+            .read(|store| store.workspace(&session.project, name))
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    match workspace {
+        Some(workspace) => match workspaces::loss_state(daemon, &workspace).await {
+            Ok(found) => found,
+            Err(failure) => ("unknown", vec![failure.message]),
+        },
+        None => ("clean", Vec::new()),
     }
 }
 
@@ -2033,6 +2431,8 @@ struct Answer {
     request_id: u64,
     decision: Choice,
     why: String,
+    /// The machine a child of the caller runs on, which holds the request.
+    machine: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -2045,6 +2445,15 @@ enum Choice {
 fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: Answer = arguments("approval_answer", args)?;
     let number = asked.request_id;
+    // A request of another machine is answered there (`across::call`): none of the caller's
+    // children runs on this one.
+    if let Some(machine) = &asked.machine {
+        return Err(refused(format!(
+            "refused: no child of yours runs on {}: request #{number} is not held by this \
+             agent there; leave machine out for a request of this machine",
+            machine.chars().take(64).collect::<String>()
+        )));
+    }
     daemon
         .read(|store| store.request(number))
         .map_err(failed)?
@@ -2090,10 +2499,12 @@ fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "Request #{number} is refused; the agent that asked is told why."
         )));
     }
-    let to = caller
-        .parent
-        .clone()
-        .unwrap_or_else(|| approval::USER.to_owned());
+    // A child an agent of another machine launched forwards to it.
+    let above = caller
+        .parent_here()
+        .map(str::to_owned)
+        .or_else(|| crate::across::caller_of(daemon, caller, "child"));
+    let to = above.clone().unwrap_or_else(|| approval::USER.to_owned());
     let forwarded = daemon
         .write(|store| {
             Ok(match store.forward(number, &caller.id, &why, &to)? {
@@ -2103,7 +2514,7 @@ fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         })
         .map_err(failed)?
         .ok_or_else(|| refused(format!("refused: request #{number} was answered meanwhile")))?;
-    if caller.parent.is_none() {
+    if above.is_none() {
         return Ok(Outcome::Done(format!(
             "Request #{number} went to the user, with your why. Its answer comes to the agent \
              that asked."
@@ -2117,6 +2528,10 @@ fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
 
 /// Tells the agent that holds the request, a parent, that it is held for it (`child-asks`).
 pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
+    // A parent of another machine is told there.
+    if crate::across::asks_parent(daemon, request) {
+        return;
+    }
     let Ok(Some(holder)) = daemon.read(|store| store.agent(&request.held_by)) else {
         return;
     };
@@ -2144,7 +2559,7 @@ pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
         "\n\nAnswer with approval_answer {{\"request_id\": {}, \"decision\": \"forward\" or \
          \"deny\", \"why\": \"…\"}}. You cannot allow it: forward it when {} should decide.",
         request.number,
-        if holder.parent.is_some() {
+        if holder.parent_here().is_some() {
             "your parent"
         } else {
             "the user"
@@ -2164,7 +2579,21 @@ pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
 
 /// A delivery to the agent's parent about it: `text` follows its name. Nothing for a root.
 pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, urgency: &str) {
-    let Some(parent) = &child.parent else {
+    let Some(parent) = child.parent_here() else {
+        // A child an agent of another machine launched: told there, its commits going back
+        // with its report.
+        if crate::across::remote_child(daemon, child) {
+            crate::across::tell(
+                daemon,
+                &child.id,
+                kind,
+                &format!("Your child {} {text}", named(child)),
+                urgency,
+                // Its commits go back with its report or its failure: never left there.
+                matches!(kind, "child-report" | "child-failed"),
+                matches!(kind, "child-report" | "child-failed"),
+            );
+        }
         return;
     };
     // The agents an extension launched under a session are the extension's: it tells the
@@ -2188,7 +2617,7 @@ pub fn stop_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
     let mut tree = descendants(daemon, id);
     tree.sort_by_key(|agent| std::cmp::Reverse(agent.depth));
     for agent in &tree {
-        end(daemon, &agent.id, AgentState::Ended, "its parent stopped");
+        end(daemon, &agent.id, AgentState::Ended, ITS_PARENT_STOPPED);
     }
     end(daemon, id, AgentState::Ended, reason);
 }
@@ -2198,7 +2627,7 @@ pub fn fail_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
     let mut tree = descendants(daemon, id);
     tree.sort_by_key(|agent| std::cmp::Reverse(agent.depth));
     for agent in &tree {
-        end(daemon, &agent.id, AgentState::Ended, "its parent failed");
+        end(daemon, &agent.id, AgentState::Ended, ITS_PARENT_FAILED);
     }
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
     if !end(daemon, id, AgentState::Failed, &reason) {
@@ -2286,6 +2715,8 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
         let events = store.cancel_requests(id, &format!("agent {id} {}", state.as_str()))?;
         Ok(((), events))
     });
+    // A launch of another machine's agent held for the user, whose request just went with it.
+    crate::launches::cancelled(daemon, id);
     deliveries::forget(daemon, id);
     crate::subscriptions::ended(daemon, id);
     let why = match state {
@@ -2293,7 +2724,46 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
         _ => format!("ended: {reason}"),
     };
     crate::subscriptions::followed_ended(daemon, &agent, &why);
-    hand_over(daemon, &agent);
+    // Its pilot on another machine is told, as one here is, unless it ended with its pilot.
+    if crate::across::remote_led(daemon, &agent) && reason != ITS_PILOT_ENDED {
+        crate::across::tell(
+            daemon,
+            id,
+            crate::subscriptions::TURN_ENDED,
+            // As the wake of a session led here says it.
+            &crate::subscriptions::wake_body(
+                daemon,
+                &agent,
+                &format!("{why}. Your following of it is over."),
+                None,
+            ),
+            approval::BETWEEN_TURNS,
+            // Commits made since its last report go back with its end.
+            true,
+            true,
+        );
+    }
+    // A child an agent of another machine launched, stopped but by its parent's own end: its
+    // parent is told there, with the commits it made since its last report.
+    if state == AgentState::Ended
+        && crate::across::remote_child(daemon, &agent)
+        && ![ITS_PARENT_STOPPED, ITS_PARENT_FAILED, REPORTED].contains(&reason)
+    {
+        crate::across::tell(
+            daemon,
+            id,
+            "child-ended",
+            &format!("Your child {} ended: {reason}.", named(&agent)),
+            approval::BETWEEN_TURNS,
+            true,
+            true,
+        );
+    }
+    if state == AgentState::Ended {
+        end_led(daemon, &agent);
+    }
+    // What it started on other machines stops there as it would here.
+    crate::across::ended(daemon, id, state == AgentState::Failed);
     agents::tell(daemon, id, Order::Stop);
     let (daemon, id) = (daemon.clone(), id.to_owned());
     tokio::spawn(async move { crate::runs::stop_runs_of(&daemon, &id).await });
@@ -2357,11 +2827,14 @@ pub fn remind_integrated_due(daemon: &Arc<Daemon>) {
             let Ok(Some(session)) = daemon.read(|store| store.agent(&id)) else {
                 continue;
             };
+            // A pilot of another machine is told between its turns there, whatever its
+            // stand-in here says.
             let pilot_idle = session.launched_by.as_deref().is_some_and(|pilot| {
-                matches!(
-                    daemon.read(|store| store.agent(pilot)),
-                    Ok(Some(pilot)) if pilot.state == AgentState::Idle
-                )
+                crate::across::is_stand_in(pilot)
+                    || matches!(
+                        daemon.read(|store| store.agent(pilot)),
+                        Ok(Some(pilot)) if pilot.state == AgentState::Idle
+                    )
             });
             if pilot_idle {
                 remind_once(&daemon, &session).await;
@@ -2399,15 +2872,33 @@ async fn remind_once(daemon: &Arc<Daemon>, session: &Agent) {
             return;
         }
     };
+    // The pilot's workspace tool reaches its own project's workspaces: a session led from another
+    // project is stopped, and its workspace is left to that session and its project (a workspace
+    // of the same name in the pilot's project is none of this one).
+    let across = matches!(
+        daemon.read(|store| store.agent(pilot)),
+        Ok(Some(pilot)) if pilot.project != session.project
+    );
+    let text = match across {
+        true => format!(
+            "{} reported and its branch is in {branch}: stop it. Its workspace {workspace} is in \
+             project {}, which your workspace tool does not reach: it is that session's, or that \
+             project's, to remove, never one of yours",
+            named(session),
+            session.project
+        ),
+        false => format!(
+            "{} reported and its branch is in {branch}: stop it and remove its workspace?",
+            named(session)
+        ),
+    };
+    // A pilot of another machine is told there, through its stand-in here.
     deliveries::deliver(
         daemon,
         pilot,
         LED_INTEGRATED,
         Some(id),
-        &format!(
-            "{} reported and its branch is in {branch}: stop it and remove its workspace?",
-            named(session)
-        ),
+        &text,
         approval::BETWEEN_TURNS,
     );
 }
@@ -2422,13 +2913,13 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if agent.state.is_final() {
         return;
     }
-    if agent.parent.is_none() {
-        crate::subscriptions::turn_ended(daemon, &agent);
+    if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
+        crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         remind_integrated(daemon, &agent);
         return;
     }
     if agent.reported_at.is_some() {
-        stop_tree(daemon, id, "it reported");
+        stop_tree(daemon, id, REPORTED);
         return;
     }
     // A cancelled turn is followed by what cancelled it.
@@ -2501,10 +2992,13 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
     let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) else {
         return;
     };
-    if agent.parent.is_none() {
+    // A child an agent of another machine launched has no parent here, and is a child.
+    if agent.parent_here().is_none() && agent.depth == 0 {
         return;
     }
     if let Some(brief) = &agent.brief {
+        // Given again as at its start: a brief from another machine is masked with this place.
+        let brief = crate::across::masked_for(daemon, &agent, brief, false);
         deliveries::deliver(
             daemon,
             id,
@@ -2524,8 +3018,8 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
 pub fn end_late_reporters(daemon: &Arc<Daemon>) {
     let late = now_ms().saturating_sub(REPORT_GRACE_MS);
     for agent in daemon.read(Store::live_agents).unwrap_or_default() {
-        if agent.parent.is_some() && agent.reported_at.is_some_and(|at| at < late) {
-            stop_tree(daemon, &agent.id, "it reported");
+        if agent.parent_here().is_some() && agent.reported_at.is_some_and(|at| at < late) {
+            stop_tree(daemon, &agent.id, REPORTED);
         }
     }
 }
@@ -2537,10 +3031,9 @@ pub fn root_of(daemon: &Daemon, id: &str) -> String {
     let mut id = id.to_owned();
     for _ in 0..=DEPTH_LIMIT + 8 {
         match daemon.read(|store| store.agent(&id)).ok().flatten() {
-            Some(Agent {
-                parent: Some(parent),
-                ..
-            }) => id = parent,
+            Some(agent) if agent.parent_here().is_some() => {
+                id = agent.parent_here().unwrap_or_default().to_owned()
+            }
             _ => break,
         }
     }
@@ -2553,7 +3046,7 @@ pub fn root_of(daemon: &Daemon, id: &str) -> String {
 /// whose agent said it resumes or loads sessions, and that opened one. Flottille forgets it
 /// `KEPT_MS` after the root ended (`forget_kept_sessions`).
 pub fn keeps_session(agent: &Agent) -> bool {
-    agent.state.is_final() && agent.parent.is_none() && agent.reopens && agent.native_id.is_some()
+    agent.state.is_final() && !agent.is_child() && agent.reopens && agent.native_id.is_some()
 }
 
 /// How long an ended root's session is kept to be resumed: 7 days.
@@ -2588,6 +3081,10 @@ pub fn resume_refusal(daemon: &Daemon, agent: &Agent) -> Option<&'static str> {
 /// An agent as a list shows it: without its instructions and its brief.
 pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
     let runs = providers::agent_named(daemon, agent);
+    // What it holds and the subject last said of it, read once for both.
+    let (held, said) = daemon
+        .read(|store| store.agent_subject(&agent.id))
+        .unwrap_or((Value::Null, Value::Null));
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -2606,13 +3103,17 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "titled_by": agent.titled_by,
         "project": agent.project,
         "workspace": agent.workspace,
-        "parent": agent.parent,
+        // A list holds this machine's tree: a child of another machine's agent is a root of it,
+        // its parent there said by `launched_from` (`agent.show` names its stand-in).
+        "parent": agent.parent_here(),
         "launched_by": agent.launched_by,
         // The agent that leads it (`docs/tools.md`, "Sessions an agent starts"); `null` for a
         // session handed to the user.
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
+        // The agent of another machine that started it here (`launches::launched_from_shown`).
+        "launched_from": crate::launches::launched_from_shown(daemon, &agent.id),
         "depth": agent.depth,
         "epoch": agent.epoch,
         "state": agent.state,
@@ -2622,6 +3123,9 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "exchanged_at": agent.exchanged_at,
         "ended_at": agent.ended_at,
         "waiting_on_answer": agent.waiting_on_answer,
+        // At rest, it waits on a person through a subscription (`blocked`): who, what for,
+        // since when; `null` otherwise.
+        "blocked": crate::blocked::of(daemon, agent),
         "gate_mode": crate::judge::mode(daemon, &agent.id),
         "resumable": agent.state.is_final() && resume_refusal(daemon, agent).is_none(),
         "stopping": agent.state.is_final() && agents::stopping(daemon, &agent.id),
@@ -2635,6 +3139,12 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "compacting": crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown(daemon, agent),
+        // What it is about, derived from what it took in hand and kept as last said
+        // (`subject::said`): `null` while it held nothing.
+        "subject": crate::subject::said(daemon, agent, said),
+        // The last run its tree followed that ended, a session's root alone keeping one
+        // (`forge::followed`): `null` while none ended.
+        "run": held["run"],
     })
 }
 
@@ -2673,11 +3183,39 @@ pub const TREES_PAGE: usize = 20;
 /// page before. `more` says whether roots follow, `hidden` how many ended roots a live-only
 /// listing leaves out.
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
-    let mut roots: Vec<Agent> = daemon
-        .read(Store::agents)?
-        .into_iter()
-        .filter(|agent| agent.parent.is_none())
+    let all = daemon.read(Store::agents)?;
+    let by_id: std::collections::HashMap<&str, &Agent> =
+        all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
+    fn root_in<'a>(
+        by_id: &std::collections::HashMap<&str, &'a Agent>,
+        agent: &'a Agent,
+    ) -> &'a Agent {
+        let mut at = agent;
+        while let Some(parent) = at.parent_here().and_then(|id| by_id.get(id)) {
+            at = parent;
+        }
+        at
+    }
+    let listed = |agent: &Agent| {
+        agent.parent_here().is_none()
+            && asked.project.as_ref().is_none_or(|p| &agent.project == p)
+            && (asked.ended || !agent.state.is_final())
+    };
+    // A session an agent of this machine leads is in its launcher's tree, not a root of its own,
+    // when that tree is listed here: else it is one, so that what it needs is still said (#1537).
+    let held = |agent: &Agent| {
+        agent.led
+            && agent
+                .launched_by
+                .as_deref()
+                .and_then(|launcher| by_id.get(launcher))
+                .is_some_and(|launcher| listed(root_in(&by_id, launcher)))
+    };
+    let mut roots: Vec<Agent> = all
+        .iter()
+        .filter(|agent| agent.parent_here().is_none() && !held(agent))
         .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
+        .cloned()
         .collect();
     // The store gives them oldest first.
     roots.reverse();
@@ -2712,7 +3250,7 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
 
 /// A root whose question waits for the user's answer; a root that ended waits for nothing.
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none()
+    agent.parent_here().is_none()
         && agent.waiting_on_answer
         && !agent.state.is_final()
         && !waits_on_pilot(daemon, agent)
@@ -2720,7 +3258,7 @@ pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
 
 /// The questions a led session asked its pilot that wait for its answer, the oldest first.
 pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
-    if agent.parent.is_some() || !agent.waiting_on_answer || agent.state.is_final() {
+    if agent.parent_here().is_some() || !agent.waiting_on_answer || agent.state.is_final() {
         return Ok(Vec::new());
     }
     unanswered_to(daemon, &agent.id, "pilot")
@@ -2728,7 +3266,7 @@ pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fai
 
 /// Whether the root's last question went to its pilot rather than to the user.
 fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none()
+    agent.parent_here().is_none()
         && daemon
             .read(|store| store.last_agent_events(&agent.id, "agent.asked", 1))
             .is_ok_and(|asked| {
@@ -2771,10 +3309,24 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         })
     };
     let limit = last("agent.replaced")?.max(last("agent.resumed")?);
-    let taken: Vec<_> = daemon
-        .read(|store| store.last_deliveries_of(id, answers, 64))?
+    let mut taken = daemon.read(|store| store.last_deliveries_of(id, answers, 64))?;
+    // The user answers a question to the pilot from its card too, that ask alone (#1537).
+    if to == "pilot" {
+        taken.extend(
+            daemon
+                .read(|store| store.last_deliveries_of(id, "user", 64))?
+                .into_iter()
+                .filter(|delivery| question::answered_ask(&delivery.id).is_some()),
+        );
+    }
+    let taken: Vec<_> = taken
         .into_iter()
-        .filter(|delivery| matches!(delivery.state.as_str(), "sending" | "sent"))
+        // A pilot's answer still queued, the session busy, answers too: it reaches the session
+        // whatever becomes of the pilot's machine.
+        .filter(|delivery| {
+            matches!(delivery.state.as_str(), "sending" | "sent")
+                || (to == "pilot" && delivery.state == "queued")
+        })
         .collect();
     // When the newest answer the root took was written: a message of the user's, or for a
     // question to its pilot, a `session_send` of that pilot, whose key names it. An answer from
@@ -2784,8 +3336,8 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
             .iter()
             .filter(|delivery| {
                 to != "pilot"
-                    || pilot
-                        .is_some_and(|pilot| delivery.id.starts_with(&format!("session-{pilot}-")))
+                    || delivery.kind == "user"
+                    || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
             })
             .filter(|delivery| {
                 question::answered_ask(&delivery.id).is_none_or(|asked| asked == seq)
@@ -2817,6 +3369,12 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         .collect())
 }
 
+/// Whether the delivery `id` is a `session_send` of `pilot`: of it here, or of it on another
+/// machine through its stand-in here (`<pilot>@<machine's key>`).
+pub fn written_by(id: &str, pilot: &str) -> bool {
+    id.starts_with(&format!("session-{pilot}-")) || id.starts_with(&format!("session-{pilot}@"))
+}
+
 /// The id of a delivery that answers the ask of `seq` alone (`agent.answer`).
 pub fn answer_id(seq: u64) -> String {
     question::answer_id(seq, &flottille_core::agent::new_id().unwrap_or_default())
@@ -2835,22 +3393,70 @@ pub fn answered(daemon: &Daemon, id: &str, why: &str) {
     });
 }
 
+/// Whether `agent` is a lasting launch of `launcher`: a session it leads, which its tree holds as
+/// its child (`docs/remote.md`, "Machines are one", point 6).
+fn launched_lasting(agent: &Agent, launcher: &str) -> bool {
+    agent.led && agent.parent_here().is_none() && agent.launched_by.as_deref() == Some(launcher)
+}
+
+/// The marks a node's `attention` says, the most urgent first.
+const ATTENTION: [&str; 3] = ["needs_user", "running", "waiting"];
+
+/// The text of the last question `agent` asked, cut short: what a node says a child or a led
+/// session asks its launcher while it waits on it.
+fn last_question(daemon: &Daemon, agent: &str) -> Option<String> {
+    let asked = daemon
+        .read(|store| store.last_agent_events(agent, "agent.asked", 1))
+        .ok()?;
+    let question = asked.first()?.data["question"].as_str()?.trim().to_owned();
+    (!question.is_empty()).then(|| cut(&question, ASKS_CHARS))
+}
+
+/// How long the short text of a question a node says is, at most.
+const ASKS_CHARS: usize = 120;
+
 /// The agent's whole tree, from its root, each agent before its children: what it does, whom it
 /// waits on (a child on its parent, never on the user), and for the root, whether a request of
-/// its tree waits for the user.
+/// its tree waits for the user. The sessions an agent of it leads are its children too, with
+/// their own trees, at any depth (#1537); each node says the most urgent mark of what is under it
+/// (`attention`: `needs_user`, `running` or `waiting`, the agent that has it and why), and what
+/// it asks its launcher while it waits on it (`asks`).
 pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     let root = root_of(daemon, &agent.id);
     let user_requests = daemon.read(|store| store.pending_requests(approval::USER))?;
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
+    let all = daemon.read(Store::agents)?;
+    // The agents in tree order, each with the node it sits under.
+    let mut nodes: Vec<(Agent, Option<String>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<(String, Option<String>)> = vec![(root, None)];
+    while let Some((id, under)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let Some(agent) = daemon.read(|store| store.agent(&id))? else {
             continue;
         };
+        let children = daemon.read(|store| store.children(&agent.id))?;
+        let lasting = all.iter().filter(|a| launched_lasting(a, &agent.id));
+        let below: Vec<String> = children
+            .into_iter()
+            .map(|child| child.id)
+            .chain(lasting.map(|a| a.id.clone()))
+            .collect();
+        stack.extend(
+            below
+                .into_iter()
+                .rev()
+                .map(|child| (child, Some(agent.id.clone()))),
+        );
+        nodes.push((agent, under));
+    }
+    let mut out = Vec::new();
+    for (agent, under) in nodes {
         let asking = !daemon
             .read(|store| store.pending_requests_of(&agent.id))?
             .is_empty();
-        let waiting_on = match (&agent.parent, asking || agent.waiting_on_answer) {
+        let waiting_on = match (agent.parent_here(), asking || agent.waiting_on_answer) {
             // Between turns with a subscription open: it waits for what happens outside.
             (_, false)
                 if !matches!(agent.state, AgentState::Working | AgentState::Starting)
@@ -2864,14 +3470,14 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             (None, true) if !asking && waits_on_pilot(daemon, &agent) => "pilot".into(),
             (None, true) => "user".into(),
         };
-        let needs_user = agent.parent.is_none()
+        let needs_user = agent.parent_here().is_none()
             && (asks_the_user(daemon, &agent)
                 || user_requests
                     .iter()
                     .any(|request| root_of(daemon, &request.agent) == agent.id));
         // What the user wrote to the root while it worked, not sent yet: the window shows it
         // waiting until the root reads it.
-        let queued: Vec<Value> = match agent.parent {
+        let queued: Vec<Value> = match agent.parent_here() {
             Some(_) => Vec::new(),
             None => daemon
                 .read(|store| store.deliveries(&agent.id, "queued"))?
@@ -2894,6 +3500,29 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
                 })
                 .collect(),
         };
+        // Its own mark: what it asks of the user (a request held for the user, a question to
+        // them), else that it works, else that it waits on someone (its launcher, a
+        // subscription).
+        let own = match () {
+            _ if agent.state.is_final() => None,
+            _ if asking_user(&agent.id, &user_requests) => Some(("needs_user", "a request")),
+            _ if asks_the_user(daemon, &agent) => Some(("needs_user", "a question")),
+            _ if matches!(agent.state, AgentState::Working | AgentState::Starting) => {
+                Some(("running", ""))
+            }
+            _ if !waiting_on.is_null() => Some(("waiting", "")),
+            _ => None,
+        };
+        let asks = match waiting_on.as_str() {
+            Some("parent" | "pilot") => last_question(daemon, &agent.id),
+            _ => None,
+        };
+        // The questions it asked its launcher, with their answers to choose: the user may answer
+        // them too (`agent.answer`).
+        let launcher_questions = match waiting_on.as_str() {
+            Some(to @ ("parent" | "pilot")) => unanswered_to(daemon, &agent.id, to)?,
+            _ => Vec::new(),
+        };
         out.push(json!({
             "agent": summary(daemon, &agent),
             "doing": doing(daemon, &agent),
@@ -2904,16 +3533,190 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             "context_tokens": context_tokens(daemon, &agent).map(|(used, _)| used),
             "queued": queued,
             "extensions": crate::extensions::facts(daemon, &agent.id),
+            "attention": own.map(|(state, why)| json!({"state": state, "agent": agent.id, "why": why})),
+            "asks": asks,
+            "launcher_questions": launcher_questions,
+            "under": under,
         }));
-        let children = daemon.read(|store| store.children(&agent.id))?;
-        stack.extend(children.into_iter().rev().map(|child| child.id));
+    }
+    // Each node takes the most urgent mark under it, from the leaves up: the first in tree order
+    // at the same urgency, its own before its children's. A session holds what its lasting
+    // launches need of the user too.
+    for at in (0..out.len()).rev() {
+        let Some(under) = out[at]["under"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(up) = out
+            .iter()
+            .position(|entry| entry["agent"]["id"] == under.as_str())
+        else {
+            continue;
+        };
+        let rank = |attention: &Value| {
+            attention["state"]
+                .as_str()
+                .and_then(|state| ATTENTION.iter().position(|known| *known == state))
+                .unwrap_or(ATTENTION.len())
+        };
+        let below = out[at]["attention"].clone();
+        if rank(&below) < rank(&out[up]["attention"]) {
+            out[up]["attention"] = below.clone();
+        }
+        if below["state"] == "needs_user" && out[up]["agent"]["parent"].is_null() {
+            out[up]["needs_user"] = true.into();
+        }
+    }
+    for entry in &mut out {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.remove("under");
+        }
     }
     Ok(out)
 }
 
+/// Whether a request of `agent` waits for the user.
+fn asking_user(agent: &str, user_requests: &[Request]) -> bool {
+    user_requests.iter().any(|request| request.agent == agent)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A child an agent of another machine launched here, as the store keeps it: no parent, one
+    /// below that agent's depth.
+    pub(crate) fn a_child_of_another_machine() -> Agent {
+        Agent {
+            depth: 1,
+            role: "worker".into(),
+            ..crate::daemon::tests::an_agent("c1")
+        }
+    }
+
+    /// A daemon on temporary folders and a throwaway store holding `agent`.
+    pub(crate) fn a_daemon_with(dir: &std::path::Path, agent: &Agent) -> Arc<Daemon> {
+        let paths = flottille_core::paths::Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_agent(agent, ("agent.created", json!({})))
+            .unwrap();
+        let projects = projects::Projects::open(&paths).unwrap();
+        Arc::new(Daemon::new(&paths, store, projects, 0, None))
+    }
+
+    #[tokio::test]
+    async fn a_child_of_another_machine_s_agent_starts_no_session_even_given_the_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = a_child_of_another_machine();
+        let daemon = a_daemon_with(dir.path(), &child);
+
+        for kind in ["led", "handed"] {
+            let launched = launch(
+                &daemon,
+                &child,
+                json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+            )
+            .await;
+            assert!(
+                matches!(&launched, Err(Outcome::Refused(why)) if why == crate::actions::CHILD_ROOTS),
+                "{kind}"
+            );
+        }
+        // Nor does it pilot an extension's agents: it is no session.
+        let piloted = launch_for_extension(
+            &daemon,
+            "review",
+            &child,
+            "pilot",
+            "Review",
+            "Read the change.",
+            String::new(),
+            providers::Asked {
+                provider: None,
+                model: None,
+                effort: None,
+            },
+            None,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            piloted.message.contains("cannot have children"),
+            "{}",
+            piloted.message
+        );
+        assert_eq!(daemon.read(Store::agents).unwrap().len(), 1);
+    }
+
+    /// The agent `c1` of `a_daemon_with` says `pieces` (text, message id), an event of the
+    /// daemon's own recorded after each of the first `between` of them: the numbers of its
+    /// pieces then skip, as they do when anything else of the daemon is recorded meanwhile.
+    fn said_with_the_daemon_recording(
+        daemon: &Daemon,
+        pieces: &[(&str, Option<&str>)],
+        between: usize,
+    ) {
+        for (at, (text, id)) in pieces.iter().enumerate() {
+            let mut data = json!({"text": text});
+            if let Some(id) = id {
+                data["message_id"] = (*id).into();
+            }
+            daemon
+                .write(|store| {
+                    let event = store.append_agent_event("c1", "agent.message", data, true)?;
+                    Ok(((), Some(event)))
+                })
+                .unwrap();
+            if at < between {
+                daemon
+                    .write(|store| {
+                        let event = store.append_event("remote.connected", json!({}))?;
+                        Ok(((), Some(event)))
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_whose_pieces_the_daemon_s_own_events_part_is_one_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        // What `agents::Speech` records of one reply when the daemon holds the end of it back: the
+        // settled part, then the held part at the turn's end, and the daemon recorded something
+        // else of its own between them.
+        said_with_the_daemon_recording(
+            &daemon,
+            &[("The export is ", None), ("finished, CSV and JSON.", None)],
+            1,
+        );
+
+        assert_eq!(
+            last_messages_after(&daemon, "c1", 0),
+            ["The export is finished, CSV and JSON."]
+        );
+    }
+
+    #[test]
+    fn two_messages_of_the_agent_with_an_event_of_its_own_between_stay_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        said_with_the_daemon_recording(&daemon, &[("First.", None)], 0);
+        daemon
+            .write(|store| {
+                let event = store.append_agent_event("c1", "agent.tool_call", json!({}), true)?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+        said_with_the_daemon_recording(&daemon, &[("Second.", None)], 0);
+
+        assert_eq!(last_messages_after(&daemon, "c1", 0), ["First.", "Second."]);
+    }
 
     #[test]
     fn a_duration_is_said_in_its_unit() {

@@ -3,7 +3,7 @@
 //! ready, reviewers, labels and a base. The forge is the fake `gh` and `bkt`; the remotes are
 //! throwaway bare repositories; every write is held for the user and done once they allow it.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -506,6 +506,57 @@ fn create_refuses_delete_branch_on_merge_for_a_branch_it_would_not_delete() {
     let mcp = agent(&user);
     refused(&write(&user, &mcp, create), "the workspace other is on it");
     assert!(bkt_starting(&user, "pr create").is_empty());
+}
+
+#[test]
+fn a_pull_request_is_opened_with_its_reviewers_on_bitbucket() {
+    // Asked at creation, not by an edit afterwards: one `bkt pr create`, no `pr edit` (#1042).
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "", "");
+    user.bkt_script(cloud_script());
+    let mcp = agent(&user);
+
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "create", "repository": ".", "title": "Login",
+            "reviewers": ["carol", "bob"]}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(bkt_starting(&user, "pr edit").is_empty());
+    assert_eq!(
+        bkt_starting(&user, "pr create"),
+        [
+            "pr create --context cloud --workspace acme --repo app --source app/login --target \
+             main --title Login --description  --reviewer carol --reviewer bob"
+        ]
+    );
+}
+
+#[test]
+fn a_pull_request_is_opened_with_its_reviewers_on_github() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "");
+    user.gh_script(github_pulls());
+    let mcp = agent(&user);
+
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "create", "repository": ".", "title": "Login",
+            "reviewers": ["carol", "bob"]}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(gh_starting(&user, "pr edit").is_empty());
+    assert_eq!(
+        gh_starting(&user, "pr create"),
+        [
+            "pr create -R github.com/acme/app --head app/login --base main --title Login \
+             --body  --reviewer carol --reviewer bob"
+        ]
+    );
 }
 
 #[test]
@@ -1321,10 +1372,6 @@ fn an_edit_that_changes_nothing_is_refused_and_misplaced_arguments_before_the_ga
              create",
         ),
         (
-            json!({"action": "create", "title": "T", "base": "main"}),
-            "refused: forge create takes no base: base is for edit",
-        ),
-        (
             json!({"action": "edit", "number": 12, "title": "T", "delete_branch": true}),
             "refused: forge edit takes no delete_branch: delete_branch is for close and merge",
         ),
@@ -1959,6 +2006,174 @@ fn a_github_user_list_is_read_past_its_first_page() {
     assert!(answer.error, "{}", answer.text);
     assert!(
         answer.text.contains("did you mean Bob Roe (broe)?"),
+        "{}",
+        answer.text
+    );
+}
+
+// After a change that may start checks, the answer says what the forge shows (#1045,
+// `docs/tools.md`, "The forge"): the checks that started since it, or that none did. The wait
+// before the read is `FLOTTILLE_CHECKS_WAIT_MS`, none in these tests.
+
+/// A running check run of GitHub's rollup.
+fn running_check(name: &str) -> Value {
+    json!({"__typename": "CheckRun", "name": name, "status": "IN_PROGRESS", "conclusion": "",
+        "startedAt": "2030-01-01T00:00:10Z"})
+}
+
+#[test]
+fn an_edit_says_no_check_started() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "");
+    // The repository's workflows ignore a title edit: nothing new in the rollup, where a check of
+    // the old head, already passing, shows.
+    user.gh_script(github_pulls());
+    let mcp = agent(&user);
+
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "number": 12, "title": "feat: login"}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    for said in [
+        "Pull request #12 of acme/app was changed.",
+        "No check started since the change",
+        "do not wait for one",
+    ] {
+        assert!(answer.text.contains(said), "{said:?} in {}", answer.text);
+    }
+    assert!(!answer.text.contains("Checks started"), "{}", answer.text);
+}
+
+#[test]
+fn an_edit_says_the_checks_that_started() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "");
+    let mut script = github_pulls();
+    script["edit_starts"] = json!({"acme/app": {"12": [running_check("test")]}});
+    user.gh_script(script);
+    let mcp = agent(&user);
+
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "number": 12, "base": "main", "title": "feat: login"}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("Checks started since the change: test (running)."),
+        "{}",
+        answer.text
+    );
+    // `build` passed for the old head: it did not start since.
+    assert!(!answer.text.contains("build"), "{}", answer.text);
+    assert!(!answer.text.contains("No check started"), "{}", answer.text);
+}
+
+#[test]
+fn an_edit_on_bitbucket_says_whether_checks_started() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "", "");
+    user.bkt_script(cloud_script());
+    let mcp = agent(&user);
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "number": 12, "title": "feat: login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("No check started since the change"),
+        "{}",
+        answer.text
+    );
+
+    let user = User::with_fake_agent().with_fake_bkt();
+    on_bitbucket(&user, "", "");
+    let mut script = cloud_script();
+    script["edit_starts"] =
+        json!({"acme/app": {"12": [{"state": "INPROGRESS", "name": "deploy"}]}});
+    user.bkt_script(script);
+    let mcp = agent(&user);
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "number": 12, "title": "feat: login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("Checks started since the change: deploy (running)."),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn a_reopen_says_the_checks_that_started_or_that_none_did() {
+    let closed = |starts: Value| {
+        let user = User::with_fake_agent().with_fake_gh();
+        on_github(&user, "", "");
+        let mut script = github_pulls();
+        script["pulls"]["acme/app"]["app/login"]["state"] = json!("CLOSED");
+        script["edit_starts"] = starts;
+        user.gh_script(script);
+        let mcp = agent(&user);
+        write(&user, &mcp, json!({"action": "reopen", "number": 12}))
+    };
+
+    let none = closed(json!({}));
+    assert!(none.text.contains("was reopened"), "{}", none.text);
+    assert!(
+        none.text.contains("No check started since the change"),
+        "{}",
+        none.text
+    );
+
+    let started = closed(json!({"acme/app": {"12": [running_check("test")]}}));
+    assert!(
+        started
+            .text
+            .contains("Checks started since the change: test (running)."),
+        "{}",
+        started.text
+    );
+}
+
+#[test]
+fn a_change_whose_checks_cannot_be_read_says_so_and_is_still_done() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user, "", "");
+    let mut script = github_pulls();
+    // The state is read before the change, then the checks: the second read fails.
+    script["view_fail_after_write"] = json!({"acme/app": "HTTP 502: Bad Gateway"});
+    user.gh_script(script);
+    let mcp = agent(&user);
+
+    let answer = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "number": 12, "title": "feat: login"}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .contains("Pull request #12 of acme/app was changed."),
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer
+            .text
+            .contains("Whether checks started could not be read"),
         "{}",
         answer.text
     );

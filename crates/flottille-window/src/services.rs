@@ -12,7 +12,7 @@ use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, Confirm, Drawer, EmptyLine, Field, Icon, LabelledLine, ListCard, ListRow, Listing,
-    Menu, Modal, PageHeader, Placement, Section, Switch, Toast, Type, enter, fade, palette,
+    Menu, PageHeader, Palette, Placement, Section, Switch, Toast, Type, enter, fade, icon, palette,
     presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
@@ -27,13 +27,12 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
+    boxed, line_field, menu_of, optional_line, perform_later, problem_line, section_blocks, spaced,
+    stack,
 };
 use crate::runs::{CommandOutput, CommandPanel, address_link, ready_mark};
-use crate::shell::Shell;
 use crate::tasks::{
-    AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line,
-    ready_and_url, toggle_name,
+    AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
 };
 
 /// How often the open output is read again.
@@ -62,6 +61,11 @@ pub struct ServiceInfo {
     pub needs_stopped: Vec<String>,
     /// The projects whose tasks need it, each with those tasks.
     pub needed_by: Vec<(String, Vec<String>)>,
+    /// Of those tasks, the ones that run now: their projects and names.
+    pub running: Vec<(String, String)>,
+    /// What runs now and needs it, in words (`app's api`, `the service file`): stopping it asks
+    /// first.
+    pub needed_now: Vec<String>,
 }
 
 impl ServiceInfo {
@@ -91,7 +95,42 @@ impl ServiceInfo {
                     (project, names_of(&needed["tasks"]))
                 })
                 .collect(),
+            running: value["needed_by"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|needed| {
+                    let project = needed["project"].as_str().unwrap_or_default().to_owned();
+                    names_of(&needed["running"])
+                        .into_iter()
+                        .map(move |task| (project.clone(), task))
+                })
+                .collect(),
+            needed_now: names_of(&value["needed_now"]),
         }
+    }
+
+    /// Whether the project's task runs now.
+    pub fn task_runs(&self, project: &str, task: &str) -> bool {
+        self.running.iter().any(|(p, t)| p == project && t == task)
+    }
+
+    /// The projects whose tasks need it, those that run marked: `app (api running, web)`.
+    pub fn needed_running_said(&self) -> String {
+        self.needed_by
+            .iter()
+            .map(|(project, tasks)| {
+                let tasks: Vec<String> = tasks
+                    .iter()
+                    .map(|task| match self.task_runs(project, task) {
+                        true => format!("{task} running"),
+                        false => task.clone(),
+                    })
+                    .collect();
+                format!("{project} ({})", tasks.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// Whether Flottille runs it now: it can be stopped.
@@ -142,6 +181,8 @@ struct Fields {
     name: Entity<InputState>,
     line: Entity<InputState>,
     folder: Entity<InputState>,
+    /// What the picker of needs searches the services with.
+    needs: Entity<InputState>,
     ready: ReadyFields,
 }
 
@@ -154,8 +195,8 @@ pub struct ServiceForm {
     /// The flags, the needs and the kinds of ready and address the form shows.
     shown: ServiceInfo,
     fields: Option<Fields>,
-    /// The other services, which it may need.
-    services: Vec<String>,
+    /// The other services, which it may need, each with its command line.
+    services: Vec<(String, String)>,
     saving: bool,
     form_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -195,6 +236,16 @@ impl ServiceForm {
         self.fields.as_ref().map(|f| &f.folder)
     }
 
+    /// The field the picker of needs searches the services with.
+    pub fn needs_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|f| &f.needs)
+    }
+
+    /// The services the form says it needs, in the order they were added.
+    pub fn needs(&self) -> &[String] {
+        &self.shown.needs
+    }
+
     pub fn ready_field(&self, kind: ReadyKind) -> Option<&Entity<InputState>> {
         let at = ReadyKind::ALL.iter().position(|k| *k == kind)?;
         self.fields.as_ref().map(|f| &f.ready.ready[at])
@@ -210,6 +261,7 @@ impl ServiceForm {
             let name = line_field("mongo", window, cx);
             let line = line_field("docker compose up", window, cx);
             let folder = line_field("~/tools/docker/mongo", window, cx);
+            let needs = line_field("Add a service…", window, cx);
             let ready = ReadyFields::new(true, window, cx);
             // Typing clears what a refusal said.
             for input in [&name, &line, &folder].into_iter().chain(ready.inputs()) {
@@ -224,6 +276,7 @@ impl ServiceForm {
                 name,
                 line,
                 folder,
+                needs,
                 ready,
             });
         }
@@ -234,7 +287,7 @@ impl ServiceForm {
     fn open(
         &mut self,
         info: Option<&ServiceInfo>,
-        services: Vec<String>,
+        services: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -253,6 +306,7 @@ impl ServiceForm {
             field.update(cx, |f, cx| f.set_value(text, window, cx));
         }
         fields.ready.fill(&shown.ready, &shown.url, window, cx);
+        fields.needs.update(cx, |f, cx| f.set_value("", window, cx));
         let focus = if info.is_some() {
             &fields.line
         } else {
@@ -280,8 +334,8 @@ impl ServiceForm {
         cx.notify();
     }
 
-    fn toggle_need(&mut self, service: &str, cx: &mut Context<Self>) {
-        toggle_name(&mut self.shown.needs, service);
+    fn set_needs(&mut self, needs: Vec<String>, cx: &mut Context<Self>) {
+        self.shown.needs = needs;
         cx.notify();
     }
 
@@ -352,12 +406,11 @@ impl Render for ServiceForm {
             Some(Some(name)) => format!("Service {name}"),
             _ => "New service".to_owned(),
         };
-        let modal = Modal::new("service-modal", title)
+        let modal = crate::dialogs::modal("service-modal", title, self.editing.is_some(), cx)
             .sentence(
                 "A program of the machine every project shares: run once, started by the tasks \
                  that need it. Never through a shell.",
             )
-            .open(self.editing.is_some())
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -385,6 +438,7 @@ impl Render for ServiceForm {
         )
         .hint("Each start by an agent waits for you, or for the judge in Auto.")
         .on_click(cx.listener(|this, _, _, cx| this.toggle_ask(cx)));
+        let needs = fields.needs.clone();
         let body = div()
             .id("service-form")
             .flex()
@@ -395,29 +449,44 @@ impl Render for ServiceForm {
                     .flex_col()
                     .gap(space::LG)
                     .child(
-                        Field::new("service-name-field", "Name", name)
-                            .hint("Tasks and agents name it by this name."),
+                        Section::new("service-section-run", "What it runs")
+                            .tag("required")
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::LG)
+                                    .child(
+                                        Field::new("service-name-field", "Name", name)
+                                            .hint("Tasks and agents name it by this name."),
+                                    )
+                                    .child(Field::new(
+                                        "service-line-field",
+                                        "Command line",
+                                        boxed("service-line", Input::new(&fields.line), cx),
+                                    )),
+                            ),
                     )
-                    .child(Field::new(
-                        "service-line-field",
-                        "Command line",
-                        boxed("service-line", Input::new(&fields.line), cx),
-                    ))
+                    .child(optional_line("service-optional", cx))
                     .child(
-                        Field::new(
-                            "service-folder-field",
-                            "Folder",
-                            boxed("service-folder", Input::new(&fields.folder), cx),
-                        )
-                        .optional()
-                        .hint("Where it runs: absolute, or ~/…. The home when left empty."),
+                        Section::new("service-section-where", "Where it runs")
+                            .sentence("The home folder when left empty.")
+                            .child(
+                                Field::new(
+                                    "service-folder-field",
+                                    "Folder",
+                                    boxed("service-folder", Input::new(&fields.folder), cx),
+                                )
+                                .hint("Absolute, or ~/…"),
+                            ),
                     )
                     .child(needs_field(
                         "service",
+                        &needs,
                         Some(Ok(&self.services)),
                         original.as_deref().or(Some(self.shown.name.as_str())),
                         &self.shown.needs,
-                        |this: &mut Self, name, cx| this.toggle_need(name, cx),
+                        |this: &mut Self, needs, cx| this.set_needs(needs, cx),
                         cx,
                     ))
                     .child(ready_and_url(
@@ -430,16 +499,12 @@ impl Render for ServiceForm {
                         |this: &mut Self, kind, cx| this.choose_url(kind, cx),
                         cx,
                     ))
-                    .child(Field::new("service-kind", "When an agent starts it", ask)),
+                    .child(Section::new("service-section-agents", "Agents").child(ask)),
             )
-            .child(problem_line(
-                "service-error",
-                self.form_error.clone(),
-                space::LG,
-                cx,
-            ))
             .test_support();
-        modal.child(body).action(
+        // What a modal keeps in sight is a column without a gap: nothing to fold but the line.
+        let error = problem_line("service-error", self.form_error.clone(), px(0.), cx);
+        modal.child(body).kept(error).action(
             Button::primary(
                 "save-service",
                 if original.is_some() { "Save" } else { "Add" },
@@ -454,7 +519,7 @@ impl Render for ServiceForm {
 
 /// The services page, reached from the top bar: the machine's, not a project's.
 pub struct ServicesPage {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     listed: Option<Vec<ServiceInfo>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
@@ -467,6 +532,11 @@ pub struct ServicesPage {
     writing: Option<Writing>,
     /// The service whose removal is asked.
     confirming: Option<String>,
+    /// The service whose stop is asked, since something running needs it.
+    stopping: Option<String>,
+    /// The service the stop's confirmation names and what runs and needs it, kept while it
+    /// fades away.
+    stop_asked: (String, Vec<String>),
     /// What the confirmation names, kept while it fades away.
     asked: String,
     /// The services being started or stopped: their buttons wait.
@@ -481,10 +551,13 @@ pub struct ServicesPage {
     ticker: Option<Task<()>>,
     narrow: bool,
     scroll: ScrollHandle,
+    /// Every tunnel this machine carries to the runs of other machines, once the daemon said.
+    tunnels: Option<Vec<crate::tunnels::Tunnel>>,
+    tunnel_rows: Listing<crate::tunnels::Tunnel>,
 }
 
 impl ServicesPage {
-    pub fn new(shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, cx: &mut Context<Self>) -> Self {
         let this = cx.entity().downgrade();
         let form = cx.new(|_| ServiceForm::new(this.clone()));
         let panel = cx.new(|_| CommandPanel::new(this));
@@ -501,6 +574,8 @@ impl ServicesPage {
             writing: None,
             confirming: None,
             asked: String::new(),
+            stopping: None,
+            stop_asked: Default::default(),
             acting: HashSet::new(),
             panel,
             drawer,
@@ -509,6 +584,8 @@ impl ServicesPage {
             ticker: None,
             narrow: false,
             scroll: ScrollHandle::new(),
+            tunnels: None,
+            tunnel_rows: Listing::default(),
         }
     }
 
@@ -576,7 +653,137 @@ impl ServicesPage {
     pub fn opened(&mut self, cx: &mut Context<Self>) {
         self.rows = Listing::default();
         self.read(cx);
+        self.read_tunnels(cx);
         cx.notify();
+    }
+
+    /// Asks the daemon for the tunnels this machine carries: a command line or another window
+    /// opens some too.
+    fn read_tunnels(&self, cx: &mut App) {
+        crate::commands::perform_later(
+            &self.shell,
+            Command::Ask {
+                method: "tunnel.list".to_owned(),
+                params: json!({}),
+                then: crate::extensions::Then::Tunnels(crate::tunnels::Then::Listed),
+            },
+            cx,
+        );
+    }
+
+    /// Close: the daemon closes it, whoever opened it.
+    fn close_tunnel(&self, id: &str, cx: &mut App) {
+        crate::commands::perform_later(
+            &self.shell,
+            Command::Ask {
+                method: "tunnel.close".to_owned(),
+                params: json!({"tunnel": id}),
+                then: crate::extensions::Then::Tunnels(crate::tunnels::Then::Closed {
+                    id: id.to_owned(),
+                }),
+            },
+            cx,
+        );
+    }
+
+    /// What the daemon answered about the tunnels.
+    pub fn tunnels_answered(
+        &mut self,
+        then: crate::tunnels::Then,
+        answer: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match (then, answer) {
+            (crate::tunnels::Then::Listed, Ok(listed)) => {
+                let all: Vec<crate::tunnels::Tunnel> = listed["tunnels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(crate::tunnels::Tunnel::listed)
+                    .collect();
+                self.tunnel_rows.sync(
+                    all.iter().map(|tunnel| (tunnel.id.clone(), tunnel.clone())),
+                    cx.background_executor().now(),
+                    cx.reduce_motion(),
+                );
+                self.tunnels = Some(all);
+            }
+            (crate::tunnels::Then::Listed, Err(_)) => {}
+            (crate::tunnels::Then::Closed { .. }, Ok(_)) => self.read_tunnels(cx),
+            (crate::tunnels::Then::Closed { .. }, Err(why)) => {
+                toast(Toast::failure("Tunnel not closed").detail(why), cx);
+                self.read_tunnels(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The Tunnels section: what this machine carries, by machine, each with Close.
+    fn tunnels_section(&self, cx: &mut Context<Self>) -> Section {
+        let p = palette(cx);
+        let drawn: Vec<(String, Placement, crate::tunnels::Tunnel)> = self
+            .tunnel_rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut machines: Vec<String> = Vec::new();
+        for (_, _, tunnel) in &drawn {
+            if !machines.contains(&tunnel.machine) {
+                machines.push(tunnel.machine.clone());
+            }
+        }
+        let mut groups = stack(space::MD);
+        for machine in machines {
+            let mut list = ListCard::new(format!("tunnels-list-{machine}"));
+            for (key, placement, tunnel) in drawn.iter().filter(|(_, _, t)| t.machine == machine) {
+                let (this, id) = (cx.entity().downgrade(), tunnel.id.clone());
+                let row = ListRow::new(
+                    ElementId::Name(format!("tunnels-row-{key}").into()),
+                    tunnel.said(),
+                )
+                .mono()
+                .leading(icon(Icon::Service).size(px(14.)).text_color(p.faint))
+                .line(format!("Run {}, port {}", tunnel.run, tunnel.port))
+                .trailing(
+                    Button::quiet(
+                        ElementId::Name(format!("tunnels-row-{key}-close").into()),
+                        "Close",
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        this.update(cx, |this, cx| this.close_tunnel(&id, cx)).ok();
+                    }),
+                );
+                list = list.item(
+                    ElementId::Name(format!("tunnels-item-{key}").into()),
+                    *placement,
+                    row,
+                );
+            }
+            groups = groups.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("tunnels-machine-{machine}").into()))
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .aria_label(SharedString::from(machine.clone()))
+                            .child(SharedString::from(machine.clone()))
+                            .test_support(),
+                    )
+                    .child(list),
+            );
+        }
+        Section::new("tunnels", "Tunnels")
+            .count(self.tunnel_rows.len().to_string())
+            .sentence(
+                "What this machine carries to the runs of your other machines. Close one to free \
+                 its port.",
+            )
+            .child(groups)
     }
 
     /// Asks the daemon for the list.
@@ -602,9 +809,12 @@ impl ServicesPage {
     pub fn edit(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.listed.clone().unwrap_or_default();
         let info = name.and_then(|name| listed.iter().find(|s| s.name == name));
-        let names = listed.iter().map(|s| s.name.clone()).collect();
+        let services = listed
+            .iter()
+            .map(|s| (s.name.clone(), s.line.clone()))
+            .collect();
         self.form
-            .update(cx, |form, cx| form.open(info, names, window, cx));
+            .update(cx, |form, cx| form.open(info, services, window, cx));
     }
 
     fn write(&mut self, method: &'static str, params: Value, writing: Writing, cx: &mut App) {
@@ -660,32 +870,61 @@ impl ServicesPage {
 
     /// Starts the service, and what it needs first.
     pub fn start(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.act(name, true, cx);
+        self.act(name, true, false, cx);
     }
 
-    /// Stops the service. It asks nothing: it is the user who clicks.
+    /// Stops the service. Something running needs it: a confirmation asks first, which says
+    /// what goes on without it; nothing does: it asks nothing, it is the user who clicks.
     pub fn stop(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.act(name, false, cx);
+        let listed = self.listed.as_deref().unwrap_or_default();
+        let needed = listed
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.needed_now.clone())
+            .unwrap_or_default();
+        if !needed.is_empty() {
+            self.stopping = Some(name.to_owned());
+            self.stop_asked = (name.to_owned(), needed);
+            cx.notify();
+            return;
+        }
+        self.act(name, false, false, cx);
     }
 
-    fn act(&mut self, name: &str, start: bool, cx: &mut Context<Self>) {
+    /// The confirmation's Stop: stopped, whatever needs it.
+    fn stop_confirmed(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.stopping = None;
+        self.act(name, false, true, cx);
+    }
+
+    fn act(&mut self, name: &str, start: bool, force: bool, cx: &mut Context<Self>) {
         if !self.acting.insert(name.to_owned()) {
             return;
         }
         let name = name.to_owned();
-        perform_later(&self.shell, Command::ServiceAct { name, start }, cx);
+        perform_later(&self.shell, Command::ServiceAct { name, start, force }, cx);
         cx.notify();
     }
 
-    /// The daemon started or stopped the service, or refused with why: a toast says it.
+    /// The daemon started or stopped the service, or refused with why: a toast says it. A stop
+    /// refused because something running needs it (`needed`), which started since the list was
+    /// read, is asked in the confirmation instead, with what needs it as the daemon's data says.
     pub fn acted(
         &mut self,
         name: &str,
         start: bool,
         answer: Result<Value, String>,
+        needed: Option<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
         self.acting.remove(name);
+        if let (false, Some(needed)) = (start, needed) {
+            self.stopping = Some(name.to_owned());
+            self.stop_asked = (name.to_owned(), needed);
+            self.read(cx);
+            cx.notify();
+            return;
+        }
         let said = match (start, answer) {
             (true, Ok(answer)) => {
                 let started = names_of(&answer["started"]);
@@ -801,13 +1040,6 @@ impl ServicesPage {
                 panel.set_rows(&[row], cx);
                 panel.set(output, cx);
             });
-        }
-    }
-
-    /// Opens an address with the system's default handler.
-    pub fn open_link(&self, url: &str, cx: &App) {
-        if let Some(shell) = self.shell.upgrade() {
-            shell.read(cx).open_link(url);
         }
     }
 
@@ -945,23 +1177,18 @@ impl ServicesPage {
             lines.push(needs_line(id("needs"), &info.needs).into_any_element());
         }
         if !info.needed_by.is_empty() {
-            let said = info.needed_said();
+            let said = info.needed_running_said();
+            let value = self.needed_value(info, &p, window, cx);
             lines.push(
-                LabelledLine::new(
-                    id("needed"),
-                    Icon::Repository,
-                    "Needed by",
-                    SharedString::from(said.clone()),
-                )
-                .child(SharedString::from(said))
-                .into_any_element(),
+                LabelledLine::new(id("needed"), Icon::Repository, "Needed by", said)
+                    .child(value)
+                    .into_any_element(),
             );
         }
         // What comes and goes with its state unfolds and folds away.
-        let page = cx.entity().downgrade();
         let link_id = id("link");
         let address = info.address.as_ref().map(|url| {
-            let page = page.clone();
+            let run = info.run.clone();
             LabelledLine::new(
                 id("address"),
                 Icon::OpenInEditor,
@@ -972,11 +1199,7 @@ impl ServicesPage {
                 link_id.clone(),
                 url,
                 12.,
-                move |url, cx| {
-                    if let Some(page) = page.upgrade() {
-                        page.read(cx).open_link(url, cx);
-                    }
-                },
+                move |url, cx| crate::tunnels::open_address(run.as_deref(), url, cx),
                 window,
                 cx,
             ))
@@ -1087,29 +1310,149 @@ impl ServicesPage {
         row.on_click(cx.listener(move |this, _, window, cx| this.edit(Some(&edit), window, cx)))
     }
 
+    /// The projects whose tasks need the service, a running mark fading in beside each task that
+    /// runs now and out once it ends.
+    fn needed_value(
+        &self,
+        info: &ServiceInfo,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut projects: Vec<AnyElement> = Vec::new();
+        for (at, (project, tasks)) in info.needed_by.iter().enumerate() {
+            let mut pieces: Vec<AnyElement> = Vec::new();
+            pieces.push(SharedString::from(format!("{project} (")).into_any_element());
+            for (n, task) in tasks.iter().enumerate() {
+                let key = format!("service-running-{}-{project}-{task}", info.name);
+                let t = fade(
+                    ElementId::Name(format!("{key}-fade").into()),
+                    info.task_runs(project, task),
+                    HOVER,
+                    window,
+                    cx,
+                );
+                pieces.push(SharedString::from(task.clone()).into_any_element());
+                if t > 0.0 {
+                    pieces.push(
+                        div()
+                            .id(ElementId::Name(key.into()))
+                            // It opens its place as it fades in, and closes it as it fades out.
+                            .ml(px(4. * t))
+                            .w(px(6. * t))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(p.run)
+                            .opacity(t)
+                            .test_support()
+                            .into_any_element(),
+                    );
+                }
+                if n + 1 < tasks.len() {
+                    pieces.push(SharedString::from(", ").into_any_element());
+                }
+            }
+            pieces.push(SharedString::from(")").into_any_element());
+            if at + 1 < info.needed_by.len() {
+                pieces.push(SharedString::from(";").into_any_element());
+            }
+            projects.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .children(pieces)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .children(projects)
+            .into_any_element()
+    }
+
+    /// The confirmation of a stop that something running needs: its sentence names the service,
+    /// and what goes on without it is said once, in the list under it.
+    fn confirm_stop(&self, cx: &mut Context<Self>) -> Confirm {
+        let p = palette(cx);
+        let (name, needed) = self.stop_asked.clone();
+        let said = format!("What runs and needs {name} goes on without it:");
+        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let lines = needed.into_iter().enumerate().map(|(at, what)| {
+            let what = SharedString::from(what);
+            div()
+                .id(SharedString::from(format!("service-stopping-needed-{at}")))
+                .aria_label(what.clone())
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(div().size(px(6.)).rounded_full().bg(p.run))
+                .child(what)
+                .test_support()
+        });
+        crate::dialogs::confirm(
+            "service-stopping",
+            format!("Stop {name}?"),
+            self.stopping.is_some(),
+            cx,
+        )
+        .sentence(SharedString::from(said.clone()))
+        .action("Stop")
+        .child(
+            div()
+                .id("service-stopping-needed")
+                .aria_label(SharedString::from(said))
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .children(lines)
+                .test_support(),
+        )
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.stop_confirmed(&name, cx))
+                .ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.stopping = None;
+                    cx.notify();
+                })
+                .ok();
+        })
+    }
+
     /// The confirmation of a removal: one that tasks or services need cannot be done, and says
     /// which.
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let refused = self.removal_refused().map(SharedString::from);
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("service-removal", format!("Remove the service {name}?"))
-            .sentence("No task can need it any more, and it leaves services.toml.")
-            .action("Remove service")
-            .refused(refused)
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "service-removal",
+            format!("Remove the service {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence("No task can need it any more, and it leaves services.toml.")
+        .action("Remove service")
+        .refused(refused)
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 }
 
@@ -1192,14 +1535,16 @@ impl Render for ServicesPage {
             ));
         let pad = if self.narrow { space::LG } else { space::XXL };
         let key = |part: &str| ElementId::Name(format!("enter-services-{part}").into());
+        let has_tunnels = !self.tunnel_rows.is_empty();
+        let tunnels = self.tunnels_section(cx);
         let column = div()
             .w_full()
             .max_w(space::COLUMN)
             .flex()
             .flex_col()
-            .gap(space::XXL)
             .child(enter(key("header"), 0, header))
-            .child(enter(key("list"), 1, section));
+            .child(spaced(space::XXL, enter(key("list"), 1, section)))
+            .child(presence("tunnels-section-block", has_tunnels, tunnels).space(space::XXL));
         div()
             .id("services-page-frame")
             .relative()
@@ -1221,6 +1566,7 @@ impl Render for ServicesPage {
             )
             .child(self.form.clone())
             .child(self.confirm(cx))
+            .child(self.confirm_stop(cx))
             // A service's output slides in over the page, which keeps its scroll beneath it.
             .child(self.drawer.clone())
     }

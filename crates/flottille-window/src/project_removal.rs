@@ -7,18 +7,17 @@
 use crate::glyphs;
 use flottille_protocol::ShownWorkspace;
 use gpui_design_system::{
-    Confirm, Icon, LabelledLine, Skeleton, Switch, Toast, awaiting, caption, changing, enter,
-    presence, space, toast,
+    Icon, LabelledLine, Skeleton, Switch, Toast, awaiting, caption, changing, enter, presence,
+    space, toast,
 };
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, IntoElement, ParentElement, Render, Styled, WeakEntity,
-    Window, div, px,
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement, Render, Styled, Window, div,
+    px,
 };
 use serde_json::Value;
 
 use crate::actions::Command;
 use crate::commands::perform_later;
-use crate::shell::Shell;
 
 /// What `project.removal` says the removal would do.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,7 +46,7 @@ impl WorkspaceLoss {
         self.state != "clean"
     }
 
-    fn state_said(&self) -> &'static str {
+    pub(crate) fn state_said(&self) -> &'static str {
         match self.state.as_str() {
             "clean" => "clean",
             "uncommitted" => "uncommitted changes",
@@ -94,7 +93,7 @@ impl Removal {
 }
 
 pub struct ProjectRemoval {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     open: bool,
     /// How many reads were asked: an answer to an older one is dropped.
@@ -106,7 +105,7 @@ pub struct ProjectRemoval {
 }
 
 impl ProjectRemoval {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -402,9 +401,11 @@ impl Render for ProjectRemoval {
         .on_click(cx.listener(move |this, _, _, cx| this.set_discard(!discard, cx)));
 
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new(
+        crate::dialogs::confirm(
             "project-removal",
             format!("Remove the project {}?", self.project),
+            self.open,
+            cx,
         )
         .sentence(
             "Flottille stops what runs in it, removes its workspaces and forgets it. Its \
@@ -414,7 +415,6 @@ impl Render for ProjectRemoval {
             true => "Remove project and unsaved work",
             false => "Remove project",
         })
-        .open(self.open)
         .on_confirm(move |_, cx| {
             this.update(cx, |this, cx| this.remove(cx)).ok();
         })

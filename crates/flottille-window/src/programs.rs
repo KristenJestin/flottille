@@ -32,6 +32,11 @@ pub struct ProgramState {
     pub signed_in: Option<bool>,
     /// The other site `acli` is signed in to, when it is not the tracker's.
     pub signed_in_to: Option<String>,
+    /// The account `gh` is signed in with, masked to its first letter as the daemon says it.
+    pub account: Option<String>,
+    /// Where and how to fix a scope `gh` lacks for what the repository pushes (`gh on server
+    /// (user flottille) lacks the workflow scope: …`): said by the machine that runs it.
+    pub scope_warning: Option<String>,
     pub install_page: Option<String>,
     pub install_command: Option<String>,
     /// The commands that sign in, in order.
@@ -49,6 +54,8 @@ impl ProgramState {
             version: text(&value["version"]),
             signed_in: value["signed_in"].as_bool(),
             signed_in_to: text(&value["signed_in_to"]),
+            account: text(&value["account"]),
+            scope_warning: text(&value["scope_warning"]),
             install_page: text(&value["install"]["page"]),
             install_command: text(&value["install"]["command"]),
             sign_in: value["sign_in"]["commands"]
@@ -63,13 +70,14 @@ impl ProgramState {
 
     /// Whether nothing is left to do about it.
     pub fn is_ready(&self) -> bool {
-        self.found && self.signed_in == Some(true)
+        self.found && self.signed_in == Some(true) && self.scope_warning.is_none()
     }
 
     /// Which of the state's sentences it is: a change of it is what moves in the window.
     fn phase(&self) -> Phase {
         match (self.found, self.signed_in) {
             (false, _) => Phase::Missing,
+            (true, Some(true)) if self.scope_warning.is_some() => Phase::Short,
             (true, Some(true)) => Phase::Ready,
             (true, Some(false)) if self.signed_in_to.is_some() => Phase::Elsewhere,
             (true, Some(false)) => Phase::SignedOut,
@@ -92,6 +100,7 @@ impl ProgramState {
         let program = &self.program;
         Some(match self.phase() {
             Phase::Ready => return None,
+            Phase::Short => return self.scope_warning.clone(),
             Phase::Missing => format!("{program} not found"),
             Phase::SignedOut => format!("{program} is not signed in to {}", self.host),
             Phase::Elsewhere => format!(
@@ -114,7 +123,10 @@ impl ProgramState {
         }
         let version = self.version.as_deref().unwrap_or("version unknown");
         let signed = match (self.signed_in, &self.problem) {
-            (Some(true), _) => format!("signed in to {}", self.host),
+            (Some(true), _) => match &self.account {
+                Some(account) => format!("signed in to {} as {account}", self.host),
+                None => format!("signed in to {}", self.host),
+            },
             (Some(false), _) => match &self.signed_in_to {
                 Some(other) => format!("signed in to {other}, not to {}", self.host),
                 None => format!("not signed in to {}", self.host),
@@ -132,15 +144,18 @@ enum Phase {
     SignedOut,
     Elsewhere,
     Unknown,
+    /// Signed in, with a token that lacks a scope the repository's pushes need.
+    Short,
     Ready,
 }
 
 impl Phase {
-    const ALL: [Phase; 5] = [
+    const ALL: [Phase; 6] = [
         Phase::Missing,
         Phase::SignedOut,
         Phase::Elsewhere,
         Phase::Unknown,
+        Phase::Short,
         Phase::Ready,
     ];
 
@@ -150,6 +165,7 @@ impl Phase {
             Phase::SignedOut => "signed-out",
             Phase::Elsewhere => "elsewhere",
             Phase::Unknown => "unknown",
+            Phase::Short => "short",
             Phase::Ready => "ready",
         }
     }
@@ -185,7 +201,7 @@ impl ProjectPrograms {
 }
 
 pub struct ProgramChecks {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     project: String,
     read: Option<ProjectPrograms>,
     /// How many reads were asked: an answer to an older one never replaces a newer one's.
@@ -206,7 +222,7 @@ pub fn refused_toast(why: &str) -> Toast {
 }
 
 impl ProgramChecks {
-    pub fn new(shell: WeakEntity<Shell>, project: String) -> Self {
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -479,6 +495,11 @@ impl RenderOnce for ProgramValue {
             Some(head) => format!("{head} · {}", self.program),
             None => self.program.clone(),
         };
+        // The account `gh` is signed in with, on the machine whose Settings these are.
+        let said = match self.state.as_ref().and_then(|state| state.account.as_ref()) {
+            Some(account) => format!("{said} · {account}"),
+            None => said,
+        };
         // What the mark says to a screen reader and to a test; the icon is what is drawn.
         let aria = if ready {
             format!("{said}, ready")
@@ -641,6 +662,11 @@ mod tests {
             state(true, json!(false), Value::Null).phase(),
             state(true, json!(false), json!("b.example.net")).phase(),
             state(true, Value::Null, Value::Null).phase(),
+            ProgramState::of(&json!({
+                "program": "gh", "host": "github.com", "found": true, "signed_in": true,
+                "scope_warning": "gh on server (user flottille) lacks the workflow scope"
+            }))
+            .phase(),
             state(true, json!(true), Value::Null).phase(),
         ];
         assert_eq!(phases, Phase::ALL);

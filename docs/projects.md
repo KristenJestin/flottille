@@ -108,6 +108,32 @@ The project is marked from the start: meanwhile no agent, workspace or command r
 and its file is not edited, each refused with "project <name> is being removed". The folder and the checkouts of its
 repositories are never touched: only the worktrees and the branches Flottille made.
 
+**A project whose file is gone.** Its file may disappear while Flottille still holds what it made
+for the project (a session, a workspace kept because it held work). Such a project is not known,
+but it is not forgotten: `project.list` names it under `unconfigured` with what it holds, the
+command line's `project list` says so, and `project.remove` (and `project.removal` before it) works
+on it as on any project, in the same order and with the same rule, so that a workspace holding work
+is kept, and the result says why. There is no file to remove, and its folder is never touched. The
+daemon never removes it by itself, at start or when the file goes: a start deleting what the user
+may still want is not Flottille's to decide; and the list a machine sends to the others holds only
+the sessions of the projects it knows ("One list of every machine", `docs/remote.md`). A project
+with nothing left but ended sessions is not listed: they are history. `project add` with the name
+of such a project takes over the sessions and workspaces it holds, as they were. If its file comes
+back while its removal waits for the agents to stop, the project and its file stay, and the result
+says so.
+
+The window shows such a project on its own machine only, after the user's list, with its sessions
+and the words "settings file missing" under its name. It has no page (its click folds and unfolds
+its sessions) and its menu offers Remove… alone, with the confirmation of any project, which says
+what is kept and why. Its row folds away once the daemon no longer lists it: a workspace kept
+because it holds work keeps the row.
+
+Another machine may have a project of the same name. That one is its own row (the group of the
+project, as any), and this machine's project with no file is a row of its own beside it, with
+this machine's name said after the title: the sessions of each are under its own row, an answer
+of the other machine (its removal, its page) never reaches this machine's row, and this row is
+not dragged into the user's groups.
+
 A failure partway (an agent still running after the wait, a workspace git could not remove)
 stops there and leaves the project known; the refusal says what failed and what was done
 already, and asking again goes on from there. A workspace kept is not a failure: the project is
@@ -203,6 +229,8 @@ run_time_limit = 1800                 # seconds a run step of the setup may take
 never = [["git", "push"], ["rm", "-rf"]]   # programs with their leading arguments, one word per element, for the gate to refuse
 provider = "claude"                   # the provider of its agents that name none; default: the first one enabled
 model = "sonnet"                      # the model of its agents on that provider that name none; default: the provider's
+windows = true                        # its agents' runs may open windows on your screen (docs/tools.md); the user's alone, default false
+from_machine = "3f2a…"                # written by Flottille alone, on a project it made for a launch of another machine: that machine's key; its settings that travel follow that machine's (docs/remote.md, "Which project")
 
 [[repositories]]                      # at least one
 path = "."                            # relative to the folder; "." is the folder itself
@@ -302,7 +330,7 @@ repository"). It is one of:
 `kind = "jira"` with `site` (the Jira Cloud site, `acme.atlassian.net`) and `projects`, the keys of
 its Jira projects (at least one), and optionally `worklog_token`, the name of the vault entry that
 logs time on Jira (`docs/tickets.md`, "Logging time"). A project with no `[tracker]` takes no
-ticket. With Jira chosen, the Tracker dialog has the field `Log time with`: a select of the vault
+ticket. With Jira chosen, the Tracker dialog has the field `Jira API access with`: a select of the vault
 entries the project sees (its own and the global ones; name and username, never a secret), `None`
 first, saved as `worklog_token`; under it a link, `New entry in the vault`, opens Settings, Vault on
 a new entry and goes back to the project's Tracker when that dialog closes.
@@ -463,7 +491,7 @@ run.
   the commits checked at commit time are not the only ones: those of `git cherry-pick`,
   `git am`, `git rebase`, `git pull`, a stash, a raw commit object moved onto the branch, a
   script calling git, or whose message git changed after the checks (`--cleanup`, `--trailer`,
-  `--signoff`) are checked here. Every other push is walled: `git push` inside another line or a
+  `--signoff`) are checked here. In Ask and Auto every other push is walled: `git push` inside another line or a
   script goes nowhere, and `git send-pack`, `git http-push` and git's transport helpers, which
   would push past the wall, are refused in every mode (`docs/tools.md`).
 - **What they do not see**: a commit the agent makes and never pushes stays unchecked; a ref
@@ -594,6 +622,11 @@ runs cannot be removed. The project's Settings, Tasks tab, adds, edits and remov
 (`task.copy`): the same name, line and flags, and where it runs when that project has a
 repository of that path, else the place's folder; a name the project already has is refused.
 
+A task may change what every workspace of the project shares: a seed resets the database the
+other workspaces' servers read. An agent that reads a task (`tasks`) or runs it is told its
+recent runs and where it runs now, whoever started them, by names, places, times and states only
+(`docs/tools.md`, "Tasks and runs").
+
 A task may also say when a run of it is ready and where it answers; nothing is guessed:
 
 | Key | |
@@ -685,6 +718,37 @@ has no workspace, so its templates fill only `{url}`, in `ready`'s `url` and `li
   agent the user allowed; when the daemon stops, its services stop with it, their process groups
   as a run's are. Stopping a service does not stop what it needs nor what needs it: the state of
   those that need it says what they need is not running.
+- **What runs and needs it is followed.** While a run of a task goes on, each service its `needs`
+  reaches (through the needs of a service too) is followed, Flottille's or `outside`: the end of
+  one Flottille runs is known at once, one that runs outside Flottille, or no longer runs, is
+  tried every 15 s at its `ready` address (a connection, 5 s at most; a `ready` command is never
+  run for this, no gate judged it), and nothing is followed once no run needs it. When one stops,
+  the run's state says it (`needs auth, stopped`, in `run_status`, `run.list` and the run's row in
+  the window), and the agent that started the run is told once, a delivery `service-stopped`:
+  `auth, which dev-api needs, stopped` (`was stopped by the user` when the user stopped it). When
+  it runs again (started again, or answering again at its address once the user started their
+  own: it is `outside` again), the run's state no longer says it, and the agent is told once, a
+  delivery `service-back`: `auth, which dev-api needs, runs again`. It says so again if it stops
+  and comes back again; the daemon's own stop tells nobody.
+- **Stopping what something running needs asks first.** A service that a run of a task needs, or
+  another service that runs and needs it, directly or through another, is not stopped in one
+  click: the window's Stop opens the confirmation `Stop auth?`, `app's dev-api needs it and is
+  running: it goes on without it.`, with Stop and Cancel; `flottille service stop` refuses with the
+  same sentence unless `--force`; an agent's `services stop`, held for the user every time,
+  says it in its request. Nothing running needs it: it stops at once, as before. The services
+  page marks, in a service's "Needed by", the tasks that run now.
+- **What a daemon that died left** is ended when the next one starts, before it resumes a
+  workspace's setup or starts anything. Each run's first process is recorded with its pid, its
+  start time and the machine's boot. A record of another boot is dropped, and nothing is
+  signalled. Of this boot: while that first process still runs (same pid, same start time), its
+  session and process group are ended whole; once it is gone, only the processes of its session
+  that carry the run's marker (`FLOTTILLE_RUN=<run id>` in their environment, which the daemon
+  sets on each run, service and probe line it records) and started after it are killed (a
+  package manager's server, still holding its port). Otherwise that leftover would answer the
+  next start of the service, which would take it for one started outside Flottille, and stop
+  answering later, unseen. A program of the user's own is never touched: one in a session whose
+  id is a recorded pid carries no marker, and a pid taken by a running program since says that
+  nothing of the run is left. A leftover that cleared its environment is not found.
 - **Its run** is a run of the daemon's, of no agent and no project (`project` is empty): its
   output is kept, masked and read as a run's is (`docs/tools.md`, "Tasks and runs"), in the
   environment of a run with no place's variables, its folder's `.env` files masked. Its state is

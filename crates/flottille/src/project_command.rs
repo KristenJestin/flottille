@@ -28,8 +28,24 @@ pub enum ProjectAction {
         #[arg(long)]
         json: bool,
     },
-    /// The registered projects
+    /// The registered projects, or with --hidden the projects this machine's window hides
     List {
+        /// The projects hidden on this machine instead
+        #[arg(long)]
+        hidden: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hide a project on this machine: its row and its sessions leave this machine's window, and
+    /// nothing changes for the project, its sessions or its machine
+    Hide {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a project hidden on this machine again
+    Unhide {
+        name: String,
         #[arg(long)]
         json: bool,
     },
@@ -77,6 +93,17 @@ pub enum ProjectAction {
         /// A line run on the commit's message, `{message_file}`; one per option
         #[arg(long = "commit-msg", value_name = "LINE")]
         commit_msg: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change one of the project's settings
+    Edit {
+        name: String,
+        /// Whether its agents' runs may open windows on your screen: each run gets the session's
+        /// Wayland socket alone (X11 only without Wayland, where a client can read what is typed
+        /// in other windows and type into them)
+        #[arg(long, value_parser = ["on", "off"], required = true)]
+        windows: String,
         #[arg(long)]
         json: bool,
     },
@@ -151,7 +178,32 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        ProjectAction::List { json } => {
+        ProjectAction::List { hidden: true, json } => {
+            let listed = ask("project.hidden", Value::Null)?;
+            if json {
+                println!("{listed}");
+            } else {
+                print!("{}", hidden_text(&listed));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectAction::Hide { name: wanted, json } => {
+            let hidden = ask("project.hide", name(wanted.clone())?)?;
+            match json {
+                true => println!("{hidden}"),
+                false => println!("Hid {wanted} on this machine."),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectAction::Unhide { name: wanted, json } => {
+            let hidden = ask("project.unhide", name(wanted.clone())?)?;
+            match json {
+                true => println!("{hidden}"),
+                false => println!("Showing {wanted} again on this machine."),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectAction::List { json, .. } => {
             let list = ask("project.list", Value::Null)?;
             let errors = list["errors"].as_array().map_or(&[][..], Vec::as_slice);
             if json {
@@ -262,6 +314,37 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ProjectAction::Edit {
+            name,
+            windows,
+            json,
+        } => {
+            // The tracker is given as it stands: `project.set_settings` removes one left out.
+            let current = ask(
+                "project.settings",
+                serde_json::to_value(ProjectName { name: name.clone() })?,
+            )?;
+            let on = windows == "on";
+            let saved = ask(
+                "project.set_settings",
+                serde_json::json!({"name": name, "tracker": current["tracker"], "windows": on}),
+            )?;
+            match json {
+                true => println!("{saved}"),
+                false => println!(
+                    "{}",
+                    match saved["windows"] == true {
+                        true => format!(
+                            "Project {name}: its agents' runs may open windows on your screen."
+                        ),
+                        false => format!(
+                            "Project {name}: its agents' runs open no window on your screen."
+                        ),
+                    }
+                ),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -331,10 +414,13 @@ fn confirm(question: &str, refused: &str, instead: &str) -> Result<()> {
 
 /// What `project.remove` did: what it stopped, removed and kept, and why.
 fn removed_text(removed: &Value) -> String {
-    let mut out = format!(
-        "Removed project {}. Its folder was not touched.\n",
-        text(removed, "removed")
-    );
+    let mut out = match removed["project_kept"].as_str() {
+        Some(kept) => format!("The project is not removed: {kept}.\n"),
+        None => format!(
+            "Removed project {}. Its folder was not touched.\n",
+            text(removed, "removed")
+        ),
+    };
     let entries = |value: &Value| value.as_array().cloned().unwrap_or_default();
     for agent in entries(&removed["stopped"]["agents"]) {
         let title = match agent["title"].as_str() {
@@ -427,9 +513,22 @@ fn detected_text(found: &Value, file: &std::path::Path) -> String {
     shown
 }
 
+/// The projects this machine hides, one a line.
+fn hidden_text(listed: &Value) -> String {
+    let names = list_of(&listed["hidden"]);
+    match names.is_empty() {
+        true => "No project is hidden on this machine.\n".to_owned(),
+        false => names.iter().map(|name| format!("{name}\n")).collect(),
+    }
+}
+
 fn list_text(list: &Value) -> String {
     let projects = list["projects"].as_array().map_or(&[][..], Vec::as_slice);
-    if projects.is_empty() && list["errors"].as_array().is_none_or(Vec::is_empty) {
+    let left = list["unconfigured"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if projects.is_empty() && list["errors"].as_array().is_none_or(Vec::is_empty) && left.is_empty()
+    {
         return "No project is registered. Add one with `flottille project add <folder>`.\n".into();
     }
     let width = |key: &str, title: &str| {
@@ -449,6 +548,24 @@ fn list_text(list: &Value) -> String {
             text(project, "name"),
             text(project, "folder"),
         ));
+    }
+    if !left.is_empty() {
+        table.push_str(
+            "\nNo settings file, with sessions or workspaces left \
+             (`flottille project remove <name>` removes them):\n",
+        );
+        for project in left {
+            let counted = |key: &str, noun: &str| match project[key].as_u64() {
+                Some(1) => format!("1 {noun}"),
+                other => format!("{} {noun}s", other.unwrap_or_default()),
+            };
+            table.push_str(&format!(
+                "{}  {}  {}\n",
+                text(project, "name"),
+                counted("sessions", "session"),
+                counted("workspaces", "workspace"),
+            ));
+        }
     }
     table
 }

@@ -43,6 +43,8 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
 
 pub fn sweep(daemon: &Arc<Daemon>) {
     deliveries::fall_back(daemon);
+    crate::across::drop_old(daemon);
+    crate::notifications::keep(daemon);
     tree::end_late_reporters(daemon);
     tree::remind_integrated_due(daemon);
     crate::subscriptions::sweep(daemon);
@@ -84,7 +86,7 @@ fn forget_runs(daemon: &Daemon) {
             for id in with_runs {
                 let mut at = store.agent(&id)?;
                 while let Some(agent) = at {
-                    match &agent.parent {
+                    match agent.parent_here() {
                         Some(parent) => at = store.agent(parent)?,
                         None => {
                             if agent.state.is_final() && !tree::keeps_session(&agent) {
@@ -212,6 +214,10 @@ fn children_status(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, n
 #[serde(deny_unknown_fields)]
 struct Advance {
     ms: u64,
+    /// `test.hold` only: the store held by a thread of its own, as an agent's holds it, the
+    /// runtime left free: the request answers once the thread holds it.
+    #[serde(default)]
+    aside: bool,
 }
 
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
@@ -224,6 +230,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
     {
         let asked: Advance = serde_json::from_value(params)?;
+        if asked.aside {
+            let (held, holding) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                daemon.hold_store_then(Duration::from_millis(asked.ms), held)
+            });
+            let _ = holding.await;
+            return Ok(json!({}));
+        }
         // Said before it holds, with no await between: once a test reads it, the runtime runs
         // nothing else, not even an accept.
         eprintln!("flottille daemon: test.hold: the runtime is held");
@@ -239,6 +253,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         tokio::time::sleep(Duration::from_millis(asked.ms)).await;
         return Ok(json!({}));
     }
+    // What `agent_launch` will start on another machine (#816), in a test build only.
+    if matches!(method, "test.travel" | "test.travel_back") && crate::travel::on() {
+        return travel(&daemon, method, params).await;
+    }
     if std::env::var_os("FLOTTILLE_TEST_CLOCK").is_none() || method != "test.advance" {
         return Err(Failure::new(
             "unknown-method",
@@ -249,4 +267,70 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     advance_clock(asked.ms);
     sweep(&daemon);
     Ok(json!({"now": now_ms()}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Travel {
+    #[serde(default)]
+    machine: String,
+    #[serde(default)]
+    project: String,
+    launch: String,
+    /// A workspace of the project; the project's own folder when left out.
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    corrupt: bool,
+    /// How long each bundle stays offered before the other machine is told of it.
+    #[serde(default)]
+    hold_ms: u64,
+}
+
+/// `test.travel`: the code of a place sent to a machine; `test.travel_back`: the new commits of a
+/// launch received sent back.
+async fn travel(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
+    let asked: Travel = serde_json::from_value(params)?;
+    if method == "test.travel_back" {
+        return crate::travel::send_back(daemon, &asked.launch)
+            .await
+            .map_err(Failure::refused);
+    }
+    let project = crate::projects::load_project(daemon, &asked.project)?;
+    let place: Vec<(String, std::path::PathBuf)> = match &asked.workspace {
+        Some(name) => {
+            let workspace = daemon
+                .read(|store| store.workspace(&project.name, name))?
+                .ok_or_else(|| Failure::refused(format!("no workspace {name}")))?;
+            workspace
+                .repositories
+                .iter()
+                .map(|worktree| (worktree.path.clone(), workspace.folder_of(&worktree.path)))
+                .collect()
+        }
+        None => project
+            .repositories
+            .iter()
+            .map(|repository| {
+                let folder = match repository.path.as_str() {
+                    "." => project.folder.clone(),
+                    path => project.folder.join(path),
+                };
+                (repository.path.clone(), folder)
+            })
+            .collect(),
+    };
+    crate::travel::send(
+        daemon,
+        &asked.machine,
+        &asked.launch,
+        &project.name,
+        &place,
+        crate::travel::Testing {
+            corrupt: asked.corrupt,
+            hold: std::time::Duration::from_millis(asked.hold_ms),
+        },
+    )
+    .await
+    .map_err(Failure::refused)
 }

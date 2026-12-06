@@ -17,9 +17,9 @@ use flottille_core::workspace::StepState;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Chip, Confirm, Field, FlatRow, Icon, Item, Listing, Menu, Modal, Placement, Skeleton,
-    Toast, Type, awaiting, caption, enter, fade, hoverable, icon, palette, presence, presence_of,
-    space, toast,
+    Button, Chip, Disclosure, Field, FlatRow, Icon, Item, Listing, Menu, Modal, Placement,
+    Skeleton, Toast, Type, awaiting, caption, enter, fade, hoverable, icon, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,7 +38,7 @@ use crate::project_settings::Reveal;
 use crate::runs::{CommandRow, address_link, ready_mark};
 use crate::session::{WorkspaceActions, removal_toast, seconds, workspace_menu};
 use crate::session_link::{PullRequest, TicketFacts};
-use crate::shell::{Selection, Shell, now_ms};
+use crate::shell::{Selection, now_ms};
 use crate::tasks::{ProjectTasks, TaskInfo};
 use crate::tree::place_name;
 
@@ -112,6 +112,10 @@ fn step_time(step: &SetupLine, now: u64) -> Option<String> {
     match (step.state, step.started_at, step.ended_at) {
         (StepState::Skipped, ..) => Some("skipped".into()),
         (StepState::Running, Some(started), _) => Some(seconds(now.saturating_sub(started))),
+        // The daemon's own measure when it kept one: the timestamps are the wall clock's.
+        (StepState::Done | StepState::Failed, _, _) if step.duration_ms.is_some() => {
+            step.duration_ms.map(seconds)
+        }
         (StepState::Done | StepState::Failed, Some(started), Some(ended)) => {
             Some(seconds(ended.saturating_sub(started)))
         }
@@ -142,7 +146,7 @@ fn standing(status: &RepositoryStatus) -> String {
 
 /// A place of Work.
 pub struct PlaceBlock {
-    shell: WeakEntity<Shell>,
+    shell: crate::commands::ShellOf,
     page: WeakEntity<ProjectPage>,
     project: String,
     /// The page's tasks and runs, and the drawer a run opens in.
@@ -166,8 +170,12 @@ pub struct PlaceBlock {
     /// The steps, the sessions and the runs as last drawn: a row that comes unfolds, one that
     /// goes folds away. The order never changes but by what the daemon says.
     step_rows: Listing<SetupLine>,
+    /// A ready workspace's "How long it took" is unfolded.
+    times_open: bool,
     session_rows: Listing<SessionLine>,
     run_rows: Listing<CommandRow>,
+    /// The tunnels held to the runs, each said under its run's row.
+    tunnels: crate::tunnels::TunnelLines,
     /// Each session row's "⋯" menu, made when the row is first drawn.
     session_menus: HashMap<String, (Entity<Menu>, Subscription)>,
     /// Its "⋯" and ▶, made again when what they offer changes.
@@ -193,7 +201,7 @@ pub struct PlaceBlock {
 
 impl PlaceBlock {
     pub(super) fn new(
-        shell: WeakEntity<Shell>,
+        shell: crate::commands::ShellOf,
         page: WeakEntity<ProjectPage>,
         project: String,
         tasks: WeakEntity<ProjectTasks>,
@@ -224,8 +232,10 @@ impl PlaceBlock {
             marks: HashMap::new(),
             spinners: HashMap::new(),
             step_rows: Listing::default(),
+            times_open: false,
             session_rows: Listing::default(),
             run_rows: Listing::default(),
+            tunnels: crate::tunnels::TunnelLines::default(),
             session_menus: HashMap::new(),
             menu,
             run_menu: None,
@@ -585,9 +595,7 @@ impl PlaceBlock {
             name,
             ticket: Some(typed),
         };
-        self.shell
-            .update(cx, |shell, _| shell.perform(command))
-            .ok();
+        self.shell.perform(command, cx);
     }
 
     /// Whether a text that moves with the time changed since it was drawn.
@@ -625,9 +633,7 @@ impl PlaceBlock {
         };
         self.busy = Some(busy);
         self.confirming = false;
-        self.shell
-            .update(cx, |shell, _| shell.perform(command))
-            .ok();
+        self.shell.perform(command, cx);
         cx.notify();
     }
 
@@ -692,6 +698,7 @@ impl PlaceBlock {
             if let Some(time) = step_time(&step, now) {
                 row = row.time(SharedString::from(time));
             }
+            row = row.ticking(step.state == StepState::Running);
             // A command that ran or runs opens in the run drawer, and so does a step that failed
             // (the drawer says why); one still to do, or skipped, did nothing yet to show, and a
             // copy or a link that went well has no output.
@@ -787,6 +794,47 @@ impl PlaceBlock {
         )
     }
 
+    /// A ready workspace's making, folded under a labelled line: the reach of each remote and
+    /// every step with how long it took, which the setup block, folded away by then, said while
+    /// it ran.
+    fn made_block(&self, name: &str, now: u64, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.data.made.iter().enumerate().map(|(i, line)| {
+            let tone = match line.state {
+                StepState::Failed => StepTone::Failed,
+                _ => StepTone::Done,
+            };
+            let mut row = StepRow::new(
+                ElementId::Name(format!("made-step-{name}-{i}").into()),
+                div(),
+                SharedString::from(line.verb.clone()),
+                tone,
+                ElementId::Name(format!("made-time-{name}-{i}").into()),
+            );
+            if let Some(object) = &line.object {
+                row = row.object(SharedString::from(object.clone()));
+            }
+            if let Some(time) = step_time(line, now) {
+                row = row.time(SharedString::from(time));
+            }
+            row
+        });
+        let this = cx.entity().downgrade();
+        Disclosure::new(
+            ElementId::Name(format!("place-times-{name}").into()),
+            "How long it took",
+            self.times_open,
+        )
+        .body(div().flex().flex_col().children(rows))
+        .on_toggle(move |open, _, cx| {
+            this.update(cx, |this, cx| {
+                this.times_open = open;
+                cx.notify();
+            })
+            .ok();
+        })
+        .into_any_element()
+    }
+
     fn link_modal(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         if self.linking && self.ticket_field.is_none() {
             let field =
@@ -802,14 +850,15 @@ impl PlaceBlock {
             self.ticket_field = Some(field);
         }
         let this = cx.entity().downgrade();
-        let mut modal = Modal::new(
+        let mut modal = crate::dialogs::modal(
             ElementId::Name(format!("link-ticket-modal-{name}").into()),
             format!("Link {name} to a ticket"),
+            self.linking,
+            cx,
         )
         .sentence(
             "Its place and its sessions show the ticket; agents read it with the tickets tool.",
         )
-        .open(self.linking)
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| {
                 this.linking = false;
@@ -1002,6 +1051,23 @@ impl PlaceBlock {
             .collect::<Vec<_>>()
             .join(" · ");
         let count = values.len();
+        // How long it took to be ready, from the request: it comes in, with its separator, when
+        // the last step ends (the times of the steps are one folded line below).
+        let total = self.data.total_ms.map(|ms| {
+            let said = SharedString::from(format!("ready in {}", seconds(ms)));
+            enter(
+                ElementId::Name(format!("place-total-enter-{name}").into()),
+                0,
+                div()
+                    .id(ElementId::Name(format!("place-total-{name}").into()))
+                    .aria_label(said.clone())
+                    .flex()
+                    .gap(space::XS)
+                    .child("·")
+                    .child(div().text_color(p.mute).child(said))
+                    .test_support(),
+            )
+        });
         Some(
             div()
                 .id(ElementId::Name(format!("place-facts-{name}").into()))
@@ -1020,6 +1086,7 @@ impl PlaceBlock {
                         .child(div().text_color(p.mute).child(value))
                         .when(i + 1 < count, |d| d.child("·"))
                 }))
+                .children(total)
                 .test_support()
                 .into_any_element(),
         )
@@ -1211,6 +1278,7 @@ impl PlaceBlock {
         let runs = self.runs.clone();
         self.run_rows
             .sync(runs.into_iter().map(|r| (r.run.clone(), r)), at, reduce);
+        self.tunnels.sync(cx);
         let drawn: Vec<(CommandRow, Placement)> = self
             .run_rows
             .rows()
@@ -1238,20 +1306,17 @@ impl PlaceBlock {
                 let task = row.name.clone().unwrap_or_else(|| row.line.clone());
                 let tasks = self.tasks.clone();
                 let link = row.address().map(|url| {
-                    let tasks = tasks.clone();
+                    let run = row.run.clone();
                     address_link(
                         ElementId::Name(format!("place-run-link-{}", row.run).into()),
                         url,
                         11.5,
-                        move |url, cx| {
-                            if let Some(tasks) = tasks.upgrade() {
-                                tasks.read(cx).open_link(url, cx);
-                            }
-                        },
+                        move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                         window,
                         cx,
                     )
                 });
+                let tunnels = self.tunnels.of_run(&row.run, p);
                 let stop = {
                     let (tasks, run) = (tasks.clone(), row.run.clone());
                     Button::icon(
@@ -1308,7 +1373,12 @@ impl PlaceBlock {
                 Item::new(
                     ElementId::Name(format!("place-run-item-{}", row.run).into()),
                     placement,
-                    hoverable(line, move |d, t| d.bg(p.hover.opacity(t))),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(hoverable(line, move |d, t| d.bg(p.hover.opacity(t))))
+                        // The tunnels held to the run, each said under its row.
+                        .when(!tunnels.is_empty(), |d| d.px(space::MD).children(tunnels)),
                 )
                 .into_any_element()
             })
@@ -1412,22 +1482,27 @@ impl Render for PlaceBlock {
             !ready && steps.is_some(),
             div().pl(space::MD).children(steps),
         );
+        let made = self.made_block(&name, now, cx);
+        let made = presence(
+            id("place-times-presence"),
+            ready && !self.data.made.is_empty(),
+            div().pl(space::MD).pb(space::SM).child(made),
+        );
         let sessions = self.sessions(now, cx);
         let runs = self.run_rows(now, window, cx);
 
-        let confirm = {
-            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-            Confirm::new(
+        let confirm =
+            {
+                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::dialogs::confirm(
                 id("workspace-removal"),
-                format!("Remove the workspace {name}?"),
-            )
+                format!("Remove the workspace {name}?"), self.confirming, cx)
             .sentence(
                 "Its folder goes, and each repository's branch that holds no commit of its own. \
                  Flottille removes it only once all its work is committed and pushed.",
             )
             .action("Remove workspace")
             .refused(self.removal_refused())
-            .open(self.confirming)
             .on_confirm(move |_, cx| {
                 this.update(cx, |this, cx| this.perform(Busy::Removing, cx))
                     .ok();
@@ -1440,7 +1515,7 @@ impl Render for PlaceBlock {
                     })
                     .ok();
             })
-        };
+            };
         let link = place.is_some().then(|| self.link_modal(&name, window, cx));
         let bounds = self.bounds.clone();
         div()
@@ -1463,8 +1538,49 @@ impl Render for PlaceBlock {
             .child(row)
             .children(facts)
             .child(setup)
+            .child(made)
             .children(sessions)
             .children(runs)
             .test_support()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(state: StepState, started_at: Option<u64>, ended_at: Option<u64>) -> SetupLine {
+        SetupLine {
+            position: 0,
+            verb: "Run".into(),
+            runs: true,
+            object: Some("pnpm install".into()),
+            state,
+            started_at,
+            ended_at,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn a_step_done_says_the_duration_the_daemon_measured_not_the_wall_clock_s() {
+        let mut done = line(StepState::Done, Some(1_000), Some(61_000));
+        done.duration_ms = Some(420);
+
+        assert_eq!(step_time(&done, 99_000).as_deref(), Some("0.4s"));
+        // A step recorded before durations were kept falls back on its two timestamps.
+        done.duration_ms = None;
+        assert_eq!(step_time(&done, 99_000).as_deref(), Some("60s"));
+    }
+
+    #[test]
+    fn a_step_running_ticks_from_its_start_and_a_step_to_do_says_nothing() {
+        let running = line(StepState::Running, Some(1_000), None);
+
+        assert_eq!(step_time(&running, 4_000).as_deref(), Some("3.0s"));
+        assert_eq!(
+            step_time(&line(StepState::Pending, None, None), 4_000),
+            None
+        );
     }
 }
