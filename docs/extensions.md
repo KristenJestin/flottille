@@ -1590,7 +1590,7 @@ way in:
   administration console on another host than the entry's included, as agent-browser does by
   default. What is kept is the secret: **the vault gives an entry's secret only to a page of that
   entry's own site**, in two places. `login` first loads the entry's own URL itself (`open`, on
-  the server's session), then runs `auth login --no-navigate --url <the entry's URL>`: in that
+  the session it signs in), then runs `auth login --no-navigate --url <the entry's URL>`: in that
   mode agent-browser checks, before it fills the username, before it fills the password and
   before it clicks submit, that the page open is of that URL's origin (scheme, host and port),
   and fails otherwise, so a page that redirects the login elsewhere (an open redirect, a single
@@ -1804,7 +1804,7 @@ way in:
   instead of Flottille's, whose credential provider would then be missing: while one is there,
   `login` is refused, saying why and to take it out of the command; the review says it too, and
   the server starts as before.
-- **`login {entry}`**, Flottille's own action: the agent names a vault entry **bound to this
+- **`login {entry, session?}`**, Flottille's own action: the agent names a vault entry **bound to this
   connection** (`for = "connection:<name>"`, `vault.md`), whose names `help` with `for: "login"`
   lists, never their values. **The entry may be one project's alone**: `login` reads it for the
   calling agent's project, both when the action is called and when agent-browser's credential
@@ -1837,7 +1837,19 @@ way in:
   (two words, as agent-browser's own help shows them; a web address never starts with `-`), after
   its own `open <url>` on the same command line ("The browser is open", above), in the
   server's folder and with its environment, so on the **same browser session and namespace** as
-  the server (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`). A connection reached by a URL,
+  the server (`AGENT_BROWSER_SESSION`, `AGENT_BROWSER_NAMESPACE`). **`session`** (optional, #1692)
+  names another session of agent-browser's open in the connection's browser (a named session an
+  agent opened for a second page or user): each of the login's commands then carries agent-browser's
+  global `--session <session>` (its `open`, its look at the form, its `auth login` and the `open`
+  after a failure), with every check above unchanged, and that session is the one signed in. A
+  session is open when its daemon answers on a socket of the connection's socket folder (below),
+  which agent-browser names after the session (`<session>.sock`); one that names no such session is
+  refused under the connection's turn, once the browser's network is found or made (which closes a
+  browser outside it, and its sessions) and before any command of the login runs, saying which
+  sessions there are (`the browser of the connection <name> has no session <session>: its sessions
+  are …`). Only the sockets of the socket folder itself count, where `--session` reaches. A
+  `session` that starts with `-`, which agent-browser could read as an option, is refused at once.
+  Without `session`, the server's own session, as before. A connection reached by a URL,
   or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **Between the
   `open` and the `auth login`, Flottille looks at the sign-in form itself** (#1544): its own `--json
   eval` on the same command line runs a script that lists the page's inputs and buttons (their tag,

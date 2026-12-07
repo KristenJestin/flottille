@@ -62,9 +62,10 @@
 //! An answer is, in this order of precedence, any of: `sleep_ms` (waits first), `ask`
 //! (`"sampling"`, `"elicitation"` or `"roots"`: sends that request to the client and answers with
 //! what it got back), `reload` (reads the script again and says its tools changed), `env` (the
-//! value of that variable), `echo` (the arguments, as JSON), `text`; `image` adds a picture after
-//! the text, `images` that many pictures of `image_bytes` bytes each (a real 1×1 PNG, or GIF with
-//! `image_mime`, then zeros), `image_data` one picture of those base64 bytes, of the type `image_mime` (png by
+//! value of that variable), `session` (opens that session of agent-browser's: listens on
+//! `<name>.sock` in `AGENT_BROWSER_SOCKET_DIR` until it ends), `echo` (the arguments, as JSON),
+//! `text`; `image` adds a picture after the text, `images` that many pictures of `image_bytes`
+//! bytes each (a real 1×1 PNG, or GIF with `image_mime`, then zeros), `image_data` one picture of those base64 bytes, of the type `image_mime` (png by
 //! default), `audio` a sound and `resource` a resource link after it, `error` answers that text as
 //! an error. `rpc_error` answers that text as a JSON-RPC
 //! error instead, on stdio. `big` (`{"bytes": 1000, "chunk": 100, "pause_ms": 5}`) answers a text of
@@ -106,7 +107,7 @@
 //! those of a standard sign-in form (an email field, a password field and a submit button of one
 //! form). `eval_fail` in `login` makes it fail instead, and `plugin_silent` makes `auth login`
 //! fail as a plugin that ended without a word does, without running it. Its log line `eval` says
-//! nothing of the script.
+//! nothing of the script, and `session` the value of its `--session`.
 //!
 //! With `AGENT_BROWSER_SOCKET_DIR` set, a login and each tool call reach the browser agent-browser's
 //! daemon runs there, which outlives the command that started it: the file `browser.json` in that
@@ -177,7 +178,7 @@ fn main() {
         return login(&args, &script, &log);
     }
     if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "eval") {
-        return eval(&script, &log);
+        return eval(&args, &script, &log);
     }
     if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "open") {
         return open(&args, &script, &log);
@@ -512,6 +513,22 @@ fn echoed(script: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The session `name` of agent-browser opened: its daemon's socket, `<name>.sock` in
+/// `AGENT_BROWSER_SOCKET_DIR`, listened on by this process (in the browser's network) until it
+/// ends.
+fn session(name: &str) -> String {
+    let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
+        return "AGENT_BROWSER_SOCKET_DIR is not set".to_owned();
+    };
+    let path = std::path::Path::new(&folder).join(format!("{name}.sock"));
+    let listener = match std::os::unix::net::UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) => return format!("{}: {error}", path.display()),
+    };
+    std::thread::spawn(move || for _ in listener.incoming() {});
+    format!("session {name} opened")
+}
+
 /// What a tool call answers, as the script says.
 fn call(
     answer: &Value,
@@ -562,6 +579,8 @@ fn call(
             Ok(_) => "connected".to_owned(),
             Err(error) => format!("{:?}", error.kind()),
         }
+    } else if let Some(name) = answer["session"].as_str() {
+        session(name)
     } else if answer["echo"] == true {
         arguments.to_string()
     } else if let Some(text) = answer["text"].as_str() {
@@ -1289,8 +1308,12 @@ fn open(args: &[String], script: &Value, log: &Option<String>) {
 
 /// `agent-browser --json eval <script>`: the fields of the page that is open, as Flottille's
 /// script describes them.
-fn eval(script: &Value, log: &Option<String>) {
-    write_log(log, json!({"event": "eval"}));
+fn eval(args: &[String], script: &Value, log: &Option<String>) {
+    let session = args
+        .iter()
+        .position(|arg| arg == "--session")
+        .and_then(|at| args.get(at + 1));
+    write_log(log, json!({"event": "eval", "session": session}));
     let behaviour = &script["login"];
     if behaviour["eval_fail"] == true {
         println!(
