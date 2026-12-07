@@ -2977,7 +2977,12 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             });
             for peer in &peers {
                 let seen = seen.entry(*peer.key.as_bytes()).or_insert_with(Seen::new);
-                if seen.link.is_none() && !seen.dialling && seen.next_try <= Instant::now() {
+                let again =
+                    seen.link.as_ref().is_some_and(|(_, _, dialled)| *dialled) && dialling_again();
+                if (seen.link.is_none() || again)
+                    && !seen.dialling
+                    && seen.next_try <= Instant::now()
+                {
                     seen.dialling = true;
                     due.push(peer.clone());
                 }
@@ -2987,6 +2992,15 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             tokio::spawn(dial_one(remote.clone(), peer));
         }
     }
+}
+
+/// Whether a test has this machine dial again a machine it is linked to by a link it dialled, as
+/// one does whose link is gone unnoticed: in a test build, once each time the file
+/// `FLOTTILLE_TEST_DIAL_AGAIN_FILE` names is made, which it removes.
+fn dialling_again() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_DIAL_AGAIN_FILE")
+            .is_some_and(|file| std::fs::remove_file(file).is_ok())
 }
 
 async fn dial_one(remote: Arc<Remote>, peer: Peer) {

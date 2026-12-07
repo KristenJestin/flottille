@@ -891,6 +891,15 @@ async fn offered(
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
     read_offered(remote, link, &offer, &file).await?;
+    if playing_held_receive() {
+        eprintln!(
+            "flottille daemon: holds the code of launch {} (test)",
+            offer.launch
+        );
+        while playing_held_receive() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
@@ -947,6 +956,14 @@ async fn offered(
 fn playing_slow_receive() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os("FLOTTILLE_TEST_SLOW_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
+}
+
+/// Whether a test holds the code a machine was offered once it is read, before it is taken: in a
+/// test build, while the file `FLOTTILLE_TEST_HELD_RECEIVE_FILE` names exists.
+fn playing_held_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HELD_RECEIVE_FILE")
             .is_some_and(|file| Path::new(&file).exists())
 }
 
