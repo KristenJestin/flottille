@@ -3796,12 +3796,9 @@ mod tests {
 
     #[test]
     fn a_command_whose_end_is_on_a_later_page_ends_its_card() {
-        let mut events: Vec<Event> = Vec::new();
-        events.push(event(0, "agent.prompted", json!({"text": "Go"})));
-        let [a, b] = answered("a", "run", RUNNING);
-        events.push(a);
-        events.push(b);
-        for seq in 2..6 {
+        // The call and its card, then other rows, then the command's end, many events later.
+        let mut events: Vec<Event> = answered("a", "run", RUNNING).into();
+        for seq in 3..7 {
             events.push(event(
                 seq,
                 "agent.message",
@@ -3813,7 +3810,6 @@ mod tests {
             "agent.prompted",
             json!({"text": ended_delivery("exited with code 3")}),
         ));
-        events.retain(|e| e.seq != 0);
         let bad = every_cut(&events);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
