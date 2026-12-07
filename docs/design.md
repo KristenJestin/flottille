@@ -486,7 +486,9 @@ or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel t
 the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
 closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
-and how many are open; a click unfolds it, kept with the page as the rail's other folds are), and
+and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
+section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
+others open at first, #1690), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
@@ -1229,8 +1231,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   Add project choosing which, without anything else switching: the list stays this machine's, each
   machine has its own connections, kept open, and a page of another machine reads that machine
   only, `docs/remote.md`, "Built (#1271)"). **Each project row says where it lives**: with
-  another machine paired, a mark after its name for every machine that has it (at the end of the row,
-  before the row's own mark of what it holds), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
+  another machine paired, a mark after its name for every machine that has it (the last
+  thing of the row, at its right edge, after the row's own mark of what it holds, which unfolds and
+  folds away to their left: the machine icons stay in one column down the list, #1697), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
   included; hovering a mark says `server · online`, `server · offline since 14:02` or `pc · this
   machine`. **A machine's mark** is one component of the kit (`MachineMark`), drawn at three
   sizes (a group's heading 16 px, a project's row 14 px, a session's second line 12 px): the

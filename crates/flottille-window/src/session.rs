@@ -75,7 +75,7 @@ use crate::project::removal_refused;
 use crate::project_settings::Reveal as ProjectReveal;
 use crate::providers::Providers;
 use crate::queued::QueuedMessages;
-use crate::runs::{self, CommandList, CommandPanel, EndedFold, rail_label};
+use crate::runs::{self, CommandList, CommandPanel, EndedFold, rail_fold, rail_section};
 use crate::session_link::{
     self, ForgeFacts, PlaceFacts, PullRequest, Quota, RepositoryFacts, Request, SessionLink,
     SessionUpdate, TicketFacts, TreeAgent, Where,
@@ -2281,10 +2281,11 @@ impl SessionPage {
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
-                    if event.seq > view.model.last_seq() {
-                        view.events.push(event.clone());
-                    }
+                    let new = event.seq > view.model.last_seq();
                     let changes = view.model.apply(&event);
+                    if new {
+                        view.events.push(view.model.kept(event.clone()));
+                    }
                     view.changed(&changes, this, cx);
                 });
                 if event.name == "agent.tool_call" {
@@ -4061,8 +4062,8 @@ pub struct ConversationView {
     page: WeakEntity<SessionPage>,
     id: String,
     model: Conversation,
-    /// The events folded into the model, oldest first: a page of earlier events is folded in
-    /// front of them, none read again.
+    /// The events folded into the model, oldest first, as [`Conversation::kept`] keeps them: a
+    /// page of earlier events is folded with them, none read again.
     events: Vec<flottille_protocol::Event>,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
@@ -4703,6 +4704,14 @@ impl ConversationView {
         self.events.first().map(|event| event.seq)
     }
 
+    /// How many bytes of events the view holds beside its rows.
+    pub fn held(&self) -> usize {
+        self.events
+            .iter()
+            .map(|event| serde_json::to_string(event).map_or(0, |held| held.len()))
+            .sum()
+    }
+
     /// The events folded, for a page of earlier events to be folded in front of them.
     fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
         std::mem::take(&mut self.events)
@@ -4961,10 +4970,15 @@ impl ConversationView {
             .update(cx, |loading, cx| loading.set(Opening::Read, cx));
         self.model = self.model.restarted();
         self.model.place_approvals(read.placed);
-        for event in &read.events {
-            self.model.apply(event);
-        }
-        self.events = read.events;
+        // What is kept to be folded again is only what the fold reads.
+        self.events = read
+            .events
+            .into_iter()
+            .map(|event| {
+                self.model.apply(&event);
+                self.model.kept(event)
+            })
+            .collect();
         if read.launched_before {
             self.model.prepend_sub_agents();
         }
@@ -9048,6 +9062,10 @@ pub struct SessionRail {
     place_known: bool,
     /// The "⋯" menu of the WORKSPACE section.
     menu: Entity<Menu>,
+    /// The Agents and Workspace sections are open under their headings, as the user left them:
+    /// open at first (#1690).
+    agents_open: bool,
+    workspace_open: bool,
     /// A ticket is linked to the place (or its tracker is being read), as the menu says.
     linked: bool,
     /// The place is a workspace, which the menu can remove.
@@ -9146,6 +9164,8 @@ impl SessionRail {
             project: opened.project.clone(),
             place: None,
             place_known: false,
+            agents_open: true,
+            workspace_open: true,
             ticket_field: None,
             linking: false,
             ticket_error: None,
@@ -9161,9 +9181,27 @@ impl SessionRail {
 
     /// The session it stood in for started: its root is `root` now.
     fn started(&mut self, root: String, cx: &mut Context<Self>) {
-        self.commands = cx.new(|_| CommandList::new(self.page.clone()).of_agent(root.clone()));
-        self.leaves = cx.new(|_| LeaveList::new(self.page.clone(), root.clone()));
-        self.exceptions = cx.new(|_| ExceptionList::new(self.page.clone(), root.clone()));
+        // The sections keep the folds the user left them in (#1690).
+        let open = (
+            self.commands.read(cx).open,
+            self.leaves.read(cx).open,
+            self.exceptions.read(cx).open,
+        );
+        self.commands = cx.new(|_| {
+            let mut list = CommandList::new(self.page.clone()).of_agent(root.clone());
+            list.open = open.0;
+            list
+        });
+        self.leaves = cx.new(|_| {
+            let mut list = LeaveList::new(self.page.clone(), root.clone());
+            list.open = open.1;
+            list
+        });
+        self.exceptions = cx.new(|_| {
+            let mut list = ExceptionList::new(self.page.clone(), root.clone());
+            list.open = open.2;
+            list
+        });
         self.selected = root;
         cx.notify();
     }
@@ -10515,17 +10553,23 @@ impl Render for SessionRail {
             .flex()
             .flex_col()
             .pb(space::MD)
-            .child(rail_label("Agents", None, cx))
             .child(
-                div()
-                    .id(AGENTS_LIST)
-                    .flex()
-                    .flex_col()
-                    .max_h(window.viewport_size().height * AGENTS_SHARE)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.agents_scroll)
-                    .children(rows)
-                    .test_support(),
+                rail_section("rail-agents-heading", "Agents", self.agents_open, {
+                    rail_fold(rail.clone(), |rail: &mut Self, open| {
+                        rail.agents_open = open
+                    })
+                })
+                .child(
+                    div()
+                        .id(AGENTS_LIST)
+                        .flex()
+                        .flex_col()
+                        .max_h(window.viewport_size().height * AGENTS_SHARE)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.agents_scroll)
+                        .children(rows)
+                        .test_support(),
+                ),
             )
             .test_support();
 
@@ -11226,125 +11270,133 @@ impl Render for SessionRail {
             .border_color(p.line)
             .pt(space::SM)
             .pb(space::MD)
-            .child(rail_label(
-                "Workspace",
-                Some(self.menu.clone().into_any_element()),
-                cx,
-            ))
-            // Before the daemon's first answer the section is a skeleton; its lines replace it.
-            .child(awaiting(
-                "rail-workspace-wait",
-                !self.place_known,
-                workspace_skeleton(skeleton_repositories, skeleton_ticket, skeleton_from),
-                div()
-                    .id("rail-workspace-read")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .child(presence(
-                        "rail-removing-block",
-                        self.removing,
-                        div()
-                            .id("rail-removing")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .child("Removing the workspace…")
-                            .aria_label("Removing the workspace…")
-                            .test_support(),
-                    ))
-                    .child(ticket_line)
-                    .child(about_line)
-                    .child(held_line)
-                    .child(wait_top)
-                    .child(spec_line)
-                    .children(lines)
-                    .child(presence(
-                        "rail-no-forge-block",
-                        no_forge.is_some(),
-                        div()
-                            .id("rail-no-forge")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .children(no_forge.clone())
-                            .aria_label(no_forge.unwrap_or_default())
-                            .test_support(),
-                    ))
-                    .children(forge_problem.map(|problem| {
-                        div()
-                            .id("rail-forge-problem")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .child(SharedString::from(problem))
-                            .test_support()
-                    }))
-                    .child(presence(
-                        "rail-ticket-field-block",
-                        self.linking && ticket_field.is_some(),
-                        div()
-                            .id("rail-ticket-field")
-                            .h(px(30.))
-                            .mx(space::XS)
-                            .my(space::XS)
-                            .px(space::SM)
-                            .rounded(px(7.))
-                            .bg(p.field)
-                            .border_1()
-                            .border_color(p.line2)
-                            .flex()
-                            .items_center()
-                            .mono(11.5)
-                            .children(ticket_field.map(|field| Input::new(&field)))
-                            .test_support(),
-                    ))
-                    .child(presence_of(
-                        "rail-ticket-error-block",
-                        ticket_error,
-                        move |error| {
+            .child(
+                rail_section(
+                    "rail-workspace-heading",
+                    "Workspace",
+                    self.workspace_open,
+                    {
+                        rail_fold(rail.clone(), |rail: &mut Self, open| {
+                            rail.workspace_open = open
+                        })
+                    },
+                )
+                .trailing(self.menu.clone())
+                // Before the daemon's first answer the section is a skeleton; its lines replace it.
+                .child(awaiting(
+                    "rail-workspace-wait",
+                    !self.place_known,
+                    workspace_skeleton(skeleton_repositories, skeleton_ticket, skeleton_from),
+                    div()
+                        .id("rail-workspace-read")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .child(presence(
+                            "rail-removing-block",
+                            self.removing,
                             div()
-                                .id("rail-ticket-error")
+                                .id("rail-removing")
                                 .px(space::XS)
                                 .py(space::XS)
                                 .text_size(px(11.5))
-                                .text_color(p.fail)
-                                .child(error)
+                                .text_color(p.faint)
+                                .child("Removing the workspace…")
+                                .aria_label("Removing the workspace…")
+                                .test_support(),
+                        ))
+                        .child(ticket_line)
+                        .child(about_line)
+                        .child(held_line)
+                        .child(wait_top)
+                        .child(spec_line)
+                        .children(lines)
+                        .child(presence(
+                            "rail-no-forge-block",
+                            no_forge.is_some(),
+                            div()
+                                .id("rail-no-forge")
+                                .px(space::XS)
+                                .py(space::XS)
+                                .text_size(px(11.5))
+                                .text_color(p.faint)
+                                .children(no_forge.clone())
+                                .aria_label(no_forge.unwrap_or_default())
+                                .test_support(),
+                        ))
+                        .children(forge_problem.map(|problem| {
+                            div()
+                                .id("rail-forge-problem")
+                                .px(space::XS)
+                                .py(space::XS)
+                                .text_size(px(11.5))
+                                .text_color(p.faint)
+                                .child(SharedString::from(problem))
                                 .test_support()
-                                .into_any_element()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("rail-facts")
-                            .pt(space::SM)
-                            .flex()
-                            .flex_col()
-                            .children(facts.into_iter().map(|(key, value)| {
-                                let said = SharedString::from(value.clone());
-                                let value = tipped_when_cut(
-                                    div()
-                                        .id(ElementId::Name(
-                                            format!("rail-fact-{key}-value").into(),
-                                        ))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .mono(FACT_SIZE)
-                                        .child(SharedString::from(value)),
-                                    said.clone(),
-                                    window,
-                                    cx,
-                                );
-                                fact_line(format!("rail-fact-{key}"), None, key, said, value, p)
-                            }))
-                            .test_support(),
-                    ),
-            ))
+                        }))
+                        .child(presence(
+                            "rail-ticket-field-block",
+                            self.linking && ticket_field.is_some(),
+                            div()
+                                .id("rail-ticket-field")
+                                .h(px(30.))
+                                .mx(space::XS)
+                                .my(space::XS)
+                                .px(space::SM)
+                                .rounded(px(7.))
+                                .bg(p.field)
+                                .border_1()
+                                .border_color(p.line2)
+                                .flex()
+                                .items_center()
+                                .mono(11.5)
+                                .children(ticket_field.map(|field| Input::new(&field)))
+                                .test_support(),
+                        ))
+                        .child(presence_of(
+                            "rail-ticket-error-block",
+                            ticket_error,
+                            move |error| {
+                                div()
+                                    .id("rail-ticket-error")
+                                    .px(space::XS)
+                                    .py(space::XS)
+                                    .text_size(px(11.5))
+                                    .text_color(p.fail)
+                                    .child(error)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .id("rail-facts")
+                                .pt(space::SM)
+                                .flex()
+                                .flex_col()
+                                .children(facts.into_iter().map(|(key, value)| {
+                                    let said = SharedString::from(value.clone());
+                                    let value = tipped_when_cut(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("rail-fact-{key}-value").into(),
+                                            ))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .mono(FACT_SIZE)
+                                            .child(SharedString::from(value)),
+                                        said.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                    fact_line(format!("rail-fact-{key}"), None, key, said, value, p)
+                                }))
+                                .test_support(),
+                        ),
+                )),
+            )
             .test_support();
         // Removed, the whole section folds away; the page and the rest of the rail stay.
         let workspace = presence("rail-workspace-block", !self.removed, workspace);

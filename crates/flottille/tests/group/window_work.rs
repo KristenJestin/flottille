@@ -39,6 +39,8 @@ mod window_polish;
 mod window_progress;
 #[path = "../window_quota.rs"]
 mod window_quota;
+#[path = "../window_rail_sections.rs"]
+mod window_rail_sections;
 #[path = "../window_review.rs"]
 mod window_review;
 #[path = "../window_skeletons.rs"]

@@ -1301,11 +1301,17 @@ type Confined = Arc<Mutex<Option<String>>>;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
-        Store::prepare(Connection::open(path)?)
+        Store::open_saying(path, || {})
+    }
+
+    /// Opens the store at `path`, calling `updating` first when it is to be migrated: one a
+    /// former build wrote, at an older schema, which may take a while when it is large.
+    pub fn open_saying(path: &Path, updating: impl FnOnce()) -> Result<Store> {
+        Store::prepare(Connection::open(path)?, updating)
     }
 
     pub fn open_in_memory() -> Result<Store> {
-        Store::prepare(Connection::open_in_memory()?)
+        Store::prepare(Connection::open_in_memory()?, || {})
     }
 
     /// Opens a store another process keeps, to read it: SQLite refuses every write, and nothing
@@ -1322,11 +1328,11 @@ impl Store {
         })
     }
 
-    fn prepare(mut connection: Connection) -> Result<Store> {
+    fn prepare(mut connection: Connection, updating: impl FnOnce()) -> Result<Store> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        migrate(&mut connection)?;
+        migrate(&mut connection, updating)?;
         // A `Transaction` lends only `&Connection`, and an authorizer is set with `&mut`: it is
         // set once, and lets everything through outside an extension's space.
         let confined = Confined::default();
@@ -6440,7 +6446,7 @@ fn add_occurrence_row(
     Ok(connection.last_insert_rowid() as u64)
 }
 
-fn migrate(connection: &mut Connection) -> Result<()> {
+fn migrate(connection: &mut Connection, updating: impl FnOnce()) -> Result<()> {
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut applied: usize =
@@ -6464,6 +6470,10 @@ fn migrate(connection: &mut Connection) -> Result<()> {
             "the store is at schema {applied}, made by a newer Flottille than this one (schema {})",
             MIGRATIONS.len()
         )));
+    }
+    // A new store (schema 0) is made in a moment: only one a former build wrote is updated.
+    if applied > 0 && applied < MIGRATIONS.len() {
+        updating();
     }
     for migration in &MIGRATIONS[applied..] {
         transaction.execute_batch(migration)?;
@@ -6703,6 +6713,33 @@ mod tests {
         }
     }
 
+    /// Only a store a former build wrote is said to be updated (#1677): not a new one, nor one
+    /// already at this build's schema.
+    #[test]
+    fn opening_says_only_a_store_to_migrate_is_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flottille.db");
+        let said = |path: &Path| {
+            let mut said = false;
+            Store::open_saying(path, || said = true).unwrap();
+            said
+        };
+        assert!(!said(&path), "a new store");
+        assert!(!said(&path), "a store at this schema");
+        let older = dir.path().join("older.db");
+        let mut old = Connection::open(&older).unwrap();
+        let transaction = old.transaction().unwrap();
+        for migration in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", MIGRATIONS.len() - 1)
+            .unwrap();
+        transaction.commit().unwrap();
+        drop(old);
+        assert!(said(&older), "a store at an older schema");
+    }
+
     #[test]
     fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
         let mut connection = Connection::open_in_memory().unwrap();
@@ -6721,7 +6758,7 @@ mod tests {
         connection
             .execute_batch("CREATE INDEX events_by_name ON events (name, seq);")
             .unwrap();
-        let store = Store::prepare(connection).unwrap();
+        let store = Store::prepare(connection, || {}).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     }
 
@@ -6755,7 +6792,7 @@ mod tests {
             )
             .unwrap();
         transaction.commit().unwrap();
-        let store = Store::prepare(connection).unwrap();
+        let store = Store::prepare(connection, || {}).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
         let names: Vec<(u64, String)> = store
             .connection

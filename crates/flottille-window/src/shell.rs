@@ -15,8 +15,8 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
     Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
-    dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon, keys_held,
-    open_overlay, palette, presence, pressable, space, toast,
+    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, forget_overlays, icon,
+    keys_held, open_overlay, palette, presence, presence_of, pressable, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -4027,6 +4027,7 @@ impl Shell {
         let link_s = matches!(
             &update,
             Update::Disconnected(..)
+                | Update::StoreUpdating(_)
                 | Update::NotAnswering(_)
                 | Update::Session {
                     update: crate::session_link::SessionUpdate::Ghost(_),
@@ -4073,6 +4074,13 @@ impl Shell {
             } => self.closed(machine, agent, refused, window, cx),
             Update::Disconnected(..) => {
                 self.set_online(false, cx);
+                self.set_updating(false, cx);
+                self.waiting_for_the_daemon(false, cx);
+                self.texts_due = true;
+            }
+            Update::StoreUpdating(_) => {
+                self.set_online(false, cx);
+                self.set_updating(true, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.texts_due = true;
             }
@@ -4083,6 +4091,7 @@ impl Shell {
             // what the pages read, not in the events, so they read it again.
             Update::Snapshot(snapshot, _) => {
                 self.set_online(true, cx);
+                self.set_updating(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
                 self.read = Some(snapshot.clone());
@@ -6109,6 +6118,13 @@ impl Shell {
     fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
         if self.top.read(cx).online != online {
             self.top.update(cx, |top, cx| top.set_online(online, cx));
+        }
+    }
+
+    fn set_updating(&mut self, updating: bool, cx: &mut Context<Self>) {
+        if self.top.read(cx).updating != updating {
+            self.top
+                .update(cx, |top, cx| top.set_updating(updating, cx));
         }
     }
 
@@ -8355,6 +8371,8 @@ pub struct TopBar {
     /// The unread notifications: those that need the user, and the others.
     counts: (usize, usize),
     online: bool,
+    /// While offline: the daemon migrates its store, and the bar says so.
+    updating: bool,
     menu: bool,
     /// The update's button, left of Search, and its panel.
     update: Entity<UpdateBar>,
@@ -8367,6 +8385,7 @@ impl TopBar {
             update,
             counts: (0, 0),
             online: true,
+            updating: false,
             menu: false,
         }
     }
@@ -8385,6 +8404,11 @@ impl TopBar {
         self.online
     }
 
+    /// Whether the bar says the daemon migrates its store.
+    pub fn updating(&self) -> bool {
+        self.updating
+    }
+
     fn set_counts(&mut self, counts: (usize, usize), cx: &mut Context<Self>) {
         if self.counts != counts {
             self.counts = counts;
@@ -8395,6 +8419,13 @@ impl TopBar {
     fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
         if self.online != online {
             self.online = online;
+            cx.notify();
+        }
+    }
+
+    fn set_updating(&mut self, updating: bool, cx: &mut Context<Self>) {
+        if self.updating != updating {
+            self.updating = updating;
             cx.notify();
         }
     }
@@ -8481,15 +8512,30 @@ impl Render for TopBar {
                     .child(div().mono(12.).medium().child("FLOTTILLE")),
             )
             .child(div().flex_1())
-            .when(!self.online, |d| {
-                d.child(
-                    div()
-                        .id("offline")
-                        .mono(11.)
-                        .text_color(p.faint)
-                        .child("reconnecting…"),
-                )
-            })
+            // It fades in and out, and fades again when what it says changes.
+            .child(presence_of(
+                "offline-block",
+                (!self.online).then(|| {
+                    SharedString::from(if self.updating {
+                        "Updating the store…"
+                    } else {
+                        "reconnecting…"
+                    })
+                }),
+                move |said| {
+                    changing("offline-change", said, move |said| {
+                        div()
+                            .id("offline")
+                            .aria_label(said.clone())
+                            .mono(11.)
+                            .text_color(p.faint)
+                            .child(said)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .into_any_element()
+                },
+            ))
             .child(self.update.clone())
             .child(pressable(
                 div()

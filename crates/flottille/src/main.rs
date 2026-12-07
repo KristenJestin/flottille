@@ -846,10 +846,19 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let socket = paths.socket();
             let paths = paths.clone();
             flottille_window::run(
+                // A daemon that migrates its store is not waited for here: the window says it,
+                // and tries again.
                 std::sync::Arc::new(move || {
-                    Client::connect_or_start(&paths)
-                        .map(Client::into_stream)
-                        .map_err(|error| std::io::Error::other(error.to_string()))
+                    Client::connect_or_start_while(&paths, || {
+                        Err(flottille_window::link::StoreUpdating.into())
+                    })
+                    .map(Client::into_stream)
+                    .map_err(|error| {
+                        match error.downcast::<flottille_window::link::StoreUpdating>() {
+                            Ok(updating) => std::io::Error::other(*updating),
+                            Err(error) => std::io::Error::other(error.to_string()),
+                        }
+                    })
                 }),
                 Some(device),
                 instance,
