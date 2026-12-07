@@ -1013,8 +1013,8 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   window reads them by the code that reads this machine's own, so that its place and what it runs
   on and its ticket or pull request with its checks are said, among a pilot's Agents as anywhere.
   Blocked by someone else there (its line's `blocked`, #1578),
-  it is marked, says whom it waits on and what for, and goes to the foot of its project as a
-  blocked session of this machine does, by the same code; back in its place once the wait ends.
+  it is marked and says whom it waits on and what for, and keeps its place in its project as a
+  blocked session of this machine does, by the same code (#1694).
   Its line moves with the tree's events: `agent.blocked` is one, which sends its tree again. A
   machine that is off says only that it is off. A ghost goes
   when its session leaves that machine's list (it ended, its project is not shown there) or with
@@ -1624,9 +1624,8 @@ As built (#818):
   is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
   faint, and a title the user gave first with the key under it (#1488). A session blocked by
   someone else is said as in the window (`design.md` §10, "Blocked by others", #1478): the person's
-  mark in the `away` ink, `waits for Maya · review of #12` on its second line, a root that leads no
-  live session moved to the foot of its project (no group of its own) and back to its place when
-  the wait ends; its page says under the top bar whom it waits for, since when, and that it comes
+  mark in the `away` ink, `waits for Maya · review of #12` on its second line, the row keeping its
+  place in its project (no group of its own; no state moves a row, #1694); its page says under the top bar whom it waits for, since when, and that it comes
   back by itself. **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the

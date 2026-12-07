@@ -1,9 +1,8 @@
 //! A blocked session of another machine in the window (#1578, `docs/remote.md`, "Machines are
 //! one"; `docs/design.md` §10, "Blocked by others"): its ghost holds its `blocked` as its machine
 //! says it, and its row is ranked and marked by the very code that ranks and marks a blocked
-//! session of this machine: at the foot of its project, saying whom it waits on and what for, and
-//! back in its place, sliding, once the wait ends. On GPUI's test platform in front of two real
-//! daemons, each with its own temporary HOME and XDG folders, fake agents, the fake `gh` on the
+//! session of this machine: in its place, saying whom it waits on and what for (#1694). On GPUI's
+//! test platform in front of two real daemons, each with its own temporary HOME and XDG folders, fake agents, the fake `gh` on the
 //! machine of the sessions, no keyring, and a hub served in the test on 127.0.0.1. Throwaway
 //! repositories. No window opens on a screen.
 
@@ -167,16 +166,6 @@ fn wait_for_maya(server: &Machine, id: &str, mcp: &Mcp) {
     });
 }
 
-/// Maya reviews: the round wakes the session, which takes a turn and is no longer blocked.
-fn maya_reviews(server: &Machine, id: &str) {
-    script(&server.user, json!([]));
-    a_round(&server.user);
-    eventually("the session no longer blocked", || {
-        let line = line(&server.user, id);
-        line["blocked"].is_null() && line["state"] == "idle"
-    });
-}
-
 fn window<'a>(
     machine: &Machine,
     cx: &'a mut TestAppContext,
@@ -290,19 +279,6 @@ fn top(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> f32 {
     frame(shell, id, cx).expect("its row is drawn").0
 }
 
-/// Steps the window one frame at a time until the row has left `from`, and gives the top it is
-/// drawn at then: a frame in the middle of its slide.
-fn midway(shell: &Entity<Shell>, id: &str, from: f32, cx: &mut VisualTestContext) -> f32 {
-    for _ in 0..60 {
-        after(cx, Duration::from_millis(16));
-        let now = top(shell, id, cx);
-        if (now - from).abs() > 1. {
-            return now;
-        }
-    }
-    panic!("its row never moved from {from}");
-}
-
 /// The window of `pc` with the two rows of `server`'s `atlas`, settled, the one that will wait on
 /// top: their ids in the window.
 fn both_rows<'a>(
@@ -322,30 +298,33 @@ fn both_rows<'a>(
 }
 
 #[gpui_kit::test]
-fn a_blocked_session_of_another_machine_goes_to_the_end_of_its_project(cx: &mut TestAppContext) {
+fn a_blocked_session_of_another_machine_keeps_its_place(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (there, mcp, other_there) = two_sessions(&server);
     let (shell, cx, id, other) = both_rows(&pc, &there, &other_there, cx);
-    let (before, full) = frame(&shell, &id, cx).expect("its row");
+    let (place, full) = frame(&shell, &id, cx).expect("its row");
+    let below = top(&shell, &other, cx);
 
     wait_for_maya(&server, &there, &mcp);
-    until(&shell, cx, "the row after the other", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
+    until(&shell, cx, "the row blocked", |cx| {
+        blocked(&shell, cx) == [id.clone()]
     });
 
-    // It slides down over a few frames, drawn all along, as a row of this machine does.
-    let slid = midway(&shell, &id, before, cx);
-    let (_, height) = frame(&shell, &id, cx).expect("still drawn while it slides");
-    assert_eq!(height, full, "no fold: the row keeps its height");
-    settle(cx);
-    let after = top(&shell, &id, cx);
-    assert!(
-        before < slid && slid < after,
-        "it slides to the foot: {before}, {slid}, {after}"
-    );
-    assert_eq!(after, before + full, "under the other row, which came up");
-    assert_eq!(top(&shell, &other, cx), before);
-    assert_eq!(blocked(&shell, cx), [id]);
+    // No row moves by itself, as on this machine: both rows stay where they were.
+    for _ in 0..40 {
+        after(cx, Duration::from_millis(16));
+        assert_eq!(listed(&shell, cx), [id.clone(), other.clone()]);
+        assert_eq!(
+            frame(&shell, &id, cx),
+            Some((place, full)),
+            "it keeps its place"
+        );
+        assert_eq!(
+            top(&shell, &other, cx),
+            below,
+            "the other row keeps its own"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -398,42 +377,4 @@ fn a_blocked_session_of_another_machine_says_what_it_waits_on(cx: &mut TestAppCo
         })
     );
     assert!(label(cx, session_id(&id)).is_some(), "a visible row");
-}
-
-#[gpui_kit::test]
-fn a_ghost_that_is_no_longer_blocked_moves_back(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server();
-    let (there, mcp, other_there) = two_sessions(&server);
-    let (shell, cx, id, other) = both_rows(&pc, &there, &other_there, cx);
-    let place = top(&shell, &id, cx);
-    wait_for_maya(&server, &there, &mcp);
-    until(&shell, cx, "the row at the foot", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
-    });
-    settle(cx);
-    let foot = top(&shell, &id, cx);
-    assert!(foot > place);
-
-    maya_reviews(&server, &there);
-    // On top: it had the last exchange, its turn the review woke.
-    until(&shell, cx, "the row back on top", |cx| {
-        listed(&shell, cx) == [id.clone(), other.clone()]
-    });
-
-    // It slides back up over a few frames, drawn all along.
-    let slid = midway(&shell, &id, foot, cx);
-    assert!(
-        frame(&shell, &id, cx).is_some(),
-        "still drawn while it slides"
-    );
-    settle(cx);
-    let back = top(&shell, &id, cx);
-    assert!(
-        back < slid && slid < foot,
-        "it slides back: {foot}, {slid}, {back}"
-    );
-    assert_eq!(back, place, "in its place");
-    assert!(blocked(&shell, cx).is_empty());
-    let mark = shell.read_with(cx, |s, cx| s.session(&id).unwrap().read(cx).mark());
-    assert_ne!(mark, Some(AgentState::Blocked));
 }
