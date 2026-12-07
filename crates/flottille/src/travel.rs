@@ -254,7 +254,7 @@ async fn send_place<'a, G>(
             repository: repository.clone(),
             launch: Some(launch.to_owned()),
         };
-        let has = ask(link, Git::Has(asked)).await?;
+        let has = ask(remote, link, Git::Has(asked)).await?;
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -284,7 +284,7 @@ async fn send_place<'a, G>(
             sha256,
             back: false,
         };
-        ask(link, Git::Offer(offer)).await?;
+        ask(remote, link, Git::Offer(offer)).await?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -311,6 +311,7 @@ async fn send_place<'a, G>(
     };
     let placing = placing();
     let placed = ask(
+        remote,
         link,
         Git::Place(GitPlace {
             launch: launch.to_owned(),
@@ -417,6 +418,7 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
         let transfer = format!("{launch}/back/{index}");
         let _offered = Offered::new(&remote.transfers, transfer.clone(), &key, &file);
         let answered = ask(
+            &remote,
             &link,
             Git::Offer(GitOffer {
                 transfer,
@@ -530,7 +532,7 @@ pub(crate) fn returned(
 }
 
 /// Sends a `git` message on `link`, and gives its answer; the other side's refusal as it said it.
-async fn ask(link: &Link, git: Git) -> Result<Value, String> {
+pub(crate) async fn ask(_remote: &Remote, link: &Link, git: Git) -> Result<Value, String> {
     link.send(&Message::Machine(MachineMessage::Git(git)))
         .await
         .map_err(|error| error.to_string())
