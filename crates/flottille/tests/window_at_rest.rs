@@ -529,7 +529,8 @@ fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) 
     until(&shell, cx, "the usage is read", |cx| {
         cx.update(|window, _| {
             window.try_find("usage-summary-cost-value").is_some()
-                && window.try_find("usage-tuning-none").is_some()
+                // The turn records what was on (#998): filters and outline, on by default.
+                && window.try_find("usage-tuning-filters,outline").is_some()
         })
     });
     settle(&shell, cx);
