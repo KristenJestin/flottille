@@ -2308,17 +2308,15 @@ impl Remote {
         }
     }
 
-    /// The link to ask again on what `link` failed to give whole (`error`), a stream that may be
-    /// read again from its start (a bundle's bytes): the link kept instead of `link`, waited for
-    /// as `send` does when `link` was let go for another unserved. A stream cut part way is
-    /// asked again on the link kept already: a link let go is cut at last (`Link::retire`), once
-    /// this machine holds the other. None for a refusal, and for a link lost for good.
+    /// The link to ask a stream again on, from its start (a bundle's bytes), when `link` was let
+    /// go for another and turned it away unserved (`error`): the link kept instead, waited for as
+    /// `send` does. None for any other failure: a stream cut part way is not asked again, since
+    /// the request it serves rode on `link` and was cut with it.
     pub(crate) async fn kept_after(&self, link: &Link, error: &LinkError) -> Option<Link> {
-        match error {
-            LinkError::Declined { .. } => None,
-            error if unserved_for_another(error) => self.kept_instead_of(link).await,
-            _ => self.kept_now(link),
+        if !unserved_for_another(error) {
+            return None;
         }
+        self.kept_instead_of(link).await
     }
 
     /// The link to `link`'s machine kept instead of it: waited for `WAIT_KEPT` at most, since the
@@ -2329,23 +2327,19 @@ impl Remote {
             let relinked = self.relinked.notified();
             tokio::pin!(relinked);
             relinked.as_mut().enable();
-            let kept = self.kept_now(link);
+            let kept = self
+                .seen
+                .lock()
+                .unwrap()
+                .get(link.peer().as_bytes())
+                .and_then(|seen| seen.link.as_ref())
+                .map(|(_, kept, _)| kept.clone())
+                .filter(|kept| !kept.same(link));
             if kept.is_some() {
                 return kept;
             }
             tokio::time::timeout_at(until, relinked).await.ok()?;
         }
-    }
-
-    /// The link to `link`'s machine this machine holds now, when it is another than `link`.
-    fn kept_now(&self, link: &Link) -> Option<Link> {
-        self.seen
-            .lock()
-            .unwrap()
-            .get(link.peer().as_bytes())
-            .and_then(|seen| seen.link.as_ref())
-            .map(|(_, kept, _)| kept.clone())
-            .filter(|kept| !kept.same(link))
     }
 
     /// The machine link to the machine named `machine`, and its key.

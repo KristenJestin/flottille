@@ -710,8 +710,8 @@ async fn stream(remote: &Remote, from: &PublicKey, fetch: GitFetch, received: Re
 }
 
 /// Reads the bundle offered as `offer` from the machine on `link` into `file`: refused unless it
-/// is the length and the SHA-256 offered. A link let go for another as a machine links, the bundle
-/// is read again from its start on the link kept, once (`Remote::kept_after`).
+/// is the length and the SHA-256 offered. Turned away unserved on a link let go for another as a
+/// machine links, the bundle is read on the link kept, once (`Remote::kept_after`).
 pub(crate) async fn read_offered(
     remote: &Remote,
     link: &Link,
