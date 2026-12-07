@@ -532,8 +532,11 @@ pub(crate) fn returned(
 }
 
 /// Sends a `git` message on `link`, and gives its answer; the other side's refusal as it said it.
-pub(crate) async fn ask(_remote: &Remote, link: &Link, git: Git) -> Result<Value, String> {
-    link.send(&Message::Machine(MachineMessage::Git(git)))
+/// Through `Remote::send`: a link let go for another as a machine links, the message goes on the
+/// one kept.
+pub(crate) async fn ask(remote: &Remote, link: &Link, git: Git) -> Result<Value, String> {
+    remote
+        .send(link, &Message::Machine(MachineMessage::Git(git)))
         .await
         .map_err(|error| error.to_string())
 }
