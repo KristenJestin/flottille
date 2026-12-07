@@ -2294,12 +2294,30 @@ impl Remote {
     /// have been served (its link cut once it was written, by a machine of before) is not sent
     /// again, and its failure is said as any other.
     pub(crate) async fn send(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
-        crate::timings::waiting(crate::timings::Part::Machine, self.sent(link, message)).await
+        let sent = self.sent(link, message, false);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
     }
 
-    async fn sent(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+    /// Sends `message` as `send` does, a message served twice to no harm (a launch's offer of
+    /// code): one cut with its link, let go for another once it was written, goes on the link
+    /// kept too.
+    pub(crate) async fn send_again(
+        &self,
+        link: &Link,
+        message: &Message,
+    ) -> Result<Value, LinkError> {
+        let sent = self.sent(link, message, true);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
+    }
+
+    async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
         let failed = match link.send(message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
+            Err(failed @ LinkError::Closed(_))
+                if again && link.closed_for().as_deref() == Some(LINKED_ALREADY) =>
+            {
+                failed
+            }
             sent => return sent,
         };
         match self.kept_instead_of(link).await {
@@ -2977,7 +2995,12 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             });
             for peer in &peers {
                 let seen = seen.entry(*peer.key.as_bytes()).or_insert_with(Seen::new);
-                if seen.link.is_none() && !seen.dialling && seen.next_try <= Instant::now() {
+                let due_now = !seen.dialling && seen.next_try <= Instant::now();
+                // The test's file is taken only by a dial that goes out now.
+                let again = due_now
+                    && seen.link.as_ref().is_some_and(|(_, _, dialled)| *dialled)
+                    && dialling_again();
+                if due_now && (seen.link.is_none() || again) {
                     seen.dialling = true;
                     due.push(peer.clone());
                 }
@@ -2987,6 +3010,15 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             tokio::spawn(dial_one(remote.clone(), peer));
         }
     }
+}
+
+/// Whether a test has this machine dial again a machine it is linked to by a link it dialled, as
+/// one does whose link is gone unnoticed: in a test build, once each time the file
+/// `FLOTTILLE_TEST_DIAL_AGAIN_FILE` names is made, which it removes.
+fn dialling_again() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_DIAL_AGAIN_FILE")
+            .is_some_and(|file| std::fs::remove_file(file).is_ok())
 }
 
 async fn dial_one(remote: Arc<Remote>, peer: Peer) {
@@ -3992,6 +4024,65 @@ mod tests {
         };
         // Turned away unserved where it was asked, then fetched on the link kept.
         assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_machine_sends_one_bundle_at_a_time_and_one_on_a_link_let_go_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (_ends, desktop, _) = linked(&other).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.ours, "laptop").await.unwrap();
+        let refused = receiving.hold(&twice.ours, "laptop").await.err().unwrap();
+        assert!(
+            refused.contains("laptop is sending something already"),
+            "{refused}"
+        );
+        // Another machine is not kept waiting by it.
+        assert!(receiving.hold(&desktop, "desktop").await.is_ok());
+        // Sent again on the link kept, it waits for the one on the link let go to end.
+        let waiting = receiving.hold(&twice.kept, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one let go ended");
+        assert!(taken.is_ok(), "{:?}", taken.err());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_waited_on_a_link_since_cut_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.kept, "laptop").await.unwrap();
+        let waiting = receiving.hold(&twice.ours, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        // The link it came on is cut while it waits: its answer can no longer be given.
+        twice.theirs_of_ours.close(LINKED_ALREADY);
+        tokio::time::timeout(Duration::from_secs(5), twice.ours.closed())
+            .await
+            .expect("the link is cut");
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one before it ended");
+        let refused = taken
+            .err()
+            .expect("a request whose link is gone is refused");
+        assert!(refused.contains("link"), "{refused}");
     }
 
     #[tokio::test]

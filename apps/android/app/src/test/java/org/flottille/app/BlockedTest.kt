@@ -33,8 +33,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * A session blocked by someone else (#1478), as the window shows it since #1530: it stays a row of
- * its project, at its foot, says who it waits for, and goes back to its place by itself. One test
+ * A session blocked by someone else (#1478), as the window shows it since #1694: it keeps its place
+ * in its project and says who it waits for. One test
  * for each scenario, on the fake core, with invented people.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -99,13 +99,14 @@ class BlockedTest {
         return layouts.single().layoutInput.style.color
     }
 
-    /** Issue: `a_blocked_root_moves_to_the_blocked_group`; since #1530 its group is the foot of its project. */
+    /** Issue #1694: a blocked root keeps its place; no row of the list moves by itself. */
     @Test
-    fun a_blocked_root_moves_to_the_foot_of_its_project() {
+    fun a_blocked_root_keeps_its_place_on_the_phone() {
         fun view(blocked: Blocked?) = joined(Project("alpha", listOf(session("a3", 300), session("a2", 200, blocked), session("a1", 100))))
         val phone = FakePhone(view(null))
         start(phone)
-        assertEquals(listOf("session:server:a3", "session:server:a2", "session:server:a1"), rows())
+        val order = listOf("session:server:a3", "session:server:a2", "session:server:a1")
+        assertEquals(order, rows())
         val before = y("session:server:a2")
 
         rule.mainClock.autoAdvance = false
@@ -116,12 +117,12 @@ class BlockedTest {
         rule.mainClock.advanceTimeBy(1000)
         val after = y("session:server:a2")
 
-        // After the others, which keep their order; it slides there, it does not jump.
-        assertEquals(listOf("session:server:a3", "session:server:a1", "session:server:a2"), rows())
-        assertTrue("slides down: $before, then $midway, then $after", before < midway && midway < after)
-        // Still a visible row of its project.
-        assertTrue(exists("project:alpha"))
-        assertTrue(y("project:alpha") < after)
+        // In its place all along; its mark and its second line say the wait.
+        assertEquals(order, rows())
+        assertEquals(before, midway)
+        assertEquals(before, after)
+        rule.onNodeWithTag("session:server:a2").assertTextContains("waits for Maya · review of #12")
+        assertEquals(Palette.Light.away, ink("waits:server:a2"))
     }
 
     /** Issue: `the_blocked_group_says_who_and_is_folded_by_default`; since #1530 its row says who, never folded. */
@@ -152,13 +153,13 @@ class BlockedTest {
 
         assertTrue(words("Blocked by others").isEmpty())
         assertTrue(!exists("blocked"))
-        // Each blocked row stays under its own project, at its foot.
+        // Each blocked row stays under its own project, in its place.
         assertEquals(
-            listOf("session:server:a1", "session:server:a2", "session:server:b1", "session:server:b2"),
+            listOf("session:server:a2", "session:server:a1", "session:server:b2", "session:server:b1"),
             rows(),
         )
-        assertTrue(y("session:server:a2") < y("project:beta"))
-        assertTrue(y("project:beta") < y("session:server:b1"))
+        assertTrue(y("session:server:a1") < y("project:beta"))
+        assertTrue(y("project:beta") < y("session:server:b2"))
     }
 
     @Test
@@ -196,7 +197,7 @@ class BlockedTest {
     }
 
     @Test
-    fun a_blocked_root_whose_launched_sessions_ended_sits_at_the_foot_and_says_whom_it_waits_for() {
+    fun a_blocked_root_whose_launched_sessions_ended_keeps_its_place_and_says_whom_it_waits_for() {
         val phone = FakePhone(
             joined(
                 Project(
@@ -207,8 +208,8 @@ class BlockedTest {
         )
         start(phone)
 
-        // It leads no live session: at the foot, its second line the wait, as the window's.
-        assertEquals(listOf("session:server:u2", "session:server:u0", "session:server:p1"), rows())
+        // It leads no live session: in its place, its second line the wait, as the window's.
+        assertEquals(listOf("session:server:u2", "session:server:p1", "session:server:u0"), rows())
         rule.onNodeWithTag("session:server:p1").assertTextContains("waits for Maya · review of #12")
         assertEquals(Palette.Light.away, ink("waits:server:p1"))
     }
@@ -275,24 +276,20 @@ class BlockedTest {
     }
 
     @Test
-    fun an_agent_blocked_event_moves_the_row_back() {
+    fun an_agent_blocked_event_takes_the_wait_off_the_row() {
         fun view(blocked: Blocked?) = joined(Project("alpha", listOf(session("a3", 300), session("a2", 200, blocked), session("a1", 100))))
         val phone = FakePhone(view(maya))
         start(phone)
-        assertEquals(listOf("session:server:a3", "session:server:a1", "session:server:a2"), rows())
-        val before = y("session:server:a2")
+        val order = listOf("session:server:a3", "session:server:a2", "session:server:a1")
+        assertEquals(order, rows())
+        assertTrue(words("waits for Maya").isNotEmpty())
 
         // The core read `agent.blocked` with `null`: the person answered.
-        rule.mainClock.autoAdvance = false
         phone.state.value = view(null)
-        rule.mainClock.advanceTimeByFrame()
-        rule.mainClock.advanceTimeBy(100)
-        val midway = y("session:server:a2")
+        rule.waitForIdle()
         rule.mainClock.advanceTimeBy(1000)
-        val after = y("session:server:a2")
 
-        assertEquals(listOf("session:server:a3", "session:server:a2", "session:server:a1"), rows())
-        assertTrue("slides back up: $before, then $midway, then $after", before > midway && midway > after)
         assertTrue(words("waits for Maya").isEmpty())
+        assertEquals(order, rows())
     }
 }

@@ -1013,8 +1013,8 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   window reads them by the code that reads this machine's own, so that its place and what it runs
   on and its ticket or pull request with its checks are said, among a pilot's Agents as anywhere.
   Blocked by someone else there (its line's `blocked`, #1578),
-  it is marked, says whom it waits on and what for, and goes to the foot of its project as a
-  blocked session of this machine does, by the same code; back in its place once the wait ends.
+  it is marked and says whom it waits on and what for, and keeps its place in its project as a
+  blocked session of this machine does, by the same code (#1694).
   Its line moves with the tree's events: `agent.blocked` is one, which sends its tree again. A
   machine that is off says only that it is off. A ghost goes
   when its session leaves that machine's list (it ended, its project is not shown there) or with
@@ -1624,9 +1624,8 @@ As built (#818):
   is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
   faint, and a title the user gave first with the key under it (#1488). A session blocked by
   someone else is said as in the window (`design.md` §10, "Blocked by others", #1478): the person's
-  mark in the `away` ink, `waits for Maya · review of #12` on its second line, a root that leads no
-  live session moved to the foot of its project (no group of its own) and back to its place when
-  the wait ends; its page says under the top bar whom it waits for, since when, and that it comes
+  mark in the `away` ink, `waits for Maya · review of #12` on its second line, the row keeping its
+  place in its project (no group of its own; no state moves a row, #1694); its page says under the top bar whom it waits for, since when, and that it comes
   back by itself. **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the
@@ -2935,8 +2934,11 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   as a machine that cannot be reached now. A message kept for the other machine (the outbox) that
   meets it stays kept, and goes on the link kept. One whose link was cut after it was written (a
   machine of before, or the ten seconds past) may have been served: it is not sent again, and
-  fails as today. A link lost for any other reason (the machine left the hub, was removed) says
-  so as before.
+  fails as today, but for a launch's offer of code (`offer`, either way), which may be taken
+  twice: one cut with the link let go (`linked already`) goes on the link kept too. The receiving
+  machine takes it once the offer that came on the link let go ends, and makes the workspace only
+  when the sender, answered, sends its `place`. A link lost for any other reason (the machine left
+  the hub, was removed) says so as before.
 - The version handshake is the first stream of a link: the dialler sends its hello, the other
   answers its own, and each chooses or refuses by itself; the dialler closes a refused link. A
   link that hears nothing for 15 seconds is lost (each side says something every 5).
@@ -3223,9 +3225,11 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   machine, or one the peers' file trusts that is no member's, is refused. `fetch` is answered
   only to the machine a bundle is offered to.
 - A bundle is 2 GiB at most, refused past it before a byte of it is read, on either side. A
-  machine sends one thing at a time to another (an `offer` or a `place`; a second is refused
-  while one is served), and a bundle being read that sends no frame for a minute is given up. The
-  sender hashes its bundle a chunk at a time and reads its prerequisites from its header alone.
+  machine sends one thing at a time to another (an `offer` or a `place`; a second is refused while
+  one is served on the same link, and waits for one served on a link let go for another, refused
+  then if its own link is gone meanwhile), and a bundle being read that sends no frame for a
+  minute is given up. The sender hashes its bundle a chunk at a time and reads its prerequisites
+  from its header alone.
 - The receiver takes a bundle only into a project registered under the same name with that
   repository; a repository whose folder is missing or empty is cloned from it, and a folder that
   holds something else is refused. A repository of a launch is taken again from the same machine

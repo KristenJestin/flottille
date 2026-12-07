@@ -8,7 +8,7 @@
 //! fetch it. Only that side may read it, and only while it is offered. Nothing is pushed, no
 //! remote is contacted, nothing is asked.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -53,33 +53,63 @@ pub struct Testing {
 }
 
 /// The machines this one is taking something from: one thing at a time each, so that a machine
-/// fills no disk with bundles read side by side and makes no workspace twice.
+/// fills no disk with bundles read side by side and makes no workspace twice. Each with the link
+/// it came on.
 #[derive(Default)]
-pub(crate) struct Receiving(Mutex<HashSet<[u8; 32]>>);
+pub(crate) struct Receiving {
+    held: Mutex<HashMap<[u8; 32], Link>>,
+    freed: tokio::sync::Notify,
+}
 
 impl Receiving {
-    /// `peer` held until what is returned is dropped; refused while it is already.
-    fn hold<'a>(&'a self, peer: &PublicKey, name: &str) -> Result<Held<'a>, String> {
-        if !self.0.lock().unwrap().insert(*peer.as_bytes()) {
-            return Err(format!(
-                "{name} is sending something already: one thing at a time"
-            ));
+    /// The machine on `link`, `name`, held until what is returned is dropped; refused while it is
+    /// already on that link. Held on another link, one let go for this one, it is waited for: what
+    /// came on it is sent again on this one once its answer is lost with it (`offer_on`). Refused
+    /// once its own link is gone, which waiting may see: its answer cannot be given, and what it
+    /// asks is not done for a sender that counts it failed.
+    pub(crate) async fn hold<'a>(&'a self, link: &Link, name: &str) -> Result<Held<'a>, String> {
+        let peer = *link.peer().as_bytes();
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            {
+                let mut held = self.held.lock().unwrap();
+                match held.get(&peer) {
+                    None if link.is_gone() => {
+                        return Err(format!(
+                            "the link {name} sent it on is gone: nothing of it is done"
+                        ));
+                    }
+                    None => {
+                        held.insert(peer, link.clone());
+                        return Ok(Held {
+                            receiving: self,
+                            peer,
+                        });
+                    }
+                    Some(holder) if holder.same(link) => {
+                        return Err(format!(
+                            "{name} is sending something already: one thing at a time"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            freed.await;
         }
-        Ok(Held {
-            receiving: self,
-            peer: *peer.as_bytes(),
-        })
     }
 }
 
-struct Held<'a> {
+pub(crate) struct Held<'a> {
     receiving: &'a Receiving,
     peer: [u8; 32],
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.receiving.0.lock().unwrap().remove(&self.peer);
+        self.receiving.held.lock().unwrap().remove(&self.peer);
+        self.receiving.freed.notify_waiters();
     }
 }
 
@@ -284,7 +314,7 @@ async fn send_place<'a, G>(
             sha256,
             back: false,
         };
-        ask(remote, link, Git::Offer(offer)).await?;
+        offer_on(remote, link, offer).await?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -417,10 +447,10 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
             .map_err(|_| format!("the bundle of {} is more than 2 GiB", travel.repository))?;
         let transfer = format!("{launch}/back/{index}");
         let _offered = Offered::new(&remote.transfers, transfer.clone(), &key, &file);
-        let answered = ask(
+        let answered = offer_on(
             &remote,
             &link,
-            Git::Offer(GitOffer {
+            GitOffer {
                 transfer,
                 launch: launch.to_owned(),
                 project: theirs.clone(),
@@ -429,7 +459,7 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
                 size,
                 sha256,
                 back: true,
-            }),
+            },
         )
         .await?;
         stored(daemon.write(|store| {
@@ -541,6 +571,18 @@ pub(crate) async fn ask(remote: &Remote, link: &Link, git: Git) -> Result<Value,
         .map_err(|error| error.to_string())
 }
 
+/// Sends the offer of a bundle on `link`, and gives its answer. Taken twice to no harm (a
+/// repository of a launch is taken again while it has no workspace, and what comes back lands on
+/// the same ref): one cut with a link let go for another is sent again on the link kept
+/// (`Remote::send_again`), as `ask` sends again one turned away.
+async fn offer_on(remote: &Remote, link: &Link, offer: GitOffer) -> Result<Value, String> {
+    let offer = Message::Machine(MachineMessage::Git(Git::Offer(offer)));
+    remote
+        .send_again(link, &offer)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// A `git` message another machine sent on `link`, served while that machine is still one of
 /// the user's: what sends code here (`Has`, `Offer`, `Place`) only for a launch this machine's
 /// gate did not refuse (or in a test build that travels without one), from a runner's or a
@@ -624,14 +666,14 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
-        Git::Offer(offer) => match remote.receiving.hold(&from, &name) {
+        Git::Offer(offer) => match remote.receiving.hold(&link, &name).await {
             Err(refused) => Err(refused),
             Ok(_held) if offer.back => {
                 came_back(&daemon, &remote, &link, &from, &name, offer).await
             }
             Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
-        Git::Place(place) => match remote.receiving.hold(&from, &name) {
+        Git::Place(place) => match remote.receiving.hold(&link, &name).await {
             Err(refused) => Err(refused),
             Ok(_held) => placed(&daemon, &from, &name, place, launch).await,
         },
@@ -891,6 +933,15 @@ async fn offered(
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
     read_offered(remote, link, &offer, &file).await?;
+    if playing_held_receive() {
+        eprintln!(
+            "flottille daemon: holds the code of launch {} (test)",
+            offer.launch
+        );
+        while playing_held_receive() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
@@ -947,6 +998,14 @@ async fn offered(
 fn playing_slow_receive() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os("FLOTTILLE_TEST_SLOW_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
+}
+
+/// Whether a test holds the code a machine was offered once it is read, before it is taken: in a
+/// test build, while the file `FLOTTILLE_TEST_HELD_RECEIVE_FILE` names exists.
+fn playing_held_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HELD_RECEIVE_FILE")
             .is_some_and(|file| Path::new(&file).exists())
 }
 
@@ -1286,29 +1345,6 @@ mod tests {
         let refused = fits(MOST_BYTES + 1).unwrap_err();
         assert!(refused.contains("more than 2 GiB"), "{refused}");
         assert_eq!(MOST_BYTES, 2 << 30);
-    }
-
-    #[test]
-    fn a_machine_sends_one_bundle_at_a_time() {
-        let receiving = Receiving::default();
-        let keys = tempfile::tempdir().unwrap();
-        let key = |name: &str| {
-            flottille_link::MachineKey::load_or_make(&keys.path().join(name))
-                .unwrap()
-                .public()
-        };
-        let (pc, laptop) = (key("pc"), key("laptop"));
-        {
-            let _held = receiving.hold(&pc, "pc").unwrap();
-            let refused = receiving.hold(&pc, "pc").err().unwrap();
-            assert!(
-                refused.contains("pc is sending something already"),
-                "{refused}"
-            );
-            // Another machine is not kept waiting by it.
-            assert!(receiving.hold(&laptop, "laptop").is_ok());
-        }
-        assert!(receiving.hold(&pc, "pc").is_ok());
     }
 
     #[tokio::test]

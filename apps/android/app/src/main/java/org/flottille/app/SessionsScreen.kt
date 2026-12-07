@@ -100,13 +100,6 @@ private fun SessionRow.mark(): Mark =
 /** The most urgent of [marks]: what a folded pilot or project shows for the rows it hides. */
 private fun strongest(marks: List<Mark>): Mark = marks.minByOrNull { it.ordinal } ?: Mark.Rest
 
-/**
- * Whether [root] goes to the foot of its project (`docs/design.md` §10, "Blocked by others"): it
- * waits on someone else and leads no live session. A pilot stays with the sessions it leads.
- */
-private fun blockedApart(root: SessionRow, launches: Launches) =
-    root.blocked != null && launches.leads(root).none { !it.ended() }
-
 /** What the list is made of, in the order it is drawn. */
 private sealed interface Line {
     val key: String
@@ -247,11 +240,9 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
     val endedLines = mutableListOf<Line>()
     var endedCount = 0
     for (project in view.projects.sortedBy { it.name }) {
-        // Newest first, as the window's sidebar: what a session reports never moves its row, but
-        // for one that waits on someone else, which goes to the foot of its project until the
-        // wait ends, the others keeping their order.
+        // Newest first, as the window's sidebar: what a session reports never moves its row, a
+        // wait on someone else included (#1694).
         val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedByDescending { it.created }
-            .partition { !blockedApart(it, launches) }.let { (others, blocked) -> others + blocked }
         val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedByDescending { it.last }
         if (live.isNotEmpty()) {
             val open = folds.isOpen(Folds.project(project.name), default = true)

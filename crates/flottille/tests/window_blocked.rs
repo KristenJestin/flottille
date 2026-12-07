@@ -1,9 +1,8 @@
 //! A session blocked by someone else in the window (#1451, #1530, `docs/design.md` §10, "Blocked
 //! by others"), on GPUI's test platform in front of a real daemon whose agents are the fake ACP
 //! agent and whose forge is the fake `gh`: a root at rest whose subscription waits on someone else
-//! stays a visible row of its project, slid to the foot of the project's sessions, and slides back
-//! to its place when the wait ends; its page says the wait in the Workspace section, under its
-//! ticket. No window opens on a screen.
+//! keeps its place in its project, its mark and its second line saying the wait (#1694); its page
+//! says the wait in the Workspace section, under its ticket. No window opens on a screen.
 
 use crate::common;
 
@@ -288,19 +287,6 @@ fn top(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> f32 {
     frame(shell, id, cx).expect("its row is drawn").0
 }
 
-/// Steps the window one frame at a time until the row has left `from`, and gives the top it is
-/// drawn at then: a frame in the middle of its slide.
-fn midway(shell: &Entity<Shell>, id: &str, from: f32, cx: &mut VisualTestContext) -> f32 {
-    for _ in 0..60 {
-        after(cx, Duration::from_millis(16));
-        let now = top(shell, id, cx);
-        if (now - from).abs() > 1. {
-            return now;
-        }
-    }
-    panic!("its row never moved from {from}");
-}
-
 /// The tracker is the project's issues: #5 is what the session takes in hand, assigned to
 /// `assignees`.
 fn with_issue(user: &User, assignees: Value) {
@@ -401,7 +387,7 @@ fn two_sessions(user: &User) -> (String, Mcp, String) {
 }
 
 #[gpui_kit::test]
-fn a_blocked_session_moves_to_the_foot_of_its_project_and_stays_visible(cx: &mut TestAppContext) {
+fn a_blocked_root_keeps_its_place(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (id, mcp, other) = two_sessions(&user);
@@ -409,28 +395,31 @@ fn a_blocked_session_moves_to_the_foot_of_its_project_and_stays_visible(cx: &mut
     until(&shell, cx, "both rows", |cx| listed(&shell, cx).len() == 2);
     settle(cx);
     assert_eq!(listed(&shell, cx), [id.clone(), other.clone()]);
-    let (before, full) = frame(&shell, &id, cx).expect("its row");
+    let (place, full) = frame(&shell, &id, cx).expect("its row");
+    let below = top(&shell, &other, cx);
 
     wait_for_maya(&user, &id, &mcp);
-    until(&shell, cx, "the row after the other", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
+    until(&shell, cx, "the row blocked", |cx| {
+        blocked(&shell, cx) == [id.clone()]
     });
 
-    // It slides down over a few frames, drawn all along: it never leaves its project's list.
-    let slid = midway(&shell, &id, before, cx);
-    let (_, height) = frame(&shell, &id, cx).expect("still drawn while it slides");
-    assert_eq!(height, full, "no fold: the row keeps its height");
-    settle(cx);
-    let after = top(&shell, &id, cx);
-    assert!(
-        before < slid && slid < after,
-        "it slides to the foot: {before}, {slid}, {after}"
-    );
-    assert_eq!(after, before + full, "under the other row, which came up");
-    assert_eq!(top(&shell, &other, cx), before);
+    // No row moves by itself: on every frame of the change, both rows stay where they were.
+    for _ in 0..40 {
+        after(cx, Duration::from_millis(16));
+        assert_eq!(listed(&shell, cx), [id.clone(), other.clone()]);
+        assert_eq!(
+            frame(&shell, &id, cx),
+            Some((place, full)),
+            "it keeps its place"
+        );
+        assert_eq!(
+            top(&shell, &other, cx),
+            below,
+            "the other row keeps its own"
+        );
+    }
 
-    // Visible: a plain row of its project, its person and who it waits for.
-    assert!(label(cx, session_id(&id)).is_some());
+    // Its mark and its second line say the wait.
     let (mark, waits, scope) = shell.read_with(cx, |s, cx| {
         let row = s.session(&id).unwrap().read(cx);
         (
@@ -449,46 +438,6 @@ fn a_blocked_session_moves_to_the_foot_of_its_project_and_stays_visible(cx: &mut
         label(cx, session_waits_id(&id)).as_deref(),
         Some("waits for Maya · review of #12")
     );
-    assert_eq!(blocked(&shell, cx), [id]);
-}
-
-#[gpui_kit::test]
-fn a_session_whose_wait_ends_goes_back_to_its_place(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user);
-    let (id, mcp, other) = two_sessions(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "both rows", |cx| listed(&shell, cx).len() == 2);
-    settle(cx);
-    let place = top(&shell, &id, cx);
-    wait_for_maya(&user, &id, &mcp);
-    until(&shell, cx, "the row at the foot", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
-    });
-    settle(cx);
-    let foot = top(&shell, &id, cx);
-    assert!(foot > place);
-
-    maya_reviews(&user, &id);
-    // On top: it had the last exchange, its turn the review woke.
-    until(&shell, cx, "the row back on top", |cx| {
-        listed(&shell, cx) == [id.clone(), other.clone()]
-    });
-
-    // It slides back up over a few frames, drawn all along.
-    let slid = midway(&shell, &id, foot, cx);
-    assert!(
-        frame(&shell, &id, cx).is_some(),
-        "still drawn while it slides"
-    );
-    settle(cx);
-    let back = top(&shell, &id, cx);
-    assert!(
-        back < slid && slid < foot,
-        "it slides back: {foot}, {slid}, {back}"
-    );
-    assert_eq!(back, place, "in its place");
-    assert!(blocked(&shell, cx).is_empty());
 }
 
 #[gpui_kit::test]
@@ -523,40 +472,6 @@ fn there_is_no_blocked_group_across_projects(cx: &mut TestAppContext) {
         user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["blocked"].is_null(),
         "no fold kept for it"
     );
-}
-
-#[gpui_kit::test]
-fn a_project_keeps_its_blocked_sessions_at_its_foot_in_its_order(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user);
-    let (live, _) = start(&user, "write the readme");
-    let (first, first_mcp) = start(&user, "open the docs pull request");
-    let (second, second_mcp) = start(&user, "open the docs pull request again");
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the three rows", |cx| {
-        listed(&shell, cx).len() == 3
-    });
-    let order = listed(&shell, cx);
-    settle(cx);
-
-    wait_for_maya(&user, &first, &first_mcp);
-    wait_for_maya(&user, &second, &second_mcp);
-    until(&shell, cx, "both at the foot", |cx| {
-        blocked(&shell, cx).len() == 2
-    });
-    settle(cx);
-
-    // The others first, in their order, then the blocked ones in the order the project had them.
-    let kept: Vec<String> = order
-        .into_iter()
-        .filter(|id| *id == first || *id == second)
-        .collect();
-    assert_eq!(listed(&shell, cx)[0], live);
-    assert_eq!(blocked(&shell, cx), kept);
-    assert_eq!(listed(&shell, cx)[1..], kept[..]);
-    for id in [&first, &second] {
-        assert!(frame(&shell, id, cx).is_some_and(|(_, height)| height > 0.));
-    }
 }
 
 #[gpui_kit::test]
@@ -669,14 +584,14 @@ fn a_blocked_led_session_stays_in_its_pilot_s_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_withdrawn_review_request_brings_the_row_back(cx: &mut TestAppContext) {
+fn a_withdrawn_review_request_ends_the_wait_in_place(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (id, mcp, other) = two_sessions(&user);
     wait_for_maya(&user, &id, &mcp);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the row at the foot", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
+    until(&shell, cx, "the row blocked", |cx| {
+        blocked(&shell, cx) == [id.clone()]
     });
     let turns = user.received_requests("session/prompt").len();
 
@@ -687,11 +602,11 @@ fn a_withdrawn_review_request_brings_the_row_back(cx: &mut TestAppContext) {
     eventually("the session no longer blocked", || {
         line(&user, &id)["blocked"].is_null()
     });
-    // Nothing happened to it but the end of the wait: it takes its place back, whatever it is.
-    until(&shell, cx, "the row back in its place", |cx| {
+    // Nothing happened to it but the end of the wait: its row stops saying it, in its place.
+    until(&shell, cx, "the row no longer blocked", |cx| {
         blocked(&shell, cx).is_empty()
     });
-    assert_eq!(listed(&shell, cx).len(), 2);
+    assert_eq!(listed(&shell, cx), [id, other]);
     assert_eq!(
         user.received_requests("session/prompt").len(),
         turns,
