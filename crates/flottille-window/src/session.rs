@@ -2144,7 +2144,7 @@ impl SessionPage {
                     let new = event.seq > view.model.last_seq();
                     let changes = view.model.apply(&event);
                     if new {
-                        view.events.push(view.model.kept(&event));
+                        view.events.push(view.model.kept(event.clone()));
                     }
                     view.changed(&changes, this, cx);
                 });
@@ -4532,9 +4532,9 @@ impl ConversationView {
         // What is kept to be folded again is only what the fold reads.
         self.events = read
             .events
-            .iter()
+            .into_iter()
             .map(|event| {
-                self.model.apply(event);
+                self.model.apply(&event);
                 self.model.kept(event)
             })
             .collect();

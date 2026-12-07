@@ -1338,10 +1338,9 @@ impl Conversation {
     /// left out when no row is made of it. The fold reads a call's answer for a command's card, a
     /// message to a session, a launch, why it failed, and the notes pinned on it; of any other
     /// call it reads only the notes. A call it does not know yet is kept whole.
-    pub fn kept(&self, event: &Event) -> Event {
-        let mut kept = event.clone();
+    pub fn kept(&self, mut event: Event) -> Event {
         if event.name != "agent.tool_call" {
-            return kept;
+            return event;
         }
         let data = &event.data;
         let read = match data["update"] == true {
@@ -1364,7 +1363,7 @@ impl Conversation {
             }
         };
         if read {
-            return kept;
+            return event;
         }
         let mut texts = Vec::new();
         strings(&data["raw_output"], &mut texts);
@@ -1373,14 +1372,14 @@ impl Conversation {
             .flat_map(pinned)
             .map(|note| Value::String(note.to_owned()))
             .collect();
-        if let Some(kept) = kept.data.as_object_mut() {
-            kept.remove("content");
+        if let Some(data) = event.data.as_object_mut() {
+            data.remove("content");
             match notes.is_empty() {
-                true => kept.remove("raw_output"),
-                false => kept.insert("raw_output".into(), Value::Array(notes)),
+                true => data.remove("raw_output"),
+                false => data.insert("raw_output".into(), Value::Array(notes)),
             };
         }
-        kept
+        event
     }
 
     /// The name of the call `id`, as its step says it.
@@ -3450,7 +3449,7 @@ mod tests {
                 .iter()
                 .map(|event| {
                     model.apply(event);
-                    model.kept(event)
+                    model.kept(event.clone())
                 })
                 .collect();
             let whole = folded(&read);
@@ -3569,7 +3568,7 @@ mod tests {
             .iter()
             .map(|event| {
                 c.apply(event);
-                c.kept(event)
+                c.kept(event.clone())
             })
             .collect();
         assert!(kept[1].data.get("raw_output").is_none(), "a read's answer");
