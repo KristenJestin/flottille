@@ -346,7 +346,8 @@ pub static AGENT_BROWSER: Adapter = Adapter {
                       Flottille has agent-browser type the entry's username and secret into the \
                       page's login form, and you never see the secret. entry is the name of a \
                       vault entry bound to this connection, with the URL of its site: login \
-                      opens that URL, and an entry without a URL cannot be used.",
+                      opens that URL, and an entry without a URL, a username or a secret \
+                      cannot be used.",
         schema: login_schema,
     }],
     line: "To sign in to a site, use the action login with the name of a vault entry; \
@@ -1735,6 +1736,16 @@ pub async fn perform(
     if let Some(host) = in_clear(&url) {
         return Outcome::Refused(format!("refused: {}", in_clear_refused(&entry, &host)));
     }
+    // Checked here: agent-browser says of a credential without one only that the plugin
+    // "returned invalid JSON".
+    if entry_of.username.is_none() {
+        return Outcome::Refused(format!("refused: {}", lacks(&entry, "username")));
+    }
+    match crate::vault::holds_secret(daemon, &entry).await {
+        Ok(true) => {}
+        Ok(false) => return Outcome::Refused(format!("refused: {}", lacks(&entry, "secret"))),
+        Err(why) => return Outcome::Refused(format!("refused: {why}")),
+    }
     let Some(program) = command_line(declaration) else {
         return Outcome::Refused(format!(
             "refused: login runs agent-browser's command line, and the connection {name} does \
@@ -2514,9 +2525,22 @@ async fn credential(daemon: &Daemon, login: &Login, page: Option<&str>) -> Resul
                 .unwrap_or("a page agent-browser did not name")
         ));
     }
+    // Changed since the login began: the plugin is told what the credential would lack.
+    let Some(username) = entry.username else {
+        return Err(lacks(&login.entry, "username"));
+    };
+    // A secret gone says so already ("the keyring no longer holds the secret of …").
     let secret = crate::vault::secret(daemon, &login.project, &this, &login.entry).await?;
-    secrets::add_vault_login(entry.username.as_deref(), &secret);
-    Ok(json!({"username": entry.username, "password": secret, "url": entry.url}))
+    secrets::add_vault_login(Some(&username), &secret);
+    Ok(json!({"username": username, "password": secret, "url": entry.url}))
+}
+
+/// Why login refuses the entry `entry`, which has no `field`: never a value, only its name.
+fn lacks(entry: &str, field: &str) -> String {
+    format!(
+        "the vault entry {entry} has no {field}: login types the entry's username and secret into \
+         the page's form, and the user fills its {field} in Settings, Vault"
+    )
 }
 
 // ── The plugin ───────────────────────────────────────────────────────────────────────────────

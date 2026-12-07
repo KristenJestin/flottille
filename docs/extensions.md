@@ -1820,9 +1820,14 @@ way in:
   choosing, even on the entry's site, could redirect the fill elsewhere (`/go?to=…`). An entry
   without a URL, or whose URL is no web address (`http` or `https` with a host), is refused (said
   in the error and in `help`): without one, agent-browser would fill the page that is open, which
-  the agent chose. **An entry bound to plain `http` on another machine** is refused too, naming the
-  entry and its host, in the error and in the review: its password would travel in clear, and the
-  user binds it to its `https` address instead. `http` on this machine (`localhost`, a loopback
+  the agent chose. An entry without a username, or whose secret the keyring does not hold, is
+  refused before anything runs, naming the entry and the field it lacks, which the user fills in
+  Settings, Vault (#1693): agent-browser would say of the plugin's answer only that it "returned
+  invalid JSON". An entry that loses its username or its secret while the login runs is refused
+  when the plugin asks, and the login's error says which it lacks. **An entry bound to plain
+  `http` on another machine** is refused too, naming the entry and its host, in the error and in
+  the review: its password would travel in clear, and the user binds it to its `https` address
+  instead. `http` on this machine (`localhost`, a loopback
   address) signs in, as a connection's secrets may go there (`vault.md`). Under the connection's
   turn, the settings and the adapter are read again: a login whose adapter no longer applies (the
   version moved after the call was routed) is refused. Flottille runs agent-browser's
