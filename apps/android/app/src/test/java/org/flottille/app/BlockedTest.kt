@@ -274,4 +274,22 @@ class BlockedTest {
         rule.mainClock.advanceTimeBy(1000)
         assertTrue(!exists("blocked") && !exists("blocked-fold"))
     }
+
+    @Test
+    fun an_agent_blocked_event_takes_the_wait_off_the_row() {
+        fun view(blocked: Blocked?) = joined(Project("alpha", listOf(session("a3", 300), session("a2", 200, blocked), session("a1", 100))))
+        val phone = FakePhone(view(maya))
+        start(phone)
+        val order = listOf("session:server:a3", "session:server:a2", "session:server:a1")
+        assertEquals(order, rows())
+        assertTrue(words("waits for Maya").isNotEmpty())
+
+        // The core read `agent.blocked` with `null`: the person answered.
+        phone.state.value = view(null)
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(1000)
+
+        assertTrue(words("waits for Maya").isEmpty())
+        assertEquals(order, rows())
+    }
 }
