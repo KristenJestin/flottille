@@ -28,6 +28,19 @@ type Result<T> = std::result::Result<T, String>;
 /// `Client::connect_or_start` in the binary, something else in a test.
 pub type Connect = Arc<dyn Fn() -> std::io::Result<UnixStream> + Send + Sync>;
 
+/// Why a [`Connect`] did not connect: the daemon migrates its store before it listens. The link
+/// says it ([`Update::StoreUpdating`]) and tries again.
+#[derive(Debug)]
+pub struct StoreUpdating;
+
+impl std::fmt::Display for StoreUpdating {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flottille is updating its store")
+    }
+}
+
+impl std::error::Error for StoreUpdating {}
+
 /// Signs a request for the machine named first with this device's key, which the window reads
 /// and the daemon never holds (`docs/remote.md`, "Requests from another machine's clients"): what
 /// the line written is then. The binary gives the command line's own; a test, a key of its own.
@@ -72,6 +85,9 @@ pub enum Update {
     /// The connection broke, with why, and the generation of the machine shown it was made for;
     /// the link is connecting again.
     Disconnected(String, u64),
+    /// No connection, the daemon migrating its store, with the generation of the machine shown
+    /// it was asked for; the link tries again.
+    StoreUpdating(u64),
     /// Flottille has not answered the link for `NOT_ANSWERING`: since when it was asked, in ms
     /// after the epoch; `None` once it answers again.
     NotAnswering(Option<u64>),
@@ -345,6 +361,8 @@ const PING: Duration = Duration::from_secs(15);
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// How often the link tries again while the daemon migrates its store: it listens soon after.
+const UPDATING_RETRY: Duration = Duration::from_millis(250);
 /// Events that come together are taken in one go before what they change is read again: once
 /// they pause this long, or this long after the first of them at most, so that an agent
 /// streaming without a pause does not hold the rest back.
@@ -450,6 +468,21 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
                     Ok(()) => return,
                     Err(why) => why,
                 }
+            }
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<StoreUpdating>()) =>
+            {
+                if updates
+                    .unbounded_send(Update::StoreUpdating(aimed))
+                    .is_err()
+                {
+                    return;
+                }
+                std::thread::sleep(UPDATING_RETRY);
+                retry = FIRST_RETRY;
+                continue;
             }
             Err(error) => format!("cannot reach Flottille: {error}"),
         };
