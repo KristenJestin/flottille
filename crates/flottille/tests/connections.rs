@@ -8033,6 +8033,99 @@ fn login_with_an_entry_without_a_url_is_refused() {
 }
 
 #[test]
+fn login_with_an_entry_without_a_username_says_so() {
+    // agent-browser said only that the plugin "returned invalid JSON" (#1693): Flottille refuses
+    // the entry itself, before anything runs, naming the field it lacks and where it is filled.
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    let (_, mcp) = signed_up(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "no-account", "secret": "s3cret-of-no-account",
+            "url": "https://shop.example.com/login", "for": "connection:browser"}),
+    )
+    .unwrap();
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "no-account"}}),
+    ));
+    assert!(
+        answer.contains("the vault entry no-account has no username"),
+        "{answer}"
+    );
+    assert!(answer.contains("Settings, Vault"), "{answer}");
+    assert!(!answer.contains("s3cret"), "{answer}");
+    assert!(form(&user).is_none());
+    assert!(logged(&user, "browser", "login").is_empty());
+}
+
+#[test]
+fn login_with_an_entry_without_a_secret_says_so() {
+    // The keyring no longer holds the entry's secret (the tests' keyring is the daemon's memory,
+    // emptied when it stops), while the store keeps the entry.
+    let user = user();
+    browser(&user, &agent_browser("0.43.0"), json!({}));
+    signed_up(&user);
+    user.run(&["daemon", "stop"]);
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "full");
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(
+        answer.contains("the vault entry shop-test has no secret"),
+        "{answer}"
+    );
+    assert!(answer.contains("Settings, Vault"), "{answer}");
+    assert!(!answer.contains("tester@example.com"), "{answer}");
+    assert!(form(&user).is_none());
+    assert!(logged(&user, "browser", "login").is_empty());
+}
+
+#[test]
+fn login_whose_entry_loses_its_username_meanwhile_says_what_the_plugin_lacked() {
+    // The username is cleared while agent-browser runs, before the plugin asks: the answer says
+    // what the credential would have lacked, not only agent-browser's words.
+    let user = user();
+    let until = user.path("go");
+    browser(
+        &user,
+        &agent_browser("0.43.0"),
+        json!({"hold": until.to_str().unwrap()}),
+    );
+    let (_, mcp) = signed_up(&user);
+    let started = PathBuf::from(format!("{}.started", until.display()));
+    let said = std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            mcp.call(
+                "conn_browser",
+                json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+            )
+        });
+        eventually("agent-browser holds before the plugin asks", || {
+            started.exists()
+        });
+        user.call(
+            "vault.set",
+            json!({"name": "shop-test", "username": "", "url": "https://shop.example.com/login",
+                "for": "connection:browser", "description": "The test account of the shop."}),
+        )
+        .unwrap();
+        std::fs::write(&until, "").unwrap();
+        refused(call.join().unwrap())
+    });
+    assert!(
+        said.contains(
+            "Flottille refused agent-browser's request: the vault entry shop-test has no username"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains(PASSWORD), "{said}");
+    assert!(form(&user).is_none());
+}
+
+#[test]
 fn the_secret_never_reaches_an_agent_when_the_login_fails() {
     let user = user();
     let watch = user.watch(&[]);
