@@ -42,14 +42,17 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The project `app` over a throwaway repository pushed to a throwaway bare remote, and its ready
-/// workspace `w`, on the branch `app/w`.
+/// The project `app` over a throwaway repository pushed to a throwaway bare remote, with a task,
+/// and its ready workspace `w`, on the branch `app/w`.
 fn app(user: &User) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
-    user.git(&folder, &["add", "README.md"]);
+    let check = folder.join("check.sh");
+    std::fs::write(&check, "#!/bin/sh\necho checked\n").unwrap();
+    std::fs::set_permissions(&check, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    user.git(&folder, &["add", "README.md", "check.sh"]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     let remote = user.path("remotes/app.git");
     user.git(
@@ -63,6 +66,11 @@ fn app(user: &User) {
     user.git(&folder, &["push", "--quiet", "origin", "main"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    // A task of the project, which the Runs section offers to run.
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[tasks.check]\nline = \"./check.sh\"\n");
+    std::fs::write(&file, text).unwrap();
     user.call("workspace.create", json!({"project": "app", "name": "w"}))
         .unwrap();
     eventually("the workspace", || {
@@ -122,6 +130,9 @@ fn everything(user: &User) -> (String, Mcp) {
     eventually("the exception", || {
         store.exception(&agent, "force-push").unwrap().is_some()
     });
+    // A run of the project's task, which ends.
+    let run = mcp.call("run", json!({"task": "check"}));
+    assert!(!run.error, "{}", run.text);
     // A subscription.
     let wake = mcp.call("wake", json!({"minutes": 20, "why": "the deploy"}));
     assert!(!wake.error, "{}", wake.text);
@@ -224,9 +235,25 @@ fn shown<'a>(
     until(&shell, cx, "the session's page shows", |cx| {
         page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == agent))
     });
-    until(&shell, cx, "every section of the rail is drawn", |cx| {
-        SECTIONS.iter().all(|(heading, ..)| present(cx, heading))
-    });
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        step(cx);
+        let missing: Vec<&str> = SECTIONS
+            .iter()
+            .filter(|(heading, ..)| !present(cx, heading))
+            .map(|(_, name, _)| *name)
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sections never drawn: {missing:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
     settle(cx);
     (shell, mcp, cx)
 }
@@ -252,6 +279,9 @@ fn every_section_of_the_rail_folds_by_its_heading(cx: &mut TestAppContext) {
     let user = User::with_fake_agent().with_allowing_judge();
     let (_shell, _mcp, cx) = shown(&user, cx);
 
+    // From the top down, each section toggled brings the next heading into the rail's sight,
+    // then from the bottom up, each toggled back.
+    let mut was = Vec::new();
     for (heading, name, section) in SECTIONS {
         assert_eq!(
             label(cx, &format!("{heading}-title")).as_deref(),
@@ -260,6 +290,9 @@ fn every_section_of_the_rail_folds_by_its_heading(cx: &mut TestAppContext) {
         let open = expanded(cx, heading).expect("the heading says whether it is open");
         toggle(cx, heading, section);
         assert_eq!(expanded(cx, heading), Some(!open), "{name} toggled");
+        was.push(open);
+    }
+    for ((heading, name, section), open) in SECTIONS.into_iter().zip(was).rev() {
         toggle(cx, heading, section);
         assert_eq!(expanded(cx, heading), Some(open), "{name} toggled back");
     }
