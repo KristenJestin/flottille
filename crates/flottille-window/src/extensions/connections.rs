@@ -28,7 +28,8 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    boxed, line_field, optional_line, perform_later, problem_line, section_blocks, spaced, stack,
+    boxed, boxed_short, line_field, optional_line, perform_later, problem_line, section_blocks,
+    spaced, stack,
 };
 use crate::modals::Modals;
 use crate::vault::{VaultEntry, VaultSection};
@@ -2599,7 +2600,7 @@ impl ConnectionsSection {
         let name = div().child(Field::new(
             SharedString::from(format!("{id}-name-field")),
             "Name",
-            boxed(format!("{id}-name"), Input::new(&line.name), cx),
+            boxed_short(format!("{id}-name"), Input::new(&line.name), cx),
         ));
         let prefix = div().w(px(260.)).child(Field::new(
             SharedString::from(format!("{id}-prefix-field")),
@@ -2729,7 +2730,7 @@ impl ConnectionsSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("connection-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("connection-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let reach = {
             let this = cx.entity().downgrade();

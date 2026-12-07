@@ -19,7 +19,9 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::actions::{Command, VaultWrite};
-use crate::commands::{boxed, line_field, menu_of, perform_later, problem_line, spaced};
+use crate::commands::{
+    boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
+};
 use crate::modals::Modals;
 
 /// What the section says the vault is for.
@@ -1092,7 +1094,7 @@ impl VaultSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("vault-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("vault-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let body = div()
             .id("vault-form")
@@ -1135,7 +1137,7 @@ impl VaultSection {
                 Field::new(
                     "vault-username-field",
                     "Username",
-                    boxed("vault-username", Input::new(&fields.username), cx),
+                    boxed_short("vault-username", Input::new(&fields.username), cx),
                 )
                 .optional(),
             ))
