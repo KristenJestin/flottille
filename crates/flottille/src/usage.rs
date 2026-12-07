@@ -173,6 +173,8 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         };
         outcomes.insert(task, outcome);
     }
+    let unserved = daemon
+        .read(|store| store.unserved_calls_between(asked.project.as_deref(), since, until))?;
     let all: Vec<&TurnUsage> = rows.iter().collect();
     let tasks = tasks(&all, &outcomes);
     // A session is named by its root's title now, or the title its turns were recorded under.
@@ -214,7 +216,34 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         "groups": groups(&all, asked.by, &read),
         "also": asked.also.iter().map(|by| (by.name(), json!(groups(&all, *by, &read))))
             .collect::<serde_json::Map<_, _>>(),
+        "calls": calls(&unserved, &read.zone),
     }))
+}
+
+/// The tool calls refused and failed, by week, the oldest first: a week is the Monday it starts
+/// on, in the machine's time zone (`docs/protocol.md`, `usage.stats`).
+fn calls(unserved: &[(u64, String)], zone: &TimeZone) -> Vec<Value> {
+    let mut weeks: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for (at, outcome) in unserved {
+        let Ok(at) = Timestamp::from_millisecond(*at as i64) else {
+            continue;
+        };
+        let day = at.to_zoned(zone.clone()).date();
+        let monday = day
+            .checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
+            .unwrap_or(day);
+        let week = weeks.entry(monday.to_string()).or_default();
+        match outcome.as_str() {
+            "refused" => week.0 += 1,
+            _ => week.1 += 1,
+        }
+    }
+    weeks
+        .into_iter()
+        .map(
+            |(week, (refused, failed))| json!({"week": week, "refused": refused, "failed": failed}),
+        )
+        .collect()
 }
 
 /// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the

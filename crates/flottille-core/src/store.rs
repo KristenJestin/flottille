@@ -4976,6 +4976,27 @@ impl Store {
         )
     }
 
+    /// The tool calls that ended `refused` or `failed` in `[since, until)` (`agent.tool_served`),
+    /// of `project`'s agents or of every agent: when each was answered and how, in order.
+    pub fn unserved_calls_between(
+        &self,
+        project: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> Result<Vec<(u64, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.at, json_extract(e.data, '$.outcome') FROM events e \
+             LEFT JOIN agents a ON a.id = json_extract(e.data, '$.agent') \
+             WHERE e.name = 'agent.tool_served' AND e.at >= ?1 AND e.at < ?2 \
+             AND json_extract(e.data, '$.outcome') IN ('refused', 'failed') \
+             AND (?3 IS NULL OR a.project = ?3) ORDER BY e.seq",
+        )?;
+        let rows = statement.query_map(params![since, until, project], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn turn_usage_where(
         &self,
         filter: &str,

@@ -107,8 +107,9 @@ by day, model, provider, role, tuning, effort, purpose or session. A split by se
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
 part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
 second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost
-per merged task, a bar per purpose with its share of the total, and the costliest sessions, each
-opening its session.
+per merged task, a bar per purpose with its share of the total, the costliest sessions, each
+opening its session, and the tool calls refused or failed each week, so that the effect of a
+project's rule can be seen.
 
 ## Defaults taken, to confirm
 
