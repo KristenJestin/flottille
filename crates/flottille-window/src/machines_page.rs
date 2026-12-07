@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use zeroize::Zeroizing;
 
-use crate::commands::{boxed, line_field, problem_line, spaced, stack};
+use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
 use crate::machines::{
     Ask, Asked, COLOURS, Hub, ICONS, Machines, Member, News, ROLES, Remote, how_it_failed,
     role_words, shade,
@@ -693,7 +693,7 @@ impl MachinesSection {
             Field::new(
                 "member-rename-field",
                 "Name",
-                boxed("member-rename-name", Input::new(&field), cx),
+                boxed_short("member-rename-name", Input::new(&field), cx),
             )
         });
         crate::dialogs::modal(

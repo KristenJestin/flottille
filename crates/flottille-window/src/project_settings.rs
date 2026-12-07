@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    CommandsSection, boxed, menu_of, problem_line, section_blocks, spaced, stack,
+    CommandsSection, boxed, boxed_short, menu_of, problem_line, section_blocks, spaced, stack,
 };
 use crate::commit_checks::CommitChecks;
 use crate::conventions::{Convention, Kind};
@@ -2233,11 +2233,12 @@ impl ProjectSettingsPage {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(boxed("base-branch", Input::new(branch), cx)),
-                    )
+                    // A branch's name is a few words: its field as wide as what it holds (#1689).
+                    .child(div().flex_1().max_w(space::SHORT_FIELD).child(boxed(
+                        "base-branch",
+                        Input::new(branch),
+                        cx,
+                    )))
                     .child(add),
             ));
         Field::new("base-field", "Base branches", control)
@@ -2622,7 +2623,7 @@ impl ProjectSettingsPage {
                                             Field::new(
                                                 "tracker-keys-field",
                                                 "Project keys",
-                                                boxed("tracker-keys", Input::new(&fields.keys), cx),
+                                                boxed_short("tracker-keys", Input::new(&fields.keys), cx),
                                             )
                                             .hint(
                                                 "A ticket is a key of one of these projects (ABC-123), read \

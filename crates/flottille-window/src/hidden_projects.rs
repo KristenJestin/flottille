@@ -26,11 +26,14 @@ pub struct HiddenProjects {
     names: Vec<String>,
     /// The rows as drawn: one that is shown folds away before it is gone.
     rows: Listing<String>,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl HiddenProjects {
     pub fn new(shell: ShellOf) -> Self {
         Self {
+            scope: Default::default(),
             shell,
             names: Vec::new(),
             rows: Listing::default(),
@@ -100,24 +103,28 @@ impl Render for HiddenProjects {
                 row,
             );
         }
-        let section = Section::new("hidden-projects", "Hidden projects")
-            .count(self.names.len().to_string())
-            .sentence(SENTENCE)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(presence(
-                        "hidden-projects-list-block",
-                        !self.rows.is_empty(),
-                        list,
-                    ))
-                    .child(presence(
-                        "hidden-projects-empty-block",
-                        self.rows.is_empty(),
-                        EmptyLine::new("hidden-projects-empty", glyphs::HIDE, EMPTY),
-                    )),
-            );
+        let section = crate::all_settings::scoped(
+            Section::new("hidden-projects", "Hidden projects"),
+            self.scope.get(),
+            cx,
+        )
+        .count(self.names.len().to_string())
+        .sentence(SENTENCE)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(presence(
+                    "hidden-projects-list-block",
+                    !self.rows.is_empty(),
+                    list,
+                ))
+                .child(presence(
+                    "hidden-projects-empty-block",
+                    self.rows.is_empty(),
+                    EmptyLine::new("hidden-projects-empty", glyphs::HIDE, EMPTY),
+                )),
+        );
         div().text_color(p.text).child(section)
     }
 }

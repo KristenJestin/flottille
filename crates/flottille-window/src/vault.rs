@@ -172,6 +172,8 @@ pub struct VaultSection {
     /// A share the daemon has not answered yet.
     share_busy: bool,
     _subscriptions: Vec<Subscription>,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 /// One `label: value` line of the form's facts, said to the screen reader as one.
@@ -251,6 +253,7 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, cx: &App) -> ListRow {
 impl VaultSection {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
+            scope: Default::default(),
             shell,
             modals,
             listed: None,
@@ -1229,41 +1232,45 @@ impl Render for VaultSection {
         }
         let count = self.rows.len();
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
-        let section = Section::new("vault", "Vault")
-            .count(count.to_string())
-            .sentence(SENTENCE)
-            .action(
-                Button::secondary("add-vault-entry", "New entry")
-                    .leading(Icon::Plus)
-                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(crate::extensions::usage_line("vault-usage", USAGE, cx))
-                    .child(presence("vault-list-block", count > 0, list).space(space::MD))
-                    .child(
-                        presence(
-                            "no-vault-block",
-                            empty,
-                            EmptyLine::new(
-                                "no-vault",
-                                Icon::Key,
-                                "No entry yet. Add a secret an agent needs, such as a tracker's \
+        let section = crate::all_settings::scoped(
+            Section::new("vault", "Vault"),
+            self.scope.get(),
+            cx,
+        )
+        .count(count.to_string())
+        .sentence(SENTENCE)
+        .action(
+            Button::secondary("add-vault-entry", "New entry")
+                .leading(Icon::Plus)
+                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(crate::extensions::usage_line("vault-usage", USAGE, cx))
+                .child(presence("vault-list-block", count > 0, list).space(space::MD))
+                .child(
+                    presence(
+                        "no-vault-block",
+                        empty,
+                        EmptyLine::new(
+                            "no-vault",
+                            Icon::Key,
+                            "No entry yet. Add a secret an agent needs, such as a tracker's \
                                  token. In Ask and Auto agents use it through Flottille's tools \
                                  without seeing it. In Full, a command they run can read it.",
-                            ),
-                        )
-                        .space(space::MD),
+                        ),
                     )
-                    .child(problem_line(
-                        "vault-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    )),
-            );
+                    .space(space::MD),
+                )
+                .child(problem_line(
+                    "vault-problem",
+                    self.problem.clone(),
+                    space::MD,
+                    cx,
+                )),
+        );
         div()
             .text_color(p.text)
             .child(section)

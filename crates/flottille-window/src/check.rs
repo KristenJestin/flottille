@@ -72,11 +72,14 @@ pub struct CheckSection {
     programs: Vec<Needed>,
     /// Requests sent and not answered: Check again waits for them.
     pending: usize,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl CheckSection {
     pub fn new(shell: crate::commands::ShellOf) -> Self {
         Self {
+            scope: Default::default(),
             shell,
             started: false,
             providers: None,
@@ -238,15 +241,20 @@ impl Render for CheckSection {
         let again = Button::secondary("check-flottille-again", "Check again")
             .disabled(self.pending > 0)
             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx)));
-        let section = |body| {
-            Section::new("check-flottille", "Check Flottille")
+        let scope = self.scope.get().cloned();
+        let section = |body, cx: &gpui_kit::App| {
+            let section = Section::new("check-flottille", "Check Flottille");
+            crate::all_settings::scoped(section, scope.as_ref(), cx)
                 .sentence("What the agents need to run, as `flottille doctor` says it.")
                 .action(again)
                 .child(body)
         };
         let Some(providers) = self.providers.clone() else {
-            return section(awaiting("check-flottille-awaiting", true, skeleton, div()))
-                .into_any_element();
+            return section(
+                awaiting("check-flottille-awaiting", true, skeleton, div()),
+                cx,
+            )
+            .into_any_element();
         };
         let mut list = ListCard::new("check-flottille-list");
         for provider in &providers {
@@ -357,12 +365,15 @@ impl Render for CheckSection {
                     ),
             );
         }
-        section(awaiting(
-            "check-flottille-awaiting",
-            false,
-            skeleton,
-            div().id("check-flottille-card").child(list).test_support(),
-        ))
+        section(
+            awaiting(
+                "check-flottille-awaiting",
+                false,
+                skeleton,
+                div().id("check-flottille-card").child(list).test_support(),
+            ),
+            cx,
+        )
         .into_any_element()
     }
 }

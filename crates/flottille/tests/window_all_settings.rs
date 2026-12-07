@@ -489,3 +489,35 @@ fn a_review_model_of_all_machines_still_shows_on_a_machine(cx: &mut TestAppConte
         label(cx, "review-setting-bugs_model-model").is_some_and(|said| said.contains("fake-large"))
     });
 }
+
+/// #1689: why a value of all machines is ignored is said under the section's heading, never
+/// above it.
+#[gpui_kit::test]
+fn the_ignored_value_is_said_under_the_heading(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    share(&pc, json!({"new_session": r#"{"provider":"codex"}"#}));
+    eventually("the server says it ignores it", || {
+        call(&server, "settings.shared")["ignored"]["new_session"].is_string()
+    });
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    choose(&shell, "server", cx);
+    click(&shell, "settings-tabs-agents", cx);
+    until(&shell, cx, "the ignored value is said", |cx| {
+        present(cx, "shared-new-sessions-ignored")
+    });
+    settle(&shell, cx);
+
+    let (title, sentence, ignored) = cx.update(|window, _| {
+        (
+            window.find("new-sessions-title").bounds(),
+            window.find("new-sessions-sentence").bounds(),
+            window.find("shared-new-sessions-ignored").bounds(),
+        )
+    });
+    assert!(
+        ignored.top() >= title.bottom() && ignored.top() >= sentence.bottom(),
+        "under the heading and its sentence: {ignored:?} / {title:?} / {sentence:?}"
+    );
+    assert_eq!(ignored.left(), title.left(), "on the heading's left edge");
+}

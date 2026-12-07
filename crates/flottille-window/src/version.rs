@@ -294,6 +294,8 @@ pub struct VersionSection {
     /// The window started again from the build that replaced its own: the update is said once the
     /// daemon says its version.
     announce: bool,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 /// What a download's bar says.
@@ -317,6 +319,7 @@ impl VersionSection {
             downloads: 0,
             finishing: false,
             announce: false,
+            scope: Default::default(),
         }
     }
 
@@ -746,9 +749,13 @@ impl Render for VersionSection {
         let p = palette(cx);
         let skeleton = Skeleton::new("version-skeleton").h(px(160.));
         let Some(shown) = self.shown.clone() else {
-            return Section::new("version", "Version")
-                .child(awaiting("version-awaiting", true, skeleton, div()))
-                .into_any_element();
+            return crate::all_settings::scoped(
+                Section::new("version", "Version"),
+                self.scope.get(),
+                cx,
+            )
+            .child(awaiting("version-awaiting", true, skeleton, div()))
+            .into_any_element();
         };
         let this_build = changing("version-build", shown.build_line(), |text| {
             div()
@@ -894,7 +901,7 @@ impl Render for VersionSection {
             .child(div().pt(space::MD).child(check))
             .child(actions)
             .test_support();
-        Section::new("version", "Version")
+        crate::all_settings::scoped(Section::new("version", "Version"), self.scope.get(), cx)
             .child(awaiting("version-awaiting", false, skeleton, card))
             .into_any_element()
     }

@@ -96,3 +96,43 @@ impl RenderOnce for SharedMark {
         div().opacity(visible).child(mark).into_any_element()
     }
 }
+
+/// The mark `<id>` of a section that is the machine's alone: a tag of the same kind beside its
+/// heading, which says it once (`docs/remote.md`, "Settings for all machines"). It fades in and
+/// out with the hub.
+#[derive(IntoElement)]
+pub struct OnlyMark {
+    id: String,
+    word: &'static str,
+    shown: bool,
+}
+
+impl OnlyMark {
+    pub fn new(id: impl Into<String>, word: &'static str, shown: bool) -> Self {
+        Self {
+            id: id.into(),
+            word,
+            shown,
+        }
+    }
+}
+
+impl RenderOnce for OnlyMark {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let visible = fade(
+            ElementId::Name(format!("{id}-shown").into()),
+            self.shown,
+            HOVER,
+            window,
+            cx,
+        );
+        if visible <= 0.0 {
+            return div().into_any_element();
+        }
+        div()
+            .opacity(visible)
+            .child(Tag::new(ElementId::Name(id.into()), self.word))
+            .into_any_element()
+    }
+}

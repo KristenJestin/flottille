@@ -139,6 +139,19 @@ pub(crate) fn boxed(
     boxed_edged(id, field, palette(cx).line2, cx)
 }
 
+/// [`boxed`] for a short value (a name, a word, a number): as wide as what it holds, at most
+/// `SHORT_FIELD`, where a long text keeps the column's width (#1689).
+pub(crate) fn boxed_short(
+    id: impl Into<ElementId>,
+    field: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .w_full()
+        .max_w(space::SHORT_FIELD)
+        .child(boxed(id, field, cx))
+}
+
 /// [`boxed`], its edge in `edge`: a field whose edge says something of its value.
 pub(crate) fn boxed_edged(
     id: impl Into<ElementId>,

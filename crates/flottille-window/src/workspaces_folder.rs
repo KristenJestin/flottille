@@ -123,6 +123,8 @@ pub struct WorkspacesFolder {
     modals: Option<Entity<Modals>>,
     /// The dialog is open.
     editing: bool,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,6 +141,7 @@ impl WorkspacesFolder {
             problem: None,
             modals: None,
             editing: false,
+            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -640,8 +643,8 @@ impl Render for WorkspacesFolder {
                 "workspaces".to_owned()
             },
             title,
-        )
-        .child(
+        );
+        let section = crate::all_settings::scoped(section, self.scope.get(), cx).child(
             div()
                 .flex()
                 .flex_col()

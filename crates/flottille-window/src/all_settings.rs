@@ -25,8 +25,8 @@ use gpui_kit::{
 use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
-use crate::commands::{boxed, line_field, perform_later};
-use crate::shared_mark::SharedMark;
+use crate::commands::{boxed, boxed_short, line_field, perform_later};
+use crate::shared_mark::{OnlyMark, SharedMark};
 
 /// The sections of All machines, top to bottom, after About you.
 pub const SECTIONS: [&str; 13] = [
@@ -1154,7 +1154,7 @@ impl AllSettings {
                             Field::new(
                                 "all-days",
                                 "End inactive sessions after (days)",
-                                boxed("all-days-box", Input::new(&fields.days), cx),
+                                boxed_short("all-days-box", Input::new(&fields.days), cx),
                             )
                             .optional()
                             .hint("1 to 90, or off. Empty: each machine's own."),
@@ -1274,7 +1274,7 @@ impl AllSettings {
                                     Field::new(
                                         "all-tool-results-limit",
                                         "Cut a result longer than (characters)",
-                                        boxed(
+                                        boxed_short(
                                             "all-tool-results-limit-box",
                                             Input::new(&fields.limit),
                                             cx,
@@ -1320,7 +1320,7 @@ impl AllSettings {
                                     Field::new(
                                         "all-specs-language",
                                         "Written in",
-                                        boxed(
+                                        boxed_short(
                                             "all-specs-language-box",
                                             Input::new(&fields.language),
                                             cx,
@@ -1458,6 +1458,155 @@ impl AllSettings {
             .child(kept)
             .into_any_element()
     }
+}
+
+/// What all machines have to do with the section `part` of a machine's page: said on the section
+/// itself, its mark at the right of its heading and its lines under it (#1689).
+#[derive(Clone)]
+pub struct Scope {
+    shared: Entity<AllSettings>,
+    part: &'static str,
+    hub: bool,
+    of: Option<String>,
+    /// The section is the machine's alone: it says so, and nothing else.
+    only: bool,
+}
+
+impl Scope {
+    /// The scope of the section `part`, which is the machine's alone, while the machine has a hub
+    /// or not.
+    pub fn machine_only(shared: &Entity<AllSettings>, part: &'static str, hub: bool) -> Self {
+        Self {
+            shared: shared.clone(),
+            part,
+            hub,
+            of: None,
+            only: true,
+        }
+    }
+
+    /// The scope of the section `part` of the page of `of` (this machine's when None), while the
+    /// machine has a hub or not; None for a section all machines have nothing to do with.
+    pub fn of_part(
+        shared: &Entity<AllSettings>,
+        part: &'static str,
+        hub: bool,
+        of: Option<&str>,
+    ) -> Option<Self> {
+        (stays(part).is_some() || !names_on_a_machine(part).is_empty()).then(|| Self {
+            shared: shared.clone(),
+            part,
+            hub,
+            of: of.map(str::to_owned),
+            only: false,
+        })
+    }
+}
+
+impl Scope {
+    fn same(&self, other: &Self) -> bool {
+        self.shared == other.shared
+            && self.part == other.part
+            && self.hub == other.hub
+            && self.of == other.of
+            && self.only == other.only
+    }
+}
+
+/// The scope a view that draws its own section is given by the page that shows it: it draws
+/// again when the scope changes and when what all machines hold does.
+#[derive(Default)]
+pub struct ScopeSlot {
+    scope: Option<Scope>,
+    _observed: Option<Subscription>,
+}
+
+impl ScopeSlot {
+    pub fn get(&self) -> Option<&Scope> {
+        self.scope.as_ref()
+    }
+
+    /// Sets the scope of the view `cx` is of; nothing happens when it is the same.
+    pub fn set<V: 'static>(&mut self, scope: Option<Scope>, cx: &mut Context<V>) {
+        let same = match (&self.scope, &scope) {
+            (Some(was), Some(is)) => was.same(is),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self._observed = scope
+            .as_ref()
+            .map(|scope| cx.observe(&scope.shared, |_, _, cx| cx.notify()));
+        self.scope = scope;
+        cx.notify();
+    }
+}
+
+/// `section` with its scope while the machine has a hub: the mark of where its values come from,
+/// with the way back, at the right of its heading, as a field's is at the right of its label;
+/// under the heading, what stays the machine's and why a value of all machines is ignored there.
+/// A section of the machine alone has only its mark, which says so. Each fades or unfolds in, and
+/// out.
+pub fn scoped(section: Section, scope: Option<&Scope>, cx: &gpui_kit::App) -> Section {
+    let Some(Scope {
+        shared,
+        part,
+        hub,
+        of,
+        only,
+    }) = scope.cloned()
+    else {
+        return section;
+    };
+    if only {
+        let line = crate::settings::MACHINE_ONLY_LINE;
+        return section.trailing(OnlyMark::new(format!("settings-only-{part}"), line, hub));
+    }
+    let p = palette(cx);
+    let read = shared.read(cx);
+    let own = match hub {
+        true => read.own_of(part),
+        false => Vec::new(),
+    };
+    let ignored = read.ignored_of(part).filter(|_| hub);
+    let line = move |id: String, said: SharedString| {
+        div().pt(space::SM).child(
+            div()
+                .id(ElementId::Name(id.into()))
+                .aria_label(said.clone())
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child(said)
+                .test_support(),
+        )
+    };
+    let stays = stays(part).map(|said| {
+        presence(
+            ElementId::Name(format!("settings-stays-{part}-block").into()),
+            hub,
+            line(format!("settings-stays-{part}"), said.into()),
+        )
+    });
+    let to = shared.downgrade();
+    // A section holds several settings: it says This machine while any one is the machine's own.
+    let mark = SharedMark::new(format!("shared-{part}"))
+        .shown(hub)
+        .own(!own.is_empty())
+        .machine(of)
+        .on_reset(move |_, cx| {
+            let own = own.clone();
+            to.update(cx, |shared, cx| shared.use_all(own, cx)).ok();
+        });
+    let ignored = presence_of(
+        ElementId::Name(format!("shared-{part}-ignored-block").into()),
+        ignored,
+        move |said: SharedString| line(format!("shared-{part}-ignored"), said).into_any_element(),
+    );
+    section
+        .trailing(mark)
+        .under(div().flex().flex_col().children(stays).child(ignored))
 }
 
 /// `section`, the block `part` of a machine's page, with what all machines have to do with it
