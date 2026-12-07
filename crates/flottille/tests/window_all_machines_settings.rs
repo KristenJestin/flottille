@@ -797,3 +797,64 @@ fn the_edge_of_a_guidance_moves_to_the_focus_colour(cx: &mut TestAppContext) {
         "the edge moved at once: {rest:?} then {edges:?}"
     );
 }
+
+/// The bounds of the element `id`.
+fn bounds_of(cx: &mut VisualTestContext, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+/// #1689: a section's scope chip sits at the right of its heading, on its line, and what stays the
+/// machine's is said under the heading, never above it.
+#[gpui_kit::test]
+fn a_section_s_scope_is_said_beside_its_heading(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    for (tab, parts) in [
+        ("general", &["appearance", "workspaces", "version"][..]),
+        (
+            "agents",
+            &["new-sessions", "rules", "tool-results", "sessions"][..],
+        ),
+        ("approvals", &["judge", "guidance"][..]),
+    ] {
+        settings(&shell, tab, cx);
+        until(&shell, cx, "the scope chips are shown", |cx| {
+            parts
+                .iter()
+                .all(|part| present(cx, &format!("shared-{part}-mark-tag")))
+        });
+        settle(&shell, cx);
+        let column = bounds_of(cx, "settings-tabs");
+        for part in parts {
+            let title = bounds_of(cx, &format!("{part}-title"));
+            let chip = bounds_of(cx, &format!("shared-{part}-mark-tag"));
+            assert_eq!(
+                label(cx, &format!("shared-{part}-mark-tag")).as_deref(),
+                Some(ALL),
+                "{part}"
+            );
+            assert!(
+                chip.top() < title.bottom() && chip.bottom() > title.top(),
+                "{part}: the chip on the heading's line: {chip:?} / {title:?}"
+            );
+            assert!(chip.left() > title.right(), "{part}: after the heading");
+            assert!(
+                (f32::from(chip.right()) - f32::from(column.right())).abs() <= 1.0,
+                "{part}: right-aligned: {chip:?} in {column:?}"
+            );
+        }
+        if tab == "general" {
+            for part in ["appearance", "version"] {
+                let title = bounds_of(cx, &format!("{part}-title"));
+                let stays = bounds_of(cx, &format!("settings-stays-{part}"));
+                assert!(
+                    stays.top() >= title.bottom(),
+                    "{part}: what stays is said under the heading: {stays:?} / {title:?}"
+                );
+            }
+        }
+        click(&shell, "settings-dialog-close", cx);
+        settle(&shell, cx);
+    }
+}

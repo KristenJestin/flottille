@@ -61,6 +61,8 @@ mod window_link;
 mod window_machines;
 #[path = "../window_menus.rs"]
 mod window_menus;
+#[path = "../window_modal_width.rs"]
+mod window_modal_width;
 #[path = "../window_notifications.rs"]
 mod window_notifications;
 #[path = "../window_one_list.rs"]
