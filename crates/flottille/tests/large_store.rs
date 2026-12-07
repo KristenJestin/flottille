@@ -56,6 +56,14 @@ fn start_and_load(sizes: &Sizes) -> (common::User, Vec<(String, Duration)>) {
         "the daemon's start, until it answers".to_owned(),
         began.elapsed(),
     ));
+    // Then as every start after the first: the store migrated already.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let began = Instant::now();
+    user.status();
+    steps.push((
+        "the daemon's start again, migrated".to_owned(),
+        began.elapsed(),
+    ));
     let load = Instant::now();
     for method in [
         "project.list",
@@ -128,9 +136,10 @@ fn the_daemon_s_start_and_the_window_s_first_load_on_a_large_store() {
     println!("{}", table(&steps));
 }
 
-/// On a store of 200,000 events the daemon answers within 10 seconds of its start, its
-/// migrations included, and the window's first load takes less than 5 seconds: none of it walks
-/// the log.
+/// On a store of 200,000 events the daemon answers within 10 seconds of its first start, its
+/// migrations included, within 5 seconds of a later one, and the window's first load takes less
+/// than 5 seconds. A guard against a start or a load that walks the log; the reads themselves are
+/// held by the store's own tests.
 #[test]
 fn the_daemon_starts_and_the_window_loads_quickly_on_a_large_store() {
     let (_user, steps) = start_and_load(&SMALL);
@@ -138,6 +147,11 @@ fn the_daemon_starts_and_the_window_loads_quickly_on_a_large_store() {
     let took = |name: &str| steps.iter().find(|(step, _)| step == name).unwrap().1;
     assert!(
         took("the daemon's start, until it answers") < Duration::from_secs(10),
+        "{}",
+        table(&steps)
+    );
+    assert!(
+        took("the daemon's start again, migrated") < Duration::from_secs(5),
         "{}",
         table(&steps)
     );
