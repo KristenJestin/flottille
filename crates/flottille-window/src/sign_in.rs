@@ -208,11 +208,14 @@ pub struct SignInSection {
     /// The programs whose check is asked and not answered: a list read again meanwhile does not
     /// ask it twice.
     checks: HashSet<String>,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl SignInSection {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
+            scope: Default::default(),
             shell,
             modals,
             listed: None,
@@ -839,30 +842,34 @@ impl Render for SignInSection {
             .count();
         let check = Button::secondary("forges-check", "Check again")
             .on_click(cx.listener(|this, _, _, cx| this.read(cx)));
-        let section = Section::new("forges", "Forges and trackers")
-            .when(known, |section| section.count(count.to_string()))
-            .sentence(SENTENCE)
-            .action(check)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(problem_line(
-                        "forges-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    ))
-                    .child(spaced(
-                        space::MD,
-                        awaiting(
-                            "forges-waiting",
-                            !known,
-                            Skeleton::new("forges-skeleton").h(px(96.)),
-                            presence("forges-list-block", !self.rows.is_empty(), list),
-                        ),
-                    )),
-            );
+        let section = crate::all_settings::scoped(
+            Section::new("forges", "Forges and trackers"),
+            self.scope.get(),
+            cx,
+        )
+        .when(known, |section| section.count(count.to_string()))
+        .sentence(SENTENCE)
+        .action(check)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(problem_line(
+                    "forges-problem",
+                    self.problem.clone(),
+                    space::MD,
+                    cx,
+                ))
+                .child(spaced(
+                    space::MD,
+                    awaiting(
+                        "forges-waiting",
+                        !known,
+                        Skeleton::new("forges-skeleton").h(px(96.)),
+                        presence("forges-list-block", !self.rows.is_empty(), list),
+                    ),
+                )),
+        );
         div()
             .text_color(p.text)
             .child(section)

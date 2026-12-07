@@ -2231,7 +2231,7 @@ choice:
 - **What a machine lacks is ignored there, and said**: a provider that is not ready, a model it
   does not offer. A new session starts on what the provider proposes, the judge and the compactor
   are the machine's own pick, a review's pass follows its rule; `settings.shared` says why
-  (`ignored`), and the machine's page says it above the section.
+  (`ignored`), and the machine's page says it under the section's heading.
 - **A connection shares its declaration only**: its address, sentence, limits, left-out projects,
   client id and whether it is on. One that names a vault entry, runs a program or is reached in
   clear is not shared. **Each machine signs in for itself**: no token, no vault value and no
@@ -2311,17 +2311,20 @@ use, `This machine` once this machine changed it (the machine's name on another 
 `This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
 guidance, Long tool results, Appearance, Specs, Automatic subscriptions, and on this machine's
-Version), a value it ignores is said above it, and Appearance and Version say what stays the
-machine's. A block of several settings has one mark, on its own line above it, and says `This
-machine` while any of its settings is the machine's own. With this machine alone (no other runner)
+Version), a value it ignores is said under the section's heading, and Appearance and Version say
+what stays the machine's there, with the section's sentence. A block of several settings has one
+mark, at the right of its heading as a field's is at the right of its label (the kit's
+`Section::trailing`), and says `This machine` while any of its settings is the machine's own. A
+feature's page, which has no heading, keeps its mark above its card. With this machine alone (no other runner)
 there is no mark.
 On a machine, each field of About you carries its mark at the right end of its label line (the
 kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never drawn under it, and
 the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
 own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
 machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
-belongs to the machine alone (Providers, Forges, Vault, the folder of travelled projects, Developer
-mode, Check) says `This machine only.` above it. Each of these moves: a block's line unfolds and
+belongs to the machine alone (Providers, Forges, Vault, Hidden projects, the folder of travelled
+projects, Developer mode, Check) says so with a tag of the same kind at the right of its heading,
+`This machine only`. Each of these moves: a block's line unfolds and
 folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back
 unfolds sideways and fades in and out, so that the tag slides, and fades on hover, the edge fades over `PANEL`, and All
 machines' page enters staggered as another machine's does.
@@ -2414,7 +2417,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   writes the field empty.
 - **All machines is offered while the picker is** (#1330): with another runner in the list; with
   this machine alone, Settings is as it was.
-- **A section is said "This machine only." when nothing of it will be shared** (#1330's "Never"):
+- **A section is said "This machine only" when nothing of it will be shared** (#1330's "Never"):
   Providers, Forges, Vault, the folder of travelled projects, Developer mode and Check. Appearance
   and Version say what stays the machine's (#1462: the desktop theme's colours, the update
   channel); the workspaces folder and Version hold a setting all machines may share (a `~/…`

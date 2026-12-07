@@ -68,11 +68,14 @@ pub struct TravelledFolder {
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl TravelledFolder {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
+            scope: Default::default(),
             shell,
             modals,
             editing: false,
@@ -411,24 +414,26 @@ impl Render for TravelledFolder {
         )
         .space(space::MD);
 
-        Section::new("travelled-folder", "Projects from other machines")
-            .sentence(
-                "Where this machine makes a project that comes with another machine's launch.",
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    // A skeleton stands for the folder until the daemon says it.
-                    .child(awaiting(
-                        id("waiting"),
-                        !known && self.problem.is_none(),
-                        Skeleton::new(id("skeleton")).h(px(56.)),
-                        path,
-                    ))
-                    .child(unknown)
-                    .child(unread)
-                    .child(made),
-            )
+        crate::all_settings::scoped(
+            Section::new("travelled-folder", "Projects from other machines"),
+            self.scope.get(),
+            cx,
+        )
+        .sentence("Where this machine makes a project that comes with another machine's launch.")
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                // A skeleton stands for the folder until the daemon says it.
+                .child(awaiting(
+                    id("waiting"),
+                    !known && self.problem.is_none(),
+                    Skeleton::new(id("skeleton")).h(px(56.)),
+                    path,
+                ))
+                .child(unknown)
+                .child(unread)
+                .child(made),
+        )
     }
 }

@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
 use crate::commands::{boxed, boxed_short, line_field, perform_later};
-use crate::shared_mark::SharedMark;
+use crate::shared_mark::{OnlyMark, SharedMark};
 
 /// The sections of All machines, top to bottom, after About you.
 pub const SECTIONS: [&str; 13] = [
@@ -1468,9 +1468,23 @@ pub struct Scope {
     part: &'static str,
     hub: bool,
     of: Option<String>,
+    /// The section is the machine's alone: it says so, and nothing else.
+    only: bool,
 }
 
 impl Scope {
+    /// The scope of the section `part`, which is the machine's alone, while the machine has a hub
+    /// or not.
+    pub fn machine_only(shared: &Entity<AllSettings>, part: &'static str, hub: bool) -> Self {
+        Self {
+            shared: shared.clone(),
+            part,
+            hub,
+            of: None,
+            only: true,
+        }
+    }
+
     /// The scope of the section `part` of the page of `of` (this machine's when None), while the
     /// machine has a hub or not; None for a section all machines have nothing to do with.
     pub fn of_part(
@@ -1484,6 +1498,7 @@ impl Scope {
             part,
             hub,
             of: of.map(str::to_owned),
+            only: false,
         })
     }
 }
@@ -1494,6 +1509,7 @@ impl Scope {
             && self.part == other.part
             && self.hub == other.hub
             && self.of == other.of
+            && self.only == other.only
     }
 }
 
@@ -1531,17 +1547,23 @@ impl ScopeSlot {
 /// `section` with its scope while the machine has a hub: the mark of where its values come from,
 /// with the way back, at the right of its heading, as a field's is at the right of its label;
 /// under the heading, what stays the machine's and why a value of all machines is ignored there.
-/// Each fades or unfolds in, and out.
+/// A section of the machine alone has only its mark, which says so. Each fades or unfolds in, and
+/// out.
 pub fn scoped(section: Section, scope: Option<&Scope>, cx: &gpui_kit::App) -> Section {
     let Some(Scope {
         shared,
         part,
         hub,
         of,
+        only,
     }) = scope.cloned()
     else {
         return section;
     };
+    if only {
+        let line = crate::settings::MACHINE_ONLY_LINE;
+        return section.trailing(OnlyMark::new(format!("settings-only-{part}"), line, hub));
+    }
     let p = palette(cx);
     let read = shared.read(cx);
     let own = match hub {
