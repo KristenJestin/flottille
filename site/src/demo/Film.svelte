@@ -3,7 +3,7 @@
   The film of Flottille's window, as one island: its acts compiled once when the module loads (on
   the server for the static HTML, again in the browser), the player around the window, its words
   in the page's locale. Its first instant is ledgerline's page, still: what the static HTML and
-  reduced motion show. Its keyboard is heard once the reader turns the sound on, not before.
+  reduced motion show. Its pointer's click is heard once the reader turns the sound on, not before.
 -->
 <script module lang="ts">
   import { filmTimeline } from './acts';
@@ -21,8 +21,8 @@
 
   let { locale }: { locale: Locale } = $props();
 
-  // Makes nothing yet: the context and the sprite wait for the sound button.
-  const sound = filmSound(timeline);
+  // Makes nothing yet: the context and the click wait for the sound button.
+  const sound = filmSound();
   $effect(() => () => sound.close());
 </script>
 
