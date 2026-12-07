@@ -3178,12 +3178,14 @@ fn the_window_draws_no_frame_at_rest_on_a_launched_session_with_its_composer(
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
-    let row = format!("rail-row-{led}");
+    let row = gpui_kit::ElementId::Name(format!("rail-row-{led}").into());
     until(&shell, cx, "the launched session among its Agents", |cx| {
-        cx.update(|window, _| window.try_find(row.as_str()).is_some())
+        let row = row.clone();
+        cx.update(move |window, _| window.try_find(row).is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(row.as_str(), cx));
+    let click = row.clone();
+    cx.update(move |window, cx| window.click(click, cx));
     until(&shell, cx, "its conversation with its composer", |cx| {
         cx.update(|window, _| window.try_find("reply-field").is_some())
     });
