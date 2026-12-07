@@ -1,6 +1,6 @@
 //! The command line's side of the socket: connect, start the daemon when it is not running, ask.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
@@ -17,6 +17,9 @@ use serde_json::Value;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client waits for a daemon that migrates its store, at most (`docs/cli.md`): past it,
+/// the mark is no longer trusted, and the wait ends as any other.
+const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_millis(25);
 /// How long `daemon stop` waits for the daemon to answer, then to stop, before it ends it.
 const STOP_WAIT: Duration = Duration::from_secs(30);
@@ -114,13 +117,16 @@ impl Client {
         paths: &Paths,
         mut updating: impl FnMut() -> Result<()>,
     ) -> Result<Client> {
-        let mut deadline = Instant::now() + START_TIMEOUT;
+        let began = Instant::now();
+        let mut deadline = began + START_TIMEOUT;
         let mut daemon: Option<Child> = None;
+        let mut updated = false;
         loop {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
             }
-            if store_updating(paths) {
+            if began.elapsed() < UPDATE_WAIT && store_updating(paths) {
+                updated = true;
                 updating()?;
                 // A migration takes as long as the store is large: the wait for the daemon to
                 // listen starts once it is done.
@@ -133,6 +139,14 @@ impl Client {
                 Some(daemon) => daemon.try_wait()?.is_some(),
             } {
                 daemon = Some(start_daemon(paths)?);
+            }
+            if Instant::now() > deadline && updated {
+                return Err(format!(
+                    "the daemon's update of the store took more than {} minutes; its log is {}",
+                    UPDATE_WAIT.as_secs() / 60,
+                    paths.log().display()
+                )
+                .into());
             }
             if Instant::now() > deadline {
                 return Err(format!(
@@ -197,18 +211,21 @@ fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-/// Whether a daemon is migrating its store: its mark is there, and the process it names lives
-/// (one that died while it migrated leaves the mark behind).
+/// Whether the running daemon is migrating its store: the mark names the pid the daemon holding
+/// the lock wrote in it, and the lock is held. A mark a daemon that died left, its pid taken since
+/// by any other process, is no daemon's.
 fn store_updating(paths: &Paths) -> bool {
-    std::fs::read_to_string(paths.updating())
-        .ok()
-        .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
-        .filter(|pid| *pid > 0)
-        .is_some_and(|pid| {
-            // SAFETY: kill with signal 0 only checks that the process exists.
-            let alive = unsafe { libc::kill(pid, 0) } == 0;
-            alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        })
+    let Ok(marked) = std::fs::read_to_string(paths.updating()) else {
+        return false;
+    };
+    let marked = marked.trim();
+    !marked.is_empty() && marked == locked_by(paths) && lock_held(paths)
+}
+
+/// Whether a daemon holds its lock: a shared lock is refused while it does, and let go at once.
+fn lock_held(paths: &Paths) -> bool {
+    File::open(paths.lock())
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
 /// Starts `flottille daemon` in its own session, detached from this terminal, its output in the

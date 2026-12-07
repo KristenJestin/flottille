@@ -3,10 +3,13 @@
 `flottille` is a client of the daemon's socket (`docs/protocol.md`): every command asks the daemon
 what it needs, and starts it in the background when nobody listens. It waits 10 seconds for the
 daemon to listen, and as long as the daemon migrates its store first (the first start after an
-update, on a large store): the daemon leaves `daemon.updating` with its pid in the runtime folder
-meanwhile, and the command says "Updating the store…" once on the standard error. Nothing here
-reads Flottille's database. A desktop shell, a status bar or a script integrates Flottille through these commands,
-and an agent running outside Flottille drives it through [`flottille mcp`](#the-pilot-door).
+update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
+the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
+error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
+Past the 5 minutes the command says the update of the store took too long, and where the daemon's
+log is. Nothing here reads Flottille's database. A desktop shell, a status bar or a script
+integrates Flottille through these commands, and an agent running outside Flottille drives it
+through [`flottille mcp`](#the-pilot-door).
 
 - **`--json`**: the commands that take it print the daemon's answer as one JSON object (the shape
   is the method's, in `docs/protocol.md`), and nothing else, on the standard output. Without it
