@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::arrange::NAME_LIMIT;
-use crate::commands::{boxed, line_field, problem_line};
+use crate::commands::{boxed_short, line_field, problem_line};
 use crate::shell::Shell;
 
 /// The dialog's id; its field is `group-name`, its button `group-name-save`.
@@ -167,7 +167,7 @@ impl Render for GroupName {
                     .child(Field::new(
                         "group-name-field",
                         "Name",
-                        boxed("group-name-input", Input::new(&self.field), cx),
+                        boxed_short("group-name-input", Input::new(&self.field), cx),
                     ))
                     .child(problem_line(
                         "group-name-error",

@@ -29,7 +29,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::actions::Command;
-use crate::commands::{boxed, line_field, perform_later, spaced, stack};
+use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
 use crate::modals::Modals;
 use crate::shared_mark::SharedMark;
 
@@ -530,14 +530,14 @@ impl AboutEditor {
         let name = Field::new(
             "about-name-field",
             "Name",
-            boxed("about-name-field-box", Input::new(&fields.name), cx),
+            boxed_short("about-name-field-box", Input::new(&fields.name), cx),
         )
         .optional()
         .hint("What agents call you.");
         let pronouns = Field::new(
             "about-pronouns-field",
             "How to refer to you",
-            boxed("about-pronouns-field-box", Input::new(&fields.pronouns), cx),
+            boxed_short("about-pronouns-field-box", Input::new(&fields.pronouns), cx),
         )
         .optional()
         .hint("One line: he/him, she/her, they.");
@@ -673,8 +673,15 @@ impl Render for AboutEditor {
             .sentence(SENTENCE)
             .child(
                 stack(space::MD)
-                    .child(spaced(space::MD, name))
-                    .child(spaced(space::MD, pronouns))
+                    // A name and a pronoun are a few words: their fields as wide as what they hold.
+                    .child(spaced(
+                        space::MD,
+                        div().max_w(space::SHORT_FIELD).child(name),
+                    ))
+                    .child(spaced(
+                        space::MD,
+                        div().max_w(space::SHORT_FIELD).child(pronouns),
+                    ))
                     .child(spaced(space::MD, notes))
                     .child(
                         presence_of(

@@ -25,7 +25,7 @@ use gpui_kit::{
 use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
-use crate::commands::{boxed, line_field, perform_later};
+use crate::commands::{boxed, boxed_short, line_field, perform_later};
 use crate::shared_mark::SharedMark;
 
 /// The sections of All machines, top to bottom, after About you.
@@ -1154,7 +1154,7 @@ impl AllSettings {
                             Field::new(
                                 "all-days",
                                 "End inactive sessions after (days)",
-                                boxed("all-days-box", Input::new(&fields.days), cx),
+                                boxed_short("all-days-box", Input::new(&fields.days), cx),
                             )
                             .optional()
                             .hint("1 to 90, or off. Empty: each machine's own."),
@@ -1274,7 +1274,7 @@ impl AllSettings {
                                     Field::new(
                                         "all-tool-results-limit",
                                         "Cut a result longer than (characters)",
-                                        boxed(
+                                        boxed_short(
                                             "all-tool-results-limit-box",
                                             Input::new(&fields.limit),
                                             cx,
@@ -1320,7 +1320,7 @@ impl AllSettings {
                                     Field::new(
                                         "all-specs-language",
                                         "Written in",
-                                        boxed(
+                                        boxed_short(
                                             "all-specs-language-box",
                                             Input::new(&fields.language),
                                             cx,
