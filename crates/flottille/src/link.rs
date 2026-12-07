@@ -3925,7 +3925,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_launch_s_code_fetched_on_a_link_let_go_for_another_goes_on_the_kept_one() {
+    async fn a_bundle_cut_part_way_on_a_link_let_go_for_another_is_not_fetched_again() {
         let dir = tempfile::tempdir().unwrap();
         let twice = dialled_twice(dir.path()).await;
         twice
@@ -3938,9 +3938,8 @@ mod tests {
         let on_kept = streaming(twice.theirs_of_kept.clone(), bytes.clone(), false);
         let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
         let file = dir.path().join("bundle");
-        let reading = file.clone();
         let fetching = tokio::spawn(async move {
-            crate::travel::read_offered(&remote, &taken, &offer, &reading).await
+            crate::travel::read_offered(&remote, &taken, &offer, &file).await
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         twice
@@ -3949,19 +3948,23 @@ mod tests {
 
         let fetched = tokio::time::timeout(Duration::from_secs(20), fetching)
             .await
-            .expect("the bundle is read")
+            .expect("the bundle is answered")
             .unwrap();
-        assert!(fetched.is_ok(), "{}", fetched.unwrap_err());
-        // Fetched again from the start, once, on the link kept.
-        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        // The launch's offer rode on the link cut, and was cut with it: its sender counts it
+        // failed and offers the bundle no more, so it is not fetched again on the link kept
+        // (the offer sent again on it is #1683).
+        assert_eq!(
+            fetched.map_err(|error| error.contains("linked already")),
+            Err(true)
+        );
         let count = |taken: &std::sync::atomic::AtomicUsize| {
             taken.load(std::sync::atomic::Ordering::SeqCst)
         };
-        assert_eq!((count(&on_ours), count(&on_kept)), (1, 1));
+        assert_eq!((count(&on_ours), count(&on_kept)), (1, 0));
     }
 
     #[tokio::test]
-    async fn a_launch_s_code_turned_away_on_a_link_let_go_for_another_is_fetched_on_the_kept_one() {
+    async fn a_launch_s_code_fetched_on_a_link_let_go_for_another_goes_on_the_kept_one() {
         let dir = tempfile::tempdir().unwrap();
         let twice = dialled_twice(dir.path()).await;
         twice
