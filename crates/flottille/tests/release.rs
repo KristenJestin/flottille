@@ -5508,7 +5508,7 @@ fn a_pull_request_runs_the_test_binaries_whose_files_it_changes() {
             &[],
             ""
         ),
-        "--test alerts --test families --test release"
+        "-p flottille -p flottille-core --lib --test alerts --test families --test release"
     );
 }
 
