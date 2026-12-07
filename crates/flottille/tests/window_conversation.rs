@@ -44,6 +44,8 @@ fn script() -> Value {
         {"when": "write to the session", "do": [{"mcp": {"tool": "session_send",
             "arguments": {"session": "{prompt:agent}",
                 "text": "The tests pass now.\nAll 42 of them, on the branch app/w."}}}]},
+        {"when": "send markdown to the session", "do": [{"mcp": {"tool": "session_send",
+            "arguments": {"session": "{prompt:agent}", "text": MARKDOWN_SENT}}}]},
         {"when": "open a ticket", "do": [{"mcp": {"tool": "tickets", "keyed": true,
             "arguments": {"action": "create", "title": "Add a logout",
                 "body": "Users stay signed in"}}}]},
@@ -1218,6 +1220,65 @@ fn the_name_on_a_from_card_opens_that_session(cx: &mut TestAppContext) {
     until(&shell, cx, "the sender's session opens", |cx| {
         shows(&shell, &lead, cx)
     });
+}
+
+/// A message one session sends another, written in Markdown.
+const MARKDOWN_SENT: &str = "The tests **pass** now.\n\n1. the form\n2. the logout";
+
+/// The text the card of the message the lead sent to its session shows, its Markdown drawn:
+/// in the lead's conversation when `sent`, in the session's when not, unfolded.
+fn markdown_card_rendered(sent: bool, cx: &mut TestAppContext) -> String {
+    let user = user();
+    let lead = lead(&user);
+    let docs = docs_session(&user, &lead);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": format!("send markdown to the session {docs}")}),
+    )
+    .unwrap();
+    allow_the_request(&user);
+    let (shell, page, cx) = open_session(&user, if sent { &lead } else { &docs }, cx);
+    let card = |b: &Block| matches!(b, Block::Relayed { sent: s, .. } if *s == sent);
+    until(&shell, cx, "the card is shown", |cx| {
+        row_of(&page, cx, card).is_some()
+    });
+    settle(cx);
+    let at = row_of(&page, cx, card).unwrap();
+    if !sent {
+        // Folded, its first line is drawn too.
+        assert_eq!(
+            label(format!("row-{at}-relayed-first"), cx).as_deref(),
+            Some("The tests pass now.")
+        );
+        cx.update(|window, cx| window.click(format!("row-{at}-relayed-toggle"), cx));
+        settle(cx);
+    }
+    page.read_with(cx, |page, cx| {
+        page.conversation().read(cx).rows()[at]
+            .read(cx)
+            .rendered(cx)
+            .unwrap()
+    })
+}
+
+fn assert_markdown_drawn(shown: &str) {
+    for said in ["The tests pass now.", "the form", "the logout"] {
+        assert!(shown.contains(said), "{said} in {shown:?}");
+    }
+    // A list item's number is drawn beside it, not in its text.
+    for mark in ["**", "1.", "2."] {
+        assert!(!shown.contains(mark), "{mark} in {shown:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_message_to_a_session_is_rendered_as_markdown(cx: &mut TestAppContext) {
+    assert_markdown_drawn(&markdown_card_rendered(true, cx));
+}
+
+#[gpui_kit::test]
+fn a_message_from_a_session_is_rendered_as_markdown(cx: &mut TestAppContext) {
+    assert_markdown_drawn(&markdown_card_rendered(false, cx));
 }
 
 #[gpui_kit::test]
