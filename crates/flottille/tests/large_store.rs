@@ -198,3 +198,66 @@ fn a_command_waits_for_a_daemon_that_migrates_a_large_store() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(status.is_object(), "{status}");
 }
+
+/// `status --json` with a mark of the daemon updating its store already in the runtime folder,
+/// naming `pid`: its output, or `None` when it had not ended within 20 seconds.
+fn status_beside_a_mark(pid: u32) -> Option<std::process::Output> {
+    let user = common::User::new();
+    let runtime = user.path("runtime/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&runtime)
+        .unwrap();
+    std::fs::write(runtime.join("daemon.updating"), format!("{pid}\n")).unwrap();
+    let mut command = user
+        .command(&["status", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        if command.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() > deadline {
+            let _ = command.kill();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = command.wait_with_output().unwrap();
+    // Gone before the user's folder stops its daemon, which a command that waits would not.
+    let _ = std::fs::remove_file(runtime.join("daemon.updating"));
+    ended.then_some(output)
+}
+
+/// A mark a daemon killed while it migrated left, whose pid was taken since by a process that is
+/// no daemon (#1677): a command does not wait for it, it starts the daemon and answers.
+#[test]
+fn a_stale_mark_with_a_live_foreign_pid_does_not_make_a_command_wait() {
+    let mut foreign = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let output = status_beside_a_mark(foreign.id());
+    let _ = foreign.kill();
+    let _ = foreign.wait();
+    let output = output.expect("the command waited for a daemon that is not there");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("Updating the store…"), "{said}");
+}
+
+/// A mark whose daemon is gone is ignored: the command starts the daemon and answers.
+#[test]
+fn a_mark_whose_daemon_is_gone_is_ignored() {
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let output = status_beside_a_mark(pid).expect("the command waited for a daemon that is gone");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("Updating the store…"), "{said}");
+}
