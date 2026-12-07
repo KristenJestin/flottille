@@ -137,3 +137,12 @@ project's rule can be seen.
   after the agent took it.
 - **Any two splits combine**, not only `purpose,effort` and `purpose,model`; the same one twice is
   refused.
+- **The switches of a turn are read when it ends**: one flipped during a turn counts as it was at
+  its end.
+- **A judge's turn keeps no tuning**: the judge has no tool for an optimisation to act on.
+- **A call refused for its input counts as refused** (`input_refused`, `events.md`), as a refusal
+  of the gate does; a call the gate held (`held`) is not counted.
+- **The first and the last week of a period are partial**: they count only their days in the
+  period, and the Usage tab says so under its title rather than leaving them out.
+- **A call is counted where it ran**, as a turn is: the call of an agent another machine launched
+  here is in this machine's counts, like any call of an agent that runs here.
