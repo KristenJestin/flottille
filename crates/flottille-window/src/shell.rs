@@ -850,6 +850,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let (sender, updates) = unbounded();
+        // Every connection the window dials says it is this window's (`timings::dialling`).
+        let connect = crate::timings::dialling(connect, crate::timings::window(cx));
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.
         let remote = crate::machines::Remote::spawn(connect.clone(), device, sender.clone());
@@ -4070,7 +4072,10 @@ impl Shell {
             Update::TextChanged { judge: true, .. } => self.actions.send(Command::JudgeRead),
             Update::AboutChanged => self.actions.send(Command::AboutRead),
             Update::SharedChanged => self.actions.send(Command::AllSettingsRead),
-            Update::DeveloperChanged => self.actions.send(Command::DeveloperRead),
+            Update::DeveloperChanged => {
+                self.actions.send(Command::DeveloperRead);
+                self.actions.send(Command::TimingsFollow);
+            }
             Update::FindingsChanged => {
                 self.actions.send(Command::FindingsRead);
                 self.actions.send(Command::FindingsIssuesRead);
@@ -4970,9 +4975,21 @@ impl Shell {
                 editor.update(cx, |editor, cx| editor.answered(shown, written, window, cx));
             }
             Outcome::Developer { written, shown } => {
+                if written {
+                    self.actions.send(Command::TimingsFollow);
+                }
+                // The summary is read with the switch, and again each time it is said on.
+                if shown.as_ref().is_ok_and(|developer| developer.timings) {
+                    self.actions.send(Command::TimingsSummary { copy: false });
+                }
                 self.settings
                     .update(cx, |page, cx| page.developer_answered(shown, written, cx));
             }
+            Outcome::TimingsSummary { copy, said } => {
+                self.settings
+                    .update(cx, |page, cx| page.timings_answered(copy, said, cx));
+            }
+            Outcome::TimingsFollowed => {}
             Outcome::Findings(listed) => {
                 self.settings
                     .update(cx, |page, cx| page.findings_answered(listed, cx));
@@ -5871,6 +5888,7 @@ impl Shell {
     /// Reads again what the window shows of the daemon's settings, once the link listens to the
     /// events: a page opened later reads for itself.
     fn read_texts(&mut self, cx: &mut Context<Self>) {
+        self.actions.send(Command::TimingsFollow);
         if self.selected == Some(Selection::Settings) {
             self.read_settings();
         } else {
@@ -8091,6 +8109,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timings::frame("shell", cx);
         // A hold whose connection was lost while its dialog stays open is taken again; one whose
         // dialog went with its page (a project removed, a machine gone) is let go.
         self.hold_update(crate::dialogs::any_open(cx));

@@ -1681,7 +1681,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   update and its actions. Last, under the version and the update, **Developer mode**, with no
   sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
   one JSON line each, secrets masked. For working on Flottille."), off by default
-  (`developer.md`), and the path of its log unfolding under it.
+  (`developer.md`), and the path of its log unfolding under it; below it a second switch, "Record
+  timings" ("Where the time goes when Flottille is slow: methods, counts, sizes and durations,
+  never a text of yours. To send back."), off by default, under which unfold the summary
+  `flottille timings` prints, the file's path and **Copy summary** (`developer.md`, "Timings").
   **Machines** is Remote (`remote.md`), and nothing of it is typed on the page: a section says the
   state and holds the buttons, and what is typed, or what a request shows, is a dialog of the
   window's host. First whether remote is on: off, a notice ("Remote is off. This machine can join
@@ -1875,7 +1878,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   wait: the person's mark and `Waits for Maya · since 14:02`, its tooltip `It comes back by
   itself when Maya answers.`; both unfold and fade in and fold away and fade out. Its row in the
   Agents panel takes the person's mark in place of the clock and keeps `waiting for ticket
-  <key>`. The phone follows in its own issue.
+  <key>`. The phone says it as the sidebar does, and its page says the wait under its top bar,
+  having no Workspace section (`remote.md`, "The Android app", #1478).
   An ended session's page shows,
   in place of the composer, why it ended and Resume when its agent can resume or load its session
   (`agent.resume`), enabled once its process is gone, which brings the composer back; that bar is

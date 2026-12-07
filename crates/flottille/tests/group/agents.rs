@@ -29,6 +29,8 @@ mod codex;
 mod codex_bridge;
 #[path = "../expired_login.rs"]
 mod expired_login;
+#[path = "../fs_outline.rs"]
+mod fs_outline;
 #[path = "../full_mode.rs"]
 mod full_mode;
 #[path = "../full_runs.rs"]

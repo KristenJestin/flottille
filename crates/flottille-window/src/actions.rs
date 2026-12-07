@@ -203,6 +203,17 @@ pub enum Command {
     DeveloperSet {
         log: bool,
     },
+    /// Switches the recording of timings (`developer.set`).
+    TimingsSet {
+        on: bool,
+    },
+    /// The summary of the timings (`developer.timings`), copied once read when `copy`.
+    TimingsSummary {
+        copy: bool,
+    },
+    /// Whether this machine's daemon records timings, for the window to follow
+    /// (`developer.show`, on this machine whichever is shown).
+    TimingsFollow,
     /// The findings agents filed about Flottille itself (`developer.reports`).
     FindingsRead,
     /// The state of the issues of the filed findings, as the forge says it.
@@ -255,6 +266,11 @@ pub enum Command {
     /// Chooses whether `fs_read` says a file is unchanged (`tool_results.set`).
     UnchangedSet {
         unchanged: bool,
+    },
+    /// Chooses whether `fs_read` gives the outline of a source file when asked
+    /// (`tool_results.set`).
+    OutlineSet {
+        outline: bool,
     },
     /// After how many days an inactive session is ended (`sessions.show`).
     SessionsRead,
@@ -1260,6 +1276,13 @@ pub enum Outcome {
         written: bool,
         shown: Result<crate::settings::Developer, String>,
     },
+    /// The summary of the timings: its lines of text.
+    TimingsSummary {
+        copy: bool,
+        said: Result<Vec<String>, String>,
+    },
+    /// This machine's daemon answered whether it records timings, and where.
+    TimingsFollowed,
     /// The findings as the daemon lists them.
     Findings(Result<Vec<crate::findings::Finding>, String>),
     /// The forge's word on each filed finding's issue, by finding.
@@ -1278,11 +1301,11 @@ pub enum Outcome {
         then: crate::extensions::Then,
         answer: Result<Value, String>,
     },
-    /// The limit of tool results as the daemon says it (`None` is Off) and whether a file is said
-    /// unchanged, after a read (`written` false) or a choice.
+    /// The limit of tool results as the daemon says it (`None` is Off), whether a file is said
+    /// unchanged and whether an outline is offered, after a read (`written` false) or a choice.
     ToolResults {
         written: bool,
-        shown: Result<(Option<usize>, bool), String>,
+        shown: Result<(Option<usize>, bool, bool), String>,
     },
     /// After how many days an inactive session is ended as the daemon says it (`None` is off),
     /// and whether a session is resumed at its quota's reset, after a read (`written` none) or a
@@ -1879,7 +1902,7 @@ impl Actions {
         let connect = match &command {
             // This window's build and its update are this machine's, whichever machine is shown:
             // `update.download` and `update.restart` are never carried.
-            Command::Update { .. } => self.local.clone(),
+            Command::Update { .. } | Command::TimingsFollow => self.local.clone(),
             Command::Signed {
                 machine: Some(_), ..
             } => self.local.clone(),
@@ -3034,18 +3057,51 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             ),
         },
-        Command::DeveloperRead | Command::DeveloperSet { .. } => {
+        Command::DeveloperRead | Command::DeveloperSet { .. } | Command::TimingsSet { .. } => {
             let (method, params, written) = match command {
                 Command::DeveloperSet { log } => ("developer.set", json!({"log": log}), true),
+                Command::TimingsSet { on } => ("developer.set", json!({"timings": on}), true),
                 _ => ("developer.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
                 crate::settings::Developer {
                     log: shown["log"] == true,
                     file: shown["file"].as_str().unwrap_or_default().to_owned(),
+                    timings: shown["timings"] == true,
+                    timings_file: shown["timings_file"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                 }
             });
             Outcome::Developer { written, shown }
+        }
+        Command::TimingsSummary { copy } => Outcome::TimingsSummary {
+            copy,
+            said: answer(ask_alone(
+                connect,
+                "developer.timings",
+                json!({}),
+                bounds.quick,
+            ))
+            .map(|said| {
+                said["text"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|line| line.as_str().map(str::to_owned))
+                    .collect()
+            }),
+        },
+        Command::TimingsFollow => {
+            // Dialled for the window: the thread now says whose recording it is.
+            if let Ok(Ok(shown)) = ask_alone(connect, "developer.show", json!({}), bounds.quick)
+                && let Some(file) = shown["timings_file"].as_str()
+                && let Some(timings) = crate::timings::dialled()
+            {
+                timings.follow(shown["timings"] == true, std::path::Path::new(file));
+            }
+            Outcome::TimingsFollowed
         }
         Command::FindingsRead => Outcome::Findings(
             answer(ask_alone(
@@ -3111,7 +3167,8 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         }
         Command::ToolResultsRead
         | Command::ToolResultsSet { .. }
-        | Command::UnchangedSet { .. } => {
+        | Command::UnchangedSet { .. }
+        | Command::OutlineSet { .. } => {
             let (method, params, written) = match command {
                 Command::ToolResultsSet { limit } => (
                     "tool_results.set",
@@ -3121,12 +3178,16 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Command::UnchangedSet { unchanged } => {
                     ("tool_results.set", json!({"unchanged": unchanged}), true)
                 }
+                Command::OutlineSet { outline } => {
+                    ("tool_results.set", json!({"outline": outline}), true)
+                }
                 _ => ("tool_results.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
                 (
                     shown["limit"].as_u64().map(|limit| limit as usize),
                     shown["unchanged"] == true,
+                    shown["outline"] != false,
                 )
             });
             Outcome::ToolResults { written, shown }

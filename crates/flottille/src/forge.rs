@@ -958,7 +958,11 @@ async fn run_for(
     remove: &[&str],
     args: &[&str],
 ) -> Result<(bool, String, String), Gh> {
-    match run_within(program, time, set, remove, args).await? {
+    let ran = crate::timings::waiting(
+        crate::timings::Part::Forge,
+        run_within(program, time, set, remove, args),
+    );
+    match ran.await? {
         Some(output) => Ok(output),
         None => Err(Gh::Failed(no_answer(time))),
     }

@@ -193,6 +193,7 @@ fun FlottilleApp(
                             onToast = { toast = it },
                             onBack = { page = null },
                             tunnels = tunnels,
+                            now = now,
                         )
                     }
                 }

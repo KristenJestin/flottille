@@ -4,7 +4,8 @@
 //! and the id of the cut. No model is involved. The limit is `tool-results.toml` of Flottille's
 //! configuration folder, read at every call so that a change applies at once
 //! (`docs/protocol.md`, "The tool results methods"). The same file says whether `fs_read` answers
-//! "unchanged" for a page the session already read (`unchanged`, off unless it says `true`).
+//! "unchanged" for a page the session already read (`unchanged`, off unless it says `true`), and
+//! whether it gives the outline of a source file when asked (`outline`, on unless it says `false`).
 
 use std::path::PathBuf;
 
@@ -43,9 +44,10 @@ pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
 }
 
-/// The names of the two settings as values of all machines (`crate::all_settings`).
+/// The names of the three settings as values of all machines (`crate::all_settings`).
 pub const SHARED_LIMIT: &str = "tool_results.limit";
 pub const SHARED_UNCHANGED: &str = "tool_results.unchanged";
+pub const SHARED_OUTLINE: &str = "tool_results.outline";
 
 /// The first line of a `tool-results.toml` this version writes: what it holds is what the user
 /// chose here. A file of before held the limit whatever the user chose, so its default there is
@@ -58,6 +60,8 @@ struct Settings {
     limit: Option<usize>,
     /// Whether `fs_read` says a page is unchanged instead of sending it again.
     unchanged: bool,
+    /// Whether `fs_read` gives the outline of a source file when it is asked.
+    outline: bool,
 }
 
 /// What `tool-results.toml` says this machine chose: a key it leaves out is none.
@@ -65,6 +69,7 @@ struct Settings {
 struct Own {
     limit: Option<Option<usize>>,
     unchanged: Option<bool>,
+    outline: Option<bool>,
 }
 
 /// All machines' limit as its value says it: a number of characters, or `off`.
@@ -82,7 +87,7 @@ pub fn shared_limit(value: &str) -> Result<Option<usize>, String> {
     }
 }
 
-/// All machines' choice of an unchanged page: `true` or `false`.
+/// All machines' choice of an unchanged page, or of the outline: `true` or `false`.
 pub fn shared_unchanged(value: &str) -> Result<bool, String> {
     value.parse().map_err(|_| "true or false".to_owned())
 }
@@ -100,13 +105,22 @@ fn read(paths: &Paths) -> Result<Settings, String> {
             .unchanged
             .or_else(|| all(SHARED_UNCHANGED).and_then(|value| shared_unchanged(&value).ok()))
             .unwrap_or(false),
+        outline: own
+            .outline
+            .or_else(|| all(SHARED_OUTLINE).and_then(|value| shared_unchanged(&value).ok()))
+            .unwrap_or(true),
     })
 }
 
-/// Which of the two this machine chose itself: the limit, whether a page is said unchanged.
-pub fn own_keys(paths: &Paths) -> Result<(bool, bool), String> {
+/// Which of the three this machine chose itself: the limit, whether a page is said unchanged,
+/// whether an outline is offered.
+pub fn own_keys(paths: &Paths) -> Result<(bool, bool, bool), String> {
     let own = own(paths)?;
-    Ok((own.limit.is_some(), own.unchanged.is_some()))
+    Ok((
+        own.limit.is_some(),
+        own.unchanged.is_some(),
+        own.outline.is_some(),
+    ))
 }
 
 /// Drops this machine's choice of the value `name`: all machines' applies again.
@@ -114,6 +128,7 @@ pub fn forget(paths: &Paths, name: &str) -> Result<(), String> {
     let mut own = own(paths)?;
     match name {
         SHARED_LIMIT => own.limit = None,
+        SHARED_OUTLINE => own.outline = None,
         _ => own.unchanged = None,
     }
     write(paths, &own)
@@ -131,6 +146,9 @@ fn write(paths: &Paths, own: &Own) -> Result<(), String> {
     if let Some(unchanged) = own.unchanged {
         text.push_str(&format!("unchanged = {unchanged}\n"));
     }
+    if let Some(outline) = own.outline {
+        text.push_str(&format!("outline = {outline}\n"));
+    }
     providers::write_in_place(&config(paths), &text).map_err(|e| format!("tool-results.toml: {e}"))
 }
 
@@ -146,7 +164,7 @@ fn own(paths: &Paths) -> Result<Own, String> {
         .parse()
         .map_err(|e: toml_edit::TomlError| format!("tool-results.toml: {}", e.message()))?;
     for (key, _) in document.iter() {
-        if key != "limit" && key != "unchanged" {
+        if !["limit", "unchanged", "outline"].contains(&key) {
             return Err(format!("tool-results.toml: unknown key `{key}`"));
         }
     }
@@ -178,6 +196,12 @@ fn own(paths: &Paths) -> Result<Own, String> {
             settings.unchanged = None;
         }
     }
+    if let Some(item) = document.get("outline") {
+        settings.outline = Some(
+            item.as_bool()
+                .ok_or("tool-results.toml: outline is true or false")?,
+        );
+    }
     Ok(settings)
 }
 
@@ -191,6 +215,12 @@ fn limit(paths: &Paths) -> Option<usize> {
 /// (#547 records the cost of a turn): a file that cannot be read is the default's.
 pub fn says_unchanged(paths: &Paths) -> bool {
     read(paths).is_ok_and(|settings| settings.unchanged)
+}
+
+/// Whether `fs_read` gives the outline of a file now. On by default; a file that cannot be read is
+/// the default's.
+pub fn offers_outline(paths: &Paths) -> bool {
+    read(paths).map_or(true, |settings| settings.outline)
 }
 
 /// How many bytes of text a result may hold now and still go to the agent whole: a tool that
@@ -208,11 +238,15 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         "tool_results.set" => {
             // Only what is given is this machine's choice: the rest stays as it was.
             let mut wanted = own(paths).unwrap_or_default();
-            let (limit, unchanged) = (params.get("limit"), params.get("unchanged"));
-            if limit.is_none() && unchanged.is_none() {
+            let (limit, unchanged, outline) = (
+                params.get("limit"),
+                params.get("unchanged"),
+                params.get("outline"),
+            );
+            if limit.is_none() && unchanged.is_none() && outline.is_none() {
                 return Err(Failure::new(
                     "invalid-params",
-                    "give a limit, unchanged, or both",
+                    "give a limit, unchanged, outline, or several",
                 ));
             }
             match limit {
@@ -239,6 +273,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 Some(Value::Bool(on)) => wanted.unchanged = Some(*on),
                 _ => {
                     return Err(Failure::new("invalid-params", "unchanged is true or false"));
+                }
+            }
+            match outline {
+                None => {}
+                Some(Value::Bool(on)) => wanted.outline = Some(*on),
+                _ => {
+                    return Err(Failure::new("invalid-params", "outline is true or false"));
                 }
             }
             write(paths, &wanted).map_err(|e| Failure::new("unavailable", e))?;
@@ -274,7 +315,7 @@ fn said(settings: &Settings) -> Value {
         Some(limit) => json!(limit),
         None => json!("off"),
     };
-    json!({"limit": limit, "unchanged": settings.unchanged})
+    json!({"limit": limit, "unchanged": settings.unchanged, "outline": settings.outline})
 }
 
 /// A result that was cut: what its call is recorded with.

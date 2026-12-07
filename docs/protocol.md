@@ -162,6 +162,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `developer.reports` | read |
 | `developer.report_filed` | drive |
 | `developer.reports_export` | drive |
+| `developer.timings` | read |
 | `developer.report_issues` | read |
 | `update.show` | read |
 | `update.set` | drive |
@@ -779,8 +780,8 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 `judge.guidance`, `compaction.guidance`, `review.guidance` and `review.guidance.<check>` (`spec`,
 `bugs`, `standards`, `security`), each the text of the file it stands for, within that file's
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
-the largest limit, or `"off"`), `tool_results.unchanged` (`"true"` or `"false"`),
-`appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
+the largest limit, or `"off"`), `tool_results.unchanged` and `tool_results.outline` (`"true"` or
+`"false"`), `appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
 `"[\"merged\"]"`). A guidance is free text: one that holds a secret (a vault entry's value, a
@@ -898,13 +899,22 @@ user's door alone reaches them: no tool of an agent does.
 log of what the daemon decides and why, `log = true` in `developer.toml` of Flottille's
 configuration folder.
 
-- `developer.show` answers `{"log", "file"}`: whether the log is written, as the file says now
-  (read again, the daemon follows it), and the log's path. `invalid-config` when the file cannot be
-  read, or its `log` is not `true` or `false`.
-- `developer.set {log}` writes the file and answers as `developer.show`.
+- `developer.show` answers `{"log", "file", "timings", "timings_file"}`: whether the log is
+  written, as the file says now (read again, the daemon follows it), and the log's path; whether
+  the timings are recorded (`timings = true`, `docs/developer.md`, "Timings"), and their file's
+  path. `invalid-config` when the file cannot be read, or its `log` or `timings` is not `true` or
+  `false`.
+- `developer.set {log?, timings?}` writes the file, each switch not given as it was (off when the
+  file could not be read: the switch repairs it), and answers as `developer.show`.
+- `developer.timings {since?}` answers `{"file", "window_file", "summary", "text"}`: the summary of
+  the daemon's and the window's timings files (of their last `since` milliseconds when given):
+  `summary` is `{"lines", "where", "actions", "methods", "lock_wait_ms", "lock_held_ms",
+  "store_ms", "store_accesses", "slow_frames", "event_waits", "carried"}` (`carried`: `{"count",
+  "machine_ms"}` of the requests carried to another machine), `text` the same in lines, as
+  `flottille timings` prints them.
 
-`developer.set` emits `developer.changed`. The user's door alone reaches them: no tool of an agent
-does.
+`developer.set` emits `developer.changed` (`{"log", "timings"}`). The user's door alone reaches
+them: no tool of an agent does.
 
 The findings agents filed about Flottille itself (`docs/developer.md`, "The findings") are read and
 marked by four more, whether or not the mode is on:
@@ -1362,17 +1372,20 @@ them: no tool of an agent does.
 cut at the source (`docs/tools.md`, "Long results"): `limit` in `tool-results.toml` of
 Flottille's configuration folder; and whether `fs_read` says a page is unchanged instead of
 sending it again (`docs/tools.md`, "Files"): `unchanged`, `true` or `false`, false when it is
-absent (off until what it saves is measured, `docs/tools.md`, "Files").
+absent (off until what it saves is measured, `docs/tools.md`, "Files"); and whether `fs_read` gives
+the outline of a source file when it is asked (`docs/tools.md`, "Files"): `outline`, `true` or
+`false`, true when it is absent.
 
-- `tool_results.show` answers `{"limit", "unchanged"}`: a number of characters, or `"off"` when
-  results are returned whole (with no file, `8000`), and a boolean. `invalid-config` when the file
-  cannot be read, names another key, holds a `limit` that is neither `"off"` nor a whole number
-  from 4000 to 40000, or an `unchanged` that is not a boolean.
-- `tool_results.set {limit?, unchanged?}` takes a number of characters or `"off"`, a boolean, or
-  both, keeps what it is not given as the file says, writes the file (`limit = 16000`, or
-  `limit = "off"`, then `unchanged = true` when it is on) and answers as `tool_results.show`;
-  `invalid-params` for anything else, a number out of the range and neither field given included
-  (a client leaves null fields out, so `"off"` is a word).
+- `tool_results.show` answers `{"limit", "unchanged", "outline"}`: a number of characters, or
+  `"off"` when results are returned whole (with no file, `8000`), and two booleans. `invalid-config`
+  when the file cannot be read, names another key, holds a `limit` that is neither `"off"` nor a
+  whole number from 4000 to 40000, or an `unchanged` or an `outline` that is not a boolean.
+- `tool_results.set {limit?, unchanged?, outline?}` takes a number of characters or `"off"`, a
+  boolean, another, or any of them, keeps what it is not given as the file says, writes the file
+  (what this machine chose: `limit = 16000` or `limit = "off"`, `unchanged = true`, `outline =
+  false`) and answers as `tool_results.show`; `invalid-params` for anything else, a
+  number out of the range and no field given included (a client leaves null fields out, so `"off"`
+  is a word).
 
 The daemon reads the file at every tool call: a change applies to the next result of every
 running session. `tool_results.set` emits `tool_results.changed` with what it answers. The user's

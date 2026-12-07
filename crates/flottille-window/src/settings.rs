@@ -313,6 +313,10 @@ pub struct Developer {
     pub log: bool,
     /// Where.
     pub file: String,
+    /// Whether the daemon and the window record timings (`docs/developer.md`, "Timings").
+    pub timings: bool,
+    /// Where.
+    pub timings_file: String,
 }
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
@@ -327,6 +331,11 @@ const TOOL_RESULTS_SENTENCE: &str = "A longer result reaches the agent as its st
 /// What the switch that says a file is unchanged does, under its label.
 pub const UNCHANGED_HINT: &str = "A file the agent already read and that has not changed \
      since is answered in one line, unless the session was compacted.";
+
+/// What the switch that offers the outline of a file does, under its label.
+pub const OUTLINE_HINT: &str = "An agent can ask for the declarations of a Rust, TypeScript, \
+     JavaScript, Python or Go file instead of reading it; it still reads a file before changing \
+     it.";
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
@@ -346,6 +355,10 @@ pub const RESUME_HINT: &str = "A session stopped by its quota goes on at the res
 /// What the developer mode's switch logs, under its label.
 pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, one JSON line each, \
      secrets masked. For working on Flottille.";
+
+/// What the timings' switch records, under its label.
+pub const TIMINGS_HINT: &str = "Where the time goes when Flottille is slow: methods, counts, sizes \
+     and durations, never a text of yours. To send back.";
 
 /// What the findings say under their title.
 const FINDINGS_HINT: &str = "What agents reported about Flottille itself: bugs, frictions and \
@@ -408,6 +421,10 @@ pub struct SettingsPage {
     developer: Option<Developer>,
     /// The developer mode's switch flipped, until the daemon answers: what it was asked to become.
     developer_pending: Option<bool>,
+    /// The timings' switch flipped, until the daemon answers: what it was asked to become.
+    timings_pending: Option<bool>,
+    /// The summary of the timings, once the daemon said it.
+    timings_said: Option<Vec<String>>,
     /// The findings agents filed about Flottille itself, once the daemon said them.
     findings: Option<Vec<crate::findings::Finding>>,
     finding_rows: Listing<crate::findings::Finding>,
@@ -427,6 +444,9 @@ pub struct SettingsPage {
     /// asked it to become while the daemon has not answered.
     unchanged: Option<bool>,
     unchanged_pending: Option<bool>,
+    /// The same for whether `fs_read` gives the outline of a source file when asked.
+    outline: Option<bool>,
+    outline_pending: Option<bool>,
     /// After how many days an inactive session is ended, once the daemon said it (`Some(None)` is
     /// off).
     sessions: Option<Option<u64>>,
@@ -556,6 +576,8 @@ impl SettingsPage {
             new_session_mode_pending: None,
             developer: None,
             developer_pending: None,
+            timings_pending: None,
+            timings_said: None,
             findings: None,
             finding_rows: Listing::default(),
             finding_states: HashMap::new(),
@@ -566,6 +588,8 @@ impl SettingsPage {
             tool_results_pending: None,
             unchanged: None,
             unchanged_pending: None,
+            outline: None,
+            outline_pending: None,
             sessions: None,
             sessions_pending: None,
             resume: None,
@@ -1468,6 +1492,53 @@ impl SettingsPage {
             .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.log))
     }
 
+    /// Whether the timings' switch shows them recorded.
+    pub fn timings_on(&self) -> bool {
+        self.timings_pending
+            .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.timings))
+    }
+
+    /// The summary of the timings as the daemon last said it.
+    pub fn timings_said(&self) -> Option<&[String]> {
+        self.timings_said.as_deref()
+    }
+
+    fn flip_timings(&mut self, cx: &mut Context<Self>) {
+        if self.timings_pending.is_some() || self.developer.is_none() {
+            return;
+        }
+        let on = !self.timings_on();
+        self.timings_pending = Some(on);
+        self.shell.perform(Command::TimingsSet { on }, cx);
+        cx.notify();
+    }
+
+    /// The daemon's summary of the timings; asked by Copy summary, it goes to the clipboard and a
+    /// toast says so.
+    pub fn timings_answered(
+        &mut self,
+        copy: bool,
+        said: Result<Vec<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match said {
+            Ok(lines) => {
+                if copy {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
+                    toast(
+                        Toast::success("Summary copied")
+                            .detail("Paste it in a message: it holds no text of yours."),
+                        cx,
+                    );
+                }
+                self.timings_said = Some(lines);
+            }
+            Err(why) if copy => toast(Toast::failure("Summary not copied").detail(why), cx),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
     fn flip_developer(&mut self, cx: &mut Context<Self>) {
         if self.developer_pending.is_some() || self.developer.is_none() {
             return;
@@ -1488,6 +1559,7 @@ impl SettingsPage {
     ) {
         if written {
             self.developer_pending = None;
+            self.timings_pending = None;
         }
         match shown {
             Ok(developer) => self.developer = Some(developer),
@@ -1723,6 +1795,10 @@ impl SettingsPage {
         .hint(DEVELOPER_HINT)
         .disabled(self.developer.is_none() || self.developer_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.flip_developer(cx)));
+        let timings = Switch::new("timings-switch", self.timings_on(), "Record timings")
+            .hint(TIMINGS_HINT)
+            .disabled(self.developer.is_none() || self.timings_pending.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
         // The path is the log's: it comes with the switch, folds away with it.
         let file = self
             .developer
@@ -1787,8 +1863,67 @@ impl SettingsPage {
                 )
                 .space(space::MD),
             )
+            .child(div().pt(space::MD).child(timings))
+            .child(
+                presence("timings-block", self.timings_on(), self.timings_block(cx))
+                    .space(space::MD),
+            )
             .test_support();
         Section::new("developer", "Developer mode").child(card)
+    }
+
+    /// What comes under the timings' switch: the summary, where the file is, and Copy summary.
+    fn timings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let file = self
+            .developer
+            .as_ref()
+            .map(|d| d.timings_file.clone())
+            .unwrap_or_default();
+        let lines = self.timings_said.clone().unwrap_or_default();
+        div()
+            .id("timings-summary")
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .id("timings-summary-lines")
+                    .flex()
+                    .flex_col()
+                    .font_family(gpui_design_system::typography::MONO)
+                    .text_color(p.faint)
+                    .children(lines.into_iter().map(|line| div().child(line)))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("timings-file")
+                    .aria_label(SharedString::from(file.clone()))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(div().flex_none().text_color(p.mute).child("File"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(gpui_design_system::typography::MONO)
+                            .text_color(p.faint)
+                            .child(file),
+                    )
+                    .child(div().flex_none().child(
+                        Button::secondary("timings-copy", "Copy summary").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.shell
+                                    .perform(Command::TimingsSummary { copy: true }, cx);
+                            },
+                        )),
+                    ))
+                    .test_support(),
+            )
+            .test_support()
     }
 
     /// Whether the daemon said the limit of tool results.
@@ -1815,8 +1950,32 @@ impl SettingsPage {
         self.unchanged
     }
 
+    /// Whether the daemon last said `fs_read` gives the outline of a file when asked (`None`
+    /// before it said), whatever was asked since.
+    pub fn outline_said(&self) -> Option<bool> {
+        self.outline
+    }
+
     fn asked_tool_results(&self) -> bool {
-        self.tool_results_pending.is_some() || self.unchanged_pending.is_some()
+        self.tool_results_pending.is_some()
+            || self.unchanged_pending.is_some()
+            || self.outline_pending.is_some()
+    }
+
+    fn choose_outline(&mut self, cx: &mut Context<Self>) {
+        let Some(outline) = self.outline else {
+            return;
+        };
+        if self.asked_tool_results() {
+            return;
+        }
+        self.outline_pending = Some(!outline);
+        self.shell
+            .update(cx, |shell, _| {
+                shell.perform(Command::OutlineSet { outline: !outline })
+            })
+            .ok();
+        cx.notify();
     }
 
     fn choose_unchanged(&mut self, cx: &mut Context<Self>) {
@@ -1849,23 +2008,28 @@ impl SettingsPage {
     /// why.
     pub fn tool_results_answered(
         &mut self,
-        shown: Result<(Option<usize>, bool), String>,
+        shown: Result<(Option<usize>, bool, bool), String>,
         written: bool,
         cx: &mut Context<Self>,
     ) {
         let asked_unchanged = self.unchanged_pending.is_some();
+        let asked_outline = self.outline_pending.is_some();
         if written {
             self.tool_results_pending = None;
             self.unchanged_pending = None;
+            self.outline_pending = None;
         }
         match shown {
-            Ok((limit, unchanged)) => {
+            Ok((limit, unchanged, outline)) => {
                 self.tool_results = Some(limit);
                 self.unchanged = Some(unchanged);
+                self.outline = Some(outline);
             }
             Err(why) if written => toast(
                 Toast::failure(if asked_unchanged {
                     "The switch for unchanged files was not kept"
+                } else if asked_outline {
+                    "The switch for outlines was not kept"
                 } else {
                     "The limit of tool results was not kept"
                 })
@@ -1922,6 +2086,23 @@ impl SettingsPage {
             .border_color(p.line)
             .child(unchanged)
             .test_support();
+        let outline = Switch::new(
+            "tool-results-outline-switch",
+            self.outline_pending.or(self.outline).unwrap_or(true),
+            "Offer the outline of a file",
+        )
+        .hint(OUTLINE_HINT)
+        .disabled(self.outline.is_none() || self.asked_tool_results())
+        .on_click(cx.listener(|this, _, _, cx| this.choose_outline(cx)));
+        let outline_card = div()
+            .id("tool-results-outline")
+            .p(space::LG)
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .child(outline)
+            .test_support();
         Section::new("tool-results", "Long tool results")
             .sentence(TOOL_RESULTS_SENTENCE)
             .child(
@@ -1930,7 +2111,8 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(Field::new("tool-results-field", "Cut above", select))
-                    .child(unchanged_card),
+                    .child(unchanged_card)
+                    .child(outline_card),
             )
     }
 
@@ -2918,6 +3100,12 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timings::frame("settings", cx);
+        // Its content is what the daemon was asked: drawn once Developer mode, the last section
+        // it reads, answered.
+        if self.developer.is_some() {
+            crate::timings::shown_once_drawn("settings", window, cx);
+        }
         let p = palette(cx);
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);
@@ -3300,13 +3488,14 @@ pub(crate) fn grouped(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPACTION_HINT, COMPACTION_LINE, COMPACTION_USAGE, COMPACTOR_COST, TOOL_RESULTS_SENTENCE,
-        UNCHANGED_HINT, grouped,
+        COMPACTION_HINT, COMPACTION_LINE, COMPACTION_USAGE, COMPACTOR_COST, OUTLINE_HINT,
+        TOOL_RESULTS_SENTENCE, UNCHANGED_HINT, grouped,
     };
 
     #[test]
     fn the_sentence_of_the_tool_results_section_has_no_run_of_spaces() {
         assert!(!UNCHANGED_HINT.contains("  "), "{UNCHANGED_HINT}");
+        assert!(!OUTLINE_HINT.contains("  "), "{OUTLINE_HINT}");
         assert!(
             !TOOL_RESULTS_SENTENCE.contains("  "),
             "{TOOL_RESULTS_SENTENCE}"
