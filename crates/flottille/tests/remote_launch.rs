@@ -88,6 +88,7 @@ pub(crate) fn runner_user() -> User {
     let stopping = user.path("stopping");
     let slow = user.path("slow-call");
     let slow_deliver = user.path("slow-deliver");
+    let slow_receive = user.path("slow-receive");
     let short_live_wait = user.path("short-live-wait");
     let unsettled = user.path("unsettled");
     let kept_full = user.path("kept-full");
@@ -102,6 +103,10 @@ pub(crate) fn runner_user() -> User {
         .with_env(
             "FLOTTILLE_TEST_SHORT_LIVE_WAIT_FILE",
             short_live_wait.to_str().unwrap(),
+        )
+        .with_env(
+            "FLOTTILLE_TEST_SLOW_RECEIVE_FILE",
+            slow_receive.to_str().unwrap(),
         )
         .with_env("FLOTTILLE_TEST_UNSETTLED_FILE", unsettled.to_str().unwrap())
         .with_env("FLOTTILLE_TEST_KEPT_FULL_FILE", kept_full.to_str().unwrap())

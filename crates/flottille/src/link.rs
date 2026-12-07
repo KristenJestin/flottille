@@ -3824,6 +3824,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_launch_s_code_asked_on_a_link_let_go_for_another_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // A third machine just linked: the other one saw both links first, and lets this one go.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let on_ours = answering(twice.theirs_of_ours.clone());
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let asking = tokio::spawn(async move {
+            let has = flottille_link::Git::Has(flottille_link::GitRepository {
+                project: "app".to_owned(),
+                repository: ".".to_owned(),
+                launch: Some("a1b2c3d4e5f6".to_owned()),
+            });
+            crate::travel::ask(&remote, &taken, has).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let asked = tokio::time::timeout(Duration::from_secs(10), asking)
+            .await
+            .expect("the code is answered")
+            .unwrap();
+        assert!(asked.is_ok(), "{}", asked.unwrap_err());
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
     async fn a_link_lost_for_good_still_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let twice = dialled_twice(dir.path()).await;

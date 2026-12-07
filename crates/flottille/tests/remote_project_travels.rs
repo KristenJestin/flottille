@@ -446,7 +446,22 @@ fn another_machine_never_takes_over_a_project_made_for_one() {
 
 #[test]
 fn two_launches_of_a_new_project_at_once_both_start() {
+    two_launches_at_once(false);
+}
+
+#[test]
+fn two_launches_whose_code_is_received_at_once_clone_a_new_repository_once() {
+    two_launches_at_once(true);
+}
+
+/// Two launches of `app` on the server, which has no such project, one from pc and one from a
+/// laptop at once; with `slow_receive`, the server is slow to take their code, so that each
+/// offer of it comes before the other's repository is made.
+fn two_launches_at_once(slow_receive: bool) {
     let (hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    if slow_receive {
+        std::fs::write(server.user.path("slow-receive"), "").unwrap();
+    }
     // Two machines, each sending one thing at a time: their launches meet in the making.
     let laptop = laptop(&hub, &pc, &server);
     laptop.register("");
