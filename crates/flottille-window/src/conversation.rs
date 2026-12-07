@@ -1334,6 +1334,64 @@ impl Conversation {
         }
     }
 
+    /// The event as it is kept to be folded again, once it was applied: what a call answered is
+    /// left out when no row is made of it. The fold reads a call's answer for a command's card, a
+    /// message to a session, a launch, why it failed, and the notes pinned on it; of any other
+    /// call it reads only the notes. A call it does not know yet is kept whole.
+    pub fn kept(&self, event: &Event) -> Event {
+        let mut kept = event.clone();
+        if event.name != "agent.tool_call" {
+            return kept;
+        }
+        let data = &event.data;
+        let read = match data["update"] == true {
+            // A call that begins: its answer is not read.
+            false => false,
+            true => {
+                let id = data["id"].as_str().unwrap_or_default();
+                data["status"] == "failed"
+                    || self.call_named(id).is_none_or(|name| {
+                        matches!(
+                            name,
+                            "run"
+                                | "run_status"
+                                | "commands_run"
+                                | "commands_status"
+                                | "session_send"
+                                | "agent_launch"
+                        )
+                    })
+            }
+        };
+        if read {
+            return kept;
+        }
+        let mut texts = Vec::new();
+        strings(&data["raw_output"], &mut texts);
+        let notes: Vec<Value> = texts
+            .into_iter()
+            .flat_map(pinned)
+            .map(|note| Value::String(note.to_owned()))
+            .collect();
+        if let Some(kept) = kept.data.as_object_mut() {
+            kept.remove("content");
+            match notes.is_empty() {
+                true => kept.remove("raw_output"),
+                false => kept.insert("raw_output".into(), Value::Array(notes)),
+            };
+        }
+        kept
+    }
+
+    /// The name of the call `id`, as its step says it.
+    fn call_named(&self, id: &str) -> Option<&str> {
+        let Some(Block::Steps { calls }) = self.blocks.get(*self.calls.get(id)?) else {
+            return None;
+        };
+        let call = calls.iter().find(|call| call.id == id)?;
+        Some(&call.name)
+    }
+
     fn push(&mut self, block: Block) -> Vec<Change> {
         self.blocks.push(block);
         self.times.push(self.now);
@@ -2122,20 +2180,29 @@ fn notes(output: &Value) -> Vec<(String, String)> {
     let mut texts = Vec::new();
     strings(output, &mut texts);
     let mut found = Vec::new();
-    for text in texts {
-        let mut rest = text;
-        while let Some(start) = rest.find("<flottille-note") {
-            let after = &rest[start..];
-            let Some(open_end) = after.find('>') else {
-                break;
-            };
-            let inner = &after[open_end + 1..];
-            let Some(end) = inner.find("</flottille-note>") else {
-                break;
-            };
-            found.extend(sections(&inner[..end]));
-            rest = &inner[end..];
-        }
+    for note in texts.into_iter().flat_map(pinned) {
+        let inner = &note[note.find('>').map_or(note.len(), |at| at + 1)..];
+        let inner = inner.strip_suffix("</flottille-note>").unwrap_or(inner);
+        found.extend(sections(inner));
+    }
+    found
+}
+
+/// The notes pinned in one text, each whole: `<flottille-note …>`, the delivery, the end tag.
+fn pinned(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<flottille-note") {
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let Some(end) = after[open_end + 1..].find("</flottille-note>") else {
+            break;
+        };
+        let end = open_end + 1 + end + "</flottille-note>".len();
+        found.push(&after[..end]);
+        rest = &after[end..];
     }
     found
 }
@@ -3063,6 +3130,457 @@ mod tests {
         assert!(
             matches!(cards[1], Block::Links { links } if links == &[line(3, "https://example.org/2", None)])
         );
+    }
+
+    /// A conversation whose pages may be cut anywhere: a thought, a message and a call each in
+    /// pieces, links around a thought, a question answered later, a call the end of a turn
+    /// stopped, a compaction, a session held then allowed, and a request another agent asked.
+    fn paged() -> Vec<Event> {
+        let call = |id: &str, tool: &str, input: Value| {
+            json!({"id": id, "title": format!("mcp__flottille__{tool}"), "status": "in_progress",
+                "raw_input": input})
+        };
+        let done = |id: &str| json!({"id": id, "update": true, "status": "completed"});
+        let said = |text: &str, id: &str| json!({"text": text, "message_id": id});
+        vec![
+            event(1, "agent.prompted", json!({"text": "Start"})),
+            event(2, "agent.thought", json!({"text": "Let me"})),
+            event(3, "agent.thought", json!({"text": " think."})),
+            event(4, "agent.message", said("Here ", "m1")),
+            event(5, "agent.message", said("it is.", "m1")),
+            event(
+                6,
+                "agent.tool_call",
+                call(
+                    "e",
+                    "fs_edit",
+                    json!({"path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+                ),
+            ),
+            event(
+                7,
+                "agent.tool_served",
+                json!({"call_key": "e", "gate": "judged"}),
+            ),
+            event(
+                8,
+                "agent.tool_call",
+                call("r", "fs_read", json!({"path": "b.rs"})),
+            ),
+            event(9, "agent.tool_call", done("r")),
+            shown(10, "https://example.org/1", None),
+            event(11, "agent.thought", json!({"text": "Another."})),
+            shown(12, "https://example.org/2", None),
+            event(13, "agent.tool_call", done("e")),
+            event(
+                14,
+                "agent.asked",
+                json!({"question": "Go on?", "to": "user"}),
+            ),
+            event(15, "agent.message", said("Asked.", "m2")),
+            event(
+                16,
+                "agent.tool_call",
+                call("w", "fs_read", json!({"path": "c.rs"})),
+            ),
+            event(17, "agent.turn_ended", json!({})),
+            event(18, "agent.prompted", json!({"text": "Yes"})),
+            event(19, "agent.answered", json!({"asked": 14})),
+            event(
+                20,
+                "agent.tool_call",
+                json!({"id": "l", "title": "mcp__flottille__agent_launch",
+                    "status": "in_progress"}),
+            ),
+            event(
+                21,
+                "agent.tool_call",
+                json!({"id": "l", "update": true, "status": "completed",
+                    "raw_input": {"title": "Docs", "root": true},
+                    "raw_output": "Waiting for the user's approval, request #4."}),
+            ),
+            event(22, "agent.message", said("Waiting.", "m3")),
+            event(23, "agent.compacting", json!({})),
+            event(
+                24,
+                "agent.compacted",
+                json!({"by": "flottille", "before": 9000, "after": 900, "summary": "Short."}),
+            ),
+            event(
+                25,
+                "agent.prompted",
+                json!({"text": "[flottille:approval]\nRequest #4 (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session for the user, 0123456789ab, in w."}),
+            ),
+            event(26, "agent.message", said("Done.", "m4")),
+            event(27, "agent.turn_ended", json!({})),
+        ]
+    }
+
+    /// A request another agent asked, between events 12 and 13.
+    const PLACED: (u64, u64) = (1250, 7);
+
+    fn folded(events: &[Event]) -> Conversation {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.place_approvals(vec![PLACED]);
+        events.iter().for_each(|event| {
+            c.apply(event);
+        });
+        c
+    }
+
+    fn rows(c: &Conversation) -> Vec<(Block, u64, u64)> {
+        (0..c.blocks().len())
+            .map(|at| (c.blocks()[at].clone(), c.at(at).unwrap(), c.seq_of(at)))
+            .collect()
+    }
+
+    /// A small deterministic generator (an LCG): the same sequences on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % n as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, of: &'a [String]) -> Option<&'a String> {
+            (!of.is_empty()).then(|| &of[self.below(of.len())])
+        }
+    }
+
+    /// A conversation of `len` events of the kinds the fold knows, in an order an agent could
+    /// send them, from `seed`.
+    fn generated(seed: u64, len: usize) -> Vec<Event> {
+        let mut dice = Dice(seed);
+        let (mut calls, mut questions, mut asks, mut reviews, mut requests) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut events = Vec::new();
+        let mut message = 0;
+        for seq in 1..=len as u64 {
+            let call = |id: &str, tool: &str, input: Value| {
+                json!({"id": id, "title": format!("mcp__flottille__{tool}"),
+                    "status": "in_progress", "raw_input": input})
+            };
+            let (name, data) = match dice.below(24) {
+                0 => ("agent.prompted", json!({"text": format!("Go {seq}")})),
+                1 | 2 => ("agent.thought", json!({"text": "hm"})),
+                3 | 4 => {
+                    if dice.below(2) == 0 {
+                        message += 1;
+                    }
+                    (
+                        "agent.message",
+                        json!({"text": "said ", "message_id": format!("m{message}")}),
+                    )
+                }
+                5 | 6 => {
+                    let id = format!("c{seq}");
+                    calls.push(id.clone());
+                    let data = match dice.below(5) {
+                        0 => call(
+                            &id,
+                            "fs_edit",
+                            json!({"path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+                        ),
+                        1 => call(&id, "session_title", json!({"title": "Site"})),
+                        2 => call(&id, "run", json!({"line": "cargo test"})),
+                        3 => json!({"id": id, "title": "mcp__flottille__agent_launch",
+                            "status": "in_progress"}),
+                        _ => call(&id, "fs_read", json!({"path": "b.rs"})),
+                    };
+                    ("agent.tool_call", data)
+                }
+                7 | 8 => match dice.pick(&calls) {
+                    Some(id) => {
+                        let data = match dice.below(6) {
+                            5 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": format!("read\n<flottille-note id=\"d{seq}\">[flottille:child-report]\nDone.</flottille-note>\nmore")}]}}}),
+                            0 => json!({"id": id, "update": true, "status": "failed",
+                                "content": [{"type": "content", "content": {"type": "text",
+                                    "text": TWO_WORDS}}]}),
+                            1 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": RUNNING}]}}}),
+                            2 => json!({"id": id, "update": true, "status": "completed",
+                            "raw_input": {"title": "Docs", "root": true},
+                            "raw_output": format!(
+                                "Waiting for the user's approval, request #{}.",
+                                seq % 3 + 4
+                            )}),
+                            3 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_input": {"title": "Kid"}}),
+                            _ => json!({"id": id, "update": true, "status": "completed"}),
+                        };
+                        ("agent.tool_call", data)
+                    }
+                    None => ("agent.turn_ended", json!({})),
+                },
+                9 => match dice.pick(&calls) {
+                    Some(id) => (
+                        "agent.tool_served",
+                        json!({"call_key": id, "gate": "judged", "input_refused": dice.below(2) == 0}),
+                    ),
+                    None => ("agent.resumed", json!({})),
+                },
+                10 => {
+                    let host = format!("https://example.org/{}", dice.below(3));
+                    return_link(seq, &host)
+                }
+                11 => {
+                    questions.push(seq);
+                    let to = ["user", "pilot"][dice.below(2)];
+                    (
+                        "agent.asked",
+                        json!({"question": format!("Q{}?", dice.below(2)), "to": to}),
+                    )
+                }
+                12 => (
+                    "agent.asked",
+                    json!({"question": format!("Q{}?", dice.below(2)), "to": "user",
+                        "moved_from": "0123456789ab"}),
+                ),
+                13 => match questions.get(dice.below(questions.len().max(1))) {
+                    Some(&asked) => ("agent.answered", json!({"asked": asked})),
+                    None => ("agent.turn_ended", json!({})),
+                },
+                14 => {
+                    if dice.below(2) == 0 || asks.is_empty() {
+                        asks.push(seq);
+                        ("vault.asked", json!({"name": "TOKEN", "reason": "r"}))
+                    } else {
+                        let ask = asks[dice.below(asks.len())];
+                        (
+                            "vault.ask_answered",
+                            json!({"ask": ask, "outcome": "given"}),
+                        )
+                    }
+                }
+                15 => {
+                    if dice.below(2) == 0 || reviews.is_empty() {
+                        reviews.push(seq);
+                        (
+                            "connection.review_waits",
+                            json!({"request": seq, "name": "c", "actions": ["a"]}),
+                        )
+                    } else {
+                        let request = reviews[dice.below(reviews.len())];
+                        ("connection.review_done", json!({"request": request}))
+                    }
+                }
+                16 => {
+                    let number = seq % 3 + 4;
+                    requests.push(number.to_string());
+                    (
+                        "approval.requested",
+                        json!({"held_by": "user", "number": number}),
+                    )
+                }
+                17 => {
+                    let number = dice.pick(&requests).cloned().unwrap_or_else(|| "4".into());
+                    let text = match dice.below(3) {
+                        0 => format!(
+                            "[flottille:approval]\nRequest #{number} (run) was approved by the user, and Flottille has now done it. Its result:\n\n{RUN_ANSWER}"
+                        ),
+                        1 => format!(
+                            "[flottille:approval]\nRequest #{number} (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session for the user, 0123456789ab, in w."
+                        ),
+                        _ => format!(
+                            "[flottille:approval]\nRequest #{number} (session_send) has now done it. Its result:\n\nSent to \"Docs\" (agent 0123456789ab): it reaches it on its next tool result, or as a new turn."
+                        ),
+                    };
+                    ("agent.prompted", json!({"text": text}))
+                }
+                18 => {
+                    let state = ["exited with code 3", "was stopped"][dice.below(2)];
+                    ("agent.prompted", json!({"text": ended_delivery(state)}))
+                }
+                19 => {
+                    let source = ["agent", "compactor"][dice.below(2)];
+                    ("agent.compacting", json!({"source": source}))
+                }
+                20 => match dice.below(3) {
+                    0 => (
+                        "agent.compacted",
+                        json!({"by": "flottille", "before": 9000, "after": 900, "summary": "S."}),
+                    ),
+                    1 => (
+                        "agent.compaction_failed",
+                        json!({"source": "compactor", "reason": "late"}),
+                    ),
+                    _ => (
+                        "agent.compaction_failed",
+                        json!({"source": "agent", "reason": "late"}),
+                    ),
+                },
+                21 => ("agent.turn_ended", json!({})),
+                22 => (
+                    ["agent.died", "agent.failed", "agent.ended"][dice.below(3)],
+                    json!({"reason": "gone"}),
+                ),
+                _ => ("agent.resumed", json!({})),
+            };
+            events.push(event(seq, name, data));
+        }
+        events
+    }
+
+    fn return_link(seq: u64, target: &str) -> (&'static str, Value) {
+        let shown = shown(seq, target, None);
+        ("agent.link_shown", shown.data)
+    }
+
+    /// The conversation read in pages, newest first, as the view does it: each page is folded
+    /// with the events kept after it, and what is kept of them is what the next page is folded
+    /// with. Where it is not the pages read folded whole: after each step, and with `live` after.
+    fn every_step(pages: &[&[Event]], live: &[Event]) -> Vec<String> {
+        let mut bad = Vec::new();
+        let mut kept: Vec<Event> = Vec::new();
+        let mut read: Vec<Event> = Vec::new();
+        let mut model = folded(&[]);
+        for page in pages.iter().rev() {
+            read.splice(0..0, page.iter().cloned());
+            let mut events = page.to_vec();
+            events.extend(kept);
+            model = folded(&[]);
+            kept = events
+                .iter()
+                .map(|event| {
+                    model.apply(event);
+                    model.kept(event)
+                })
+                .collect();
+            let whole = folded(&read);
+            if rows(&model) != rows(&whole) {
+                bad.push(format!(
+                    "{} events read:\n  got  {:?}\n  want {:?}",
+                    read.len(),
+                    rows(&model),
+                    rows(&whole)
+                ));
+            }
+        }
+        if !live.is_empty() {
+            for event in live {
+                model.apply(event);
+            }
+            read.extend(live.iter().cloned());
+            if rows(&model) != rows(&folded(&read)) {
+                bad.push(format!("then live:\n  got  {:?}", rows(&model)));
+            }
+        }
+        bad
+    }
+
+    /// Every cut of `events` in two and three pages.
+    fn every_cut(events: &[Event], live: &[Event]) -> Vec<String> {
+        let mut bad = Vec::new();
+        for cut in 1..events.len() {
+            bad.extend(every_step(&[&events[..cut], &events[cut..]], live));
+            for later in cut + 1..events.len() {
+                bad.extend(every_step(
+                    &[&events[..cut], &events[cut..later], &events[later..]],
+                    live,
+                ));
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn what_is_kept_of_a_paged_conversation_folds_as_it_read() {
+        let live = [
+            event(
+                30,
+                "agent.message",
+                json!({"text": "live", "message_id": "l"}),
+            ),
+            event(31, "agent.thought", json!({"text": "t"})),
+        ];
+        let bad = every_cut(&paged(), &live);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn what_is_kept_of_a_generated_conversation_folds_as_it_read() {
+        let mut bad = Vec::new();
+        for seed in 0..GENERATED {
+            let len = 10 + (seed as usize * 7) % 21;
+            let events = generated(seed, len);
+            let live = generated(seed + 10_000, 4)
+                .into_iter()
+                .map(|event| Event {
+                    seq: event.seq + len as u64,
+                    at: (event.seq + len as u64) * 100,
+                    ..event
+                })
+                .collect::<Vec<_>>();
+            if let Some(first) = every_cut(&events, &live).first() {
+                bad.push(format!("seed {seed}: {first}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} of {GENERATED} conversations:\n{}",
+            bad.len(),
+            bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    /// How many conversations the generated check folds.
+    const GENERATED: u64 = 300;
+
+    #[test]
+    fn a_call_s_answer_is_kept_only_when_a_row_is_made_of_it() {
+        let note = "<flottille-note id=\"d1\">[flottille:child-report]\nDone.</flottille-note>";
+        let output =
+            |text: String| json!({"result": {"content": [{"type": "text", "text": text}]}});
+        let begun = |seq: u64, id: &str, tool: &str| {
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": id, "title": format!("mcp__flottille__{tool}"),
+                    "status": "in_progress", "raw_input": {"path": "a"}}),
+            )
+        };
+        let ended = |seq: u64, id: &str, text: String| {
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": id, "update": true, "status": "completed",
+                    "raw_output": output(text)}),
+            )
+        };
+        let long = "line\n".repeat(10_000);
+        let mut c = root();
+        let events = [
+            begun(1, "r", "fs_read"),
+            ended(2, "r", long.clone()),
+            begun(3, "n", "fs_read"),
+            ended(4, "n", format!("{long}{note}")),
+            begun(5, "c", "run"),
+            ended(6, "c", RUNNING.into()),
+            ended(7, "u", long.clone()),
+        ];
+        let kept: Vec<Event> = events
+            .iter()
+            .map(|event| {
+                c.apply(event);
+                c.kept(event)
+            })
+            .collect();
+        assert!(kept[1].data.get("raw_output").is_none(), "a read's answer");
+        assert_eq!(kept[3].data["raw_output"], json!([note]), "only its note");
+        assert_eq!(kept[5], events[5], "a command's answer is its card");
+        assert_eq!(kept[6], events[6], "a call not known yet is kept whole");
+        let mut again = root();
+        kept.iter().for_each(|event| {
+            again.apply(event);
+        });
+        assert_eq!(rows(&again), rows(&c));
     }
 
     #[test]
