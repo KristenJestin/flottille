@@ -4262,6 +4262,14 @@ impl ConversationView {
         self.events.first().map(|event| event.seq)
     }
 
+    /// How many bytes of events the view holds beside its rows.
+    pub fn held(&self) -> usize {
+        self.events
+            .iter()
+            .map(|event| serde_json::to_string(event).map_or(0, |held| held.len()))
+            .sum()
+    }
+
     /// The events folded, for a page of earlier events to be folded in front of them.
     fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
         std::mem::take(&mut self.events)

@@ -724,6 +724,25 @@ fn show_earlier_reads_only_the_page_before_the_oldest_shown(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn show_earlier_holds_only_what_its_fold_reads(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let (proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    for step in 1..=3 {
+        step_back(&shell, &page, cx);
+        settle(cx);
+        let held = page.read_with(cx, |p, cx| p.conversation().read(cx).held());
+        // Each page is mostly a call's output, which nothing shown is made of: the view does not
+        // keep it beside its rows.
+        assert!(
+            held * 20 < proxy.read(),
+            "step {step}: the view holds {held} bytes of the {} read",
+            proxy.read()
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn show_earlier_keeps_the_rows_already_shown_and_the_scroll_position(cx: &mut TestAppContext) {
     let user = user();
     let lead = heavy_lead(&user);
