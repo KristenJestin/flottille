@@ -2995,12 +2995,12 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             });
             for peer in &peers {
                 let seen = seen.entry(*peer.key.as_bytes()).or_insert_with(Seen::new);
-                let again =
-                    seen.link.as_ref().is_some_and(|(_, _, dialled)| *dialled) && dialling_again();
-                if (seen.link.is_none() || again)
-                    && !seen.dialling
-                    && seen.next_try <= Instant::now()
-                {
+                let due_now = !seen.dialling && seen.next_try <= Instant::now();
+                // The test's file is taken only by a dial that goes out now.
+                let again = due_now
+                    && seen.link.as_ref().is_some_and(|(_, _, dialled)| *dialled)
+                    && dialling_again();
+                if due_now && (seen.link.is_none() || again) {
                     seen.dialling = true;
                     due.push(peer.clone());
                 }
