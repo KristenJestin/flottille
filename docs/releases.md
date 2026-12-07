@@ -206,10 +206,13 @@ about five minutes, not twenty.
   file's (the developing agent lists those it ran; the description is read when the jobs run, so
   running them again picks up a line written after the push). A change of the run sandbox
   (`mounts.rs`, `landlock.rs`, `ssh_owned.rs`, `runs.rs`) runs `real_programs`, which runs real
-  programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. When it selects no binary, it runs the unit tests of the crates whose
-  `src/` it changes, if they have a library and are not `flottille` or `flottille-window` (too big
-  to build for that). `.github/scripts/pr-tests.sh` decides, from the files and the description,
-  nothing else. A pull request that touches no test and no such source runs `check` alone.
+  programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. Beside those binaries,
+  it runs the **unit tests** of each crate whose `src/` it changes and that has a library (`-p
+  <crate> --lib`, the window's included: #991 broke one of them unseen, #1680); each selected
+  binary's crate is then named too, so that `--lib` builds those crates' libraries and no other.
+  `flottille` has no library: the unit tests of its binary are the guards' (below), and no other
+  binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the files
+  and the description, nothing else. A pull request that touches no test and no such source runs `check` alone.
   Beside them, **the guards** (`guards`) run on every pull request the Rust suite runs for,
   whatever it changes: the tests that hold a rule over the whole repository, which no pull
   request's files select (the unit tests of the `flottille` binary, every command's section of
