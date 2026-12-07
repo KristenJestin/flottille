@@ -3109,7 +3109,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-alpha.feat-102-section-trailing.31#0e178234e51e7f65f44d59b57557709a79f7b5e4"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.29#db4c903c5cbd4226a7a93373a49e127d3e3dcfb3"
 dependencies = [
  "gpui-kit",
  "qrcodegen",
