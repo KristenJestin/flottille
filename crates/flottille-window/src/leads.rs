@@ -404,6 +404,7 @@ impl LedRows {
                                     agent,
                                     launcher,
                                     title,
+                                    lasting: true,
                                 };
                                 shell.show_launch(&page, machine, launch, cx)
                             }

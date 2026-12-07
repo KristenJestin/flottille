@@ -767,9 +767,9 @@ pub fn spawn(
     start(link, connect, updates, shown)
 }
 
-/// A link that follows the conversation of the session `agent` alone, and its tree for its state:
-/// an agent a session launched on another machine, read there and shown in its launcher's page
-/// (#1537). `ghost` is where that machine's ghost of it is read first.
+/// A link that follows the conversation of the session `agent` alone, its tree for its state and
+/// the requests its tree asked the user: an agent a session launched on another machine, read
+/// there and shown in its launcher's page (#1537, #1696). `ghost` is where that machine's ghost of it is read first.
 pub fn spawn_conversation(
     connect: Connect,
     updates: impl Into<Updates>,
@@ -831,7 +831,8 @@ struct Link {
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     watched: Arc<Mutex<Option<String>>>,
-    /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
+    /// It follows the shown agent's conversation, its state and its tree's requests alone
+    /// ([`spawn_conversation`]).
     conversation_only: bool,
 }
 
@@ -937,9 +938,8 @@ impl Link {
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
         let mut tree = self.read_tree(&mut conn)?;
-        if !self.conversation_only {
-            self.read_requests(&mut conn, &tree)?;
-        }
+        // A launch shown in its launcher's page asks the user what its tree asks (#1696).
+        self.read_requests(&mut conn, &tree)?;
         if !resume.read {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
@@ -1114,6 +1114,7 @@ impl Link {
         resume: &mut Resume,
     ) -> Result<(), String> {
         let mut stale = None;
+        let mut requests = false;
         loop {
             if self.stopped() {
                 return Ok(());
@@ -1123,6 +1124,9 @@ impl Link {
                 if stale.take().is_some() {
                     tree = self.read_tree(conn)?;
                 }
+                if std::mem::take(&mut requests) {
+                    self.read_requests(conn, &tree)?;
+                }
                 continue;
             };
             resume.last = Some(event.seq);
@@ -1130,7 +1134,14 @@ impl Link {
             if !tree.contains(agent) {
                 continue;
             }
-            if TREE_EVENTS.contains(&event.name.as_str()) {
+            let name = event.name.as_str();
+            let approval = name.starts_with("approval.")
+                || matches!(
+                    name,
+                    "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
+                );
+            requests |= approval;
+            if TREE_EVENTS.contains(&name) || approval {
                 stale.get_or_insert_with(Instant::now);
             }
             if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {

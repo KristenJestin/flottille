@@ -3250,6 +3250,25 @@ impl Shell {
         reply
     }
 
+    /// The composer of a session launched to last, shown in its launcher's page (#1696): the one
+    /// its own page would have, under its row `row`, its id `agent` on `machine`.
+    pub(crate) fn launched_reply(
+        &mut self,
+        row: &str,
+        agent: &str,
+        machine: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Reply> {
+        let project = self
+            .snapshot
+            .session(row)
+            .or_else(|| self.snapshot.elsewhere(row))
+            .map(|session| session.project.clone())
+            .unwrap_or_default();
+        self.reply_for(row, agent, &project, machine, window, cx)
+    }
+
     /// The page that stands in for the session whose start said `id`, shown or not, while it
     /// still waits: answers come in any order, each finds its own page by the id it carries.
     fn standing_in(&self, id: Option<&str>, cx: &App) -> Option<Entity<SessionPage>> {
@@ -3906,7 +3925,9 @@ impl Shell {
         };
         let (Outcome::Stopped { session, .. }
         | Outcome::QuestionAnswered { session, .. }
-        | Outcome::ImageRead { session, .. }) = outcome
+        | Outcome::ImageRead { session, .. }
+        | Outcome::Answered { session, .. }
+        | Outcome::Allowing { session, .. }) = outcome
         else {
             return false;
         };
@@ -3937,6 +3958,23 @@ impl Shell {
             }
             Outcome::ImageRead { name, image, .. } => {
                 page.update(cx, |page, cx| page.picture_read(name, image, cx));
+            }
+            Outcome::Answered {
+                number,
+                decision,
+                refused,
+                ..
+            } => {
+                page.update(cx, |page, cx| page.answered(number, decision, refused, cx));
+            }
+            Outcome::Allowing {
+                number,
+                at,
+                step,
+                why,
+                ..
+            } => {
+                page.update(cx, |page, cx| page.allowing(number, at, step, why, cx));
             }
             _ => {}
         }

@@ -2663,6 +2663,26 @@ pub fn ids(daemon: &Daemon, root: &str) -> Result<Vec<String>, Failure> {
     Ok(found)
 }
 
+/// The ids of the agents `agent.tree` shows under `root`, `root` first, ended ones too: its tree
+/// and, at any depth, the sessions an agent of it launched to last (a led session) with theirs.
+pub fn ids_with_launches(daemon: &Daemon, root: &str) -> Result<Vec<String>, Failure> {
+    let all = daemon.read(Store::agents)?;
+    let mut found = vec![root.to_owned()];
+    let mut seen: std::collections::HashSet<String> = found.iter().cloned().collect();
+    let mut at = 0;
+    while let Some(parent) = found.get(at).cloned() {
+        let children = daemon.read(|store| store.children(&parent))?;
+        let lasting = all.iter().filter(|a| launched_lasting(a, &parent)).cloned();
+        for agent in children.into_iter().chain(lasting) {
+            if seen.insert(agent.id.clone()) {
+                found.push(agent.id);
+            }
+        }
+        at += 1;
+    }
+    Ok(found)
+}
+
 /// Every agent below this one that has not ended.
 pub fn descendants(daemon: &Daemon, id: &str) -> Vec<Agent> {
     let mut found = Vec::new();

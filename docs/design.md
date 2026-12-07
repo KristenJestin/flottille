@@ -1366,11 +1366,20 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   view: the header says "launched by <launcher>", a link that opens the launcher, and in place of the
   composer a bar says "Launched by <launcher>, which talks to it. You can answer its questions or
   stop it.", with **Stop** (secondary, disabled with its reason once it ended; it stops the agent on
-  its own machine, its launcher hearing of it) and **Back**, no input. An agent of another machine
+  its own machine, its launcher hearing of it) and **Back**, no input. A session launched to last
+  (a led session) is the user's to write to as well (#1696): its bar says "Launched by <launcher>,
+  which talks to it. You can write to it, answer its questions or stop it.", and under it the note
+  of a led session's page ("Your messages go straight to this session; its lead is not asked.")
+  and its own composer unfold, folding away when the page shows another agent. What it asks the
+  user (a call held, a connection, a vault entry, a write access) is a line of its conversation and
+  a card of the page's "Waiting for you", named with it and answered there, as any request; the
+  launcher's own conversation does not take that line, and the launcher's row in the sidebar says
+  it needs the user. An agent of another machine
   than the page's (a launch there, or a session a pilot of another machine leads here) opens the
   same way, in its launcher's page: its conversation is read on its machine, its ghost first, as
   that machine's page would read it, and Stop goes there (#1537, `docs/remote.md`, "Machines are
-  one"). A question it asks its
+  one"); its requests are read there too, and while it is shown the page's "Waiting for you" holds
+  them, answered there through its machine, as locally (#1696). A question it asks its
   launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
   adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a

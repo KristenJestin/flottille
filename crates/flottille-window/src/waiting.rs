@@ -658,6 +658,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-source"))
+                        .aria_label(SharedString::from(source.clone()))
                         .mono(11.)
                         .text_color(p.faint)
                         .child(SharedString::from(source))

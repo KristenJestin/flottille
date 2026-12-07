@@ -252,6 +252,10 @@ fn a_launched_session_s_request_is_waiting_for_you_in_its_launcher_s_rail(cx: &m
     });
     settle(cx);
     assert_eq!(showing(&shell, cx), Some((lead.clone(), lead.clone())));
+    cx.update(|window, cx| window.click(format!("approval-details-{number}"), cx));
+    until(&shell, cx, "its details", |cx| {
+        present(cx, format!("approval-source-{number}"))
+    });
     assert_eq!(
         label(cx, format!("approval-source-{number}")).as_deref(),
         Some(format!("asked by Docs · #{number}").as_str())
@@ -273,7 +277,7 @@ fn the_user_writes_to_a_launched_session_from_its_page(cx: &mut TestAppContext) 
     open(&shell, &lead, cx);
     open_launched(&shell, &lead, &led, cx);
     until(&shell, cx, "a composer for it", |cx| {
-        present(cx, "reply-text")
+        present(cx, "reply-field")
     });
     settle(cx);
     // The note of a led session's page says where the messages go; Stop and Back stay.
@@ -284,7 +288,7 @@ fn the_user_writes_to_a_launched_session_from_its_page(cx: &mut TestAppContext) 
     assert!(present(cx, flottille_window::session::STOP_SHOWN));
     assert!(present(cx, "back-to-root"));
 
-    cx.update(|window, cx| window.click("reply-text", cx));
+    cx.update(|window, cx| window.click("reply-field", cx));
     cx.simulate_input("add a glossary");
     cx.update(|window, cx| window.click("reply-send", cx));
     eventually("the launched session read the message", || {
