@@ -626,8 +626,10 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Git::Has(asked) => has(&daemon, &asked).await,
         Git::Offer(offer) => match remote.receiving.hold(&from, &name) {
             Err(refused) => Err(refused),
-            Ok(_held) if offer.back => came_back(&daemon, &link, &from, &name, offer).await,
-            Ok(_held) => offered(&daemon, &link, &from, &name, offer).await,
+            Ok(_held) if offer.back => {
+                came_back(&daemon, &remote, &link, &from, &name, offer).await
+            }
+            Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
         Git::Place(place) => match remote.receiving.hold(&from, &name) {
             Err(refused) => Err(refused),
@@ -709,7 +711,12 @@ async fn stream(remote: &Remote, from: &PublicKey, fetch: GitFetch, received: Re
 
 /// Reads the bundle offered as `offer` from the machine on `link` into `file`: refused unless it
 /// is the length and the SHA-256 offered.
-async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), String> {
+pub(crate) async fn read_offered(
+    _remote: &Remote,
+    link: &Link,
+    offer: &GitOffer,
+    file: &Path,
+) -> Result<(), String> {
     fits(offer.size)?;
     let fetch = Git::Fetch(GitFetch {
         transfer: offer.transfer.clone(),
@@ -829,6 +836,7 @@ async fn has(daemon: &Daemon, asked: &GitRepository) -> Result<Value, String> {
 /// repository again: its sending failed part way and is tried again.
 async fn offered(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -842,7 +850,7 @@ async fn offered(
     }
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
@@ -1039,6 +1047,7 @@ async fn place_travels(
 /// never onto a branch. A launch this machine did not send to that machine is refused.
 async fn came_back(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -1057,7 +1066,7 @@ async fn came_back(
         })?;
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
     let folder = PathBuf::from(&travel.folder);
     let reference =
         bundle::fetch_returned(&folder, &file, name, &offer.launch, &travel.branch).await?;
