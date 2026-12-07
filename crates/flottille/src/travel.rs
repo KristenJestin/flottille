@@ -16,8 +16,8 @@ use std::time::Duration;
 use base64::Engine;
 use flottille_core::store::{Travel, now_ms};
 use flottille_link::{
-    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, MachineMessage, Message, PublicKey,
-    Received, Role,
+    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, LinkError, MachineMessage, Message,
+    PublicKey, Received, Role,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -626,8 +626,10 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Git::Has(asked) => has(&daemon, &asked).await,
         Git::Offer(offer) => match remote.receiving.hold(&from, &name) {
             Err(refused) => Err(refused),
-            Ok(_held) if offer.back => came_back(&daemon, &link, &from, &name, offer).await,
-            Ok(_held) => offered(&daemon, &link, &from, &name, offer).await,
+            Ok(_held) if offer.back => {
+                came_back(&daemon, &remote, &link, &from, &name, offer).await
+            }
+            Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
         Git::Place(place) => match remote.receiving.hold(&from, &name) {
             Err(refused) => Err(refused),
@@ -708,16 +710,61 @@ async fn stream(remote: &Remote, from: &PublicKey, fetch: GitFetch, received: Re
 }
 
 /// Reads the bundle offered as `offer` from the machine on `link` into `file`: refused unless it
-/// is the length and the SHA-256 offered.
-async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), String> {
+/// is the length and the SHA-256 offered. Turned away unserved on a link let go for another as a
+/// machine links, the bundle is read on the link kept, once (`Remote::kept_after`).
+pub(crate) async fn read_offered(
+    remote: &Remote,
+    link: &Link,
+    offer: &GitOffer,
+    file: &Path,
+) -> Result<(), String> {
     fits(offer.size)?;
+    let failed = match read_on(link, offer, file).await {
+        Err(Unread::Link(failed)) => failed,
+        read => return read.map_err(String::from),
+    };
+    match remote.kept_after(link, &failed).await {
+        Some(kept) => read_on(&kept, offer, file).await.map_err(String::from),
+        None => Err(failed.to_string()),
+    }
+}
+
+/// Why a bundle was not read: its link failed, or what came is refused.
+enum Unread {
+    Link(LinkError),
+    Refused(String),
+}
+
+impl From<String> for Unread {
+    fn from(refused: String) -> Self {
+        Unread::Refused(refused)
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(refused: &str) -> Self {
+        Unread::Refused(refused.to_owned())
+    }
+}
+
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Link(failed) => failed.to_string(),
+            Unread::Refused(refused) => refused,
+        }
+    }
+}
+
+/// Reads the bundle offered as `offer` on `link` into `file`, from its start.
+async fn read_on(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), Unread> {
     let fetch = Git::Fetch(GitFetch {
         transfer: offer.transfer.clone(),
     });
     let mut answers = link
         .ask(&Message::Machine(MachineMessage::Git(fetch)))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(Unread::Link)?;
     let mut written = tokio::fs::File::create(file)
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
@@ -725,19 +772,19 @@ async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), 
     let mut size = 0u64;
     loop {
         let Ok(frame) = tokio::time::timeout(FRAME_WAIT, answers.next()).await else {
-            return Err("the bundle is refused: nothing of it came for a minute".to_owned());
+            return Err("the bundle is refused: nothing of it came for a minute".into());
         };
         let Some(frame) = frame else {
             break;
         };
-        let frame = frame.map_err(|error| error.to_string())?;
+        let frame = frame.map_err(Unread::Link)?;
         let bytes = frame["chunk"]
             .as_str()
             .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok())
             .ok_or("the bundle is refused: a frame of it is not a chunk")?;
         size += bytes.len() as u64;
         if size > offer.size {
-            return Err("the bundle is refused: it is longer than offered".to_owned());
+            return Err("the bundle is refused: it is longer than offered".into());
         }
         hash.update(&bytes);
         written
@@ -750,7 +797,7 @@ async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), 
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
     if size != offer.size || hex(&hash.finalize()) != offer.sha256 {
-        return Err("the bundle is refused: it is not what was offered".to_owned());
+        return Err("the bundle is refused: it is not what was offered".into());
     }
     Ok(())
 }
@@ -829,6 +876,7 @@ async fn has(daemon: &Daemon, asked: &GitRepository) -> Result<Value, String> {
 /// repository again: its sending failed part way and is tried again.
 async fn offered(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -842,7 +890,7 @@ async fn offered(
     }
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
@@ -1039,6 +1087,7 @@ async fn place_travels(
 /// never onto a branch. A launch this machine did not send to that machine is refused.
 async fn came_back(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -1057,7 +1106,7 @@ async fn came_back(
         })?;
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
     let folder = PathBuf::from(&travel.folder);
     let reference =
         bundle::fetch_returned(&folder, &file, name, &offer.launch, &travel.branch).await?;

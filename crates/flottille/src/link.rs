@@ -2308,6 +2308,17 @@ impl Remote {
         }
     }
 
+    /// The link to ask a stream again on, from its start (a bundle's bytes), when `link` was let
+    /// go for another and turned it away unserved (`error`): the link kept instead, waited for as
+    /// `send` does. None for any other failure: a stream cut part way is not asked again, since
+    /// the request it serves rode on `link` and was cut with it.
+    pub(crate) async fn kept_after(&self, link: &Link, error: &LinkError) -> Option<Link> {
+        if !unserved_for_another(error) {
+            return None;
+        }
+        self.kept_instead_of(link).await
+    }
+
     /// The link to `link`'s machine kept instead of it: waited for `WAIT_KEPT` at most, since the
     /// other machine may have chosen before this one had both links.
     async fn kept_instead_of(&self, link: &Link) -> Option<Link> {
@@ -3856,6 +3867,130 @@ mod tests {
         let count = |taken: &std::sync::atomic::AtomicUsize| {
             taken.load(std::sync::atomic::Ordering::SeqCst)
         };
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    /// The bundle a launch's code travels in, as the tests below offer it: three frames' worth.
+    fn bundle_offered() -> (Vec<u8>, flottille_link::GitOffer) {
+        use sha2::Digest;
+        let bytes: Vec<u8> = (0..3 * 1000).map(|at| (at % 251) as u8).collect();
+        let sha256 = sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let offer = flottille_link::GitOffer {
+            transfer: "t1".to_owned(),
+            launch: "a1b2c3d4e5f6".to_owned(),
+            project: "app".to_owned(),
+            repository: ".".to_owned(),
+            branch: "main".to_owned(),
+            size: bytes.len() as u64,
+            sha256,
+            back: false,
+        };
+        (bytes, offer)
+    }
+
+    /// What the other machine streams on `link` for each fetch: `bytes` in frames of a thousand,
+    /// all of them, or the first only, then the link cut as let go for another (`cut`). Counted.
+    fn streaming(link: Link, bytes: Vec<u8>, cut: bool) -> Arc<std::sync::atomic::AtomicUsize> {
+        use base64::Engine;
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = taken.clone();
+        tokio::spawn(async move {
+            while let Some(received) = link.next().await {
+                counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut answer = received.stream();
+                for chunk in bytes.chunks(1000) {
+                    let chunk = base64::engine::general_purpose::STANDARD.encode(chunk);
+                    answer
+                        .send(json!({"chunk": chunk}).to_string().as_bytes())
+                        .await;
+                    if cut {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        link.close(LINKED_ALREADY);
+                        return;
+                    }
+                }
+                answer.end().await;
+            }
+        });
+        taken
+    }
+
+    #[tokio::test]
+    async fn a_bundle_cut_part_way_on_a_link_let_go_for_another_is_not_fetched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        let (bytes, offer) = bundle_offered();
+        // The bundle streams on the link this machine dialled; a third machine links meanwhile,
+        // the other machine's link is kept, and the one the bundle streams on is cut.
+        let on_ours = streaming(twice.theirs_of_ours.clone(), bytes.clone(), true);
+        let on_kept = streaming(twice.theirs_of_kept.clone(), bytes.clone(), false);
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let file = dir.path().join("bundle");
+        let fetching = tokio::spawn(async move {
+            crate::travel::read_offered(&remote, &taken, &offer, &file).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetching)
+            .await
+            .expect("the bundle is answered")
+            .unwrap();
+        // The launch's offer rode on the link cut, and was cut with it: its sender counts it
+        // failed and offers the bundle no more, so it is not fetched again on the link kept
+        // (the offer sent again on it is #1683).
+        assert_eq!(
+            fetched.map_err(|error| error.contains("linked already")),
+            Err(true)
+        );
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((count(&on_ours), count(&on_kept)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_launch_s_code_fetched_on_a_link_let_go_for_another_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // A third machine just linked: the other one saw both links first, and lets this one go.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let (bytes, offer) = bundle_offered();
+        let on_ours = streaming(twice.theirs_of_ours.clone(), bytes.clone(), false);
+        let on_kept = streaming(twice.theirs_of_kept.clone(), bytes.clone(), false);
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let file = dir.path().join("bundle");
+        let reading = file.clone();
+        let fetching = tokio::spawn(async move {
+            crate::travel::read_offered(&remote, &taken, &offer, &reading).await
+        });
+        // The link kept reaches this machine a moment later.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetching)
+            .await
+            .expect("the bundle is read")
+            .unwrap();
+        assert!(fetched.is_ok(), "{}", fetched.unwrap_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // Turned away unserved where it was asked, then fetched on the link kept.
         assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
     }
 
