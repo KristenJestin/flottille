@@ -252,17 +252,16 @@ pub fn filters_on(paths: &Paths) -> bool {
 
 /// The optimisations on now for an agent of `provider`, as a turn records them in `tuning`
 /// (`docs/usage.md`, "What was on"): `filters`, `outline`, and `unchanged` when its provider can
-/// be told so. A file that cannot be read is the defaults'.
+/// be told so.
 pub fn tuning(paths: &Paths, provider: &str) -> String {
-    let settings = read(paths).ok();
-    let on = |chosen: Option<bool>, default| chosen.unwrap_or(default);
-    let unchanged =
-        on(settings.as_ref().map(|s| s.unchanged), false) && crate::files::told_unchanged(provider);
     flottille_core::usage::tuning(
         [
-            (on(settings.as_ref().map(|s| s.filters), true), "filters"),
-            (on(settings.as_ref().map(|s| s.outline), true), "outline"),
-            (unchanged, "unchanged"),
+            (filters_on(paths), "filters"),
+            (offers_outline(paths), "outline"),
+            (
+                says_unchanged(paths) && crate::files::told_unchanged(provider),
+                "unchanged",
+            ),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name)),
