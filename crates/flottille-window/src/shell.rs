@@ -2188,15 +2188,19 @@ impl Shell {
         launch: crate::session::Launch,
         cx: &mut Context<Self>,
     ) {
-        let reach = match self.reaches.get(&machine) {
-            Some(reach) => reach.clone(),
-            None => {
-                let reach = self.connections_to(machine.as_deref());
-                self.reaches.insert(machine.clone(), reach.clone());
-                reach
-            }
-        };
+        let reach = self.reach_of(machine.clone());
         page.update(cx, |page, cx| page.show_launch(machine, launch, reach, cx));
+    }
+
+    /// The actions and the way to read `machine` (`None`: this one), made once: what a page reads
+    /// and asks of a launch of that machine goes by them.
+    pub(crate) fn reach_of(&mut self, machine: Option<String>) -> (Actions, Follow) {
+        if let Some(reach) = self.reaches.get(&machine) {
+            return reach.clone();
+        }
+        let reach = self.connections_to(machine.as_deref());
+        self.reaches.insert(machine, reach.clone());
+        reach
     }
 
     /// The machine (`None`: this one) and the id there of the session of the row `row`.
@@ -3931,14 +3935,24 @@ impl Shell {
         else {
             return false;
         };
+        // What answers a request goes to the page that holds it, shown or not.
+        let request = matches!(outcome, Outcome::Answered { .. } | Outcome::Allowing { .. });
         let Some(page) = self
             .session_page
             .iter()
             .chain(self.kept_pages.values())
-            .find(|page| page.read(cx).shows_launch(machine, session))
+            .find(|page| {
+                let page = page.read(cx);
+                page.shows_launch(machine, session)
+                    || (request && page.watches_launch(machine, session))
+            })
             .cloned()
         else {
             return false;
+        };
+        let key = |number| crate::session::RequestKey {
+            origin: crate::session::Origin::Machine(machine.map(str::to_owned)),
+            number,
         };
         match outcome.clone() {
             Outcome::Stopped { refused, .. } => {
@@ -3965,7 +3979,8 @@ impl Shell {
                 refused,
                 ..
             } => {
-                page.update(cx, |page, cx| page.answered(number, decision, refused, cx));
+                let key = key(number);
+                page.update(cx, |page, cx| page.answered(key, decision, refused, cx));
             }
             Outcome::Allowing {
                 number,
@@ -3974,7 +3989,8 @@ impl Shell {
                 why,
                 ..
             } => {
-                page.update(cx, |page, cx| page.allowing(number, at, step, why, cx));
+                let key = key(number);
+                page.update(cx, |page, cx| page.allowing(key, at, step, why, cx));
             }
             _ => {}
         }
@@ -4666,7 +4682,8 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.answered(number, decision, refused, cx));
+                    let key = crate::session::RequestKey::page(number);
+                    page.update(cx, |page, cx| page.answered(key, decision, refused, cx));
                 }
             }
             Outcome::Allowing {
@@ -4679,7 +4696,8 @@ impl Shell {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.allowing(number, at, step, why, cx));
+                    let key = crate::session::RequestKey::page(number);
+                    page.update(cx, |page, cx| page.allowing(key, at, step, why, cx));
                 }
             }
             Outcome::Providers(read, Some(providers)) => self.set_providers(read, providers, cx),
