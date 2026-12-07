@@ -2141,10 +2141,11 @@ impl SessionPage {
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
-                    if event.seq > view.model.last_seq() {
-                        view.events.push(event.clone());
-                    }
+                    let new = event.seq > view.model.last_seq();
                     let changes = view.model.apply(&event);
+                    if new {
+                        view.events.push(view.model.kept(event.clone()));
+                    }
                     view.changed(&changes, this, cx);
                 });
                 if event.name == "agent.tool_call" {
@@ -3620,8 +3621,8 @@ pub struct ConversationView {
     page: WeakEntity<SessionPage>,
     id: String,
     model: Conversation,
-    /// The events folded into the model, oldest first: a page of earlier events is folded in
-    /// front of them, none read again.
+    /// The events folded into the model, oldest first, as [`Conversation::kept`] keeps them: a
+    /// page of earlier events is folded with them, none read again.
     events: Vec<flottille_protocol::Event>,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
@@ -4262,6 +4263,14 @@ impl ConversationView {
         self.events.first().map(|event| event.seq)
     }
 
+    /// How many bytes of events the view holds beside its rows.
+    pub fn held(&self) -> usize {
+        self.events
+            .iter()
+            .map(|event| serde_json::to_string(event).map_or(0, |held| held.len()))
+            .sum()
+    }
+
     /// The events folded, for a page of earlier events to be folded in front of them.
     fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
         std::mem::take(&mut self.events)
@@ -4520,10 +4529,15 @@ impl ConversationView {
             .update(cx, |loading, cx| loading.set(Opening::Read, cx));
         self.model = self.model.restarted();
         self.model.place_approvals(read.placed);
-        for event in &read.events {
-            self.model.apply(event);
-        }
-        self.events = read.events;
+        // What is kept to be folded again is only what the fold reads.
+        self.events = read
+            .events
+            .into_iter()
+            .map(|event| {
+                self.model.apply(&event);
+                self.model.kept(event)
+            })
+            .collect();
         if read.launched_before {
             self.model.prepend_sub_agents();
         }
