@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    boxed, line_field, menu_of, optional_line, perform_later, problem_line, section_blocks, spaced,
-    stack,
+    boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
+    section_blocks, spaced, stack,
 };
 use crate::runs::{CommandOutput, CommandPanel, address_link, ready_mark};
 use crate::tasks::{
@@ -429,7 +429,7 @@ impl Render for ServiceForm {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("service-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("service-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let ask = Switch::new(
             "service-flag-ask_before_running",

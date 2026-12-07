@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::actions::{Command, RunAct, RunAnswer, RunFrom};
 use crate::commands::{
-    boxed, line_field, menu_of, optional_line, perform_later, problem_line, section_blocks, spaced,
-    stack,
+    boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
+    section_blocks, spaced, stack,
 };
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
@@ -1037,7 +1037,7 @@ impl TasksSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("task-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("task-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let needs = fields.needs.clone();
         let body = div()

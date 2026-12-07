@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::actions::{ClaudeKind, Command, SkillWrite};
 use crate::claude::{Found, found_block};
 use crate::commands::{
-    boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
+    boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
 
 /// How many entries of a folder the picker lists.
@@ -803,7 +803,7 @@ impl SkillsSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("skill-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("skill-name", Input::new(&fields.name), cx).into_any_element(),
         };
         // The sentence is long: it has the dialog's width under the name, and its box eases to
         // the height its lines need.

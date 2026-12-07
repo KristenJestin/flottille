@@ -815,7 +815,9 @@ impl CommandsSection {
                         .child(SharedString::from(format!("/{name}")))
                         .test_support()
                         .into_any_element(),
-                    None => boxed("command-name", Input::new(&fields.name), cx).into_any_element(),
+                    None => {
+                        boxed_short("command-name", Input::new(&fields.name), cx).into_any_element()
+                    }
                 };
                 let body = div()
                     .id("command-form")

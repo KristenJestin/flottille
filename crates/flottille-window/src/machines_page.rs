@@ -642,7 +642,7 @@ impl MachinesSection {
                 Field::new(
                     "connect-name-field",
                     "Name",
-                    boxed("connect-name", Input::new(&field), cx),
+                    boxed_short("connect-name", Input::new(&field), cx),
                 ),
             )
         });
