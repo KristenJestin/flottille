@@ -1,0 +1,8 @@
+#!/bin/sh
+# Before a push: the fast checks, `bun run check` then a build, its links and
+# its install scripts. The screenshots and the accessibility checks are in
+# `bun run test` only. Set by `bun run hooks:install`, once, by hand
+# (scripts/install-git-hooks.sh).
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+exec bun run test:fast

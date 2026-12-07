@@ -1,0 +1,21 @@
+---
+/**
+ * The dark bezel a picture of the window, or a mock-up of it, sits in: the window's own
+ * body colour around a 16 px corner, lifted by the window shadow.
+ */
+interface Props {
+  as?: 'div' | 'figure';
+  class?: string;
+}
+
+const { as: Tag = 'div', class: className } = Astro.props;
+---
+
+<Tag
+  class:list={[
+    'overflow-hidden rounded-2xl border border-border-strong bg-bezel p-1.5 shadow-window',
+    className,
+  ]}
+>
+  <slot />
+</Tag>
