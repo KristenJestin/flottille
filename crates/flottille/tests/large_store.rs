@@ -44,14 +44,8 @@ fn start_and_load(sizes: &Sizes) -> (common::User, Vec<(String, Duration)>) {
     generated::write(&state.join("flottille.db"), &Sizes { idle: 0, ..*sizes });
     let mut steps = Vec::new();
     let began = Instant::now();
-    // A command waits 10 seconds for a daemon to answer; the daemon migrating a large store goes
-    // on after it gives up, and a later one finds it.
-    while !user.run(&["status", "--json"]).status.success() {
-        assert!(
-            began.elapsed() < Duration::from_secs(300),
-            "the daemon never answered"
-        );
-    }
+    // The command waits for the daemon as long as it migrates the store (#1677).
+    user.status();
     steps.push((
         "the daemon's start, until it answers".to_owned(),
         began.elapsed(),

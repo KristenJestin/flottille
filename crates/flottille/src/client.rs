@@ -96,21 +96,43 @@ impl Client {
         }
     }
 
+    /// The running daemon, started when there is none. One that migrates its store first is
+    /// waited for as long as it does, said once on the standard error.
     pub fn connect_or_start(paths: &Paths) -> Result<Client> {
-        if let Some(client) = Client::connect(paths)? {
-            return Ok(client);
-        }
-        let deadline = Instant::now() + START_TIMEOUT;
-        let mut daemon = start_daemon(paths)?;
+        let mut said = false;
+        Client::connect_or_start_while(paths, || {
+            if !std::mem::replace(&mut said, true) {
+                eprintln!("Updating the store…");
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Client::connect_or_start`], calling `updating` each time it finds the daemon migrating
+    /// its store: its error ends the wait (the window's, which says so and tries again).
+    pub fn connect_or_start_while(
+        paths: &Paths,
+        mut updating: impl FnMut() -> Result<()>,
+    ) -> Result<Client> {
+        let mut deadline = Instant::now() + START_TIMEOUT;
+        let mut daemon: Option<Child> = None;
         loop {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
             }
-            // Another command may have started a daemon at the same moment: ours then refuses to
-            // run, and the other one is about to listen. One that is stopping holds the lock for a
-            // moment too: try again until the deadline.
-            if daemon.try_wait()?.is_some() {
-                daemon = start_daemon(paths)?;
+            if store_updating(paths) {
+                updating()?;
+                // A migration takes as long as the store is large: the wait for the daemon to
+                // listen starts once it is done.
+                deadline = Instant::now() + START_TIMEOUT;
+            } else if match daemon.as_mut() {
+                None => true,
+                // Another command may have started a daemon at the same moment: ours then refuses
+                // to run, and the other one is about to listen. One that is stopping holds the
+                // lock for a moment too: try again until the deadline.
+                Some(daemon) => daemon.try_wait()?.is_some(),
+            } {
+                daemon = Some(start_daemon(paths)?);
             }
             if Instant::now() > deadline {
                 return Err(format!(
@@ -173,6 +195,20 @@ fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
         error.downcast_ref::<flottille_client::Error>(),
         Some(flottille_client::Error::TimedOut)
     )
+}
+
+/// Whether a daemon is migrating its store: its mark is there, and the process it names lives
+/// (one that died while it migrated leaves the mark behind).
+fn store_updating(paths: &Paths) -> bool {
+    std::fs::read_to_string(paths.updating())
+        .ok()
+        .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+        .is_some_and(|pid| {
+            // SAFETY: kill with signal 0 only checks that the process exists.
+            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        })
 }
 
 /// Starts `flottille daemon` in its own session, detached from this terminal, its output in the
