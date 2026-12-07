@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::runs::rail_label;
+use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// An exception the session holds, as `exception.list` gives it.
@@ -107,6 +107,8 @@ pub struct ExceptionList {
     list: Listing<ExceptionRow>,
     /// How far the list is scrolled within the rail's maximum height (#1640).
     scroll: ScrollHandle,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    open: bool,
 }
 
 impl ExceptionList {
@@ -117,6 +119,7 @@ impl ExceptionList {
             rows: Vec::new(),
             list: Listing::default(),
             scroll: ScrollHandle::new(),
+            open: true,
         }
     }
 
@@ -236,6 +239,9 @@ impl Render for ExceptionList {
                 .into_any_element()
             })
             .collect();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-exceptions")
             .flex()
@@ -245,15 +251,10 @@ impl Render for ExceptionList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-exceptions-title")
-                    .aria_label("Exceptions")
-                    .child(rail_label("Exceptions", None, cx))
-                    .test_support(),
-            )
-            .child(
-                ScrollArea::new("rail-exceptions-list", &self.scroll, px(RAIL_LIST_MAX))
-                    .children(rows),
+                rail_section("rail-exceptions-heading", "Exceptions", self.open, toggle).child(
+                    ScrollArea::new("rail-exceptions-list", &self.scroll, px(RAIL_LIST_MAX))
+                        .children(rows),
+                ),
             )
             .test_support();
         presence("rail-exceptions-presence", present, section)
