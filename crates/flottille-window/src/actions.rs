@@ -267,6 +267,11 @@ pub enum Command {
     UnchangedSet {
         unchanged: bool,
     },
+    /// Chooses whether `fs_read` gives the outline of a source file when asked
+    /// (`tool_results.set`).
+    OutlineSet {
+        outline: bool,
+    },
     /// After how many days an inactive session is ended (`sessions.show`).
     SessionsRead,
     /// Chooses it (`sessions.set`): `None` is off.
@@ -1296,11 +1301,11 @@ pub enum Outcome {
         then: crate::extensions::Then,
         answer: Result<Value, String>,
     },
-    /// The limit of tool results as the daemon says it (`None` is Off) and whether a file is said
-    /// unchanged, after a read (`written` false) or a choice.
+    /// The limit of tool results as the daemon says it (`None` is Off), whether a file is said
+    /// unchanged and whether an outline is offered, after a read (`written` false) or a choice.
     ToolResults {
         written: bool,
-        shown: Result<(Option<usize>, bool), String>,
+        shown: Result<(Option<usize>, bool, bool), String>,
     },
     /// After how many days an inactive session is ended as the daemon says it (`None` is off),
     /// and whether a session is resumed at its quota's reset, after a read (`written` none) or a
@@ -3162,7 +3167,8 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         }
         Command::ToolResultsRead
         | Command::ToolResultsSet { .. }
-        | Command::UnchangedSet { .. } => {
+        | Command::UnchangedSet { .. }
+        | Command::OutlineSet { .. } => {
             let (method, params, written) = match command {
                 Command::ToolResultsSet { limit } => (
                     "tool_results.set",
@@ -3172,12 +3178,16 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Command::UnchangedSet { unchanged } => {
                     ("tool_results.set", json!({"unchanged": unchanged}), true)
                 }
+                Command::OutlineSet { outline } => {
+                    ("tool_results.set", json!({"outline": outline}), true)
+                }
                 _ => ("tool_results.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
                 (
                     shown["limit"].as_u64().map(|limit| limit as usize),
                     shown["unchanged"] == true,
+                    shown["outline"] != false,
                 )
             });
             Outcome::ToolResults { written, shown }

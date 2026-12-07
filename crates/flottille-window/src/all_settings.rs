@@ -74,7 +74,7 @@ fn text_label(name: &str) -> &'static str {
 /// The values chosen among words: each word as the value says it, and as the window does.
 fn words_of(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
-        "tool_results.unchanged" => &[("true", "On"), ("false", "Off")],
+        "tool_results.unchanged" | "tool_results.outline" => &[("true", "On"), ("false", "Off")],
         "appearance.shade" => &[("light", "Light"), ("dark", "Dark")],
         "specs.mode" => &[
             ("\"internal\"", "Kept in Flottille"),
@@ -130,7 +130,11 @@ fn names_of(section: &str) -> &'static [&'static str] {
             "review.guidance.standards",
             "review.guidance.security",
         ],
-        "all-tool-results" => &["tool_results.limit", "tool_results.unchanged"],
+        "all-tool-results" => &[
+            "tool_results.limit",
+            "tool_results.unchanged",
+            "tool_results.outline",
+        ],
         "all-appearance" => &["appearance.shade"],
         "all-specs" => &["specs.mode", "specs.language"],
         "all-subscriptions" => &[
@@ -181,7 +185,11 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
         "connections" => &["connections"],
         "rules" => &["rules"],
         "guidance" => &["judge.guidance"],
-        "tool-results" => &["tool_results.limit", "tool_results.unchanged"],
+        "tool-results" => &[
+            "tool_results.limit",
+            "tool_results.unchanged",
+            "tool_results.outline",
+        ],
         "appearance" => &["appearance.shade"],
         "specs" => &["specs.mode", "specs.language"],
         "autosubscriptions" => &[
@@ -1275,6 +1283,11 @@ impl AllSettings {
                         .child(self.words(
                             "tool_results.unchanged",
                             "Say a page read already is unchanged",
+                            cx,
+                        ))
+                        .child(self.words(
+                            "tool_results.outline",
+                            "Offer the outline of a file",
                             cx,
                         ))
                         .into_any_element(),

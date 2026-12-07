@@ -780,8 +780,8 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 `judge.guidance`, `compaction.guidance`, `review.guidance` and `review.guidance.<check>` (`spec`,
 `bugs`, `standards`, `security`), each the text of the file it stands for, within that file's
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
-the largest limit, or `"off"`), `tool_results.unchanged` (`"true"` or `"false"`),
-`appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
+the largest limit, or `"off"`), `tool_results.unchanged` and `tool_results.outline` (`"true"` or
+`"false"`), `appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
 `"[\"merged\"]"`). A guidance is free text: one that holds a secret (a vault entry's value, a
@@ -1372,17 +1372,20 @@ them: no tool of an agent does.
 cut at the source (`docs/tools.md`, "Long results"): `limit` in `tool-results.toml` of
 Flottille's configuration folder; and whether `fs_read` says a page is unchanged instead of
 sending it again (`docs/tools.md`, "Files"): `unchanged`, `true` or `false`, false when it is
-absent (off until what it saves is measured, `docs/tools.md`, "Files").
+absent (off until what it saves is measured, `docs/tools.md`, "Files"); and whether `fs_read` gives
+the outline of a source file when it is asked (`docs/tools.md`, "Files"): `outline`, `true` or
+`false`, true when it is absent.
 
-- `tool_results.show` answers `{"limit", "unchanged"}`: a number of characters, or `"off"` when
-  results are returned whole (with no file, `8000`), and a boolean. `invalid-config` when the file
-  cannot be read, names another key, holds a `limit` that is neither `"off"` nor a whole number
-  from 4000 to 40000, or an `unchanged` that is not a boolean.
-- `tool_results.set {limit?, unchanged?}` takes a number of characters or `"off"`, a boolean, or
-  both, keeps what it is not given as the file says, writes the file (`limit = 16000`, or
-  `limit = "off"`, then `unchanged = true` when it is on) and answers as `tool_results.show`;
-  `invalid-params` for anything else, a number out of the range and neither field given included
-  (a client leaves null fields out, so `"off"` is a word).
+- `tool_results.show` answers `{"limit", "unchanged", "outline"}`: a number of characters, or
+  `"off"` when results are returned whole (with no file, `8000`), and two booleans. `invalid-config`
+  when the file cannot be read, names another key, holds a `limit` that is neither `"off"` nor a
+  whole number from 4000 to 40000, or an `unchanged` or an `outline` that is not a boolean.
+- `tool_results.set {limit?, unchanged?, outline?}` takes a number of characters or `"off"`, a
+  boolean, another, or any of them, keeps what it is not given as the file says, writes the file
+  (what this machine chose: `limit = 16000` or `limit = "off"`, `unchanged = true`, `outline =
+  false`) and answers as `tool_results.show`; `invalid-params` for anything else, a
+  number out of the range and no field given included (a client leaves null fields out, so `"off"`
+  is a word).
 
 The daemon reads the file at every tool call: a change applies to the next result of every
 running session. `tool_results.set` emits `tool_results.changed` with what it answers. The user's
