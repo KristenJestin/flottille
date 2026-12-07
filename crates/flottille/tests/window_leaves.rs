@@ -198,7 +198,10 @@ fn the_leave_is_listed_on_both_sessions_and_can_be_withdrawn(cx: &mut TestAppCon
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("agent {writer} may write here")
     );
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert!(
         label(cx, &format!("leave-since-{key}"))
             .unwrap()
@@ -233,7 +236,7 @@ fn the_leave_is_listed_on_both_sessions_and_can_be_withdrawn(cx: &mut TestAppCon
     settle(cx);
 
     assert!(!present(cx, &format!("leave-said-{key}")));
-    assert!(!present(cx, "rail-leaves-title"));
+    assert!(!present(cx, "rail-leaves-heading-title"));
     let listed = user
         .call("leave.list", json!({"session": session}))
         .unwrap();
@@ -323,7 +326,10 @@ fn the_write_access_across_projects_is_listed_on_both_sessions(cx: &mut TestAppC
         !rows(&shown, cx).is_empty()
     });
     settle(cx);
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert_eq!(
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("agent {writer} may write here")
@@ -334,7 +340,10 @@ fn the_write_access_across_projects_is_listed_on_both_sessions(cx: &mut TestAppC
         !rows(&shown, cx).is_empty()
     });
     settle(cx);
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert_eq!(
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("May write to agent {session}")

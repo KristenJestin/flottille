@@ -12152,7 +12152,7 @@ fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_on
     );
     cx.update(|window, _| {
         assert_eq!(
-            window.find("rail-waiting-title").label(),
+            window.find("rail-waiting-heading-title").label(),
             Some("Waiting for you")
         );
         let line = window.find(format!("approval-line-{number}"));
