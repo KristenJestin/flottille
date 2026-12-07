@@ -1,0 +1,57 @@
+---
+/**
+ * A square or round control holding one icon: a link (with `href`), a button, or the
+ * `summary` of a disclosure. `label` is its accessible name.
+ */
+import type { HTMLAttributes } from 'astro/types';
+import { isExternal } from '@/data/links';
+
+type Props = Omit<HTMLAttributes<'button'>, 'type'> & {
+  label: string;
+  href?: string;
+  as?: 'button' | 'summary';
+  shape?: 'square' | 'round';
+  /** The surface it lights up to under the pointer: one step off the one it sits on. */
+  hover?: 'surface' | 'surface-2';
+};
+
+const {
+  label,
+  href,
+  as = 'button',
+  shape = 'square',
+  hover = 'surface-2',
+  class: className,
+  ...rest
+} = Astro.props;
+
+const classes = [
+  'grid size-9 place-items-center border border-border text-muted-foreground transition-colors hover:text-foreground',
+  shape === 'round' ? 'rounded-full' : 'rounded-md',
+  hover === 'surface' ? 'hover:bg-surface' : 'hover:bg-surface-2',
+  as === 'summary' && 'cursor-pointer list-none [&::-webkit-details-marker]:hidden',
+  className,
+];
+---
+
+{
+  href ? (
+    <a
+      href={href}
+      rel={isExternal(href) ? 'noreferrer noopener' : undefined}
+      aria-label={label}
+      class:list={classes}
+      {...(rest as HTMLAttributes<'a'>)}
+    >
+      <slot />
+    </a>
+  ) : as === 'summary' ? (
+    <summary aria-label={label} class:list={classes} {...(rest as HTMLAttributes<'summary'>)}>
+      <slot />
+    </summary>
+  ) : (
+    <button type="button" aria-label={label} class:list={classes} {...rest}>
+      <slot />
+    </button>
+  )
+}

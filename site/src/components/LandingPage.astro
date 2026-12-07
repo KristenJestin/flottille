@@ -1,0 +1,56 @@
+---
+/** The whole page, in one locale: `src/pages` only picks the locale. */
+import FeatureGrid from './FeatureGrid.astro';
+import FeatureSection from './FeatureSection.astro';
+import Hero from './Hero.astro';
+import InstallSection from './InstallSection.astro';
+import LoopSection from './LoopSection.astro';
+import NextSection from './NextSection.astro';
+import ProblemSection from './ProblemSection.astro';
+import ProviderStrip from './ProviderStrip.astro';
+import SpecsSection from './SpecsSection.astro';
+import ToolsMock from './ToolsMock.astro';
+import Shot from './ui/Shot.astro';
+import Base from '@/layouts/Base.astro';
+import { content, type Locale } from '@/data/content';
+import { sectionShots } from '@/data/shots';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale];
+---
+
+<Base title={copy.meta.title} description={copy.meta.description} locale={locale}>
+  <Hero locale={locale} />
+  <ProblemSection locale={locale} />
+  <LoopSection locale={locale} />
+  <SpecsSection locale={locale} />
+
+  <FeatureSection id="tree" {...copy.tree}>
+    <Shot picture={sectionShots.subagents} alt={copy.tree.shotAlt} />
+  </FeatureSection>
+
+  <FeatureSection id="gate" {...copy.gate} reverse>
+    <Shot picture={sectionShots.waiting} alt={copy.gate.shotAlt} />
+  </FeatureSection>
+
+  <FeatureSection id="bare" {...copy.bare}>
+    <ToolsMock locale={locale} />
+  </FeatureSection>
+
+  <FeatureSection id="workspaces" {...copy.workspaces} reverse>
+    <Shot picture={sectionShots.project} alt={copy.workspaces.shotAlt} />
+  </FeatureSection>
+
+  <FeatureSection id="window" {...copy.window}>
+    <Shot picture={sectionShots.run} alt={copy.demo.chapters.run.caption} />
+  </FeatureSection>
+
+  <FeatureGrid locale={locale} />
+  <ProviderStrip locale={locale} />
+  <NextSection locale={locale} />
+  <InstallSection locale={locale} />
+</Base>

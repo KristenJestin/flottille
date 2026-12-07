@@ -1,0 +1,8 @@
+# The short install addresses: `curl -fsSL <site>/install/beta | sh`. A 200 is
+# a rewrite, not a redirect: the address stays, the file below is served. The
+# scripts are built from src/pages/install.sh.ts and src/pages/install/. Cloudflare applies
+# these before serving any file; `astro dev` and `astro preview` do not read
+# this file: try them with `bun run preview`.
+/install /install.sh 200
+/install/stable /install/stable.sh 200
+/install/beta /install/beta.sh 200

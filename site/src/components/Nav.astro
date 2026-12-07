@@ -1,0 +1,102 @@
+---
+import { Menu } from '@lucide/astro';
+import Wordmark from './Wordmark.astro';
+import Button from './ui/Button.astro';
+import GithubIcon from './ui/GithubIcon.astro';
+import Icon from './ui/Icon.astro';
+import IconButton from './ui/IconButton.astro';
+import ThemeToggle from './ui/ThemeToggle.astro';
+import { content } from '@/data/content';
+import { homeLink, homePath, otherLocale, type Locale } from '@/data/i18n';
+import { repoUrl } from '@/data/links';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].nav;
+const other = otherLocale(locale);
+
+/** A quiet link of the bar and of the small-screen menu. */
+const link = 'rounded-md text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground';
+---
+
+<header
+  class="sticky top-0 z-40 border-b border-border/80 bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/65"
+>
+  <nav class="container-page flex h-16 items-center gap-6" aria-label={copy.main}>
+    <a href={homePath(locale)} class="shrink-0" aria-label="Flottille">
+      <Wordmark />
+    </a>
+
+    <ul class="ml-2 hidden items-center gap-1 lg:flex">
+      {
+        copy.links.map((item) => (
+          <li>
+            <a href={homeLink(locale, item.href)} class:list={[link, 'px-3 py-2 text-sm']}>
+              {item.label}
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+
+    <div class="ml-auto flex items-center gap-2">
+      <a
+        href={copy.language.href}
+        hreflang={other}
+        lang={other}
+        title={copy.language.title}
+        class:list={[link, 'hidden h-9 items-center px-2.5 font-mono text-2xs sm:inline-flex']}
+      >
+        {copy.language.label}
+      </a>
+      <ThemeToggle label={copy.theme} />
+      <span class="hidden sm:contents">
+        <IconButton href={repoUrl} label={copy.source}>
+          <GithubIcon class="size-4" />
+        </IconButton>
+        <Button href={homeLink(locale, '#install')} size="sm">{copy.cta}</Button>
+      </span>
+
+      <details class="relative lg:hidden" data-menu>
+        <IconButton as="summary" label={copy.menu}>
+          <Icon icon={Menu} />
+        </IconButton>
+        <div
+          class="absolute top-11 right-0 flex w-56 flex-col rounded-xl border border-border-strong bg-surface p-1.5 shadow-menu"
+        >
+          {
+            copy.links.map((item) => (
+              <a href={homeLink(locale, item.href)} class:list={[link, 'px-3 py-2 text-sm']}>
+                {item.label}
+              </a>
+            ))
+          }
+          <div class="my-1 h-px bg-border"></div>
+          <a href={copy.language.href} hreflang={other} lang={other} class:list={[link, 'px-3 py-2 font-mono text-2xs']}>
+            {copy.language.label}
+          </a>
+          <a href={repoUrl} rel="noreferrer noopener" class:list={[link, 'px-3 py-2 text-sm']}>GitHub</a>
+        </div>
+      </details>
+    </div>
+  </nav>
+</header>
+
+<script>
+  // The small-screen menu closes on a link, on Escape, and on a click outside it.
+  for (const menu of document.querySelectorAll<HTMLDetailsElement>('[data-menu]')) {
+    const close = () => menu.removeAttribute('open');
+    for (const link of menu.querySelectorAll('a')) link.addEventListener('click', close);
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      close();
+      menu.querySelector('summary')?.focus();
+    });
+    document.addEventListener('click', (event) => {
+      if (menu.open && !menu.contains(event.target as Node)) close();
+    });
+  }
+</script>
