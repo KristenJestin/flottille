@@ -8057,6 +8057,25 @@ fn login_refuses_a_session_the_browser_does_not_have() {
 }
 
 #[test]
+fn login_refuses_a_session_name_that_reads_as_an_option() {
+    let user = user();
+    browser(&user, &agent_browser_with_a_second_session(), json!({}));
+    let (_, mcp) = signed_up(&user);
+    second_session_opened(&mcp);
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test", "session": "--cdp"}}),
+    ));
+    assert!(
+        answer.contains("the session --cdp starts with -"),
+        "{answer}"
+    );
+    assert!(form(&user).is_none());
+    assert!(logged(&user, "browser", "open").is_empty());
+    assert!(logged(&user, "browser", "login").is_empty());
+}
+
+#[test]
 fn an_url_argument_is_refused() {
     let user = user();
     browser(&user, &agent_browser("0.43.0"), json!({}));
