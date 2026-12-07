@@ -1184,6 +1184,11 @@ impl Link {
         }
     }
 
+    /// Whether the link is gone, closed by either side or lost.
+    pub fn is_gone(&self) -> bool {
+        self.conn.gone().is_some()
+    }
+
     /// Why this link was let go (`retire`), while it is.
     fn retiring(&self) -> Option<String> {
         self.ended

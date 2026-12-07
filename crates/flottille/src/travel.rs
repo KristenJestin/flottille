@@ -64,7 +64,9 @@ pub(crate) struct Receiving {
 impl Receiving {
     /// The machine on `link`, `name`, held until what is returned is dropped; refused while it is
     /// already on that link. Held on another link, one let go for this one, it is waited for: what
-    /// came on it is sent again on this one once its answer is lost with it (`offer_on`).
+    /// came on it is sent again on this one once its answer is lost with it (`offer_on`). Refused
+    /// once its own link is gone, which waiting may see: its answer cannot be given, and what it
+    /// asks is not done for a sender that counts it failed.
     pub(crate) async fn hold<'a>(&'a self, link: &Link, name: &str) -> Result<Held<'a>, String> {
         let peer = *link.peer().as_bytes();
         loop {
@@ -74,6 +76,11 @@ impl Receiving {
             {
                 let mut held = self.held.lock().unwrap();
                 match held.get(&peer) {
+                    None if link.is_gone() => {
+                        return Err(format!(
+                            "the link {name} sent it on is gone: nothing of it is done"
+                        ));
+                    }
                     None => {
                         held.insert(peer, link.clone());
                         return Ok(Held {
