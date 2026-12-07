@@ -2233,11 +2233,12 @@ impl ProjectSettingsPage {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(boxed("base-branch", Input::new(branch), cx)),
-                    )
+                    // A branch's name is a few words: its field as wide as what it holds (#1689).
+                    .child(div().flex_1().max_w(space::SHORT_FIELD).child(boxed(
+                        "base-branch",
+                        Input::new(branch),
+                        cx,
+                    )))
                     .child(add),
             ));
         Field::new("base-field", "Base branches", control)
