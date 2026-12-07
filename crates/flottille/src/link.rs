@@ -4058,6 +4058,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_that_waited_on_a_link_since_cut_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.kept, "laptop").await.unwrap();
+        let waiting = receiving.hold(&twice.ours, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        // The link it came on is cut while it waits: its answer can no longer be given.
+        twice.theirs_of_ours.close(LINKED_ALREADY);
+        tokio::time::timeout(Duration::from_secs(5), twice.ours.closed())
+            .await
+            .expect("the link is cut");
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one before it ended");
+        let refused = taken
+            .err()
+            .expect("a request whose link is gone is refused");
+        assert!(refused.contains("link"), "{refused}");
+    }
+
+    #[tokio::test]
     async fn a_link_lost_for_good_still_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let twice = dialled_twice(dir.path()).await;
