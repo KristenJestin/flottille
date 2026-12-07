@@ -1686,6 +1686,16 @@ pub async fn perform(
         .get("session")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // Given to agent-browser as `--session <session>`: never a word it could read as an option.
+    if let Some(session) = session
+        .as_deref()
+        .filter(|session| session.starts_with('-'))
+    {
+        return Outcome::Refused(format!(
+            "refused: the session {session} starts with -: login takes the name of a session of \
+             agent-browser's open in this browser, which never starts with -"
+        ));
+    }
     // Only an entry the calling agent's project sees: another project's is no entry for it, so
     // an entry of one project's alone is never read for another project's agent.
     let found = daemon

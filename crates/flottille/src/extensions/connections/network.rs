@@ -343,11 +343,12 @@ pub fn daemons(sockets: &Path) -> Vec<u32> {
 }
 
 /// The sessions whose daemon answers on a socket of the socket folder `sockets`: each socket's
-/// name, `<session>.sock`, as agent-browser names it.
+/// name, `<session>.sock`, as agent-browser names it. Those of the folder itself alone, where
+/// `--session` reaches: one in a subfolder is another namespace's.
 pub fn sessions(sockets: &Path) -> Vec<String> {
     let mut found: Vec<String> = connected(sockets)
         .into_iter()
-        .filter(|(_, result)| result.is_ok())
+        .filter(|(path, result)| result.is_ok() && path.parent() == Some(sockets))
         .filter_map(|(path, _)| Some(path.file_stem()?.to_string_lossy().into_owned()))
         .collect();
     found.sort();

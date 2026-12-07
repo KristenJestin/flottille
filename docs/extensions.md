@@ -1844,9 +1844,12 @@ way in:
   after a failure), with every check above unchanged, and that session is the one signed in. A
   session is open when its daemon answers on a socket of the connection's socket folder (below),
   which agent-browser names after the session (`<session>.sock`); one that names no such session is
-  refused under the connection's turn, before anything runs, saying which sessions there are (`the
-  browser of the connection <name> has no session <session>: its sessions are …`). Without
-  `session`, the server's own session, as before. A connection reached by a URL,
+  refused under the connection's turn, once the browser's network is found or made (which closes a
+  browser outside it, and its sessions) and before any command of the login runs, saying which
+  sessions there are (`the browser of the connection <name> has no session <session>: its sessions
+  are …`). Only the sockets of the socket folder itself count, where `--session` reaches. A
+  `session` that starts with `-`, which agent-browser could read as an option, is refused at once.
+  Without `session`, the server's own session, as before. A connection reached by a URL,
   or whose command has no `mcp`, refuses `login`. It has 120 seconds, as a call has. **Between the
   `open` and the `auth login`, Flottille looks at the sign-in form itself** (#1544): its own `--json
   eval` on the same command line runs a script that lists the page's inputs and buttons (their tag,
