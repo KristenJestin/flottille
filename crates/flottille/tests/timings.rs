@@ -58,10 +58,18 @@ fn recording_timings_writes_one_line_per_request_with_no_content() {
     }
     user.call("agent.list", json!({})).unwrap();
 
-    eventually("the three project.list are written", || {
-        requests_of(&lines(&user), "project.list").len() == 3
-    });
+    // A line reaches the file after its answer (a thread of its own writes it), each in its turn:
+    // every line read below is waited for.
+    eventually(
+        "the three project.list and the agent.list are written",
+        || {
+            let lines = lines(&user);
+            requests_of(&lines, "project.list").len() >= 3
+                && !requests_of(&lines, "agent.list").is_empty()
+        },
+    );
     let lines = lines(&user);
+    assert_eq!(requests_of(&lines, "project.list").len(), 3, "{lines:#?}");
     assert_eq!(requests_of(&lines, "agent.list").len(), 1, "{lines:#?}");
     // Only names, counts, sizes and durations: no other text than the method and the client.
     let fields = [
