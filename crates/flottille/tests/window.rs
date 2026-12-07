@@ -9763,12 +9763,13 @@ fn a_dialog_s_name_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
 
     skill_dialog_with_description("", cx, &shell);
     short_beside("skill-name", "skill-path-field", cx);
-    cx.simulate_keystrokes("escape");
-    settle(cx);
+    cancel("skill-modal", cx);
 
     task_dialog(&shell, cx);
     short_beside("task-name", "task-line", cx);
-    cx.simulate_keystrokes("escape");
+    cancel("task-modal", cx);
+    // The project's settings are a modal too: closed before Settings opens.
+    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
     settle(cx);
 
     vault_dialog(&shell, cx);
@@ -9777,16 +9778,28 @@ fn a_dialog_s_name_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
 }
 
 /// A long field of a dialog `long` spans the column of its modal `modal`: from its title's left
-/// edge to its close button's right one.
+/// edge, the same padding on the right.
 fn at_full_width(long: &str, modal: &str, cx: &mut VisualTestContext) {
     let long_box = bounds_in_dialog(long, cx);
+    let panel = bounds_in_dialog(modal, cx);
     let title = bounds_in_dialog(&format!("{modal}-title"), cx);
-    let close = bounds_in_dialog(&format!("{modal}-close"), cx);
-    let column = f32::from(close.right()) - f32::from(title.left());
+    let padding = f32::from(title.left()) - f32::from(panel.left());
+    let column = f32::from(panel.size.width) - 2. * padding;
+    assert!(
+        (f32::from(long_box.left()) - f32::from(title.left())).abs() <= 1.0,
+        "{long} starts on the title's edge: {long_box:?} against {title:?}"
+    );
     assert!(
         (f32::from(long_box.size.width) - column).abs() <= 1.0,
         "{long} keeps the dialog's width: {long_box:?} in {column}"
     );
+}
+
+/// Closes the modal `modal` with its Cancel button.
+fn cancel(modal: &str, cx: &mut VisualTestContext) {
+    let id = format!("{modal}-cancel");
+    cx.update(|window, cx| window.click(id, cx));
+    settle(cx);
 }
 
 #[gpui_kit::test]
@@ -9798,12 +9811,12 @@ fn a_dialog_s_long_field_keeps_its_width(cx: &mut TestAppContext) {
     skill_dialog_with_description("", cx, &shell);
     at_full_width("skill-description-field", "skill-modal", cx);
     at_full_width("skill-path-field", "skill-modal", cx);
-    cx.simulate_keystrokes("escape");
-    settle(cx);
+    cancel("skill-modal", cx);
 
     task_dialog(&shell, cx);
     at_full_width("task-line", "task-modal", cx);
-    cx.simulate_keystrokes("escape");
+    cancel("task-modal", cx);
+    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
     settle(cx);
 
     vault_dialog(&shell, cx);
