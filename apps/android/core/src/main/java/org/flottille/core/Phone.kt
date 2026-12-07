@@ -28,7 +28,15 @@ data class SessionRow(
     val subject: Subject? = null,
     /** The user named it: their title keeps the first line, the key goes to the second. */
     val renamed: Boolean = false,
+    /** At rest, it waits on someone else, as its machine derives it; none otherwise. */
+    val blocked: Blocked? = null,
 )
+
+/**
+ * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
+ */
+data class Blocked(val by: List<String>, val why: String, val since: Long)
 
 /**
  * What a session is about, as its row says it: [key] (`SHOP-60`, `#12`; empty when free) and

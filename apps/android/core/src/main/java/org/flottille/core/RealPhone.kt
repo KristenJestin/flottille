@@ -168,6 +168,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         pilotMachine = it.pilotMachine,
                         subject = it.subject?.let { said -> Subject(said.key, said.line, free = said.kind == "free") },
                         renamed = it.renamed,
+                        blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
                     )
                 },
             )

@@ -74,7 +74,9 @@ fn text_label(name: &str) -> &'static str {
 /// The values chosen among words: each word as the value says it, and as the window does.
 fn words_of(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
-        "tool_results.unchanged" | "tool_results.filters" => &[("true", "On"), ("false", "Off")],
+        "tool_results.unchanged" | "tool_results.outline" | "tool_results.filters" => {
+            &[("true", "On"), ("false", "Off")]
+        }
         "appearance.shade" => &[("light", "Light"), ("dark", "Dark")],
         "specs.mode" => &[
             ("\"internal\"", "Kept in Flottille"),
@@ -133,6 +135,7 @@ fn names_of(section: &str) -> &'static [&'static str] {
         "all-tool-results" => &[
             "tool_results.limit",
             "tool_results.unchanged",
+            "tool_results.outline",
             "tool_results.filters",
         ],
         "all-appearance" => &["appearance.shade"],
@@ -188,6 +191,7 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
         "tool-results" => &[
             "tool_results.limit",
             "tool_results.unchanged",
+            "tool_results.outline",
             "tool_results.filters",
         ],
         "appearance" => &["appearance.shade"],
@@ -1283,6 +1287,11 @@ impl AllSettings {
                         .child(self.words(
                             "tool_results.unchanged",
                             "Say a page read already is unchanged",
+                            cx,
+                        ))
+                        .child(self.words(
+                            "tool_results.outline",
+                            "Offer the outline of a file",
                             cx,
                         ))
                         .child(self.words("tool_results.filters", "Filter command output", cx))

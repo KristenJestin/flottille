@@ -70,6 +70,7 @@ mod nofollow;
 mod notifications;
 mod notifications_command;
 mod opencode;
+mod outline;
 mod people;
 mod phone;
 mod pictures;

@@ -267,6 +267,11 @@ pub enum Command {
     UnchangedSet {
         unchanged: bool,
     },
+    /// Chooses whether `fs_read` gives the outline of a source file when asked
+    /// (`tool_results.set`).
+    OutlineSet {
+        outline: bool,
+    },
     /// Chooses whether the output of a command is filtered before the agent reads it
     /// (`tool_results.set`).
     FiltersSet {
@@ -1301,11 +1306,11 @@ pub enum Outcome {
         then: crate::extensions::Then,
         answer: Result<Value, String>,
     },
-    /// The limit of tool results as the daemon says it (`None` is Off) and whether a file is said
-    /// unchanged, after a read (`written` false) or a choice.
+    /// The limit of tool results as the daemon says it (`None` is Off), whether a file is said
+    /// unchanged and whether an outline is offered, after a read (`written` false) or a choice.
     ToolResults {
         written: bool,
-        shown: Result<(Option<usize>, bool, bool), String>,
+        shown: Result<(Option<usize>, bool, bool, bool), String>,
     },
     /// After how many days an inactive session is ended as the daemon says it (`None` is off),
     /// and whether a session is resumed at its quota's reset, after a read (`written` none) or a
@@ -3168,6 +3173,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         Command::ToolResultsRead
         | Command::ToolResultsSet { .. }
         | Command::UnchangedSet { .. }
+        | Command::OutlineSet { .. }
         | Command::FiltersSet { .. } => {
             let (method, params, written) = match command {
                 Command::ToolResultsSet { limit } => (
@@ -3178,6 +3184,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Command::UnchangedSet { unchanged } => {
                     ("tool_results.set", json!({"unchanged": unchanged}), true)
                 }
+                Command::OutlineSet { outline } => {
+                    ("tool_results.set", json!({"outline": outline}), true)
+                }
                 Command::FiltersSet { filters } => {
                     ("tool_results.set", json!({"filters": filters}), true)
                 }
@@ -3187,6 +3196,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 (
                     shown["limit"].as_u64().map(|limit| limit as usize),
                     shown["unchanged"] == true,
+                    shown["outline"] != false,
                     shown["filters"] != false,
                 )
             });

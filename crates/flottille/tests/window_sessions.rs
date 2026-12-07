@@ -30,7 +30,7 @@ fn window<'a>(
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     // Tall enough for the whole Agents tab: the page scrolls, and a click needs the control drawn
     // in view.
-    cx.simulate_resize(size(px(1280.), px(2800.)));
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     (shell, cx)
 }
 

@@ -1875,7 +1875,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   wait: the person's mark and `Waits for Maya · since 14:02`, its tooltip `It comes back by
   itself when Maya answers.`; both unfold and fade in and fold away and fade out. Its row in the
   Agents panel takes the person's mark in place of the clock and keeps `waiting for ticket
-  <key>`. The phone follows in its own issue.
+  <key>`. The phone says it as the sidebar does, and its page says the wait under its top bar,
+  having no Workspace section (`remote.md`, "The Android app", #1478).
   An ended session's page shows,
   in place of the composer, why it ended and Resume when its agent can resume or load its session
   (`agent.resume`), enabled once its process is gone, which brings the composer back; that bar is

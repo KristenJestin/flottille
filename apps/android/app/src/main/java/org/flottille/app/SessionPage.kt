@@ -99,6 +99,7 @@ import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
 import org.flottille.core.Ask
+import org.flottille.core.Blocked
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -209,6 +210,7 @@ fun SessionPage(
     onToast: (String) -> Unit,
     onBack: () -> Unit,
     tunnels: TunnelHost = TunnelHost.None,
+    now: () -> Long = { System.currentTimeMillis() },
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -373,6 +375,9 @@ fun SessionPage(
                 waitingBelow = waitingBelow,
                 onTree = if (page != null) ({ treeOpen = true }) else null,
             )
+            // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
+            val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
+            WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (page == null) {
@@ -491,6 +496,43 @@ fun SessionPage(
                     onOutside = tunnels::browse,
                     onClose = { browsing = null },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * What a session blocked by someone else waits on, under the top bar: who, what for, since when, and
+ * that it comes back by itself. It unfolds and fades in, folds away and fades out; its words fade
+ * as they change.
+ */
+@Composable
+private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
+    val palette = LocalPalette.current
+    var shown by remember { mutableStateOf(blocked) }
+    if (blocked != null) shown = blocked
+    AnimatedVisibility(
+        visible = blocked != null,
+        modifier = Modifier.testTag("blocked-fold"),
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        val wait = shown ?: return@AnimatedVisibility
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .testTag("blocked")
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = Space.Lg, vertical = Space.Sm),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Person(palette.away, Modifier.size(16.dp))
+            Crossfade(wait.waitLine(now, zone) to wait.comesBack(), Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "wait words") { (line, back) ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    BasicText(line, Modifier.testTag("blocked-words"), style = Type.Label.copy(color = palette.away, fontWeight = FontWeight.Medium))
+                    Label(back, style = Type.Small, color = palette.faint)
+                }
             }
         }
     }

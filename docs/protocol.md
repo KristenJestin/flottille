@@ -780,8 +780,9 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 `judge.guidance`, `compaction.guidance`, `review.guidance` and `review.guidance.<check>` (`spec`,
 `bugs`, `standards`, `security`), each the text of the file it stands for, within that file's
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
-the largest limit, or `"off"`), `tool_results.unchanged` and `tool_results.filters` (`"true"` or `"false"`),
-`appearance.shade` (`"light"` or `"dark"`); `specs.language`, `specs.mode`,
+the largest limit, or `"off"`), `tool_results.unchanged`, `tool_results.outline` and
+`tool_results.filters` (`"true"` or `"false"`), `appearance.shade` (`"light"` or `"dark"`);
+`specs.language`, `specs.mode`,
 `autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
 `review.passes`, each the JSON text of what `extension.set` takes for it (`"\"fr-FR\""`,
 `"[\"merged\"]"`). A guidance is free text: one that holds a secret (a vault entry's value, a
@@ -1372,22 +1373,25 @@ them: no tool of an agent does.
 cut at the source (`docs/tools.md`, "Long results"): `limit` in `tool-results.toml` of
 Flottille's configuration folder; and whether `fs_read` says a page is unchanged instead of
 sending it again (`docs/tools.md`, "Files"): `unchanged`, `true` or `false`, false when it is
-absent (off until what it saves is measured, `docs/tools.md`, "Files"); and whether the output of
-the commands an agent runs is filtered before it reads it (`docs/tools.md`, "Filtered command
-output"): `filters`, `true` or `false`, true when it is absent.
+absent (off until what it saves is measured, `docs/tools.md`, "Files"); whether `fs_read` gives
+the outline of a source file when it is asked (`docs/tools.md`, "Files"): `outline`, `true` or
+`false`, true when it is absent; and whether the output of the commands an agent runs is filtered
+before it reads it (`docs/tools.md`, "Filtered command output"): `filters`, `true` or `false`,
+true when it is absent.
 
-- `tool_results.show` answers `{"limit", "unchanged", "filters"}`: a number of characters, or
-  `"off"` when results are returned whole (with no file, `8000`), and two booleans. `invalid-config`
-  when the file cannot be read, names another key, holds a `limit` that is neither `"off"` nor a
-  whole number from 4000 to 40000, or an `unchanged` or a `filters` that is not a boolean.
-- `tool_results.set {limit?, unchanged?, filters?}` takes a number of characters or `"off"` and
-  the booleans, any of them, keeps what it is not given as the file says, writes in the file what
-  this machine chose (`limit = 16000` or `limit = "off"`, `unchanged = true`, `filters = false`)
-  and answers as `tool_results.show`; `invalid-params` for anything else, a number out of the
-  range and no field given included (a client leaves null fields out, so `"off"` is a word).
-  A key the file leaves out follows all machines' value (`tool_results.limit`,
-  `tool_results.unchanged`, `tool_results.filters`, `docs/remote.md`, "The guidance and the
-  rest"), else the default: `filters` is on.
+- `tool_results.show` answers `{"limit", "unchanged", "outline", "filters"}`: a number of
+  characters, or `"off"` when results are returned whole (with no file, `8000`), and three
+  booleans. `invalid-config` when the file cannot be read, names another key, holds a `limit` that
+  is neither `"off"` nor a whole number from 4000 to 40000, or an `unchanged`, an `outline` or a
+  `filters` that is not a boolean.
+- `tool_results.set {limit?, unchanged?, outline?, filters?}` takes a number of characters or
+  `"off"` and the booleans, any of them, keeps what it is not given as the file says, writes the
+  file (what this machine chose: `limit = 16000` or `limit = "off"`, `unchanged = true`, `outline
+  = false`, `filters = false`) and answers as `tool_results.show`; `invalid-params` for anything
+  else, a number out of the range and no field given included (a client leaves null fields out,
+  so `"off"` is a word). A key the file leaves out follows all machines' value
+  (`tool_results.limit`, `tool_results.unchanged`, `tool_results.outline`, `tool_results.filters`,
+  `docs/remote.md`, "The guidance and the rest"), else the default.
 
 The daemon reads the file at every tool call: a change applies to the next result of every
 running session. `tool_results.set` emits `tool_results.changed` with what it answers. The user's

@@ -170,6 +170,17 @@ fn cases() -> Vec<Case> {
             sourced: false,
         },
         Case {
+            name: "tool_results.outline",
+            all: "false",
+            own: "true",
+            read: |m| text_of(&call(m, "tool_results.show", json!({}))["outline"]),
+            put: |m, text| {
+                let on: bool = text.parse().unwrap();
+                call(m, "tool_results.set", json!({"outline": on}));
+            },
+            sourced: false,
+        },
+        Case {
             name: "tool_results.filters",
             all: "false",
             own: "true",
@@ -521,6 +532,7 @@ fn a_value_that_would_be_refused_on_a_machine_is_refused_for_all() {
         ("review.guidance.nothing", "x".to_owned()),
         ("tool_results.limit", "12".to_owned()),
         ("tool_results.unchanged", "maybe".to_owned()),
+        ("tool_results.outline", "maybe".to_owned()),
         ("tool_results.filters", "maybe".to_owned()),
         ("specs.mode", "\"somewhere\"".to_owned()),
         ("specs.language", "fr".to_owned()),
