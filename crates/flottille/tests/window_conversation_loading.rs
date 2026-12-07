@@ -2,8 +2,10 @@
 //! arrived it shows a skeleton, never "Nothing said yet.", which it says only once the history is
 //! read and empty; a history that cannot be read says so with "Try again"; a long conversation
 //! opens on one page. And those of #1561: "Show earlier" reads only the page before the oldest
-//! event shown, on the link already open, and keeps the rows shown where they are. On GPUI's test platform in front of a real daemon whose agent is the fake
-//! ACP agent, with a throwaway user. No window opens on a screen.
+//! event shown, on the link already open, and keeps the rows shown where they are; and of #1602:
+//! each page is read once, and the view holds only what its fold reads. On GPUI's test platform
+//! in front of a real daemon whose agent is the fake ACP agent, with a throwaway user. No window
+//! opens on a screen.
 
 use crate::common;
 
@@ -657,6 +659,23 @@ fn pages_of(user: &User, agent: &str) -> Vec<u64> {
     }
 }
 
+/// The pages of the agent's history read backwards, newest first, as the daemon cuts them: how
+/// many events each holds, and how many bytes its answer is.
+fn page_sizes(user: &User, agent: &str) -> Vec<(usize, usize)> {
+    let (mut sizes, mut before) = (Vec::new(), u64::MAX);
+    loop {
+        let shown = user
+            .call("agent.show", json!({"agent": agent, "before": before}))
+            .unwrap();
+        let events = shown["events"].as_array().unwrap();
+        before = events[0]["seq"].as_u64().unwrap();
+        sizes.push((events.len(), shown.to_string().len()));
+        if shown["more"] != true {
+            return sizes;
+        }
+    }
+}
+
 /// The window, its connections through a proxy, on the heavy lead's conversation once its last
 /// page is read.
 fn heavy_opened<'a>(
@@ -702,6 +721,25 @@ fn show_earlier_reads_only_the_page_before_the_oldest_shown(cx: &mut TestAppCont
         [pages[0]],
         "one page is read, the one before the oldest event shown"
     );
+}
+
+#[gpui_kit::test]
+fn show_earlier_holds_only_what_its_fold_reads(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = heavy_lead(&user);
+    let (proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
+    for step in 1..=3 {
+        step_back(&shell, &page, cx);
+        settle(cx);
+        let held = page.read_with(cx, |p, cx| p.conversation().read(cx).held());
+        // Each page is mostly a call's output, which nothing shown is made of: the view does not
+        // keep it beside its rows.
+        assert!(
+            held * 20 < proxy.read(),
+            "step {step}: the view holds {held} bytes of the {} read",
+            proxy.read()
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -798,11 +836,15 @@ fn stepping_back_through_thirty_pages_reads_each_once(cx: &mut TestAppContext) {
         pages[..pages.len() - 1],
         "each page read once, before the oldest shown"
     );
-    // Every page is read once: the whole history, not the sum of its growing tails.
-    let all: usize = pages.len() * 1_100_000;
+    // Every page is read once: the whole history, not the sum of its growing tails. Each answer
+    // is the page's, in its envelope (the id of the read).
+    let all: usize = page_sizes(&user, &lead)
+        .iter()
+        .map(|(_, bytes)| bytes + 64)
+        .sum();
     assert!(
-        proxy.read() < all,
-        "{} bytes read for {} pages",
+        proxy.read() <= all,
+        "{} bytes read for {} pages, {all} answered",
         proxy.read(),
         pages.len()
     );

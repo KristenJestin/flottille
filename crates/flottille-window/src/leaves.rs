@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::runs::rail_label;
+use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// A leave that names the session, as `leave.list` gives it.
@@ -83,6 +83,8 @@ pub struct LeaveList {
     list: Listing<LeaveRow>,
     /// How far the list is scrolled within the rail's maximum height (#1640).
     scroll: ScrollHandle,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    pub(crate) open: bool,
 }
 
 impl LeaveList {
@@ -93,6 +95,7 @@ impl LeaveList {
             rows: Vec::new(),
             list: Listing::default(),
             scroll: ScrollHandle::new(),
+            open: true,
         }
     }
 
@@ -202,6 +205,9 @@ impl Render for LeaveList {
                 .into_any_element()
             })
             .collect();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-leaves")
             .flex()
@@ -211,14 +217,10 @@ impl Render for LeaveList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-leaves-title")
-                    .aria_label("Write access")
-                    .child(rail_label("Write access", None, cx))
-                    .test_support(),
-            )
-            .child(
-                ScrollArea::new("rail-leaves-list", &self.scroll, px(RAIL_LIST_MAX)).children(rows),
+                rail_section("rail-leaves-heading", "Write access", self.open, toggle).child(
+                    ScrollArea::new("rail-leaves-list", &self.scroll, px(RAIL_LIST_MAX))
+                        .children(rows),
+                ),
             )
             .test_support();
         presence("rail-leaves-presence", present, section)

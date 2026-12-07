@@ -405,7 +405,7 @@ impl Render for SubscriptionList {
             .pb(space::MD)
             .child(
                 Group::new("rail-subscriptions-heading", "Subscriptions", count)
-                    // As tall as the rail's other headings (`rail_label`).
+                    // As tall as the rail's other headings (`rail_section`).
                     .header_height(px(32.))
                     .open(self.open)
                     .on_toggle(move |open, _, cx| {
