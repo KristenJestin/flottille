@@ -190,7 +190,9 @@ and the window to `timings-window.jsonl` beside it; past 5 MB each writer moves 
 `.1`. It is off by default (`timings = true` in `developer.toml` while on, `developer.set
 {timings}`, which writes a file that cannot be read anew); turned off, the next line is not
 written. Off, each place costs one atomic read; on, a request adds its parts up in atomics of its
-own, and a thread of its own writes the lines, never under a lock of the daemon's.
+own, and a thread of its own writes the lines, never under a lock of the daemon's. A request's
+line is handed to that thread before its answer is sent and reaches the file shortly after, in the
+order the lines were handed: a client that has its answer may not find the line yet.
 
 The files are made to be sent back: **no line holds a text of the user's**, no message, path,
 title, project, ticket, id, command line, argument or secret. Only method and event names, the kind
