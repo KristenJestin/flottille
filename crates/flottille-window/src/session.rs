@@ -1648,6 +1648,14 @@ impl SessionPage {
         if let Some(watch) = self.watches.values().find(|w| w.agent == id) {
             return watch.title.clone();
         }
+        // A sub-agent of a launch of another machine, as that machine's tree names it.
+        if let Some(agent) = self
+            .watches
+            .values()
+            .find_map(|w| w.tree.iter().find(|a| a.id == id))
+        {
+            return name_of(agent);
+        }
         self.tree
             .iter()
             .find(|a| a.id == id)
