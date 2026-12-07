@@ -20,6 +20,7 @@ use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::all_settings::{AllSettings, DEFAULT_SAID};
 use flottille_window::link::Sign;
+use flottille_window::settings::MACHINE_ONLY_LINE;
 use flottille_window::shared_mark::ALL;
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
@@ -853,6 +854,60 @@ fn a_section_s_scope_is_said_beside_its_heading(cx: &mut TestAppContext) {
                     "{part}: what stays is said under the heading: {stays:?} / {title:?}"
                 );
             }
+        }
+        click(&shell, "settings-dialog-close", cx);
+        settle(&shell, cx);
+    }
+}
+
+/// #1689: a section of the machine alone says so with a chip at the right of its heading, as a
+/// shared section's scope does, never on a line above it.
+#[gpui_kit::test]
+fn a_machine_s_own_section_says_so_beside_its_heading(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = pc_and_server();
+    let (shell, cx) = window(&pc, cx);
+    for (tab, parts) in [
+        (
+            "general",
+            &[
+                ("hidden", "hidden-projects"),
+                ("travelled", "travelled-folder"),
+                ("check", "check-flottille"),
+                ("developer", "developer"),
+            ][..],
+        ),
+        (
+            "agents",
+            &[("providers", "providers"), ("forges", "forges")][..],
+        ),
+        ("vault", &[("vault", "vault")][..]),
+    ] {
+        settings(&shell, tab, cx);
+        until(&shell, cx, "the chips are shown", |cx| {
+            parts.iter().all(|(part, section)| {
+                present(cx, &format!("settings-only-{part}"))
+                    && present(cx, &format!("{section}-title"))
+            })
+        });
+        settle(&shell, cx);
+        let column = bounds_of(cx, "settings-tabs");
+        for (part, section) in parts {
+            let title = bounds_of(cx, &format!("{section}-title"));
+            let chip = bounds_of(cx, &format!("settings-only-{part}"));
+            assert_eq!(
+                label(cx, &format!("settings-only-{part}")).as_deref(),
+                Some(MACHINE_ONLY_LINE),
+                "{part}"
+            );
+            assert!(
+                chip.top() < title.bottom() && chip.bottom() > title.top(),
+                "{part}: the chip on the heading's line: {chip:?} / {title:?}"
+            );
+            assert!(chip.left() > title.right(), "{part}: after the heading");
+            assert!(
+                chip.right() <= column.right() + px(1.),
+                "{part}: inside the column: {chip:?} in {column:?}"
+            );
         }
         click(&shell, "settings-dialog-close", cx);
         settle(&shell, cx);

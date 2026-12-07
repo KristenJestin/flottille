@@ -954,6 +954,28 @@ fn the_base_list_and_the_add_field_have_the_scale_s_gap_between_them(cx: &mut Te
     assert_eq!(gap("base-empty", cx), gpui_design_system::space::SM);
 }
 
+/// #1689: a branch's name is a few words: the field that adds one is as wide as what it holds,
+/// the list of bases keeps the column's width.
+#[gpui_kit::test]
+fn a_base_branch_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, cx, _) = open_dialog(&user, "api", cx);
+    let (field, list) = cx.update(|window, _| {
+        (
+            window.find("base-branch").bounds(),
+            window.find("base-list").bounds(),
+        )
+    });
+    assert!(
+        field.size.width <= gpui_design_system::space::SHORT_FIELD,
+        "the field is as wide as a branch's name: {field:?}"
+    );
+    assert!(
+        list.size.width > field.size.width,
+        "the list keeps the column's width: {list:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_base_branch_missing_on_the_remote_is_refused_in_the_dialog(cx: &mut TestAppContext) {
     let user = user();
