@@ -556,7 +556,8 @@ impl UsageSection {
             .count(weeks.len().to_string())
             .sentence(
                 "Tool calls of the agents that were refused or failed, each week, the newest \
-                 first: the effect of a project's rule shows here.",
+                 first: the effect of a project's rule shows here. The first and the last week \
+                 count only their days in the period.",
             )
             .child(awaiting(
                 "usage-calls-awaiting",
