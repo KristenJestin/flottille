@@ -229,6 +229,8 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
         .call("sessions.set", json!({"days": 3}))
         .unwrap();
     let (shell, cx) = window(&pc, cx);
+    // Tall enough for the whole Agents tab, whose last block is Sessions.
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     settings(&shell, "general", cx);
     choose(&shell, "server", cx);
     click(&shell, "settings-tabs-agents", cx);
@@ -327,7 +329,7 @@ fn connection(machine: &Machine, name: &str) -> Option<Value> {
 /// A page of Settings' Features, open from its row; `id` is drawn once it is in.
 fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualTestContext) {
     // Tall enough for every row of Features.
-    cx.simulate_resize(size(px(1280.), px(3000.)));
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     settings(shell, "features", cx);
     until(shell, cx, "the feature is a row", |cx| {
         present(cx, &format!("features-{feature}"))
