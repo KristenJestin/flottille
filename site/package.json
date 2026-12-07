@@ -8,7 +8,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro build && portless run --name flottille-worker sh -c 'wrangler dev --port ${PORT:-8787}'",
-    "check": "vp check && astro check && svelte-check --fail-on-warnings",
+    "check": "astro sync && vp check && astro check && svelte-check --fail-on-warnings",
     "lint": "vp lint",
     "format": "vp fmt",
     "typecheck": "astro check",
