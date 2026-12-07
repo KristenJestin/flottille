@@ -132,6 +132,15 @@ fn scans_the_log(plan: &str) -> bool {
 
 /// Every read the window's common actions cause, on `store`, timed.
 pub(super) fn measure_all(store: &mut Store) -> Vec<Measured> {
+    // The generated log spans a few hours, the maintainer's a year: the Usage tab's 30 days are a
+    // twelfth of its span.
+    let first: u64 = store
+        .connection
+        .query_row("SELECT coalesce(min(at), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let month = now_ms().saturating_sub(first) / 12;
     let traced = trace(store);
     let mut all = Vec::new();
     let mut m = |action, read: String, run: &dyn Fn(&Store) -> Result<()>| {
@@ -284,19 +293,18 @@ pub(super) fn measure_all(store: &mut Store) -> Vec<Measured> {
     });
     m(
         usage,
-        "unserved_calls_between (30 days, every project)".into(),
+        "unserved_calls_between (a month, every project)".into(),
         &|s| {
             let now = now_ms();
-            s.unserved_calls_between(None, now - 30 * 86_400_000, now)
-                .map(drop)
+            s.unserved_calls_between(None, now - month, now).map(drop)
         },
     );
     m(
         usage,
-        "unserved_calls_between (30 days, one project)".into(),
+        "unserved_calls_between (a month, one project)".into(),
         &|s| {
             let now = now_ms();
-            s.unserved_calls_between(Some("app"), now - 30 * 86_400_000, now)
+            s.unserved_calls_between(Some("app"), now - month, now)
                 .map(drop)
         },
     );
