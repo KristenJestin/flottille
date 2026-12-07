@@ -4,8 +4,10 @@
 //! and the id of the cut. No model is involved. The limit is `tool-results.toml` of Flottille's
 //! configuration folder, read at every call so that a change applies at once
 //! (`docs/protocol.md`, "The tool results methods"). The same file says whether `fs_read` answers
-//! "unchanged" for a page the session already read (`unchanged`, off unless it says `true`), and
-//! whether it gives the outline of a source file when asked (`outline`, on unless it says `false`).
+//! "unchanged" for a page the session already read (`unchanged`, off unless it says `true`),
+//! whether it gives the outline of a source file when asked (`outline`, on unless it says `false`),
+//! and whether the output of a command is filtered before the agent reads it (`filters`, on unless
+//! it says `false`).
 
 use std::path::PathBuf;
 
@@ -44,10 +46,11 @@ pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
 }
 
-/// The names of the three settings as values of all machines (`crate::all_settings`).
+/// The names of the four settings as values of all machines (`crate::all_settings`).
 pub const SHARED_LIMIT: &str = "tool_results.limit";
 pub const SHARED_UNCHANGED: &str = "tool_results.unchanged";
 pub const SHARED_OUTLINE: &str = "tool_results.outline";
+pub const SHARED_FILTERS: &str = "tool_results.filters";
 
 /// The first line of a `tool-results.toml` this version writes: what it holds is what the user
 /// chose here. A file of before held the limit whatever the user chose, so its default there is
@@ -62,6 +65,8 @@ struct Settings {
     unchanged: bool,
     /// Whether `fs_read` gives the outline of a source file when it is asked.
     outline: bool,
+    /// Whether the output of a command is filtered (`docs/tools.md`, "Filtered command output").
+    filters: bool,
 }
 
 /// What `tool-results.toml` says this machine chose: a key it leaves out is none.
@@ -70,6 +75,7 @@ struct Own {
     limit: Option<Option<usize>>,
     unchanged: Option<bool>,
     outline: Option<bool>,
+    filters: Option<bool>,
 }
 
 /// All machines' limit as its value says it: a number of characters, or `off`.
@@ -87,7 +93,7 @@ pub fn shared_limit(value: &str) -> Result<Option<usize>, String> {
     }
 }
 
-/// All machines' choice of an unchanged page, or of the outline: `true` or `false`.
+/// All machines' choice of an unchanged page, of the outline or of the filters: `true` or `false`.
 pub fn shared_unchanged(value: &str) -> Result<bool, String> {
     value.parse().map_err(|_| "true or false".to_owned())
 }
@@ -109,17 +115,22 @@ fn read(paths: &Paths) -> Result<Settings, String> {
             .outline
             .or_else(|| all(SHARED_OUTLINE).and_then(|value| shared_unchanged(&value).ok()))
             .unwrap_or(true),
+        filters: own
+            .filters
+            .or_else(|| all(SHARED_FILTERS).and_then(|value| shared_unchanged(&value).ok()))
+            .unwrap_or(true),
     })
 }
 
-/// Which of the three this machine chose itself: the limit, whether a page is said unchanged,
-/// whether an outline is offered.
-pub fn own_keys(paths: &Paths) -> Result<(bool, bool, bool), String> {
+/// Which of the four this machine chose itself: the limit, whether a page is said unchanged,
+/// whether an outline is offered, whether the output of commands is filtered.
+pub fn own_keys(paths: &Paths) -> Result<(bool, bool, bool, bool), String> {
     let own = own(paths)?;
     Ok((
         own.limit.is_some(),
         own.unchanged.is_some(),
         own.outline.is_some(),
+        own.filters.is_some(),
     ))
 }
 
@@ -129,6 +140,7 @@ pub fn forget(paths: &Paths, name: &str) -> Result<(), String> {
     match name {
         SHARED_LIMIT => own.limit = None,
         SHARED_OUTLINE => own.outline = None,
+        SHARED_FILTERS => own.filters = None,
         _ => own.unchanged = None,
     }
     write(paths, &own)
@@ -149,6 +161,9 @@ fn write(paths: &Paths, own: &Own) -> Result<(), String> {
     if let Some(outline) = own.outline {
         text.push_str(&format!("outline = {outline}\n"));
     }
+    if let Some(filters) = own.filters {
+        text.push_str(&format!("filters = {filters}\n"));
+    }
     providers::write_in_place(&config(paths), &text).map_err(|e| format!("tool-results.toml: {e}"))
 }
 
@@ -164,7 +179,7 @@ fn own(paths: &Paths) -> Result<Own, String> {
         .parse()
         .map_err(|e: toml_edit::TomlError| format!("tool-results.toml: {}", e.message()))?;
     for (key, _) in document.iter() {
-        if !["limit", "unchanged", "outline"].contains(&key) {
+        if !["limit", "unchanged", "outline", "filters"].contains(&key) {
             return Err(format!("tool-results.toml: unknown key `{key}`"));
         }
     }
@@ -202,6 +217,12 @@ fn own(paths: &Paths) -> Result<Own, String> {
                 .ok_or("tool-results.toml: outline is true or false")?,
         );
     }
+    if let Some(item) = document.get("filters") {
+        settings.filters = Some(
+            item.as_bool()
+                .ok_or("tool-results.toml: filters is true or false")?,
+        );
+    }
     Ok(settings)
 }
 
@@ -223,6 +244,12 @@ pub fn offers_outline(paths: &Paths) -> bool {
     read(paths).map_or(true, |settings| settings.outline)
 }
 
+/// Whether the output of a command is filtered now. On by default: a file that cannot be read is
+/// the default's.
+pub fn filters_on(paths: &Paths) -> bool {
+    read(paths).map_or(true, |settings| settings.filters)
+}
+
 /// How many bytes of text a result may hold now and still go to the agent whole: a tool that
 /// pages its own output sizes its page to it. The limit less what a page says of itself.
 pub fn page_room(paths: &Paths) -> usize {
@@ -238,15 +265,16 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         "tool_results.set" => {
             // Only what is given is this machine's choice: the rest stays as it was.
             let mut wanted = own(paths).unwrap_or_default();
-            let (limit, unchanged, outline) = (
+            let (limit, unchanged, outline, filters) = (
                 params.get("limit"),
                 params.get("unchanged"),
                 params.get("outline"),
+                params.get("filters"),
             );
-            if limit.is_none() && unchanged.is_none() && outline.is_none() {
+            if limit.is_none() && unchanged.is_none() && outline.is_none() && filters.is_none() {
                 return Err(Failure::new(
                     "invalid-params",
-                    "give a limit, unchanged, outline, or several",
+                    "give a limit, unchanged, outline, filters, or several",
                 ));
             }
             match limit {
@@ -282,6 +310,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     return Err(Failure::new("invalid-params", "outline is true or false"));
                 }
             }
+            match filters {
+                None => {}
+                Some(Value::Bool(on)) => wanted.filters = Some(*on),
+                _ => {
+                    return Err(Failure::new("invalid-params", "filters is true or false"));
+                }
+            }
             write(paths, &wanted).map_err(|e| Failure::new("unavailable", e))?;
             let answer = said(&read(paths).map_err(|e| Failure::new("invalid-config", e))?);
             daemon
@@ -315,7 +350,12 @@ fn said(settings: &Settings) -> Value {
         Some(limit) => json!(limit),
         None => json!("off"),
     };
-    json!({"limit": limit, "unchanged": settings.unchanged, "outline": settings.outline})
+    json!({
+        "limit": limit,
+        "unchanged": settings.unchanged,
+        "outline": settings.outline,
+        "filters": settings.filters,
+    })
 }
 
 /// A result that was cut: what its call is recorded with.

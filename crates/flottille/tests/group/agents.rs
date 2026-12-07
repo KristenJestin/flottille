@@ -27,6 +27,8 @@ mod claude_import;
 mod codex;
 #[path = "../codex_bridge.rs"]
 mod codex_bridge;
+#[path = "../command_filters.rs"]
+mod command_filters;
 #[path = "../expired_login.rs"]
 mod expired_login;
 #[path = "../fs_outline.rs"]

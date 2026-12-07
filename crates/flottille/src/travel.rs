@@ -95,6 +95,10 @@ fn fits(size: u64) -> Result<(), String> {
 /// worktree is made.
 static PLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Code that came is taken into its repository one bundle at a time, from whichever machine: two
+/// launches of a new project at once would each find its repository not made yet and make it.
+static TAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The bundles this machine offers, by transfer: the machine each is for, and its file.
 #[derive(Default)]
 pub(crate) struct Transfers(Mutex<HashMap<String, ([u8; 32], PathBuf)>>);
@@ -250,7 +254,7 @@ async fn send_place<'a, G>(
             repository: repository.clone(),
             launch: Some(launch.to_owned()),
         };
-        let has = ask(link, Git::Has(asked)).await?;
+        let has = ask(remote, link, Git::Has(asked)).await?;
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -280,7 +284,7 @@ async fn send_place<'a, G>(
             sha256,
             back: false,
         };
-        ask(link, Git::Offer(offer)).await?;
+        ask(remote, link, Git::Offer(offer)).await?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -307,6 +311,7 @@ async fn send_place<'a, G>(
     };
     let placing = placing();
     let placed = ask(
+        remote,
         link,
         Git::Place(GitPlace {
             launch: launch.to_owned(),
@@ -413,6 +418,7 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
         let transfer = format!("{launch}/back/{index}");
         let _offered = Offered::new(&remote.transfers, transfer.clone(), &key, &file);
         let answered = ask(
+            &remote,
             &link,
             Git::Offer(GitOffer {
                 transfer,
@@ -526,8 +532,11 @@ pub(crate) fn returned(
 }
 
 /// Sends a `git` message on `link`, and gives its answer; the other side's refusal as it said it.
-async fn ask(link: &Link, git: Git) -> Result<Value, String> {
-    link.send(&Message::Machine(MachineMessage::Git(git)))
+/// Through `Remote::send`: a link let go for another as a machine links, the message goes on the
+/// one kept.
+pub(crate) async fn ask(remote: &Remote, link: &Link, git: Git) -> Result<Value, String> {
+    remote
+        .send(link, &Message::Machine(MachineMessage::Git(git)))
         .await
         .map_err(|error| error.to_string())
 }
@@ -834,6 +843,7 @@ async fn offered(
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
     read_offered(link, &offer, &file).await?;
+    let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
     if !projects::stays_inside(&root, &offer.repository) {
@@ -842,7 +852,11 @@ async fn offered(
             offer.repository
         ));
     }
-    let received = if received_before(&folder)? {
+    let before = received_before(&folder)?;
+    if playing_slow_receive() {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let received = if before {
         bundle::receive(&folder, &file, &machine, &offer.launch).await?
     } else {
         if folder.exists() {
@@ -877,6 +891,15 @@ async fn offered(
             .map(|_| ((), None))
     }))?;
     Ok(json!({}))
+}
+
+/// Whether a test plays a machine slow to take the code it was offered, between seeing whether it
+/// has the repository and receiving into it: in a test build, while the file
+/// `FLOTTILLE_TEST_SLOW_RECEIVE_FILE` names exists.
+fn playing_slow_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
 }
 
 /// The folders that lead to the repository at `path` of the project folder `root`, made one at a

@@ -181,6 +181,17 @@ fn cases() -> Vec<Case> {
             sourced: false,
         },
         Case {
+            name: "tool_results.filters",
+            all: "false",
+            own: "true",
+            read: |m| text_of(&call(m, "tool_results.show", json!({}))["filters"]),
+            put: |m, text| {
+                let on: bool = text.parse().unwrap();
+                call(m, "tool_results.set", json!({"filters": on}));
+            },
+            sourced: false,
+        },
+        Case {
             name: "specs.language",
             all: "\"fr-FR\"",
             own: "\"de\"",
@@ -522,6 +533,7 @@ fn a_value_that_would_be_refused_on_a_machine_is_refused_for_all() {
         ("tool_results.limit", "12".to_owned()),
         ("tool_results.unchanged", "maybe".to_owned()),
         ("tool_results.outline", "maybe".to_owned()),
+        ("tool_results.filters", "maybe".to_owned()),
         ("specs.mode", "\"somewhere\"".to_owned()),
         ("specs.language", "fr".to_owned()),
         ("review.passes", "[\"nothing\"]".to_owned()),
