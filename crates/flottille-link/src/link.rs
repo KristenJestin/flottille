@@ -1175,6 +1175,15 @@ impl Link {
         });
     }
 
+    /// Why the link was closed, by either side, once it is and one was said: `None` while it is
+    /// up, or lost without a word.
+    pub fn closed_for(&self) -> Option<String> {
+        match self.conn.gone()? {
+            Failure::Closed(reason) => Some(reason),
+            Failure::Lost(_) => self.ended.why.lock().unwrap().clone(),
+        }
+    }
+
     /// Why this link was let go (`retire`), while it is.
     fn retiring(&self) -> Option<String> {
         self.ended

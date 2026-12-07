@@ -2294,12 +2294,30 @@ impl Remote {
     /// have been served (its link cut once it was written, by a machine of before) is not sent
     /// again, and its failure is said as any other.
     pub(crate) async fn send(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
-        crate::timings::waiting(crate::timings::Part::Machine, self.sent(link, message)).await
+        let sent = self.sent(link, message, false);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
     }
 
-    async fn sent(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+    /// Sends `message` as `send` does, a message served twice to no harm (a launch's offer of
+    /// code): one cut with its link, let go for another once it was written, goes on the link
+    /// kept too.
+    pub(crate) async fn send_again(
+        &self,
+        link: &Link,
+        message: &Message,
+    ) -> Result<Value, LinkError> {
+        let sent = self.sent(link, message, true);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
+    }
+
+    async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
         let failed = match link.send(message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
+            Err(failed @ LinkError::Closed(_))
+                if again && link.closed_for().as_deref() == Some(LINKED_ALREADY) =>
+            {
+                failed
+            }
             sent => return sent,
         };
         match self.kept_instead_of(link).await {
@@ -4006,6 +4024,37 @@ mod tests {
         };
         // Turned away unserved where it was asked, then fetched on the link kept.
         assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_machine_sends_one_bundle_at_a_time_and_one_on_a_link_let_go_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (_ends, desktop, _) = linked(&other).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.ours, "laptop").await.unwrap();
+        let refused = receiving.hold(&twice.ours, "laptop").await.err().unwrap();
+        assert!(
+            refused.contains("laptop is sending something already"),
+            "{refused}"
+        );
+        // Another machine is not kept waiting by it.
+        assert!(receiving.hold(&desktop, "desktop").await.is_ok());
+        // Sent again on the link kept, it waits for the one on the link let go to end.
+        let waiting = receiving.hold(&twice.kept, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one let go ended");
+        assert!(taken.is_ok(), "{:?}", taken.err());
     }
 
     #[tokio::test]

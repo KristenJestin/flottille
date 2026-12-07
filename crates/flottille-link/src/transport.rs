@@ -588,6 +588,11 @@ impl Conn {
         self.0.close(code.into(), reason.as_bytes());
     }
 
+    /// Why the connection is gone, once it is.
+    pub(crate) fn gone(&self) -> Option<Failure> {
+        self.0.close_reason().map(failure)
+    }
+
     /// Waits until the connection is gone; why.
     pub(crate) async fn closed(&self) -> Failure {
         failure(self.0.closed().await)
