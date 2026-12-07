@@ -875,14 +875,15 @@ fn another_session_s_message_is_folded_then_unfolds(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Folded: who sent it and its first line.
+    // Folded: who sent it and its first line as drawn (a single break joins its paragraph,
+    // as in any Markdown).
     assert_eq!(
         label(format!("row-{at}-relayed-from"), cx).as_deref(),
         Some("from lead the work")
     );
     assert_eq!(
         label(format!("row-{at}-relayed-first"), cx).as_deref(),
-        Some("The tests pass now.")
+        Some("The tests pass now. All 42 of them, on the branch app/w.")
     );
     assert!(
         !has(format!("row-{at}-relayed-text"), cx),

@@ -5965,7 +5965,8 @@ impl Row {
                 self.pieces = crate::tokens::has_tokens(&pieces).then_some(pieces);
                 self.set_markdown(&as_typed(text), false, false, cx);
             }
-            Block::Relayed { text, .. } => self.set_markdown(&as_typed(text), false, false, cx),
+            // Another session's words are an agent's, written in Markdown as its replies are.
+            Block::Relayed { text, .. } => self.set_markdown(text, false, false, cx),
             _ => {}
         }
         match &block {
@@ -6778,12 +6779,29 @@ impl Render for Row {
                     )),
                     false => {
                         let turn = turning(id("relayed-toggle"), self.open, window, cx);
-                        let first = SharedString::from(
+                        // The first line as drawn, its marks gone, once the Markdown is
+                        // parsed; as written until then.
+                        let drawn = self.markdown.first().map(|piece| {
+                            piece
+                                .read(cx)
+                                .state
+                                .read(cx)
+                                .rendered_text()
+                                .as_str()
+                                .to_owned()
+                        });
+                        let first_of = |text: &str| {
                             text.lines()
                                 .map(str::trim)
                                 .find(|line| !line.is_empty())
-                                .unwrap_or_default()
-                                .to_owned(),
+                                .map(str::to_owned)
+                        };
+                        let first = SharedString::from(
+                            drawn
+                                .as_deref()
+                                .and_then(first_of)
+                                .or_else(|| first_of(text))
+                                .unwrap_or_default(),
                         );
                         bubble
                             .child(hoverable(
