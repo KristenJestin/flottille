@@ -2144,6 +2144,7 @@ impl SessionPage {
                     if event.seq > view.model.last_seq() {
                         view.events.push(event.clone());
                     }
+                    view.folded += 1;
                     let changes = view.model.apply(&event);
                     view.changed(&changes, this, cx);
                 });
@@ -3623,6 +3624,8 @@ pub struct ConversationView {
     /// The events folded into the model, oldest first: a page of earlier events is folded in
     /// front of them, none read again.
     events: Vec<flottille_protocol::Event>,
+    /// How many events were folded into the model.
+    folded: usize,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
     /// brought up to date when those change.
@@ -3776,6 +3779,7 @@ impl ConversationView {
             id: id.to_owned(),
             model,
             events: Vec::new(),
+            folded: 0,
             rows: Vec::new(),
             specials: Vec::new(),
             earlier: false,
@@ -4257,6 +4261,16 @@ impl ConversationView {
         self.earlier
     }
 
+    /// How many events were folded into the model, all reads told.
+    pub fn folded(&self) -> usize {
+        self.folded
+    }
+
+    /// How many events the view holds beside its rows.
+    pub fn held(&self) -> usize {
+        self.events.len()
+    }
+
     /// The number of the oldest event shown: the page before it is the one to read.
     pub(crate) fn oldest(&self) -> Option<u64> {
         self.events.first().map(|event| event.seq)
@@ -4523,6 +4537,7 @@ impl ConversationView {
         for event in &read.events {
             self.model.apply(event);
         }
+        self.folded += read.events.len();
         self.events = read.events;
         if read.launched_before {
             self.model.prepend_sub_agents();
