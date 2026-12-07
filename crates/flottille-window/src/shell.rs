@@ -3518,6 +3518,17 @@ impl Shell {
         self.settings.read(cx).vault().clone()
     }
 
+    /// The vault's section of `machine` (`None`: this one), in front or aside: none of a machine
+    /// the window holds no pages of.
+    pub fn vault_on(
+        &self,
+        machine: Option<&str>,
+        cx: &gpui_kit::App,
+    ) -> Option<Entity<VaultSection>> {
+        self.settings_on(&machine.map(str::to_owned))
+            .map(|page| page.read(cx).vault().clone())
+    }
+
     /// The connections' section, whichever page is shown: its form and its review are dialogs
     /// over that page.
     pub fn connections(&self, cx: &gpui_kit::App) -> Entity<ConnectionsSection> {
