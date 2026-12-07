@@ -3131,3 +3131,70 @@ fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut Tes
         "All machines: (frames drawn, frames asked)"
     );
 }
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_launched_session_with_its_composer(
+    cx: &mut TestAppContext,
+) {
+    // A pilot whose launch of the session `Docs` the user allowed; both end their turns.
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]},
+        {"when": "Write the docs", "do": [{"say": "Started."}]}
+    ]}));
+    let pilot = idle_session(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": pilot, "message": "begin the docs session"}),
+    )
+    .unwrap();
+    let held = || user.call("approval.list", json!({})).unwrap()["requests"][0]["number"].as_u64();
+    eventually("the launch is held", || held().is_some());
+    user.call("approval.approve", json!({"number": held().unwrap()}))
+        .unwrap();
+    let agents = || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    eventually("the launched session exists", || {
+        agents().iter().any(|a| a["led_by"] == pilot.as_str())
+    });
+    let led = agents()
+        .into_iter()
+        .find(|a| a["led_by"] == pilot.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("every agent is idle", || {
+        agents().iter().all(|a| a["state"] == "idle")
+    });
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&pilot)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+    let row = gpui_kit::ElementId::Name(format!("rail-row-{led}").into());
+    until(&shell, cx, "the launched session among its Agents", |cx| {
+        let row = row.clone();
+        cx.update(move |window, _| window.try_find(row).is_some())
+    });
+    settle(&shell, cx);
+    let click = row.clone();
+    cx.update(move |window, cx| window.click(click, cx));
+    until(&shell, cx, "its conversation with its composer", |cx| {
+        cx.update(|window, _| window.try_find("reply-field").is_some())
+    });
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}

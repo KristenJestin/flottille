@@ -645,7 +645,7 @@ fn showing(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(String,
 }
 
 #[gpui_kit::test]
-fn an_agent_opened_from_the_panel_has_stop_and_back_and_no_input(cx: &mut TestAppContext) {
+fn an_agent_opened_from_the_panel_has_stop_and_back(cx: &mut TestAppContext) {
     let user = user(json!([launch_docs(), {"when": "Write the docs", "do": [{"hang": true}]}]));
     let (lead, led) = docs(&user);
     let (shell, cx) = window(&user, cx);
@@ -675,7 +675,7 @@ fn an_agent_opened_from_the_panel_has_stop_and_back_and_no_input(cx: &mut TestAp
         label(cx, flottille_window::session::LAUNCHED_BY).as_deref(),
         Some("launched by the conversation")
     );
-    // No input: a bar with Stop and Back.
+    // A bar with Stop and Back; the page's own composer is the pilot's, not drawn.
     let page = shell.read_with(cx, |s, cx| {
         s.main().read(cx).session_page().cloned().unwrap()
     });
@@ -686,7 +686,8 @@ fn an_agent_opened_from_the_panel_has_stop_and_back_and_no_input(cx: &mut TestAp
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
         bar,
-        "Launched by the conversation, which talks to it. You can answer its questions or stop it."
+        "Launched by the conversation, which talks to it. You can write to it, answer its \
+         questions or stop it."
     );
     assert_eq!(back, "Back");
     assert!(present(cx, flottille_window::session::STOP_SHOWN));

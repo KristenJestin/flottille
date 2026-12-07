@@ -1149,7 +1149,11 @@ fn a_card_s_error_unfolds_and_fades_in(cx: &mut TestAppContext) {
     let before = rect(format!("approval-{number}"), cx).size.height;
 
     waiting.update(cx, |w, cx| {
-        w.answered(number, Some("the daemon said no".into()), cx)
+        w.answered(
+            flottille_window::session::RequestKey::page(number),
+            Some("the daemon said no".into()),
+            cx,
+        )
     });
     let block = format!("approval-error-block-{number}");
     let mut heights = Vec::new();
@@ -1185,13 +1189,23 @@ fn a_card_s_error_folds_and_fades_out_when_it_goes(cx: &mut TestAppContext) {
     let number = hold(&shell, &mcp, cx);
     let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
     waiting.update(cx, |w, cx| {
-        w.answered(number, Some("the daemon said no".into()), cx)
+        w.answered(
+            flottille_window::session::RequestKey::page(number),
+            Some("the daemon said no".into()),
+            cx,
+        )
     });
     settle(cx);
     let card = format!("approval-{number}");
     let full = rect(card.clone(), cx).size.height;
 
-    waiting.update(cx, |w, cx| w.answered(number, None, cx));
+    waiting.update(cx, |w, cx| {
+        w.answered(
+            flottille_window::session::RequestKey::page(number),
+            None,
+            cx,
+        )
+    });
     a_frame(cx);
     assert!(
         has(format!("approval-error-{number}"), cx),

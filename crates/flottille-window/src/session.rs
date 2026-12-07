@@ -427,6 +427,8 @@ pub struct Launch {
     /// The agent of the page's tree that launched it.
     pub launcher: String,
     pub title: String,
+    /// A session launched to last (a led session), which the user writes to, not a child.
+    pub lasting: bool,
 }
 
 /// A launch of another machine shown in the page, and the link that reads it there.
@@ -444,6 +446,62 @@ struct Aside {
     /// The decisions on requests its conversation says: numbers of its machine, never mixed
     /// with those of the page's.
     decisions: HashMap<u64, String>,
+}
+
+/// A launch of another machine than the page's, of an agent of its tree, whose requests to the
+/// user the page holds as it holds its own tree's, while it is open (#1696): read on its machine,
+/// answered there.
+struct Watch {
+    /// Its machine (`None`: this one).
+    machine: Option<String>,
+    /// Its id there, and its title.
+    agent: String,
+    title: String,
+    asks: crate::actions::Actions,
+    link: SessionLink,
+    /// Its tree there, to place each request in its session's conversation.
+    tree: Vec<TreeAgent>,
+    requests: HashMap<u64, Request>,
+    /// The decisions answered from here, before its link reads them.
+    decisions: HashMap<u64, String>,
+}
+
+/// Where a request was asked: on the machine of the page, or on another one (`None`: this one),
+/// whose numbers are its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Origin {
+    #[default]
+    Page,
+    Machine(Option<String>),
+}
+
+/// A request as the page and its rail tell it from any other: its machine and its number there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RequestKey {
+    pub origin: Origin,
+    pub number: u64,
+}
+
+impl RequestKey {
+    /// A request of the page's own machine.
+    pub fn page(number: u64) -> Self {
+        Self {
+            origin: Origin::Page,
+            number,
+        }
+    }
+}
+
+/// What the ids of a card end with: its number for the page's machine, as always; its machine
+/// first for another one.
+impl std::fmt::Display for RequestKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.origin {
+            Origin::Page => write!(f, "{}", self.number),
+            Origin::Machine(Some(machine)) => write!(f, "{machine}-{}", self.number),
+            Origin::Machine(None) => write!(f, "here-{}", self.number),
+        }
+    }
 }
 
 pub struct SessionPage {
@@ -512,7 +570,11 @@ pub struct SessionPage {
     vault_asks: Vec<VaultAsk>,
     decisions: HashMap<u64, String>,
     /// The held launches this window allowed after sharing their files: how many it shared.
-    shared: HashMap<u64, usize>,
+    shared: HashMap<RequestKey, usize>,
+    /// The launches of other machines of its tree, by their row's key, whose requests it holds.
+    watches: HashMap<String, Watch>,
+    /// Those whose link is being made.
+    opening_watches: HashSet<String>,
     /// How many pages of the shown agent's conversation are read, from its end.
     pages: usize,
     /// The shown agent's conversation was read by the current link.
@@ -558,6 +620,12 @@ pub struct SessionPage {
     _status: Subscription,
     _run_drawer: Subscription,
     _reply: Subscription,
+    /// The composer of the session launched to last that is shown (#1696): the shell's, as on
+    /// its own page. Kept once made, so that it folds away when the page shows another agent.
+    launched_reply: Option<Entity<Reply>>,
+    _launched_reply: Option<Subscription>,
+    /// It is being asked of the shell.
+    asking_reply: bool,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -720,6 +788,8 @@ impl SessionPage {
             vault_asks: Vec::new(),
             decisions: HashMap::new(),
             shared: HashMap::new(),
+            watches: HashMap::new(),
+            opening_watches: HashSet::new(),
             pages: 1,
             read: false,
             histories: 0,
@@ -742,6 +812,9 @@ impl SessionPage {
             _status,
             _run_drawer,
             _reply,
+            launched_reply: None,
+            _launched_reply: None,
+            asking_reply: false,
             opened,
             blocked: None,
             subject: None,
@@ -1038,7 +1111,8 @@ impl SessionPage {
     /// Whether what a link of `token` sends is the page's: its own link's, or the one that reads a
     /// launch of another machine it shows.
     pub fn takes(&self, token: u64) -> bool {
-        self.token() == Some(token)
+        self.watches.values().any(|w| w.link.token() == token)
+            || self.token() == Some(token)
             || self
                 .aside
                 .as_ref()
@@ -1061,14 +1135,62 @@ impl SessionPage {
 
     /// The decision the page knows of a request.
     pub fn decision(&self, number: u64) -> Option<&str> {
-        // A launch of another machine's numbers are its machine's: the page's own say nothing.
-        if let Some(aside) = &self.aside {
-            return aside.decisions.get(&number).map(String::as_str);
+        self.decision_of(&self.shown_key(number))
+    }
+
+    /// The key of a request the conversation shown names by its number: of the machine of the
+    /// launch of another machine shown, else of the page's.
+    fn shown_key(&self, number: u64) -> RequestKey {
+        match &self.aside {
+            Some(aside) => RequestKey {
+                origin: Origin::Machine(aside.machine.clone()),
+                number,
+            },
+            None => RequestKey::page(number),
         }
-        self.decisions
-            .get(&number)
-            .or_else(|| self.requests.get(&number)?.decision.as_ref())
-            .map(String::as_str)
+    }
+
+    /// The watches of `machine`, whose numbers are that machine's.
+    fn watches_of<'a>(
+        &'a self,
+        machine: &Option<String>,
+    ) -> impl Iterator<Item = &'a Watch> + use<'a> {
+        let machine = machine.clone();
+        self.watches.values().filter(move |w| w.machine == machine)
+    }
+
+    /// The request `key`, as its machine said it.
+    fn request(&self, key: &RequestKey) -> Option<&Request> {
+        match &key.origin {
+            Origin::Page => self.requests.get(&key.number),
+            Origin::Machine(machine) => self
+                .watches_of(machine)
+                .find_map(|w| w.requests.get(&key.number)),
+        }
+    }
+
+    /// The decision the page knows of the request `key`.
+    fn decision_of(&self, key: &RequestKey) -> Option<&str> {
+        let number = key.number;
+        match &key.origin {
+            Origin::Page => self
+                .decisions
+                .get(&number)
+                .or_else(|| self.requests.get(&number)?.decision.as_ref()),
+            Origin::Machine(machine) => self
+                .aside
+                .as_ref()
+                .filter(|aside| &aside.machine == machine)
+                .and_then(|aside| aside.decisions.get(&number))
+                .or_else(|| {
+                    self.watches_of(machine).find_map(|w| {
+                        w.decisions
+                            .get(&number)
+                            .or_else(|| w.requests.get(&number)?.decision.as_ref())
+                    })
+                }),
+        }
+        .map(String::as_str)
     }
 
     pub fn tree(&self) -> &[TreeAgent] {
@@ -1520,6 +1642,20 @@ impl SessionPage {
     }
 
     fn name(&self, id: &str) -> String {
+        if let Some(aside) = self.aside.as_ref().filter(|aside| aside.launch.agent == id) {
+            return aside.launch.title.clone();
+        }
+        if let Some(watch) = self.watches.values().find(|w| w.agent == id) {
+            return watch.title.clone();
+        }
+        // A sub-agent of a launch of another machine, as that machine's tree names it.
+        if let Some(agent) = self
+            .watches
+            .values()
+            .find_map(|w| w.tree.iter().find(|a| a.id == id))
+        {
+            return name_of(agent);
+        }
         self.tree
             .iter()
             .find(|a| a.id == id)
@@ -2034,6 +2170,14 @@ impl SessionPage {
 
     /// What the page's link read or saw; what an older link sends is not for it.
     pub fn apply(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
+        if let Some(key) = self
+            .watches
+            .iter()
+            .find(|(_, w)| w.link.token() == token)
+            .map(|(key, _)| key.clone())
+        {
+            return self.apply_watch(&key, update, cx);
+        }
         let aside = self
             .aside
             .as_ref()
@@ -2213,6 +2357,83 @@ impl SessionPage {
         }
     }
 
+    /// What the link of a launch of another machine of the tree read there: its tree and the
+    /// requests it asked the user; its conversation is read where it is shown.
+    fn apply_watch(&mut self, key: &str, update: SessionUpdate, cx: &mut Context<Self>) {
+        let Some(watch) = self.watches.get_mut(key) else {
+            return;
+        };
+        match update {
+            SessionUpdate::Ghost(updates) => {
+                for update in updates {
+                    self.apply_watch(key, update, cx);
+                }
+                return;
+            }
+            SessionUpdate::Tree(tree) => watch.tree = tree,
+            SessionUpdate::Requests(requests) => {
+                watch.requests = requests.into_iter().map(|r| (r.number, r)).collect();
+            }
+            _ => return,
+        }
+        self.refresh_conversation(cx);
+    }
+
+    /// Keeps a link to each launch of another machine of the tree while the page is open, and
+    /// lets go of those that left: their requests wait in the rail as those of a launch of the
+    /// page's own machine do (#1696, "Machines are one").
+    fn sync_watches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.remote(cx);
+        let before = self.watches.len();
+        self.watches
+            .retain(|key, _| wanted.iter().any(|remote| &remote.key == key));
+        if self.watches.len() != before {
+            self.refresh_conversation(cx);
+        }
+        let missing: Vec<crate::model::RemoteAgent> = wanted
+            .into_iter()
+            .filter(|remote| {
+                !self.watches.contains_key(&remote.key)
+                    && !self.opening_watches.contains(&remote.key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.opening_watches
+            .extend(missing.iter().map(|remote| remote.key.clone()));
+        let shell = self.shell.clone();
+        cx.defer_in(window, move |this, _, cx| {
+            for remote in missing {
+                this.opening_watches.remove(&remote.key);
+                let machine = (!remote.here).then(|| remote.machine.clone());
+                let Ok((asks, follow)) =
+                    shell.update(cx, |shell, _| shell.reach_of(machine.clone()))
+                else {
+                    continue;
+                };
+                let link = session_link::spawn_requests(
+                    follow.connect.clone(),
+                    follow.updates.clone(),
+                    remote.agent.clone(),
+                    follow.ghost.clone(),
+                );
+                let watch = Watch {
+                    machine,
+                    agent: remote.agent.clone(),
+                    title: remote.title.clone(),
+                    asks,
+                    link,
+                    tree: Vec::new(),
+                    requests: HashMap::new(),
+                    decisions: HashMap::new(),
+                };
+                this.watches.insert(remote.key.clone(), watch);
+            }
+            cx.notify();
+        });
+    }
+
     /// Makes the shown conversation's rows from its events read, oldest first: what the page
     /// opened on, or an earlier page with the events shown after it.
     fn fold(
@@ -2221,17 +2442,14 @@ impl SessionPage {
         earlier: bool,
         cx: &mut Context<Self>,
     ) {
-        let root = self.shown == self.opened.id;
         // The requests another agent of the tree asked are not in this one's events:
         // each is placed at the time it was asked.
-        let placed = match root {
-            true => self
-                .requests
-                .values()
-                .map(|r| (r.created_at, r.number))
-                .collect(),
-            false => Vec::new(),
-        };
+        let placed = self
+            .placed_here()
+            .into_iter()
+            .filter_map(|number| self.request(&self.shown_key(number)))
+            .map(|r| (r.created_at, r.number))
+            .collect();
         let launched_before = earlier && self.has_children();
         let follow = self.pages == 1;
         let (conversation, this) = (self.conversation.clone(), &*self);
@@ -2253,13 +2471,15 @@ impl SessionPage {
 
     /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
     /// comes back to [`SessionPage::answered`].
-    pub fn answer(&mut self, number: u64, answer: Answer, cx: &mut Context<Self>) {
-        let command = Command::Answer {
-            session: self.opened.id.clone(),
-            number,
-            answer,
+    pub fn answer(&mut self, key: RequestKey, answer: Answer, _: &mut Context<Self>) {
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
         };
-        self.perform(command, cx);
+        asks.send(Command::Answer {
+            session,
+            number: key.number,
+            answer,
+        });
     }
 
     /// Allow on a held launch that needs files: they are made and shared from `from_step` on,
@@ -2267,18 +2487,20 @@ impl SessionPage {
     /// approval to [`SessionPage::answered`].
     pub fn allow_sharing(
         &mut self,
-        number: u64,
+        key: RequestKey,
         needs: crate::waiting::Needs,
         from_step: usize,
-        cx: &mut Context<Self>,
+        _: &mut Context<Self>,
     ) {
-        let command = Command::AllowSharing {
-            session: self.opened.id.clone(),
-            number,
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
+        };
+        asks.send(Command::AllowSharing {
+            session,
+            number: key.number,
             needs,
             from_step,
-        };
-        self.perform(command, cx);
+        });
     }
 
     /// Allow on an agent's change of About you for all machines: the device signs `about.share`
@@ -2286,59 +2508,81 @@ impl SessionPage {
     /// [`SessionPage::answered`].
     pub fn allow_about(
         &mut self,
-        number: u64,
+        key: RequestKey,
         fields: Vec<(String, String)>,
-        cx: &mut Context<Self>,
+        _: &mut Context<Self>,
     ) {
-        let command = Command::AllowAbout {
-            session: self.opened.id.clone(),
-            number,
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
+        };
+        asks.send(Command::AllowAbout {
+            session,
+            number: key.number,
             fields,
             aimed: false,
-        };
-        self.perform(command, cx);
+        });
     }
 
     /// A step of an Allow that shares files, for its card.
     pub fn allowing(
         &mut self,
-        number: u64,
+        key: RequestKey,
         at: Option<usize>,
         step: crate::waiting::Step,
         why: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let waiting = self.waiting(cx);
-        waiting.update(cx, |waiting, cx| {
-            waiting.allowing(number, at, step, why, cx)
-        });
+        waiting.update(cx, |waiting, cx| waiting.allowing(key, at, step, why, cx));
     }
 
     /// What the daemon answered to an answer given on a card.
     pub fn answered(
         &mut self,
-        number: u64,
+        key: RequestKey,
         decision: Option<String>,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let waiting = self.waiting(cx);
         if decision.as_deref() == Some("once")
-            && let Some(files) = waiting.read(cx).shared(number)
+            && let Some(files) = waiting.read(cx).shared(&key)
         {
-            self.shared.insert(number, files);
+            self.shared.insert(key.clone(), files);
         }
+        // The decision is the request's of its own machine, whatever the page shows now.
         if let Some(decision) = decision {
-            self.decisions.insert(number, decision);
+            let number = key.number;
+            match &key.origin {
+                Origin::Page => {
+                    self.decisions.insert(number, decision);
+                }
+                Origin::Machine(machine) => {
+                    for watch in self.watches.values_mut() {
+                        if &watch.machine == machine {
+                            watch.decisions.insert(number, decision.clone());
+                        }
+                    }
+                    if let Some(aside) = self.aside.as_mut().filter(|a| &a.machine == machine) {
+                        aside.decisions.insert(number, decision);
+                    }
+                }
+            }
         }
-        waiting.update(cx, |waiting, cx| waiting.answered(number, refused, cx));
+        waiting.update(cx, |waiting, cx| waiting.answered(key, refused, cx));
         self.refresh_conversation(cx);
     }
 
     /// Opens the dialog of an agent's request to write a connection.
-    pub fn open_connection_request(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub fn open_connection_request(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.shell
-            .update(cx, |shell, cx| shell.open_connection_request(number, cx))
+            .update(cx, |shell, cx| match key.origin {
+                Origin::Page => shell.open_connection_request(key.number, cx),
+                // A launch of another machine's request is read and answered there.
+                Origin::Machine(machine) => {
+                    shell.open_connection_request_on(key.number, machine, cx)
+                }
+            })
             .ok();
     }
 
@@ -2348,7 +2592,8 @@ impl SessionPage {
             crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
-        self.rail.update(cx, |rail, cx| rail.reveal(number, cx));
+        let key = self.shown_key(number);
+        self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
     }
 
     /// A decision on a request, read from the shown agent's events.
@@ -2799,20 +3044,17 @@ impl SessionPage {
         }
         let conversation = self.conversation.clone();
         let has_children = self.has_children();
-        let root = self.shown == self.opened.id;
-        let mut numbers: Vec<u64> = self.requests.keys().copied().collect();
+        let mut numbers = self.placed_here();
         numbers.sort();
         conversation.update(cx, |view, cx| {
             if has_children {
                 let changes = view.model.add_sub_agents();
                 view.changed(&changes, self, cx);
             }
-            if root {
-                for number in numbers {
-                    if !view.model.has_approval(number) {
-                        let changes = view.model.add_approval(number);
-                        view.changed(&changes, self, cx);
-                    }
+            for number in numbers {
+                if !view.model.has_approval(number) {
+                    let changes = view.model.add_approval(number);
+                    view.changed(&changes, self, cx);
                 }
             }
             for at in view.specials.clone() {
@@ -2856,7 +3098,7 @@ impl SessionPage {
                         }
                     }
                     Some(number) => {
-                        let card = self.card(number);
+                        let card = self.card(&self.shown_key(number));
                         if row.read(cx).card != card {
                             row.update(cx, |row, cx| {
                                 row.card = card;
@@ -2873,11 +3115,28 @@ impl SessionPage {
     /// Brings the rail's "Waiting for you" up to the requests that wait for the user, in the order
     /// they were asked.
     fn sync_waiting(&self, cx: &mut Context<Self>) {
-        let mut numbers: Vec<u64> = self.requests.keys().copied().collect();
-        numbers.sort();
-        let cards: Vec<ApprovalCard> = numbers
+        // The tree's own, then those of each launch of another machine, as asked on each machine.
+        let mut keys: Vec<(u64, RequestKey)> = self
+            .requests
+            .values()
+            .map(|r| (r.created_at, RequestKey::page(r.number)))
+            .collect();
+        let mut seen = HashSet::new();
+        for watch in self.watches.values() {
+            for r in watch.requests.values() {
+                let key = RequestKey {
+                    origin: Origin::Machine(watch.machine.clone()),
+                    number: r.number,
+                };
+                if seen.insert(key.clone()) {
+                    keys.push((r.created_at, key));
+                }
+            }
+        }
+        keys.sort_by(|a, b| (a.0, &a.1.to_string()).cmp(&(b.0, &b.1.to_string())));
+        let cards: Vec<ApprovalCard> = keys
             .into_iter()
-            .filter_map(|number| self.card(number))
+            .filter_map(|(_, key)| self.card(&key))
             .filter(|card| card.decision.is_none())
             .collect();
         let asks: Vec<(VaultAsk, String)> = self
@@ -2956,10 +3215,10 @@ impl SessionPage {
                     runs_on: runs_on(&self.providers, &agent.provider, agent.model.as_deref()),
                     doing: agent.doing.clone(),
                     status: self.statuses.get(&agent.id)?.clone(),
-                    asks: self
-                        .requests
-                        .values()
-                        .any(|r| r.agent == agent.id && self.decision(r.number).is_none()),
+                    asks: self.requests.values().any(|r| {
+                        r.agent == agent.id
+                            && self.decision_of(&RequestKey::page(r.number)).is_none()
+                    }),
                     machine: None,
                 })
             })
@@ -2967,13 +3226,64 @@ impl SessionPage {
             .collect()
     }
 
-    fn card(&self, number: u64) -> Option<ApprovalCard> {
-        let request = self.requests.get(&number);
-        let decision = self.decision(number).map(str::to_owned);
+    /// The requests whose lines the conversation shown holds: those of its session's agents,
+    /// for the root and for a session launched to last, on any machine; a child's are its root's.
+    fn placed_here(&self) -> Vec<u64> {
+        let (tree, root, requests) = match &self.aside {
+            Some(aside) => match self.watches.get(&aside.launch.key) {
+                Some(watch) => (&watch.tree, watch.agent.as_str(), &watch.requests),
+                None => return Vec::new(),
+            },
+            None => (&self.tree, self.opened.id.as_str(), &self.requests),
+        };
+        let shown = match &self.aside {
+            Some(aside) => aside.launch.agent.as_str(),
+            None => self.shown.as_str(),
+        };
+        if shown != root && session_of(tree, root, shown) != shown {
+            return Vec::new();
+        }
+        requests
+            .values()
+            .filter(|r| session_of(tree, root, &r.agent) == shown)
+            .map(|r| r.number)
+            .collect()
+    }
+
+    /// The actions an answer to the request `key` goes by, and the session the answer names: its
+    /// machine's, the page's own for one of the page's machine.
+    fn answering(&self, key: &RequestKey) -> Option<(crate::actions::Actions, String)> {
+        match &key.origin {
+            Origin::Page => Some((self.asks.clone(), self.opened.id.clone())),
+            Origin::Machine(machine) => self
+                .watches_of(machine)
+                .find(|w| w.requests.contains_key(&key.number))
+                .map(|w| (w.asks.clone(), w.agent.clone())),
+        }
+    }
+
+    /// Whether a launch of `machine` whose id there is `session` is one whose requests the page
+    /// holds: what its machine answers to them comes to the page.
+    pub fn watches_launch(&self, machine: Option<&str>, session: &str) -> bool {
+        self.watches
+            .values()
+            .any(|w| w.machine.as_deref() == machine && w.agent == session)
+    }
+
+    /// The card of the request `number` of the conversation shown.
+    pub fn shown_card(&self, number: u64) -> Option<ApprovalCard> {
+        self.card(&self.shown_key(number))
+    }
+
+    fn card(&self, key: &RequestKey) -> Option<ApprovalCard> {
+        let number = key.number;
+        let request = self.request(key);
+        let decision = self.decision_of(key).map(str::to_owned);
         if request.is_none() && decision.is_none() {
             return None;
         }
         Some(ApprovalCard {
+            key: key.clone(),
             number,
             tool: request.map(|r| r.tool.clone()).unwrap_or_default(),
             base: request.is_some_and(|r| r.base),
@@ -3012,7 +3322,7 @@ impl SessionPage {
             asker: request.map(|r| self.said_name(&r.agent)),
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
-            shared: self.shared.get(&number).copied(),
+            shared: self.shared.get(key).copied(),
             decision,
         })
     }
@@ -3029,6 +3339,8 @@ impl Render for SessionPage {
             self.remote_launched = launched;
             self.refresh_conversation(cx);
         }
+        self.ask_launched_reply(window, cx);
+        self.sync_watches(window, cx);
         let asks = self.asks(cx);
         let room = self.room.take();
         self.ask_dock.update(cx, |dock, cx| {
@@ -3177,6 +3489,12 @@ impl Render for SessionPage {
             })
             .test_support();
         let root = self.shown == self.opened.id;
+        // The session launched to last shown, once its composer is made.
+        let launched_reply = self.lasting_shown().filter(|(_, agent, _)| {
+            self.launched_reply
+                .as_ref()
+                .is_some_and(|reply| reply.read(cx).session() == agent)
+        });
         let older = older_tools(self.root().filter(|_| root)).map(SharedString::from);
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
@@ -3224,11 +3542,8 @@ impl Render for SessionPage {
             // user detached it.
             .child(presence_of(
                 "session-led-note-line",
-                self.opened
-                    .led_by
-                    .as_ref()
-                    .filter(|_| root)
-                    .map(|_| LED_NOTE.into()),
+                (self.opened.led_by.is_some() && root || launched_reply.is_some())
+                    .then(|| LED_NOTE.into()),
                 move |said| {
                     div()
                         .id("session-led-note")
@@ -3263,6 +3578,21 @@ impl Render for SessionPage {
                 (true, Some(ended)) => d.child(self.ended_bar(ended, cx)),
                 (false, _) => d.child(self.read_only(cx)),
             })
+            // A session launched to last takes the user's messages, as on its own page: its
+            // composer unfolds under the bar, and folds away with it.
+            // From one launched session to another, the composer cross-fades to the new one's.
+            .children(self.launched_reply.clone().map(|reply| {
+                let whose = reply.read(cx).session().to_owned();
+                presence(
+                    "session-launched-reply",
+                    launched_reply.is_some(),
+                    div().pt(space::SM).child(changing(
+                        "session-launched-reply-whose",
+                        whose,
+                        move |_| reply.into_any_element(),
+                    )),
+                )
+            }))
             .relative()
             .child(self.room.watch(crate::ask_dock::Part::Composer));
         let column = div()
@@ -3449,10 +3779,17 @@ impl SessionPage {
         if self.shown == self.opened.id {
             return self.child_text().map(|said| (said, String::new()));
         }
-        let mut said = format!(
-            "Launched by {}, which talks to it. You can answer its questions or stop it.",
-            self.launcher_name()
-        );
+        let mut said = match self.lasting_shown().is_some() {
+            true => format!(
+                "Launched by {}, which talks to it. You can write to it, answer its questions or \
+                 stop it.",
+                self.launcher_name()
+            ),
+            false => format!(
+                "Launched by {}, which talks to it. You can answer its questions or stop it.",
+                self.launcher_name()
+            ),
+        };
         if self
             .shown_questions()
             .is_some_and(|asked| !asked.is_empty())
@@ -3461,6 +3798,99 @@ impl SessionPage {
             said.push_str(LAUNCHER_ANSWERS);
         }
         Some((said, "Back".to_owned()))
+    }
+
+    /// The session launched to last shown in the page, which the user writes to (#1696): the row
+    /// its composer is kept under, its id on its machine and that machine. `None` for the root
+    /// and a child.
+    fn lasting_shown(&self) -> Option<(String, String, Option<String>)> {
+        self.lasting_launch()
+            .map(|(row, agent, machine, _)| (row, agent, machine))
+    }
+
+    /// [`SessionPage::lasting_shown`], with its project as its tree says it (empty before its tree
+    /// is read).
+    fn lasting_launch(&self) -> Option<(String, String, Option<String>, String)> {
+        let (agent, machine, project) = match &self.aside {
+            Some(aside) => {
+                if !aside.launch.lasting {
+                    return None;
+                }
+                let project = aside
+                    .agent
+                    .as_ref()
+                    .map(|agent| agent.project.clone())
+                    .unwrap_or_default();
+                (aside.launch.agent.clone(), aside.machine.clone(), project)
+            }
+            None => {
+                let found = self
+                    .tree
+                    .iter()
+                    .find(|a| a.id == self.shown && a.lasting)
+                    .filter(|_| self.shown != self.opened.id)?;
+                (
+                    self.shown.clone(),
+                    self.machine.clone(),
+                    found.project.clone(),
+                )
+            }
+        };
+        let row = match &machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &agent),
+            None => agent.clone(),
+        };
+        Some((row, agent, machine, project))
+    }
+
+    /// The composer of the session launched to last shown, asked of the shell once it shows.
+    fn ask_launched_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((row, agent, machine, project)) = self.lasting_launch() else {
+            return;
+        };
+        let made = self
+            .launched_reply
+            .as_ref()
+            .is_some_and(|reply| reply.read(cx).session() == agent);
+        if made || self.asking_reply {
+            return;
+        }
+        self.asking_reply = true;
+        let shell = self.shell.clone();
+        cx.defer_in(window, move |this, window, cx| {
+            this.asking_reply = false;
+            let Ok(reply) = shell.update(cx, |shell, cx| {
+                shell.launched_reply(&row, &agent, &project, machine, window, cx)
+            }) else {
+                return;
+            };
+            this._launched_reply = Some(cx.observe(&reply, |this, _, cx| {
+                this.launched_sent(cx);
+            }));
+            this.launched_reply = Some(reply);
+            cx.notify();
+        });
+    }
+
+    /// A message sent from the composer of a launched session leaves it once the daemon took it:
+    /// the conversation shows it when it is recorded. One refused says why.
+    fn launched_sent(&mut self, cx: &mut Context<Self>) {
+        let Some(reply) = self.launched_reply.clone() else {
+            return;
+        };
+        let answered: Vec<(u64, Option<String>)> = reply
+            .read(cx)
+            .pending()
+            .iter()
+            .filter(|p| p.accepted.is_some() || p.refused.is_some())
+            .map(|p| (p.key, p.refused.clone()))
+            .collect();
+        for (key, refused) in answered {
+            reply.update(cx, |reply, cx| reply.resolve(key, cx));
+            if let Some(why) = refused {
+                toast(Toast::failure(NOT_SENT).detail(why), cx);
+            }
+        }
     }
 
     /// The agent that launched the agent shown, by the name the page gives it: `None` while the
@@ -3597,6 +4027,27 @@ impl SessionPage {
             })
             .test_support()
     }
+}
+
+/// The session of `tree`, whose root is `root`, an agent works in: the nearest session launched
+/// to last at or above it, else the root's.
+fn session_of<'a>(tree: &'a [TreeAgent], root: &'a str, mut agent: &'a str) -> &'a str {
+    for _ in 0..=tree.len() {
+        if agent == root {
+            break;
+        }
+        let Some(found) = tree.iter().find(|a| a.id == agent) else {
+            break;
+        };
+        if found.lasting {
+            return agent;
+        }
+        let Some(parent) = found.parent.as_deref() else {
+            break;
+        };
+        agent = parent;
+    }
+    root
 }
 
 /// What a link read of the shown agent's conversation, to make its rows again.
@@ -5313,6 +5764,8 @@ pub struct RemoteMark {
 /// What a request's card shows, once the page knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalCard {
+    /// Its machine and its number there.
+    pub key: RequestKey,
     pub number: u64,
     /// The tool the agent called.
     pub tool: String,
@@ -5513,7 +5966,7 @@ impl Row {
             _ => Vec::new(),
         };
         let card = match block {
-            Block::Approval { number } => page.card(number),
+            Block::Approval { number } => page.shown_card(number),
             _ => None,
         };
         let asking = match block {
@@ -9003,9 +9456,9 @@ impl SessionRail {
     }
 
     /// Lights the card of request `number`, in sight at the rail's bottom.
-    pub fn reveal(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.waiting
-            .update(cx, |waiting, cx| waiting.point_at(number, cx));
+            .update(cx, |waiting, cx| waiting.point_at(key, cx));
     }
 
     pub fn renders(&self) -> usize {
@@ -9276,6 +9729,7 @@ fn remote_row(
         agent: remote.agent.clone(),
         launcher: remote.caller.clone(),
         title: remote.title.clone(),
+        lasting: remote.kind != "child",
     };
     let mark = crate::machines::mark(
         format!("{id}-mark"),
@@ -13070,6 +13524,7 @@ mod tests {
             launcher_questions: Vec::new(),
             attention: None,
             workspace: None,
+            project: String::new(),
         }
     }
 
@@ -13385,6 +13840,7 @@ mod tests {
     #[test]
     fn a_decided_card_folds_into_one_line() {
         let card = ApprovalCard {
+            key: RequestKey::page(4),
             number: 4,
             tool: "fs_read".into(),
             base: false,

@@ -1537,6 +1537,15 @@ pub async fn secret(
     given(&entries, &daemon.vault, project, bound, name).await
 }
 
+/// Whether the keyring holds a secret for the entry `name`: read and dropped at once, so that a
+/// feature refuses an entry it could not use before it starts anything.
+pub async fn holds_secret(daemon: &Daemon, name: &str) -> Result<bool, String> {
+    tokio::time::timeout(SECRET_WAIT, daemon.vault.read(name))
+        .await
+        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))?
+        .map(|secret| secret.is_some_and(|secret| !secret.is_empty()))
+}
+
 /// The secret of the entry `name`, which must be every project's (no `project` on it), for the
 /// server of the connection `connection`, which the daemon runs for all of them: never to be
 /// returned, logged or shown. Masked from now on before it is used: the keyring may have been
