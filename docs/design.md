@@ -1384,7 +1384,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   one"); its requests are read there too, for as long as its launcher's page is open: the page's
   "Waiting for you" holds them beside its own tree's, each card told by its machine and its number
   there (two machines' numbers never mix) and answered on its machine, as a local launch's is
-  (#1696). A question it asks its
+  (#1696); a connection it proposes opens its dialog on its machine. A request of it for a vault
+  entry is not in its launcher's rail yet, only on its own machine's pages (#1706). A question it asks its
   launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
   adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
   "Your messages go straight to this session; its lead is not asked." (it names no session: a

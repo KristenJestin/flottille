@@ -490,10 +490,6 @@ impl RequestKey {
             number,
         }
     }
-
-    pub fn is_page(&self) -> bool {
-        self.origin == Origin::Page
-    }
 }
 
 /// What the ids of a card end with: its number for the page's machine, as always; its machine
@@ -2570,9 +2566,15 @@ impl SessionPage {
     }
 
     /// Opens the dialog of an agent's request to write a connection.
-    pub fn open_connection_request(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub fn open_connection_request(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.shell
-            .update(cx, |shell, cx| shell.open_connection_request(number, cx))
+            .update(cx, |shell, cx| match key.origin {
+                Origin::Page => shell.open_connection_request(key.number, cx),
+                // A launch of another machine's request is read and answered there.
+                Origin::Machine(machine) => {
+                    shell.open_connection_request_on(key.number, machine, cx)
+                }
+            })
             .ok();
     }
 

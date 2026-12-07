@@ -7319,7 +7319,7 @@ impl Shell {
     }
 
     /// Opens the dialog of the request `number` of `machine` (`None`: this one).
-    fn open_connection_request_on(
+    pub(crate) fn open_connection_request_on(
         &mut self,
         number: u64,
         machine: Option<String>,

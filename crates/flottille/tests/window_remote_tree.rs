@@ -2871,3 +2871,56 @@ fn a_wait_ending_on_another_machine_clears_its_row_here(cx: &mut TestAppContext)
     let said = mark_said(&shell, &row, cx);
     assert!(!said.starts_with("Waiting"), "{said}");
 }
+
+#[gpui_kit::test]
+fn a_connection_card_of_a_remote_launch_offers_open_which_reads_it_on_its_machine(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    // The launch on server proposes a connection: what it would write is read before it is
+    // accepted, on server, as a local card's is.
+    let fake_mcp =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    let script = server.user.path("almanac-script.json");
+    std::fs::write(
+        &script,
+        json!({"server": {"name": "almanac", "version": "1.0.0"}, "tools": []}).to_string(),
+    )
+    .unwrap();
+    let line = format!("{} --script {}", fake_mcp.display(), script.display());
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "connections", "arguments": {"action": "add", "name": "almanac",
+                "about": "The notes of the user.", "command": line}}},
+            {"say": "I proposed it."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let proposed = || {
+        server.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agent"] == agent.as_str() && r["tool"] == "connections")
+            .and_then(|r| r["number"].as_u64())
+    };
+    eventually("its proposal is held on server", || proposed().is_some());
+    let number = proposed().unwrap();
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    until(
+        &shell,
+        cx,
+        "its card offers Open in the pilot's rail",
+        |cx| present(cx, server_card("open-request", number)),
+    );
+    settle(&shell, cx);
+    assert_eq!(showing(&shell, cx), Some((pilot.clone(), pilot.clone())));
+    assert!(!present(cx, server_card("allow", number)), "no Allow");
+    cx.update(|window, cx| window.click(server_card("open-request", number), cx));
+    let dialog = shell.read_with(cx, |s, _| s.connection_request().clone());
+    until(&shell, cx, "its dialog opens, on server", |cx| {
+        dialog.read_with(cx, |d, _| d.is_open() && d.machine() == Some("server"))
+    });
+}

@@ -778,15 +778,21 @@ impl Waiting {
                     .gap(space::SM)
                     .child(div().flex_1().child(toggle))
                     .child(button("deny", "Deny", Answer::Deny, false))
-                    // The dialog of a connection request reads it on the page's machine.
-                    .child(match card.proposes_a_connection() && key.is_page() {
-                        // What it would write is read in its dialog before it is accepted.
+                    .child(match card.proposes_a_connection() {
+                        // What it would write is read in its dialog before it is accepted, on
+                        // the request's own machine.
                         true => Button::primary(id("open-request"), "Open")
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.page
-                                    .update(cx, |page, cx| page.open_connection_request(number, cx))
-                                    .ok();
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |this, _, _, cx| {
+                                    let key = key.clone();
+                                    this.page
+                                        .update(cx, |page, cx| {
+                                            page.open_connection_request(key, cx)
+                                        })
+                                        .ok();
+                                }
                             }))
                             .into_any_element(),
                         false => match card.needs.clone() {
