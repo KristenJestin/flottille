@@ -60,10 +60,11 @@ const SCRIPTS: [(&str, &str); 9] = [
          while [ ! -f seeded ]; do sleep 0.1; done\n",
     ),
     // Outlives a call that waits 1 s, its last lines 20 of 1,500 characters: its end is a long note.
+    // Each line differs, so that no filter takes them for a run of identical lines.
     (
         "loud.sh",
         "#!/bin/sh\nsleep 2\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-         head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
+         printf '%s ' $i; head -c 1500 /dev/zero | tr '\\0' l; echo; done\n",
     ),
     // Says its pid, for a signal from outside Flottille.
     (
@@ -237,9 +238,10 @@ fn a_long_command_delivers_command_ended_with_its_code_and_tail() {
     assert!(prompt.contains("exited with code 3"), "{prompt}");
     assert!(prompt.contains("tail-line"), "{prompt}");
     assert!(prompt.contains("start"), "{prompt}");
-    // The program's own bytes: the window turns them into colours, the agent is told them as
-    // they were written.
-    assert!(prompt.contains("\u{1b}[31mred"), "{prompt:?}");
+    // The generic filter takes the colour codes out of what an agent reads (the window turns
+    // them into colours from the run's own lines, which stay as written).
+    assert!(prompt.contains("\nred tail-line"), "{prompt:?}");
+    assert!(!prompt.contains('\u{1b}'), "{prompt:?}");
 }
 
 #[test]

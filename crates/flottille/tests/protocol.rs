@@ -101,6 +101,7 @@ fn every_method_the_sources_name_is_catalogued() {
         "tool_results.limit",
         "tool_results.unchanged",
         "tool_results.outline",
+        "tool_results.filters",
         "appearance.shade",
         "autosubscriptions.created_pull",
         "autosubscriptions.branch_pull",

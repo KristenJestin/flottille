@@ -26,8 +26,8 @@ is English only.
 cargo build
 cargo test
 # before one test binary alone (cargo test -p flottille --test <group> [<file>::]), build the fakes it spawns:
-cargo build -p flottille-fake-acli -p flottille-fake-agent -p flottille-fake-bkt -p flottille-fake-claude \
-  -p flottille-fake-codex -p flottille-fake-gh -p flottille-fake-mcp -p flottille-fake-pnpm -p flottille-fake-server
+cargo build -p flottille-fake-acli -p flottille-fake-agent -p flottille-fake-bkt -p flottille-fake-cargo \
+  -p flottille-fake-claude -p flottille-fake-codex -p flottille-fake-gh -p flottille-fake-mcp -p flottille-fake-pnpm -p flottille-fake-server
 cargo test -p flottille --test group_window_session window_conversation::   # one test file
 cargo nextest run -p flottille -E 'binary(group_window_session) & test(/^window_conversation::/)'
 cargo clippy --all-targets -- -D warnings

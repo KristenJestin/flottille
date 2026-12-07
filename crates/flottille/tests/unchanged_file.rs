@@ -235,14 +235,14 @@ fn the_switch_is_off_until_it_is_turned_on_and_is_kept_with_the_limit() {
     let shown = user.call("tool_results.show", json!({})).unwrap();
     assert_eq!(
         shown,
-        json!({"limit": "off", "unchanged": false, "outline": true})
+        json!({"limit": "off", "unchanged": false, "outline": true, "filters": true})
     );
     let shown = user
         .call("tool_results.set", json!({"limit": 16000}))
         .unwrap();
     assert_eq!(
         shown,
-        json!({"limit": 16000, "unchanged": false, "outline": true})
+        json!({"limit": 16000, "unchanged": false, "outline": true, "filters": true})
     );
 
     turn(&user, None, "read it twice");
@@ -256,14 +256,14 @@ fn the_switch_is_off_until_it_is_turned_on_and_is_kept_with_the_limit() {
         .unwrap();
     assert_eq!(
         shown,
-        json!({"limit": 16000, "unchanged": true, "outline": true})
+        json!({"limit": 16000, "unchanged": true, "outline": true, "filters": true})
     );
     let shown = user
         .call("tool_results.set", json!({"limit": 8000}))
         .unwrap();
     assert_eq!(
         shown,
-        json!({"limit": 8000, "unchanged": true, "outline": true})
+        json!({"limit": 8000, "unchanged": true, "outline": true, "filters": true})
     );
 }
 
