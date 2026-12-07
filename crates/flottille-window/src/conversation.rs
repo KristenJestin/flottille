@@ -690,6 +690,52 @@ pub struct Conversation {
     /// The message the last row of text may still grow with: the id its pieces share, `Some(None)`
     /// when its source gives none. Nothing once a delivery came after it, hidden or not.
     open_text: Option<Option<String>>,
+    /// The number of the first event folded: the page before it is the one to read.
+    first: Option<u64>,
+    /// How many events were folded.
+    folded: usize,
+    /// What the events folded may say of those before them.
+    seam: Seam,
+}
+
+/// What a conversation's events may say of the events before them, which an earlier page holds:
+/// that page is folded on its own, then joined to them by this ([`Conversation::prepend`]),
+/// without folding them again.
+#[derive(Default)]
+struct Seam {
+    /// The events that looked for a row and found none (a call's update, a card's answer): the
+    /// row may be in an earlier page. Only these are folded again, in their place.
+    loose: Vec<Event>,
+    /// The first end of a turn or of the agent, `(when, its number, whether the agent stopped)`:
+    /// the calls an earlier page left running end there.
+    ended: Option<(u64, u64, bool)>,
+    /// A turn began or ended: the calls of an earlier page are no longer of the turn that runs.
+    turned: bool,
+    /// The message the first row goes on with, when it is text: the id its pieces share.
+    text: Option<Option<String>>,
+    /// The first row is a thought that began with no event before it.
+    thought: bool,
+    /// A compaction began or ended.
+    compaction: bool,
+    /// The row of the first compaction that ended with none running: it ends one an earlier page
+    /// left running.
+    compacted: Option<usize>,
+    /// The requests answered whose line is not among the rows.
+    answered: Vec<u64>,
+    /// The approvals of a message or a session held in an earlier page, each with its row.
+    held: Vec<(usize, Held)>,
+}
+
+/// What an approval allowed that was held before the events read.
+enum Held {
+    /// A message to another session (`session_send`), by its request.
+    Send {
+        number: u64,
+        peer: String,
+        agent: Option<String>,
+    },
+    /// A session started for the user, by its request and the machine it was held on.
+    Session((u64, Option<String>)),
 }
 
 impl Conversation {
@@ -725,6 +771,9 @@ impl Conversation {
             held_sends: HashMap::new(),
             ended_lines: HashSet::new(),
             open_text: None,
+            first: None,
+            folded: 0,
+            seam: Seam::default(),
         }
     }
 
@@ -771,6 +820,22 @@ impl Conversation {
 
     pub fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// The number of the first event folded.
+    pub fn first_seq(&self) -> Option<u64> {
+        self.first
+    }
+
+    /// How many events were folded: a page folded in front of the others folds its own only.
+    pub fn folded(&self) -> usize {
+        self.folded
+    }
+
+    /// How many events the conversation holds beside its blocks: those that looked for a row
+    /// before the first event folded.
+    pub fn held(&self) -> usize {
+        self.seam.loose.len()
     }
 
     /// What the agent does now, from the last thing it did: a tool call that runs, text it
@@ -844,9 +909,7 @@ impl Conversation {
             .insert(0, self.times.first().copied().unwrap_or(self.now));
         self.seqs.insert(0, 0);
         self.deliveries.insert(0, None);
-        let shift = |at: &mut usize| *at += 1;
-        self.calls.values_mut().for_each(shift);
-        self.running = self.running.iter().map(|at| at + 1).collect();
+        self.shift(0, 1);
     }
 
     /// Folds one event of the agent in. Events numbered at or before the last one applied are
@@ -857,6 +920,11 @@ impl Conversation {
         }
         self.last_seq = event.seq;
         self.now = event.at;
+        self.first.get_or_insert(event.seq);
+        self.folded += 1;
+        if self.reaches_back(event) {
+            self.seam.loose.push(event.clone());
+        }
         let mut changes = Vec::new();
         while let Some(&(at, number)) = self.pending_approvals.front()
             && at <= event.at
@@ -871,8 +939,18 @@ impl Conversation {
             )
         {
             self.turn.clear();
+            self.seam.turned = true;
         }
         changes.extend(self.fold(event));
+        if self.seam.ended.is_none()
+            && matches!(
+                event.name.as_str(),
+                "agent.turn_ended" | "agent.died" | "agent.failed" | "agent.ended"
+            )
+        {
+            let stopped = event.name != "agent.turn_ended";
+            self.seam.ended = Some((event.at, event.seq, stopped));
+        }
         if matches!(event.name.as_str(), "agent.tool_call" | "agent.tool_served") {
             for change in self.settle_retries() {
                 if !changes.contains(&change) {
@@ -908,6 +986,7 @@ impl Conversation {
                     vec![Change::Appended(last, piece)]
                 }
                 _ => {
+                    self.seam.thought |= self.blocks.is_empty() && self.last_at.is_none();
                     let mut changes = self.close(Some(event.at));
                     let since = self.last_at.filter(|&at| at <= event.at);
                     changes.extend(self.push(Block::Thought {
@@ -924,6 +1003,9 @@ impl Conversation {
                 // no row, and they still are two.
                 let id = Some(data["message_id"].as_str().map(str::to_owned));
                 let same = self.open_text == id;
+                if self.blocks.is_empty() {
+                    self.seam.text = id.clone();
+                }
                 self.open_text = id;
                 match self.blocks.last_mut() {
                     Some(Block::Text { text: said }) if changes.is_empty() && same => {
@@ -974,6 +1056,11 @@ impl Conversation {
                     until: (call.state != CallState::Running).then_some(event.at),
                     ..call
                 };
+                // What was said of the call before it came is in it.
+                self.seam.loose.retain(|loose| {
+                    loose.data["call_key"] != call.id.as_str()
+                        && loose.data["id"] != call.id.as_str()
+                });
                 self.turn.push(call.id.clone());
                 let running = call.state == CallState::Running;
                 let id = call.id.clone();
@@ -1275,6 +1362,7 @@ impl Conversation {
             "agent.compacting" => match self.compaction() {
                 Some(_) => Vec::new(),
                 None => {
+                    self.seam.compaction = true;
                     let mut changes = self.close(Some(event.at));
                     changes.extend(self.push(Block::Compacting {
                         since: event.at,
@@ -1334,6 +1422,429 @@ impl Conversation {
         }
     }
 
+    /// Folds a page of the events before the first one folded in front of them, each of its
+    /// events once: the events folded already are not folded again, only joined to it where they
+    /// meet. `placed` as [`Conversation::place_approvals`].
+    pub fn prepend(&mut self, events: &[Event], placed: Vec<(u64, u64)>) {
+        let mut earlier = self.restarted();
+        earlier.project = self.project.clone();
+        earlier.place_approvals(placed);
+        let first = self.first;
+        for event in events
+            .iter()
+            .filter(|event| first.is_none_or(|first| event.seq < first))
+        {
+            earlier.apply(event);
+        }
+        if earlier.first.is_none() {
+            return;
+        }
+        let later = std::mem::replace(self, earlier);
+        if later.first.is_none() {
+            return;
+        }
+        self.join(later);
+    }
+
+    /// Joins the rows of `later`, folded from the events after this one's, to these: as if its
+    /// events had been folded after them.
+    fn join(&mut self, mut later: Conversation) {
+        let had_rows = !self.blocks.is_empty();
+        // What this page left open, before the later rows come.
+        let running: HashSet<String> = self
+            .running
+            .iter()
+            .filter_map(|&at| match &self.blocks[at] {
+                Block::Steps { calls } => Some(calls),
+                _ => None,
+            })
+            .flatten()
+            .filter(|call| call.state == CallState::Running)
+            .map(|call| call.id.clone())
+            .collect();
+        let compacting = self.compaction();
+        let later_first = later.first.unwrap_or(later.last_seq);
+
+        // Where each later row goes: kept after these, into one of these, or gone.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Place {
+            Kept,
+            Into(usize),
+            Gone,
+        }
+        let mut place = vec![Place::Kept; later.blocks.len()];
+        for (at, block) in later.blocks.iter().enumerate() {
+            match block {
+                // The list launched before the later events was put first; one of these is it.
+                Block::SubAgents if later.seqs[at] == 0 || self.has_sub_agents => {
+                    place[at] = Place::Gone;
+                }
+                Block::Approval { number } | Block::Answered { number }
+                    if self.approvals.contains(number) =>
+                {
+                    place[at] = Place::Gone;
+                    if matches!(block, Block::Answered { .. }) {
+                        self.answer_line(*number);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let (Some(at), Some(row)) = (compacting, later.seam.compacted) {
+            self.blocks[at] = later.blocks[row].clone();
+            place[row] = Place::Into(at);
+        }
+        fn kept(place: &[Place]) -> impl Iterator<Item = usize> + '_ {
+            (0..place.len()).filter(move |&at| place[at] == Place::Kept)
+        }
+        // The first later row may go on with the last of these.
+        let first = kept(&place).next();
+        if let Some(first) = first {
+            let last = self.blocks.len().wrapping_sub(1);
+            let same_text = later.seam.text.is_some() && self.open_text == later.seam.text;
+            let since = self.last_at;
+            match (self.blocks.last_mut(), &mut later.blocks[first]) {
+                (
+                    Some(Block::Thought {
+                        text,
+                        until: until @ None,
+                        ..
+                    }),
+                    Block::Thought {
+                        text: more,
+                        until: end,
+                        ..
+                    },
+                ) => {
+                    text.push_str(more);
+                    *until = *end;
+                    place[first] = Place::Into(last);
+                }
+                (
+                    Some(Block::Thought {
+                        until: until @ None,
+                        ..
+                    }),
+                    _,
+                ) => {
+                    *until = Some(later.times[first]);
+                }
+                (Some(Block::Text { text }), Block::Text { text: more }) if same_text => {
+                    text.push_str(more);
+                    place[first] = Place::Into(last);
+                }
+                (Some(Block::Steps { calls }), Block::Steps { calls: more }) => {
+                    calls.append(more);
+                    place[first] = Place::Into(last);
+                }
+                (_, Block::Thought { since: began, .. }) if first == 0 && later.seam.thought => {
+                    *began = since.filter(|&at| at <= *began).unwrap_or(*began);
+                }
+                _ => {}
+            }
+        }
+        // Links shown in a row are one card, whatever page each is in.
+        let card = self
+            .blocks
+            .iter()
+            .rposition(|block| !matches!(block, Block::Thought { .. }) && !is_hidden(block))
+            .filter(|&at| matches!(self.blocks[at], Block::Links { .. }));
+        let next = kept(&place).find(|&at| {
+            !matches!(later.blocks[at], Block::Thought { .. }) && !is_hidden(&later.blocks[at])
+        });
+        if let (Some(card), Some(next)) = (card, next)
+            && let Block::Links { links: more } = &mut later.blocks[next]
+            && let Block::Links { links } = &mut self.blocks[card]
+        {
+            links.append(more);
+            place[next] = Place::Into(card);
+        }
+
+        // The later rows, after these.
+        let mut row_of = vec![None; place.len()];
+        let rows = later
+            .blocks
+            .drain(..)
+            .zip(later.times.drain(..))
+            .zip(later.seqs.drain(..))
+            .zip(later.deliveries.drain(..));
+        for (at, (((block, time), seq), delivery)) in rows.enumerate() {
+            row_of[at] = match place[at] {
+                Place::Kept => {
+                    self.has_sub_agents |= block == Block::SubAgents;
+                    self.blocks.push(block);
+                    self.times.push(time);
+                    self.seqs.push(seq);
+                    self.deliveries.push(delivery);
+                    Some(self.blocks.len() - 1)
+                }
+                Place::Into(row) => Some(row),
+                Place::Gone => None,
+            };
+        }
+
+        // What the later events knew, over what these did.
+        for (id, at) in later.calls {
+            if let Some(row) = row_of[at] {
+                self.calls.insert(id, row);
+            }
+        }
+        self.running
+            .extend(later.running.iter().filter_map(|&at| row_of[at]));
+        self.now = later.now;
+        self.last_seq = later.last_seq;
+        self.last_at = later.last_at;
+        self.names = later.names;
+        self.project = later.project;
+        self.child_launches.extend(later.child_launches);
+        self.sessions.extend(later.sessions);
+        self.held_sessions.extend(later.held_sessions);
+        self.edits.extend(later.edits);
+        self.approvals.extend(later.approvals);
+        self.pending_approvals = later.pending_approvals;
+        self.judged.extend(later.judged);
+        self.cuts.extend(later.cuts);
+        self.pictured.extend(later.pictured);
+        self.input_refused.extend(later.input_refused);
+        self.sends.extend(later.sends);
+        self.held_sends.extend(later.held_sends);
+        self.ended_lines.extend(later.ended_lines);
+        self.open_text = later.open_text;
+        match later.seam.turned {
+            true => self.turn = later.turn,
+            false => self.turn.extend(later.turn),
+        }
+        self.folded += later.folded;
+
+        // What the later events said of these rows.
+        let mut answered = Vec::new();
+        for number in later.seam.answered {
+            if self.answer_line(number).is_none() {
+                answered.push(number);
+            }
+        }
+        // A compaction that ended with none running ends one of a page earlier still.
+        if !self.seam.compaction
+            && let Some(row) = later.seam.compacted.and_then(|row| row_of[row])
+        {
+            self.seam.compacted = Some(row);
+        }
+        // The approvals of what was held: their rows move with the events folded in place, which
+        // may be what held it.
+        let later_held = later
+            .seam
+            .held
+            .into_iter()
+            .filter_map(|(row, held)| Some((row_of[row]?, held)))
+            .collect();
+        let own_held = std::mem::replace(&mut self.seam.held, later_held);
+        let mut ended = later.seam.ended;
+        let mut loose = Vec::new();
+        for event in later.seam.loose {
+            if let Some((at, seq, stopped)) = ended
+                && seq < event.seq
+            {
+                self.end_earlier(&running, compacting, at, stopped);
+                ended = None;
+            }
+            match self.reaches_back(&event) {
+                true => loose.push(event),
+                false => self.fold_at(&event),
+            }
+        }
+        if let Some((at, _, stopped)) = ended {
+            self.end_earlier(&running, compacting, at, stopped);
+        }
+        let mut held = std::mem::replace(&mut self.seam.held, own_held);
+        held.sort_by_key(|(row, _)| std::cmp::Reverse(*row));
+        for (row, held) in held {
+            match held {
+                Held::Send {
+                    number,
+                    peer,
+                    agent,
+                } => {
+                    match self.held_sends.remove(&number) {
+                        Some(text) => {
+                            self.blocks[row] = Block::Relayed {
+                                peer,
+                                agent,
+                                sent: true,
+                                text,
+                            };
+                        }
+                        // Held in a page earlier still.
+                        None => self.seam.held.push((
+                            row,
+                            Held::Send {
+                                number,
+                                peer,
+                                agent,
+                            },
+                        )),
+                    }
+                }
+                Held::Session(held) => match self.held_sessions.remove(&held) {
+                    Some(title) => {
+                        let (time, seq) = (self.times[row], self.seqs[row]);
+                        self.insert(row + 1, started_session(title), time, seq);
+                    }
+                    None => self.seam.held.push((row, Held::Session(held))),
+                },
+            }
+        }
+        // The children launched last, and still children once the later events said what each
+        // launch was: their list comes before the later rows.
+        if self.launched && !self.has_sub_agents {
+            let at = self
+                .seqs
+                .iter()
+                .position(|&seq| seq >= later_first)
+                .unwrap_or(self.blocks.len());
+            let time = self.times.get(at).copied().unwrap_or(self.now);
+            self.insert(at, Block::SubAgents, time, later_first);
+            self.has_sub_agents = true;
+        }
+        self.launched = later.launched && !self.has_sub_agents;
+        if !later.seam.turned {
+            self.settle_retries();
+        }
+
+        self.seam.loose.extend(loose);
+        self.seam.ended = self.seam.ended.or(later.seam.ended);
+        self.seam.turned |= later.seam.turned;
+        self.seam.compaction |= later.seam.compaction;
+        self.seam.answered.extend(answered);
+        if !had_rows {
+            self.seam.text = later.seam.text;
+            self.seam.thought = later.seam.thought;
+        }
+    }
+
+    /// The first end of a turn or of the agent after these rows, at `at`: the calls they left
+    /// running end, and the compaction too when the agent stopped.
+    fn end_earlier(
+        &mut self,
+        running: &HashSet<String>,
+        compacting: Option<usize>,
+        at: u64,
+        stopped: bool,
+    ) {
+        for id in running {
+            let Some(&row) = self.calls.get(id) else {
+                continue;
+            };
+            if let Some(Block::Steps { calls }) = self.blocks.get_mut(row) {
+                for call in calls
+                    .iter_mut()
+                    .filter(|call| call.id == *id && call.state == CallState::Running)
+                {
+                    call.state = CallState::Interrupted;
+                    call.until = Some(at);
+                }
+                if !calls.iter().any(|call| call.state == CallState::Running) {
+                    self.running.remove(&row);
+                }
+            }
+        }
+        if stopped
+            && let Some(row) = compacting
+            && let Block::Compacting {
+                until: until @ None,
+                ..
+            } = &mut self.blocks[row]
+        {
+            *until = Some(at);
+        }
+    }
+
+    /// Whether the event looks for a row that is not among these: one of an earlier page, or
+    /// none.
+    fn reaches_back(&self, event: &Event) -> bool {
+        let data = &event.data;
+        let any = |found: &dyn Fn(&Block) -> bool| self.blocks.iter().any(found);
+        match event.name.as_str() {
+            "agent.tool_call" if data["update"] == true => !self
+                .calls
+                .contains_key(data["id"].as_str().unwrap_or_default()),
+            // Only what its step says: who let it through, a result cut, refused or pictured.
+            "agent.tool_served" => {
+                let says = matches!(data["gate"].as_str(), Some("judged" | "full"))
+                    || data["cut"]["left_out"].is_u64()
+                    || data["input_refused"] == true
+                    || data["pictures"].as_array().is_some_and(|p| !p.is_empty());
+                says && data["call_key"]
+                    .as_str()
+                    .is_some_and(|key| !self.calls.contains_key(key))
+            }
+            "agent.answered" if data["asked"].is_u64() => {
+                !any(&|block| matches!(block, Block::Question { seq, .. } if data["asked"] == *seq))
+            }
+            "vault.ask_answered" => {
+                !any(&|block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq))
+            }
+            "connection.review_done" => !any(
+                &|block| matches!(block, Block::ConnectionReview(review) if data["request"] == review.request),
+            ),
+            _ => false,
+        }
+    }
+
+    /// Folds an event that reached back before the rows it came after, now that the row it looks
+    /// for is there: what it adds goes in its place, before the rows of the events after it.
+    fn fold_at(&mut self, event: &Event) {
+        let cut = self
+            .seqs
+            .iter()
+            .rposition(|&seq| seq <= event.seq)
+            .map_or(0, |at| at + 1);
+        let blocks = self.blocks.split_off(cut);
+        let times = self.times.split_off(cut);
+        let seqs = self.seqs.split_off(cut);
+        let deliveries = self.deliveries.split_off(cut);
+        let (now, last_seq, last_at) = (self.now, self.last_seq, self.last_at);
+        self.now = event.at;
+        self.last_seq = event.seq;
+        self.fold(event);
+        self.folded += 1;
+        let added = self.blocks.len() - cut;
+        self.shift(cut, added);
+        self.blocks.extend(blocks);
+        self.times.extend(times);
+        self.seqs.extend(seqs);
+        self.deliveries.extend(deliveries);
+        (self.now, self.last_seq, self.last_at) = (now, last_seq, last_at);
+    }
+
+    /// Puts a row at `at`, before the rows from there on.
+    fn insert(&mut self, at: usize, block: Block, time: u64, seq: u64) {
+        self.shift(at, 1);
+        self.blocks.insert(at, block);
+        self.times.insert(at, time);
+        self.seqs.insert(at, seq);
+        self.deliveries.insert(at, None);
+    }
+
+    /// The rows from `from` on move `by` further: what names them by their index follows.
+    fn shift(&mut self, from: usize, by: usize) {
+        let moved = |at: usize| if at >= from { at + by } else { at };
+        self.calls.values_mut().for_each(|at| *at = moved(*at));
+        self.running = self.running.iter().map(|&at| moved(at)).collect();
+        self.seam.compacted = self.seam.compacted.map(moved);
+        self.seam
+            .held
+            .iter_mut()
+            .for_each(|(at, _)| *at = moved(*at));
+    }
+
+    /// The line of the request `number` says it was answered by the card below it: its row.
+    fn answer_line(&mut self, number: u64) -> Option<usize> {
+        let line = Block::Approval { number };
+        let at = self.blocks.iter().position(|block| *block == line)?;
+        self.blocks[at] = Block::Answered { number };
+        Some(at)
+    }
+
     fn push(&mut self, block: Block) -> Vec<Change> {
         self.blocks.push(block);
         self.times.push(self.now);
@@ -1390,12 +1901,18 @@ impl Conversation {
     /// The compaction ended: its row becomes `block`; a compaction nobody announced (by the
     /// agent's own CLI) is a row of its own.
     fn end_compaction(&mut self, block: Block) -> Vec<Change> {
+        let first = !std::mem::replace(&mut self.seam.compaction, true);
         match self.compaction() {
             Some(at) => {
                 self.blocks[at] = block;
                 vec![Change::Changed(at)]
             }
-            None => self.push(block),
+            None => {
+                if first {
+                    self.seam.compacted = Some(self.blocks.len());
+                }
+                self.push(block)
+            }
         }
     }
 
@@ -1585,15 +2102,25 @@ impl Conversation {
                 }
             }
             "approval" => {
-                if let Some((number, peer, agent)) = sent_after_approval(&body)
-                    && let Some(said) = self.held_sends.remove(&number)
-                {
-                    return self.push(Block::Relayed {
-                        peer,
-                        agent,
-                        sent: true,
-                        text: said,
-                    });
+                let mut send = None;
+                if let Some((number, peer, agent)) = sent_after_approval(&body) {
+                    match self.held_sends.remove(&number) {
+                        Some(said) => {
+                            return self.push(Block::Relayed {
+                                peer,
+                                agent,
+                                sent: true,
+                                text: said,
+                            });
+                        }
+                        None => {
+                            send = Some(Held::Send {
+                                number,
+                                peer,
+                                agent,
+                            })
+                        }
+                    }
                 }
                 let (block, answered) = approved(&body);
                 let mut changes = Vec::new();
@@ -1601,17 +2128,19 @@ impl Conversation {
                     // The card says who allowed the call: the line above it, that the request
                     // was asked and decided, has nothing to add.
                     self.approvals.insert(number);
-                    let line = Block::Approval { number };
-                    if let Some(at) = self.blocks.iter().position(|b| *b == line) {
-                        self.blocks[at] = Block::Answered { number };
-                        changes.push(Change::Changed(at));
+                    match self.answer_line(number) {
+                        Some(at) => changes.push(Change::Changed(at)),
+                        None => self.seam.answered.push(number),
                     }
                 }
                 changes.extend(self.push(block));
-                if let Some(title) =
-                    launched_after_approval(&body).and_then(|held| self.held_sessions.remove(&held))
-                {
-                    changes.extend(self.push(started_session(title)));
+                let row = self.blocks.len() - 1;
+                self.seam.held.extend(send.map(|send| (row, send)));
+                if let Some(held) = launched_after_approval(&body) {
+                    match self.held_sessions.remove(&held) {
+                        Some(title) => changes.extend(self.push(started_session(title))),
+                        None => self.seam.held.push((row, Held::Session(held))),
+                    }
                 }
                 return changes;
             }
@@ -3055,6 +3584,152 @@ mod tests {
         assert!(
             matches!(cards[1], Block::Links { links } if links == &[line(3, "https://example.org/2", None)])
         );
+    }
+
+    /// A conversation whose pages may be cut anywhere: a thought, a message and a call each in
+    /// pieces, links around a thought, a question answered later, a call the end of a turn
+    /// stopped, a compaction, a session held then allowed, and a request another agent asked.
+    fn paged() -> Vec<Event> {
+        let call = |id: &str, tool: &str, input: Value| {
+            json!({"id": id, "title": format!("mcp__flottille__{tool}"), "status": "in_progress",
+                "raw_input": input})
+        };
+        let done = |id: &str| json!({"id": id, "update": true, "status": "completed"});
+        let said = |text: &str, id: &str| json!({"text": text, "message_id": id});
+        vec![
+            event(1, "agent.prompted", json!({"text": "Start"})),
+            event(2, "agent.thought", json!({"text": "Let me"})),
+            event(3, "agent.thought", json!({"text": " think."})),
+            event(4, "agent.message", said("Here ", "m1")),
+            event(5, "agent.message", said("it is.", "m1")),
+            event(
+                6,
+                "agent.tool_call",
+                call(
+                    "e",
+                    "fs_edit",
+                    json!({"path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+                ),
+            ),
+            event(
+                7,
+                "agent.tool_served",
+                json!({"call_key": "e", "gate": "judged"}),
+            ),
+            event(
+                8,
+                "agent.tool_call",
+                call("r", "fs_read", json!({"path": "b.rs"})),
+            ),
+            event(9, "agent.tool_call", done("r")),
+            shown(10, "https://example.org/1", None),
+            event(11, "agent.thought", json!({"text": "Another."})),
+            shown(12, "https://example.org/2", None),
+            event(13, "agent.tool_call", done("e")),
+            event(
+                14,
+                "agent.asked",
+                json!({"question": "Go on?", "to": "user"}),
+            ),
+            event(15, "agent.message", said("Asked.", "m2")),
+            event(
+                16,
+                "agent.tool_call",
+                call("w", "fs_read", json!({"path": "c.rs"})),
+            ),
+            event(17, "agent.turn_ended", json!({})),
+            event(18, "agent.prompted", json!({"text": "Yes"})),
+            event(19, "agent.answered", json!({"asked": 14})),
+            event(
+                20,
+                "agent.tool_call",
+                json!({"id": "l", "title": "mcp__flottille__agent_launch",
+                    "status": "in_progress"}),
+            ),
+            event(
+                21,
+                "agent.tool_call",
+                json!({"id": "l", "update": true, "status": "completed",
+                    "raw_input": {"title": "Docs", "root": true},
+                    "raw_output": "Waiting for the user's approval, request #4."}),
+            ),
+            event(22, "agent.message", said("Waiting.", "m3")),
+            event(23, "agent.compacting", json!({})),
+            event(
+                24,
+                "agent.compacted",
+                json!({"by": "flottille", "before": 9000, "after": 900, "summary": "Short."}),
+            ),
+            event(
+                25,
+                "agent.prompted",
+                json!({"text": "[flottille:approval]\nRequest #4 (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session for the user, 0123456789ab, in w."}),
+            ),
+            event(26, "agent.message", said("Done.", "m4")),
+            event(27, "agent.turn_ended", json!({})),
+        ]
+    }
+
+    /// A request another agent asked, between events 12 and 13.
+    const PLACED: (u64, u64) = (1250, 7);
+
+    fn folded(events: &[Event]) -> Conversation {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.place_approvals(vec![PLACED]);
+        events.iter().for_each(|event| {
+            c.apply(event);
+        });
+        c
+    }
+
+    fn rows(c: &Conversation) -> Vec<(Block, u64, u64)> {
+        (0..c.blocks().len())
+            .map(|at| (c.blocks()[at].clone(), c.at(at).unwrap(), c.seq_of(at)))
+            .collect()
+    }
+
+    #[test]
+    fn an_earlier_page_folded_in_front_is_the_conversation_folded_whole() {
+        let events = paged();
+        let whole = folded(&events);
+        assert!(whole.blocks().contains(&Block::Approval { number: 7 }));
+        for cut in 1..events.len() {
+            let mut c = folded(&events[cut..]);
+            c.prepend(&events[..cut], vec![PLACED]);
+            assert_eq!(
+                rows(&c),
+                rows(&whole),
+                "two pages cut before event {}",
+                cut + 1
+            );
+            assert_eq!(c.first_seq(), Some(1));
+            assert_eq!(c.held(), 0, "cut before event {}", cut + 1);
+            for later in cut + 1..events.len() {
+                let mut c = folded(&events[later..]);
+                c.prepend(&events[cut..later], vec![PLACED]);
+                c.prepend(&events[..cut], vec![PLACED]);
+                assert_eq!(
+                    rows(&c),
+                    rows(&whole),
+                    "three pages cut before events {} and {}",
+                    cut + 1,
+                    later + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_earlier_page_folds_only_its_own_events() {
+        let events = paged();
+        // A cut between a call and its end: the end is folded again, in its place.
+        let cut = 12;
+        let mut c = folded(&events[cut..]);
+        assert_eq!(c.held(), 1, "the end of a call of the page before");
+        let before = c.folded();
+        c.prepend(&events[..cut], vec![PLACED]);
+        assert_eq!(c.folded() - before, cut + 1);
+        assert_eq!(c.held(), 0);
     }
 
     #[test]
