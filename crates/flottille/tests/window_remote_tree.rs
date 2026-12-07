@@ -2924,3 +2924,130 @@ fn a_connection_card_of_a_remote_launch_offers_open_which_reads_it_on_its_machin
         dialog.read_with(cx, |d, _| d.is_open() && d.machine() == Some("server"))
     });
 }
+
+/// The reason the launch on `server` gives for the vault entry it asks there.
+const REPORT_WHY: &str = "to send the report";
+
+/// `pc`'s pilot and the session it led on `server`, which asks the user there for the vault
+/// entry `report-token`: the pilot, the session's id there, and the ask's number there.
+fn launch_that_asks_for_an_entry(pc: &Machine, server: &Machine) -> (String, String, u64) {
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "vault", "arguments":
+                {"action": "ask", "name": "report-token", "why": REPORT_WHY}}},
+            {"say": "I asked for the token."}
+        ]}
+    ]}));
+    // The vault's tool is offered to an agent whose project sees an entry.
+    server
+        .user
+        .call(
+            "vault.set",
+            json!({"name": "mail-token", "secret": "m4il-t0ken"}),
+        )
+        .unwrap();
+    let (pilot, mcp) = root(pc, "auto");
+    let agent = led_on_server(&mcp);
+    let number = || asked_on(server, &agent);
+    eventually("its ask waits on server", || number().is_some());
+    (pilot, agent.clone(), number().unwrap())
+}
+
+/// The number of the open request for a vault entry `agent` asked on `machine`.
+fn asked_on(machine: &Machine, agent: &str) -> Option<u64> {
+    machine.user.call("vault.asks", json!({})).unwrap()["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ask| ask["agent"] == agent)
+        .and_then(|ask| ask["ask"].as_u64())
+}
+
+/// The names of the entries of `machine`'s vault.
+fn entries_on(machine: &Machine) -> Vec<String> {
+    machine.user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The id of a part of the card of `server`'s request `number` for a vault entry: told from
+/// this machine's own.
+fn server_ask(part: &str, number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("vault-ask-server-{number}-{part}").into())
+}
+
+#[gpui_kit::test]
+fn a_remote_launch_s_vault_ask_waits_for_you_in_its_launcher_s_rail(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, agent, number) = launch_that_asks_for_an_entry(&pc, &server);
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    // The pilot's own conversation shown: the card waits in its rail, as a local launch's does.
+    until(&shell, cx, "its card in the pilot's rail", |cx| {
+        present(cx, server_ask("dismiss", number))
+    });
+    settle(&shell, cx);
+    assert_eq!(showing(&shell, cx), Some((pilot.clone(), pilot.clone())));
+    assert_eq!(
+        label(cx, server_ask("name", number)).as_deref(),
+        Some("Entry: report-token")
+    );
+    assert_eq!(
+        label(cx, server_ask("add", number)).as_deref(),
+        Some("New entry")
+    );
+
+    // Dismiss is answered on server, the ask's own machine; pc held no ask.
+    cx.update(|window, cx| window.click(server_ask("dismiss", number), cx));
+    eventually("server dismissed it", || {
+        asked_on(&server, &agent).is_none()
+    });
+    assert!(asked_on(&pc, &agent).is_none());
+    until(&shell, cx, "its card leaves", |cx| {
+        !present(cx, server_ask("dismiss", number))
+    });
+}
+
+#[gpui_kit::test]
+fn a_remote_launch_s_vault_ask_is_saved_in_the_vault_of_its_own_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (_pilot, agent, number) = launch_that_asks_for_an_entry(&pc, &server);
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+    until(&shell, cx, "its card in the pilot's rail", |cx| {
+        present(cx, server_ask("add", number))
+    });
+    settle(&shell, cx);
+
+    // New entry opens server's own vault form, prefilled: the secret is typed for server and
+    // kept there, never on pc.
+    cx.update(|window, cx| window.click(server_ask("add", number), cx));
+    settle(&shell, cx);
+    let vault = shell
+        .read_with(cx, |s, cx| s.vault_on(Some("server"), cx))
+        .expect("server's vault");
+    assert!(vault.read_with(cx, |v, _| v.is_open()), "its form is open");
+    let name = vault.read_with(cx, |v, _| v.name_field().cloned()).unwrap();
+    assert_eq!(
+        name.read_with(cx, |f, _| f.value().to_string()),
+        "report-token"
+    );
+    let secret = vault
+        .read_with(cx, |v, _| v.secret_field().cloned())
+        .unwrap();
+    cx.update(|window, cx| secret.update(cx, |f, cx| f.set_value("r3port-t0ken", window, cx)));
+    cx.update(|window, cx| window.click("save-vault-entry", cx));
+    until(&shell, cx, "server saved it", |cx| {
+        if let Some(why) = vault.read_with(cx, |v, _| v.form_error().map(str::to_owned)) {
+            panic!("the form refused: {why}");
+        }
+        asked_on(&server, &agent).is_none()
+    });
+    assert!(entries_on(&server).contains(&"report-token".to_owned()));
+    assert!(!entries_on(&pc).contains(&"report-token".to_owned()));
+    until(&shell, cx, "its card leaves", |cx| {
+        !present(cx, server_ask("add", number))
+    });
+}

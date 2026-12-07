@@ -462,6 +462,8 @@ struct Watch {
     /// Its tree there, to place each request in its session's conversation.
     tree: Vec<TreeAgent>,
     requests: HashMap<u64, Request>,
+    /// The requests for a vault entry its tree asked there, answered there (`docs/vault.md`).
+    vault_asks: Vec<VaultAsk>,
     /// The decisions answered from here, before its link reads them.
     decisions: HashMap<u64, String>,
 }
@@ -2122,6 +2124,14 @@ impl SessionPage {
         self.machine.as_deref()
     }
 
+    /// The machine (`None`: this one) the request `key` was asked on, where it is answered.
+    pub fn machine_of(&self, key: &RequestKey) -> Option<String> {
+        match &key.origin {
+            Origin::Page => self.machine.clone(),
+            Origin::Machine(machine) => machine.clone(),
+        }
+    }
+
     /// What the daemon answered to a ticket linked from the rail: the rail says why when it was
     /// refused.
     pub fn ticket_linked(
@@ -2374,6 +2384,7 @@ impl SessionPage {
             SessionUpdate::Requests(requests) => {
                 watch.requests = requests.into_iter().map(|r| (r.number, r)).collect();
             }
+            SessionUpdate::VaultAsks(asks) => watch.vault_asks = asks,
             _ => return,
         }
         self.refresh_conversation(cx);
@@ -2426,6 +2437,7 @@ impl SessionPage {
                     link,
                     tree: Vec::new(),
                     requests: HashMap::new(),
+                    vault_asks: Vec::new(),
                     decisions: HashMap::new(),
                 };
                 this.watches.insert(remote.key.clone(), watch);
@@ -3139,11 +3151,27 @@ impl SessionPage {
             .filter_map(|(_, key)| self.card(&key))
             .filter(|card| card.decision.is_none())
             .collect();
-        let asks: Vec<(VaultAsk, String)> = self
+        // The tree's own requests for a vault entry, then those of each launch of another machine.
+        let mut asks: Vec<(RequestKey, VaultAsk, String)> = self
             .vault_asks
             .iter()
-            .map(|ask| (ask.clone(), self.said_name(&ask.agent)))
+            .map(|ask| {
+                let key = RequestKey::page(ask.seq);
+                (key, ask.clone(), self.said_name(&ask.agent))
+            })
             .collect();
+        let mut seen = HashSet::new();
+        for watch in self.watches.values() {
+            for ask in &watch.vault_asks {
+                let key = RequestKey {
+                    origin: Origin::Machine(watch.machine.clone()),
+                    number: ask.seq,
+                };
+                if seen.insert(key.clone()) {
+                    asks.push((key, ask.clone(), self.said_name(&ask.agent)));
+                }
+            }
+        }
         let waiting = self.waiting(cx);
         waiting.update(cx, |waiting, cx| {
             waiting.set(cards, cx);

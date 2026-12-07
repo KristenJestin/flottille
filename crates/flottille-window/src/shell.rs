@@ -269,9 +269,9 @@ pub struct Shell {
     connection_request: Entity<ConnectionRequest>,
     /// The host of the dialogs, drawn over whatever page is shown.
     modals: Entity<Modals>,
-    /// The requests for a vault entry whose dismissal was sent: their Dismiss waits for the
-    /// daemon's answer.
-    dismissing: HashSet<u64>,
+    /// The requests for a vault entry whose answer was sent, by machine (`None`: this one) and
+    /// number there: their buttons wait for that machine's answer.
+    dismissing: HashSet<(Option<String>, u64)>,
     bell_open: bool,
     /// How far the bell's list is in view: it rises in and fades out, and stays drawn until then.
     bell_shown: Motion,
@@ -3518,6 +3518,17 @@ impl Shell {
         self.settings.read(cx).vault().clone()
     }
 
+    /// The vault's section of `machine` (`None`: this one), in front or aside: none of a machine
+    /// the window holds no pages of.
+    pub fn vault_on(
+        &self,
+        machine: Option<&str>,
+        cx: &gpui_kit::App,
+    ) -> Option<Entity<VaultSection>> {
+        self.settings_on(&machine.map(str::to_owned))
+            .map(|page| page.read(cx).vault().clone())
+    }
+
     /// The connections' section, whichever page is shown: its form and its review are dialogs
     /// over that page.
     pub fn connections(&self, cx: &gpui_kit::App) -> Entity<ConnectionsSection> {
@@ -4400,7 +4411,7 @@ impl Shell {
                 let toast = match refused {
                     // Refused (the Save's checks): Accept may be pressed again, or Edit.
                     Some(why) => {
-                        self.dismissing.remove(&ask);
+                        self.dismissing.remove(&(self.pages_machine(), ask));
                         gpui_design_system::Toast::failure("The edit was not accepted").detail(why)
                     }
                     // Taken, the card folds away.
@@ -4412,7 +4423,7 @@ impl Shell {
             Outcome::VaultDismissed { ask, refused } => {
                 if let Some(why) = refused {
                     // Refused: Dismiss may be pressed again. Taken, the card folds away.
-                    self.dismissing.remove(&ask);
+                    self.dismissing.remove(&(self.pages_machine(), ask));
                     cx.notify();
                     gpui_design_system::toast(
                         gpui_design_system::Toast::failure("The request was not dismissed")
@@ -7236,10 +7247,40 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vault = self.vault(cx);
+        let machine = self.pages_machine();
+        self.add_asked_vault_entry_on(machine, entry, why, host, connection, window, cx);
+    }
+
+    /// The same for a request of `machine` (`None`: this one), whichever machine is in front: the
+    /// form is that machine's vault's, and the secret is kept there (`docs/vault.md`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_asked_vault_entry_on(
+        &mut self,
+        machine: Option<String>,
+        entry: crate::vault::VaultEntry,
+        why: String,
+        host: Option<String>,
+        connection: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault_reached(machine, window, cx) else {
+            return;
+        };
         vault.update(cx, |vault, cx| {
             vault.add_asked(&entry, why, host, connection, window, cx)
         });
+    }
+
+    /// The vault's section of `machine` (`None`: this one), its pages made the first time.
+    fn vault_reached(
+        &mut self,
+        machine: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<VaultSection>> {
+        self.ensure_pages(machine.as_deref(), window, cx);
+        self.vault_on(machine.as_deref(), cx)
     }
 
     /// "New entry…" on the dialog of an agent's request to write a connection, which names the
@@ -7277,38 +7318,76 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vault = self.vault(cx);
+        let machine = self.pages_machine();
+        self.edit_proposed_vault_entry_on(machine, entry, why, host, window, cx);
+    }
+
+    /// The same for a proposal of `machine` (`None`: this one): the form of that machine's vault.
+    pub fn edit_proposed_vault_entry_on(
+        &mut self,
+        machine: Option<String>,
+        entry: crate::vault::VaultEntry,
+        why: String,
+        host: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault_reached(machine, window, cx) else {
+            return;
+        };
         vault.update(cx, |vault, cx| {
             vault.edit_proposed(&entry, why, host, window, cx)
         });
     }
 
-    /// Accept of the card of the proposed edit `ask` of the entry `name`: sent once, its buttons
-    /// disabled until the daemon answers.
-    pub fn accept_vault_ask(&mut self, ask: u64, name: String, cx: &mut Context<Self>) {
-        if self.dismissing.insert(ask) {
-            self.perform(Command::VaultAccept { ask, name });
+    /// Accept of the card of the proposed edit `ask` of `machine` (`None`: this one) of the entry
+    /// `name`: sent once to that machine, its buttons disabled until it answers.
+    pub fn accept_vault_ask_on(
+        &mut self,
+        machine: Option<String>,
+        ask: u64,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_pages(machine.as_deref(), window, cx);
+        if self.dismissing.insert((machine.clone(), ask)) {
+            self.perform_on(machine.as_deref(), Command::VaultAccept { ask, name });
             cx.notify();
         }
     }
 
-    /// Whether an answer to the request `ask` (Accept or Dismiss) was sent and not refused.
+    /// Whether an answer to the request `ask` of the pages' machine (Accept or Dismiss) was sent
+    /// and not refused.
     pub fn is_answering(&self, ask: u64) -> bool {
-        self.dismissing.contains(&ask)
+        self.is_answering_on(&self.pages_machine(), ask)
     }
 
-    /// Dismiss of the card of the request `ask` for a vault entry: sent once, Dismiss disabled
-    /// until the daemon answers.
-    pub fn dismiss_vault_ask(&mut self, ask: u64, cx: &mut Context<Self>) {
-        if self.dismissing.insert(ask) {
-            self.perform(Command::VaultDismiss { ask });
+    /// Whether an answer to the request `ask` of `machine` (`None`: this one) was sent and not
+    /// refused.
+    pub fn is_answering_on(&self, machine: &Option<String>, ask: u64) -> bool {
+        self.dismissing.contains(&(machine.clone(), ask))
+    }
+
+    /// Dismiss of the card of the request `ask` of `machine` (`None`: this one) for a vault
+    /// entry: sent once to that machine, Dismiss disabled until it answers.
+    pub fn dismiss_vault_ask_on(
+        &mut self,
+        machine: Option<String>,
+        ask: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_pages(machine.as_deref(), window, cx);
+        if self.dismissing.insert((machine.clone(), ask)) {
+            self.perform_on(machine.as_deref(), Command::VaultDismiss { ask });
             cx.notify();
         }
     }
 
-    /// Whether the dismissal of the request `ask` was sent and not refused.
+    /// Whether the dismissal of the request `ask` of the pages' machine was sent and not refused.
     pub fn is_dismissing(&self, ask: u64) -> bool {
-        self.dismissing.contains(&ask)
+        self.is_answering(ask)
     }
 
     /// Opens the dialog of an agent's request to write a connection.
