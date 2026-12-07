@@ -229,6 +229,8 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
         .call("sessions.set", json!({"days": 3}))
         .unwrap();
     let (shell, cx) = window(&pc, cx);
+    // Tall enough for the whole Agents tab, whose last block is Sessions.
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     settings(&shell, "general", cx);
     choose(&shell, "server", cx);
     click(&shell, "settings-tabs-agents", cx);

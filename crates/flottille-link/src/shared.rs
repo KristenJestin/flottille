@@ -78,6 +78,7 @@ pub const SHARED_NAMES: &[&str] = &[
     "tool_results.limit",
     "tool_results.unchanged",
     "tool_results.outline",
+    "tool_results.filters",
     "appearance.shade",
     "specs.language",
     "specs.mode",
