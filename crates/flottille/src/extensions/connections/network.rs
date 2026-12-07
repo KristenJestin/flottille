@@ -342,6 +342,19 @@ pub fn daemons(sockets: &Path) -> Vec<u32> {
         .collect()
 }
 
+/// The sessions whose daemon answers on a socket of the socket folder `sockets`: each socket's
+/// name, `<session>.sock`, as agent-browser names it.
+pub fn sessions(sockets: &Path) -> Vec<String> {
+    let mut found: Vec<String> = connected(sockets)
+        .into_iter()
+        .filter(|(_, result)| result.is_ok())
+        .filter_map(|(path, _)| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// Whether a daemon may still be alive on a socket of the socket folder `sockets`: one that
 /// accepts, or that cannot be told (it does not accept at once, its path is too long, its mode
 /// refuses us). Only a socket nobody listens on is a browser that ended, which keeps nothing.

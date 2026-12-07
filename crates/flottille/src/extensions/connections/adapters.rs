@@ -347,7 +347,9 @@ pub static AGENT_BROWSER: Adapter = Adapter {
                       page's login form, and you never see the secret. entry is the name of a \
                       vault entry bound to this connection, with the URL of its site: login \
                       opens that URL, and an entry without a URL, a username or a secret \
-                      cannot be used.",
+                      cannot be used. session is the name of a session of agent-browser's open \
+                      in this browser, which login signs in; left out, the server's own \
+                      session.",
         schema: login_schema,
     }],
     line: "To sign in to a site, use the action login with the name of a vault entry; \
@@ -410,6 +412,7 @@ const OUTPUT_BYTES: usize = 64 * 1024;
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
+        "session": {"type": "string", "description": "The name of a session of agent-browser's open in this browser, to sign in instead of the server's own."},
     }, "required": ["entry"], "additionalProperties": false})
 }
 
@@ -1679,6 +1682,10 @@ pub async fn perform(
 ) -> Outcome {
     let name = &declaration.name;
     let entry = arguments["entry"].as_str().unwrap_or_default().to_owned();
+    let session = arguments
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     // Only an entry the calling agent's project sees: another project's is no entry for it, so
     // an entry of one project's alone is never read for another project's agent.
     let found = daemon
@@ -1771,17 +1778,27 @@ pub async fn perform(
         // Never in a browser any run reaches: its DevTools, with no token, reads the password
         // filled and every cookie.
         let made = match super::client::vault_of(daemon, name) {
-            Ok(vault) => network(daemon, &program, &folder(daemon, name), &vault).await,
+            Ok(vault) => network(daemon, &program, &folder(daemon, name), &vault)
+                .await
+                .map(|network| (network, vault)),
             Err(why) => Err(why),
         };
-        let network = match made {
-            Ok(network) => network,
+        let (network, vault) = match made {
+            Ok(made) => made,
             Err(why) => return Outcome::Refused(format!("refused: {}", isolation_refused(&why))),
         };
+        // Once the network closed a browser outside it: a session of that one is gone.
+        if let Some(session) = &session {
+            let open = sessions(vault.path()).await;
+            if !open.contains(session) {
+                return Outcome::Refused(format!("refused: {}", no_session(name, session, &open)));
+            }
+        }
         let login = Login {
             connection: name.clone(),
             entry: entry_of.name.clone(),
             project: grant.place.project.clone(),
+            session,
         };
         match run(
             daemon,
@@ -1814,6 +1831,32 @@ pub async fn perform(
         }
     })
     .await
+}
+
+/// The sessions of agent-browser's open in the browser of the vault folder `vault`, sorted: the
+/// name of each socket of its socket folder that answers, as agent-browser names its daemon's
+/// socket after its session.
+async fn sessions(vault: &Path) -> Vec<String> {
+    let Some(sockets) = sockets_in(vault) else {
+        return Vec::new();
+    };
+    // Each socket is connected to, which blocks: on a thread of its own.
+    tokio::task::spawn_blocking(move || network::sessions(&sockets))
+        .await
+        .unwrap_or_default()
+}
+
+/// Why login is refused the session `session`, which the browser of the connection `name`, whose
+/// sessions are `open`, does not have.
+fn no_session(name: &str, session: &str, open: &[String]) -> String {
+    let there = match open {
+        [] => "it has no session open".to_owned(),
+        open => format!("its sessions are {}", open.join(", ")),
+    };
+    format!(
+        "the browser of the connection {name} has no session {session}: {there}. login signs in \
+         a session open in this browser, and the server's own without session"
+    )
 }
 
 /// Why login is refused when the browser cannot run in a network of its own: `why` it cannot.
@@ -1869,12 +1912,15 @@ struct Login {
     connection: String,
     entry: String,
     project: String,
+    /// The session of agent-browser's it signs in, else the server's.
+    session: Option<String>,
 }
 
 /// Loads the entry's page (`agent-browser open`), then runs `agent-browser auth login
 /// --no-navigate` on it with Flottille as its credential provider, and answers the plugin's
-/// request for this run alone: what it printed, or why it failed. `served` is the display of the
-/// server that runs, if it shows its browser, else the display of the browser that runs, if any.
+/// request for this run alone: what it printed, or why it failed. On the login's session, else
+/// the server's. `served` is the display of the server that runs, if it shows its
+/// browser, else the display of the browser that runs, if any.
 async fn run(
     daemon: &Arc<Daemon>,
     declaration: &Declaration,
@@ -1895,7 +1941,12 @@ async fn run(
     };
     let vault = super::client::vault_of(daemon, &declaration.name)?;
     let given = crate::browsers::folder(&daemon.paths, &declaration.name)?;
-    let options = start_options(declaration, &vault, &given, shown.is_some())?;
+    let mut options = start_options(declaration, &vault, &given, shown.is_some())?;
+    // agent-browser's global option, on every command of the login: the page loaded, the form
+    // looked at, the fill and the page loaded again after a failure.
+    if let Some(session) = &login.session {
+        options.extend(["--session".to_owned(), session.clone()]);
+    }
     if let Some(browser) = browser(daemon, declaration, shown.as_ref()) {
         super::client::browser_started(daemon, &declaration.name, browser);
     }
