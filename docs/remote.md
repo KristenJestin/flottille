@@ -2932,8 +2932,11 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   as a machine that cannot be reached now. A message kept for the other machine (the outbox) that
   meets it stays kept, and goes on the link kept. One whose link was cut after it was written (a
   machine of before, or the ten seconds past) may have been served: it is not sent again, and
-  fails as today. A link lost for any other reason (the machine left the hub, was removed) says
-  so as before.
+  fails as today, but for a launch's offer of code (`offer`, either way), which may be taken
+  twice: one cut with the link let go (`linked already`) goes on the link kept too. The receiving
+  machine takes it once the offer that came on the link let go ends, and makes the workspace only
+  when the sender, answered, sends its `place`. A link lost for any other reason (the machine left
+  the hub, was removed) says so as before.
 - The version handshake is the first stream of a link: the dialler sends its hello, the other
   answers its own, and each chooses or refuses by itself; the dialler closes a refused link. A
   link that hears nothing for 15 seconds is lost (each side says something every 5).
@@ -3220,9 +3223,11 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   machine, or one the peers' file trusts that is no member's, is refused. `fetch` is answered
   only to the machine a bundle is offered to.
 - A bundle is 2 GiB at most, refused past it before a byte of it is read, on either side. A
-  machine sends one thing at a time to another (an `offer` or a `place`; a second is refused
-  while one is served), and a bundle being read that sends no frame for a minute is given up. The
-  sender hashes its bundle a chunk at a time and reads its prerequisites from its header alone.
+  machine sends one thing at a time to another (an `offer` or a `place`; a second is refused while
+  one is served on the same link, and waits for one served on a link let go for another, refused
+  then if its own link is gone meanwhile), and a bundle being read that sends no frame for a
+  minute is given up. The sender hashes its bundle a chunk at a time and reads its prerequisites
+  from its header alone.
 - The receiver takes a bundle only into a project registered under the same name with that
   repository; a repository whose folder is missing or empty is cloned from it, and a folder that
   holds something else is refused. A repository of a launch is taken again from the same machine
