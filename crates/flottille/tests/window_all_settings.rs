@@ -327,7 +327,7 @@ fn connection(machine: &Machine, name: &str) -> Option<Value> {
 /// A page of Settings' Features, open from its row; `id` is drawn once it is in.
 fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualTestContext) {
     // Tall enough for every row of Features.
-    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     settings(shell, "features", cx);
     until(shell, cx, "the feature is a row", |cx| {
         present(cx, &format!("features-{feature}"))
