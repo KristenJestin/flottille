@@ -164,6 +164,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
+    playing_slow_migration();
     let mut store = Store::open(&paths.database())?;
     extensions::migrate(&mut store)?;
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
@@ -192,6 +193,17 @@ pub fn run(paths: &Paths) -> Result<()> {
         return Err(start_again(&crate::update::binary()?));
     }
     served
+}
+
+/// Plays a store whose migrations take longer than a command waits for a daemon to start (10 s):
+/// in a test build, while the file `FLOTTILLE_TEST_SLOW_MIGRATION_FILE` names exists.
+fn playing_slow_migration() {
+    if cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_MIGRATION_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+    {
+        std::thread::sleep(std::time::Duration::from_secs(12));
+    }
 }
 
 /// The folders runs work in, as the configuration and the store have them: each project's folder

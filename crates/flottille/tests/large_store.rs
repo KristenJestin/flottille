@@ -161,3 +161,46 @@ fn the_daemon_starts_and_the_window_loads_quickly_on_a_large_store() {
         table(&steps)
     );
 }
+
+/// A daemon whose migrations take longer than a command waits for a daemon to start (#1677): the
+/// command that started it waits for it, says once that the store is being updated, and answers.
+#[test]
+fn a_command_waits_for_a_daemon_that_migrates_a_large_store() {
+    let slow = tempfile::tempdir().unwrap();
+    let slow = slow.path().join("slow");
+    std::fs::write(&slow, "").unwrap();
+    let user =
+        common::User::new().with_env("FLOTTILLE_TEST_SLOW_MIGRATION_FILE", slow.to_str().unwrap());
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    // A store of before #1659, small: the daemon plays a migration of a large one.
+    generated::write(
+        &state.join("flottille.db"),
+        &Sizes {
+            events: 2_000,
+            agents: 20,
+            runs: 20,
+            deliveries: 20,
+            workspaces: 20,
+            idle: 0,
+            ..SMALL
+        },
+    );
+
+    let began = Instant::now();
+    let output = user.run(&["status", "--json"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the command gave up: {said}");
+    assert!(
+        began.elapsed() > Duration::from_secs(10),
+        "the migration was not slow: {:?}",
+        began.elapsed()
+    );
+    assert_eq!(said.matches("Updating the store…").count(), 1, "{said}");
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(status.is_object(), "{status}");
+}
