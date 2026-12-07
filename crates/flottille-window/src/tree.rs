@@ -1563,7 +1563,8 @@ impl Render for ProjectNode {
                 .child(meta(machine, cx))
                 .test_support()
         });
-        // After the name, before the project's own mark, as the approved prototype draws them.
+        // The last thing of the row, after the project's own state mark: a mark that comes or goes
+        // unfolds or folds away to its left, so the machine icons stay in one column (#1697).
         let marks = (!marks.is_empty()).then(|| {
             div()
                 .flex()
@@ -1577,13 +1578,13 @@ impl Render for ProjectNode {
             .items_center()
             .gap(space::SM)
             .children(apart)
-            .children(marks)
             .child(trailing(
                 project_commands_id(&key),
                 self.commands,
                 self.mark.icon(&format!("project-{key}")),
                 cx,
-            ));
+            ))
+            .children(marks);
         // A project with no file has no page: its row folds and unfolds what it holds.
         let unconfigured = self.unconfigured;
         let toggled = cx.entity().downgrade();

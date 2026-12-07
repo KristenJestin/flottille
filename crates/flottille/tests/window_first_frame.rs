@@ -311,6 +311,48 @@ fn a_daemon_that_does_not_answer_ends_on_the_unreachable_state_not_on_a_skeleton
     assert!(!shown("sidebar-skeleton-0", cx));
 }
 
+/// What the top bar says while the link cannot reach the daemon.
+fn offline_said(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .try_find("offline")
+            .filter(|found| found.visible())
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+/// A daemon that migrates its store (#1677): the window says so in its offline state, and says it
+/// reconnects again once it is only unreachable.
+#[gpui_kit::test]
+fn the_window_says_the_store_is_being_updated(cx: &mut TestAppContext) {
+    let user = user();
+    let updating = Arc::new(AtomicBool::new(true));
+    let still = updating.clone();
+    let connect: Connect = Arc::new(move || {
+        Err(if still.load(Ordering::SeqCst) {
+            std::io::Error::other(flottille_window::link::StoreUpdating)
+        } else {
+            std::io::Error::other("nobody listens")
+        })
+    });
+    cx.update(|cx| flottille_window::start(env_of(&user), Some(memory_of(&user)), cx));
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    until(&shell, cx, "the window says the store is updated", |cx| {
+        shell.read_with(cx, |shell, cx| shell.top().read(cx).updating())
+    });
+    settle(cx);
+    assert_eq!(offline_said(cx).as_deref(), Some("Updating the store…"));
+    assert!(!shown("main-skeleton", cx), "no skeleton pulses for ever");
+
+    updating.store(false, Ordering::SeqCst);
+    until(&shell, cx, "the window says it reconnects", |cx| {
+        !shell.read_with(cx, |shell, cx| shell.top().read(cx).updating())
+    });
+    settle(cx);
+    assert_eq!(offline_said(cx).as_deref(), Some("reconnecting…"));
+}
+
 #[gpui_kit::test]
 fn the_sidebar_shows_no_skeleton_beside_rows_it_already_has(cx: &mut TestAppContext) {
     let user = user();
