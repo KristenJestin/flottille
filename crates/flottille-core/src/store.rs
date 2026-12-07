@@ -6696,6 +6696,52 @@ mod tests {
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
     }
 
+    /// A store edited by hand (`sqlite3` checks no foreign key) may hold an agent's event whose
+    /// event is gone: the migration naming the agents' events still goes through, and the store
+    /// opens.
+    #[test]
+    fn a_store_with_an_agent_event_whose_event_is_gone_is_migrated() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("agent_events ADD COLUMN name"))
+            .unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, instructions, tools) \
+                 VALUES ('a1', 'claude', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]');
+                 INSERT INTO events (seq, at, name, data) VALUES (1, 0, 'agent.message', '{}');
+                 INSERT INTO agent_events (seq, agent) VALUES (1, 'a1'), (2, 'a1');",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let names: Vec<(u64, String)> = store
+            .connection
+            .prepare("SELECT seq, name FROM agent_events ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![(1, "agent.message".to_owned()), (2, String::new())]
+        );
+    }
+
     #[test]
     fn a_new_store_is_brought_to_the_last_schema() {
         let store = Store::open_in_memory().unwrap();
