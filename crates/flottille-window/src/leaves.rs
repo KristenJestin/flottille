@@ -84,7 +84,7 @@ pub struct LeaveList {
     /// How far the list is scrolled within the rail's maximum height (#1640).
     scroll: ScrollHandle,
     /// The section is open under its heading, as the user left it: open at first (#1690).
-    open: bool,
+    pub(crate) open: bool,
 }
 
 impl LeaveList {

@@ -8724,9 +8724,27 @@ impl SessionRail {
 
     /// The session it stood in for started: its root is `root` now.
     fn started(&mut self, root: String, cx: &mut Context<Self>) {
-        self.commands = cx.new(|_| CommandList::new(self.page.clone()).of_agent(root.clone()));
-        self.leaves = cx.new(|_| LeaveList::new(self.page.clone(), root.clone()));
-        self.exceptions = cx.new(|_| ExceptionList::new(self.page.clone(), root.clone()));
+        // The sections keep the folds the user left them in (#1690).
+        let open = (
+            self.commands.read(cx).open,
+            self.leaves.read(cx).open,
+            self.exceptions.read(cx).open,
+        );
+        self.commands = cx.new(|_| {
+            let mut list = CommandList::new(self.page.clone()).of_agent(root.clone());
+            list.open = open.0;
+            list
+        });
+        self.leaves = cx.new(|_| {
+            let mut list = LeaveList::new(self.page.clone(), root.clone());
+            list.open = open.1;
+            list
+        });
+        self.exceptions = cx.new(|_| {
+            let mut list = ExceptionList::new(self.page.clone(), root.clone());
+            list.open = open.2;
+            list
+        });
         self.selected = root;
         cx.notify();
     }

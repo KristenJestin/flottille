@@ -768,7 +768,7 @@ pub struct CommandList {
     /// The `N ended` row is open.
     open_ended: bool,
     /// The section is open under its heading, as the user left it: open at first (#1690).
-    open: bool,
+    pub(crate) open: bool,
     fold: EndedFold,
     /// How many ended runs the row last said, drawn while it folds away.
     ended_said: usize,
