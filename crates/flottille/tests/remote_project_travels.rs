@@ -522,12 +522,21 @@ fn a_launch_whose_offer_outlives_a_link_let_go_goes_on_the_kept_one() {
 
     // The machine that dialled the link dials again, as one whose link is gone unnoticed: both
     // let the old link go for the new one, and cut it once its wait is over, the offer on it.
+    // Each side says the second link once it let the first go (`linked to`): from then on the
+    // first is cut within its wait of ten seconds, the offer still held on it.
+    let links = |machine: &Machine, other: &str| {
+        machine
+            .log()
+            .matches(&format!("linked to {other} (protocol "))
+            .count()
+    };
+    let before = (links(&pc, "server"), links(&server, "pc"));
     let again = [pc.user.path("dial-again"), server.user.path("dial-again")];
     for file in &again {
         std::fs::write(file, "").unwrap();
     }
     eventually("a link made again", || {
-        again.iter().any(|file| !file.exists())
+        links(&pc, "server") > before.0 && links(&server, "pc") > before.1
     });
     for file in &again {
         let _ = std::fs::remove_file(file);
@@ -548,6 +557,13 @@ fn a_launch_whose_offer_outlives_a_link_let_go_goes_on_the_kept_one() {
         .filter(|agent| agent["title"] == "Kept")
         .count();
     assert_eq!(kept, 1);
+    // The code was taken twice: by the offer cut with its link, whose answer was lost, and by
+    // the one sent again on the link kept.
+    let received = server
+        .log()
+        .matches("received . of project app from pc for launch")
+        .count();
+    assert_eq!(received, 2, "{}", server.log());
 }
 
 /// The file that holds the code a machine read: removed when the test ends, failed or not, so
