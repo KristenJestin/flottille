@@ -164,7 +164,18 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
-    let mut store = Store::open(&paths.database())?;
+    // A store a former build wrote may take a while to migrate: the clients waiting for the
+    // daemon to listen are told, and wait.
+    let opened = Store::open_saying(&paths.database(), || {
+        if let Err(error) = std::fs::write(paths.updating(), format!("{}\n", std::process::id())) {
+            eprintln!("flottille daemon: cannot say the store is being updated: {error}");
+        }
+        eprintln!("flottille daemon: updating the store");
+        playing_slow_migration();
+    });
+    // Removed whatever came of it, and so is one a daemon that died while it migrated left.
+    let _ = std::fs::remove_file(paths.updating());
+    let mut store = opened?;
     extensions::migrate(&mut store)?;
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
     agents::kill_orphans(&store);
@@ -192,6 +203,17 @@ pub fn run(paths: &Paths) -> Result<()> {
         return Err(start_again(&crate::update::binary()?));
     }
     served
+}
+
+/// Plays a store whose migrations take longer than a command waits for a daemon to start (10 s):
+/// in a test build, when the file `FLOTTILLE_TEST_SLOW_MIGRATION_FILE` names exists.
+fn playing_slow_migration() {
+    if cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_MIGRATION_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+    {
+        std::thread::sleep(std::time::Duration::from_secs(12));
+    }
 }
 
 /// The folders runs work in, as the configuration and the store have them: each project's folder

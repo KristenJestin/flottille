@@ -44,14 +44,8 @@ fn start_and_load(sizes: &Sizes) -> (common::User, Vec<(String, Duration)>) {
     generated::write(&state.join("flottille.db"), &Sizes { idle: 0, ..*sizes });
     let mut steps = Vec::new();
     let began = Instant::now();
-    // A command waits 10 seconds for a daemon to answer; the daemon migrating a large store goes
-    // on after it gives up, and a later one finds it.
-    while !user.run(&["status", "--json"]).status.success() {
-        assert!(
-            began.elapsed() < Duration::from_secs(300),
-            "the daemon never answered"
-        );
-    }
+    // The command waits for the daemon as long as it migrates the store (#1677).
+    user.status();
     steps.push((
         "the daemon's start, until it answers".to_owned(),
         began.elapsed(),
@@ -160,4 +154,110 @@ fn the_daemon_starts_and_the_window_loads_quickly_on_a_large_store() {
         "{}",
         table(&steps)
     );
+}
+
+/// A daemon whose migrations take longer than a command waits for a daemon to start (#1677): the
+/// command that started it waits for it, says once that the store is being updated, and answers.
+#[test]
+fn a_command_waits_for_a_daemon_that_migrates_a_large_store() {
+    let slow = tempfile::tempdir().unwrap();
+    let slow = slow.path().join("slow");
+    std::fs::write(&slow, "").unwrap();
+    let user =
+        common::User::new().with_env("FLOTTILLE_TEST_SLOW_MIGRATION_FILE", slow.to_str().unwrap());
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    // A store of before #1659, small: the daemon plays a migration of a large one.
+    generated::write(
+        &state.join("flottille.db"),
+        &Sizes {
+            events: 2_000,
+            agents: 20,
+            runs: 20,
+            deliveries: 20,
+            workspaces: 20,
+            idle: 0,
+            ..SMALL
+        },
+    );
+
+    let began = Instant::now();
+    let output = user.run(&["status", "--json"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the command gave up: {said}");
+    assert!(
+        began.elapsed() > Duration::from_secs(10),
+        "the migration was not slow: {:?}",
+        began.elapsed()
+    );
+    assert_eq!(said.matches("Updating the store…").count(), 1, "{said}");
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(status.is_object(), "{status}");
+}
+
+/// `status --json` with a mark of the daemon updating its store already in the runtime folder,
+/// naming `pid`: its output, or `None` when it had not ended within 20 seconds.
+fn status_beside_a_mark(pid: u32) -> Option<std::process::Output> {
+    let user = common::User::new();
+    let runtime = user.path("runtime/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&runtime)
+        .unwrap();
+    std::fs::write(runtime.join("daemon.updating"), format!("{pid}\n")).unwrap();
+    let mut command = user
+        .command(&["status", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        if command.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() > deadline {
+            let _ = command.kill();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = command.wait_with_output().unwrap();
+    // Gone before the user's folder stops its daemon, which a command that waits would not.
+    let _ = std::fs::remove_file(runtime.join("daemon.updating"));
+    ended.then_some(output)
+}
+
+/// A mark a daemon killed while it migrated left, whose pid was taken since by a process that is
+/// no daemon (#1677): a command does not wait for it, it starts the daemon and answers.
+#[test]
+fn a_stale_mark_with_a_live_foreign_pid_does_not_make_a_command_wait() {
+    let mut foreign = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let output = status_beside_a_mark(foreign.id());
+    let _ = foreign.kill();
+    let _ = foreign.wait();
+    let output = output.expect("the command waited for a daemon that is not there");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("Updating the store…"), "{said}");
+}
+
+/// A mark whose daemon is gone is ignored: the command starts the daemon and answers.
+#[test]
+fn a_mark_whose_daemon_is_gone_is_ignored() {
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let output = status_beside_a_mark(pid).expect("the command waited for a daemon that is gone");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("Updating the store…"), "{said}");
 }

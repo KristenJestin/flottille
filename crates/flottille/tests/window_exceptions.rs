@@ -191,7 +191,10 @@ fn the_exception_is_listed_on_its_session_and_can_be_withdrawn(cx: &mut TestAppC
         !rows(&shown, cx).is_empty()
     });
     settle(cx);
-    assert_eq!(label(cx, "rail-exceptions-title").unwrap(), "Exceptions");
+    assert_eq!(
+        label(cx, "rail-exceptions-heading-title").unwrap(),
+        "Exceptions"
+    );
     assert_eq!(
         label(cx, &format!("exception-said-{agent}-force-push")).unwrap(),
         "Force-push its own branch"
@@ -228,7 +231,7 @@ fn the_exception_is_listed_on_its_session_and_can_be_withdrawn(cx: &mut TestAppC
     settle(cx);
 
     assert!(!present(cx, &format!("exception-said-{agent}-force-push")));
-    assert!(!present(cx, "rail-exceptions-title"));
+    assert!(!present(cx, "rail-exceptions-heading-title"));
     let listed = user
         .call("exception.list", json!({"session": agent}))
         .unwrap();

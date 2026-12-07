@@ -36,7 +36,7 @@ use gpui_kit::{
 use crate::actions::Answer;
 use crate::commands::spaced;
 use crate::conversation::VaultAsk;
-use crate::runs::rail_label;
+use crate::runs::{rail_fold, rail_section};
 use crate::session::{ApprovalCard, SessionPage};
 use crate::steps::{StepRow, StepTone};
 
@@ -226,6 +226,8 @@ pub struct Waiting {
     /// The pulsing dot of a request to judge.
     dot: Entity<StateIcon>,
     scroll: ScrollHandle,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    section_open: bool,
     /// The card the section is to scroll to, what of it, and when to measure it: once what makes
     /// it taller (a failure's line) has unfolded, never before.
     reveal: Option<(u64, Reveal, Instant)>,
@@ -252,6 +254,7 @@ impl Waiting {
             lingering: HashSet::new(),
             dot: cx.new(|cx| StateIcon::new(status, cx)),
             scroll: ScrollHandle::new(),
+            section_open: true,
             reveal: None,
             scrolling: None,
             _lit: None,
@@ -1098,6 +1101,9 @@ impl Render for Waiting {
             })
             .collect();
         let count = self.cards.len() + self.asks.len();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.section_open = open
+        });
         let section = div()
             .id("rail-waiting")
             .flex()
@@ -1106,32 +1112,30 @@ impl Render for Waiting {
             .border_color(p.line)
             .pt(space::SM)
             .child(
-                div()
-                    .id("rail-waiting-title")
-                    .aria_label("Waiting for you")
-                    .child(rail_label(
-                        "Waiting for you",
-                        (count > 0).then(|| {
-                            div()
-                                .mono(11.)
-                                .medium()
-                                .text_color(p.wait)
-                                .child(SharedString::from(count.to_string()))
-                                .into_any_element()
-                        }),
-                        cx,
-                    ))
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .id("rail-waiting-cards")
-                    .max_h(px(WAITING_HEIGHT))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    .children(cards),
+                rail_section(
+                    "rail-waiting-heading",
+                    "Waiting for you",
+                    self.section_open,
+                    toggle,
+                )
+                // Its count stays at its end, in the colour of what waits for the user.
+                .trailing(
+                    div()
+                        .mono(11.)
+                        .medium()
+                        .text_color(p.wait)
+                        .children((count > 0).then(|| SharedString::from(count.to_string()))),
+                )
+                .child(
+                    div()
+                        .id("rail-waiting-cards")
+                        .max_h(px(WAITING_HEIGHT))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .flex()
+                        .flex_col()
+                        .children(cards),
+                ),
             )
             .test_support();
         presence("rail-waiting-presence", present, section)

@@ -1,9 +1,15 @@
 # The command line
 
 `flottille` is a client of the daemon's socket (`docs/protocol.md`): every command asks the daemon
-what it needs, and starts it in the background when nobody listens. Nothing here reads Flottille's
-database. A desktop shell, a status bar or a script integrates Flottille through these commands,
-and an agent running outside Flottille drives it through [`flottille mcp`](#the-pilot-door).
+what it needs, and starts it in the background when nobody listens. It waits 10 seconds for the
+daemon to listen, and as long as the daemon migrates its store first (the first start after an
+update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
+the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
+error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
+Past the 5 minutes the command says the update of the store took too long, and where the daemon's
+log is. Nothing here reads Flottille's database. A desktop shell, a status bar or a script
+integrates Flottille through these commands, and an agent running outside Flottille drives it
+through [`flottille mcp`](#the-pilot-door).
 
 - **`--json`**: the commands that take it print the daemon's answer as one JSON object (the shape
   is the method's, in `docs/protocol.md`), and nothing else, on the standard output. Without it
@@ -1772,7 +1778,8 @@ The exception force-push is withdrawn: the rule stops agent ce034b165403 again.
 Opens the window, one more client of the daemon (`docs/design.md` §10): your projects, where their
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
-when the daemon goes away it connects again and catches up with the events it missed.
+when the daemon goes away it connects again and catches up with the events it missed. While the
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on
