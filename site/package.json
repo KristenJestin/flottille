@@ -21,7 +21,6 @@
     "test:screenshots": "playwright test tests/e2e/screenshots.spec.ts",
     "test:screenshots:update": "playwright test tests/e2e/screenshots.spec.ts --update-snapshots",
     "test:a11y": "playwright test tests/e2e/a11y.spec.ts",
-    "hooks:install": "sh scripts/install-git-hooks.sh",
     "test:demo": "vp test run src/demo",
     "tokens": "bun scripts/window-tokens.ts"
   },
