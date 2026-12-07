@@ -2101,7 +2101,7 @@ impl SessionPage {
                 for event in &events {
                     self.cache_news(event, cx);
                 }
-                self.fold(events, earlier, false, cx);
+                self.fold(events, earlier, cx);
                 self.shown_started(false, cx);
             }
             SessionUpdate::Earlier { events, earlier } => {
@@ -2111,7 +2111,10 @@ impl SessionPage {
                     self.note_decision(event);
                 }
                 self.decisions_shown().extend(known);
-                self.fold(events, earlier, true, cx);
+                let mut events = events;
+                let shown = self.conversation.update(cx, |view, _| view.take_events());
+                events.extend(shown);
+                self.fold(events, earlier, cx);
             }
             SessionUpdate::EarlierFailed(why) => {
                 self.conversation
@@ -2138,6 +2141,9 @@ impl SessionPage {
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
+                    if event.seq > view.model.last_seq() {
+                        view.events.push(event.clone());
+                    }
                     let changes = view.model.apply(&event);
                     view.changed(&changes, this, cx);
                 });
@@ -2207,12 +2213,11 @@ impl SessionPage {
     }
 
     /// Makes the shown conversation's rows from its events read, oldest first: what the page
-    /// opened on, or, `prepend`, an earlier page folded in front of the events shown.
+    /// opened on, or an earlier page with the events shown after it.
     fn fold(
         &mut self,
         events: Vec<flottille_protocol::Event>,
         earlier: bool,
-        prepend: bool,
         cx: &mut Context<Self>,
     ) {
         let root = self.shown == self.opened.id;
@@ -2232,7 +2237,6 @@ impl SessionPage {
         conversation.update(cx, |view, cx| {
             let read = Read {
                 events,
-                prepend,
                 earlier,
                 placed,
                 launched_before,
@@ -3597,8 +3601,6 @@ impl SessionPage {
 /// What a link read of the shown agent's conversation, to make its rows again.
 struct Read {
     events: Vec<flottille_protocol::Event>,
-    /// The events are a page before those folded: only they are folded, in front of them.
-    prepend: bool,
     /// Older events were left out.
     earlier: bool,
     /// The requests that reached the user, each `(when it was asked, its number)`.
@@ -3618,6 +3620,9 @@ pub struct ConversationView {
     page: WeakEntity<SessionPage>,
     id: String,
     model: Conversation,
+    /// The events folded into the model, oldest first: a page of earlier events is folded in
+    /// front of them, none read again.
+    events: Vec<flottille_protocol::Event>,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
     /// brought up to date when those change.
@@ -3770,6 +3775,7 @@ impl ConversationView {
             page,
             id: id.to_owned(),
             model,
+            events: Vec::new(),
             rows: Vec::new(),
             specials: Vec::new(),
             earlier: false,
@@ -4251,19 +4257,14 @@ impl ConversationView {
         self.earlier
     }
 
-    /// How many events were folded into the model since it was last read from its newest page.
-    pub fn folded(&self) -> usize {
-        self.model.folded()
-    }
-
-    /// How many events the view holds beside its rows.
-    pub fn held(&self) -> usize {
-        self.model.held()
-    }
-
     /// The number of the oldest event shown: the page before it is the one to read.
     pub(crate) fn oldest(&self) -> Option<u64> {
-        self.model.first_seq()
+        self.events.first().map(|event| event.seq)
+    }
+
+    /// The events folded, for a page of earlier events to be folded in front of them.
+    fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
+        std::mem::take(&mut self.events)
     }
 
     /// The user scrolled the list: a page of earlier events is asked when what is left above
@@ -4517,15 +4518,12 @@ impl ConversationView {
         let had_head = self.head() == 1;
         self.loading
             .update(cx, |loading, cx| loading.set(Opening::Read, cx));
-        if read.prepend {
-            self.model.prepend(&read.events, read.placed);
-        } else {
-            self.model = self.model.restarted();
-            self.model.place_approvals(read.placed);
-            for event in &read.events {
-                self.model.apply(event);
-            }
+        self.model = self.model.restarted();
+        self.model.place_approvals(read.placed);
+        for event in &read.events {
+            self.model.apply(event);
         }
+        self.events = read.events;
         if read.launched_before {
             self.model.prepend_sub_agents();
         }

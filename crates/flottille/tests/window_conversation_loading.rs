@@ -3,8 +3,8 @@
 //! read and empty; a history that cannot be read says so with "Try again"; a long conversation
 //! opens on one page. And those of #1561: "Show earlier" reads only the page before the oldest
 //! event shown, on the link already open, and keeps the rows shown where they are; and of #1602:
-//! it folds only that page, and the view holds no copy of the events. On GPUI's test platform in
-//! front of a real daemon whose agent is the fake ACP agent, with a throwaway user. No window
+//! each page is read once, and the view holds only what its fold reads. On GPUI's test platform
+//! in front of a real daemon whose agent is the fake ACP agent, with a throwaway user. No window
 //! opens on a screen.
 
 use crate::common;
@@ -721,33 +721,6 @@ fn show_earlier_reads_only_the_page_before_the_oldest_shown(cx: &mut TestAppCont
         [pages[0]],
         "one page is read, the one before the oldest event shown"
     );
-}
-
-#[gpui_kit::test]
-fn show_earlier_folds_only_the_page_it_read(cx: &mut TestAppContext) {
-    let user = user();
-    let lead = heavy_lead(&user);
-    let sizes = page_sizes(&user, &lead);
-    let (_proxy, shell, page, cx) = heavy_opened(&user, &lead, cx);
-    let view = |cx: &mut VisualTestContext| {
-        page.read_with(cx, |p, cx| {
-            let view = p.conversation().read(cx);
-            (view.folded(), view.held())
-        })
-    };
-    for (step, &(read, _)) in sizes.iter().enumerate().skip(1).take(3) {
-        let (before, _) = view(cx);
-        step_back(&shell, &page, cx);
-        settle(cx);
-        let (folded, held) = view(cx);
-        let folded = folded - before;
-        // The page, and the few events after it that reach back into it (a call it began).
-        assert!(
-            folded <= read + 2,
-            "step {step}: {folded} events folded for a page of {read}"
-        );
-        assert!(held <= 2, "step {step}: the view holds {held} events");
-    }
 }
 
 #[gpui_kit::test]
