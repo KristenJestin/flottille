@@ -16,7 +16,7 @@ use flottille_window::link::Connect;
 use flottille_window::state::AgentState;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
