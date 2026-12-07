@@ -4573,9 +4573,28 @@ mod tests {
             );
             let card = command_card(&answer).expect("a command's card");
             assert_eq!(card.run, "1a2b");
-            assert_eq!(card.lines, ["seeded"]);
+            assert_eq!(card.ending, Ending::Exited(0));
+            // An ended run's lines come from the run list, never from the answer.
+            assert!(card.lines.is_empty(), "{:?}", card.lines);
         }
         assert!(command_card("It runs now in the terminal.").is_none());
+    }
+
+    #[test]
+    fn a_running_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
+        for said in [
+            "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It ran in main until 14:02: what it changed may have changed under you.",
+        ] {
+            let answer = format!(
+                "{said}\nrun 1a2b: serve (`./serve.sh`) is running after 1.0 s\n\
+                 (lines 1-1 of 1)\nlistening"
+            );
+            let card = command_card(&answer).expect("a command's card");
+            assert_eq!(card.run, "1a2b");
+            assert_eq!(card.ending, Ending::Running);
+            assert_eq!(card.lines, ["listening"]);
+        }
     }
 
     #[test]
