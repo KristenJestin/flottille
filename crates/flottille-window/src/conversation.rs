@@ -1924,7 +1924,8 @@ impl Conversation {
             .for_each(|(at, _)| *at = moved(*at));
     }
 
-    /// The cards of the command that ended, still running, end: whether one is among the rows.
+    /// The cards of the command that ended, still running, end, as [`Conversation::command_ended`]
+    /// ends them (their lines come from the daemon's list): whether one is among the rows.
     fn end_card(&mut self, ended: &Ended) -> bool {
         let mut shown = false;
         for block in &mut self.blocks {
@@ -1938,7 +1939,6 @@ impl Conversation {
             if card.ending == Ending::Running {
                 card.ending = ended.ending;
                 card.seconds = ended.seconds;
-                card.lines = ended.lines.clone();
             }
         }
         shown
