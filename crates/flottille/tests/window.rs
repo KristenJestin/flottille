@@ -9711,9 +9711,105 @@ fn read_it_when_is_under_the_name_at_full_width(cx: &mut TestAppContext) {
         description.size.width, file.size.width,
         "the dialog's width"
     );
-    assert_eq!(name.size.width, file.size.width, "the name has it too");
+    assert!(
+        name.size.width <= gpui_design_system::space::SHORT_FIELD
+            && name.size.width < description.size.width,
+        "the name is short (#1705): {name:?} against {description:?}"
+    );
     let label = bounds_in_dialog("skill-description-label", cx);
     assert!(label.bottom() <= description.top(), "its label is above it");
+}
+
+/// The task dialog open to add one, the animations over.
+fn task_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    sections_of(shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    settle(cx);
+}
+
+/// The vault's dialog open to add an entry, the animations over.
+fn vault_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let page = open_settings(shell, cx);
+    choose_settings_tab("vault", cx);
+    let section = page.read_with(cx, |p, _| p.vault().clone());
+    until(shell, cx, "the entries are read", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("add-vault-entry", cx));
+    settle(cx);
+}
+
+/// A short field of a dialog `short` is at most `SHORT_FIELD` wide, narrower than its long
+/// field `long`.
+fn short_beside(short: &str, long: &str, cx: &mut VisualTestContext) {
+    let short_box = bounds_in_dialog(short, cx);
+    let long_box = bounds_in_dialog(long, cx);
+    assert!(
+        short_box.size.width <= gpui_design_system::space::SHORT_FIELD,
+        "{short} is as wide as what it holds: {short_box:?}"
+    );
+    assert!(
+        short_box.size.width < long_box.size.width,
+        "{short} is narrower than {long}: {short_box:?} against {long_box:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dialog_s_name_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    skill_dialog_with_description("", cx, &shell);
+    short_beside("skill-name", "skill-path-field", cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    task_dialog(&shell, cx);
+    short_beside("task-name", "task-line", cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    vault_dialog(&shell, cx);
+    short_beside("vault-name", "vault-secret", cx);
+    short_beside("vault-username", "vault-url", cx);
+}
+
+/// A long field of a dialog `long` spans the column of its modal `modal`: from its title's left
+/// edge to its close button's right one.
+fn at_full_width(long: &str, modal: &str, cx: &mut VisualTestContext) {
+    let long_box = bounds_in_dialog(long, cx);
+    let title = bounds_in_dialog(&format!("{modal}-title"), cx);
+    let close = bounds_in_dialog(&format!("{modal}-close"), cx);
+    let column = f32::from(close.right()) - f32::from(title.left());
+    assert!(
+        (f32::from(long_box.size.width) - column).abs() <= 1.0,
+        "{long} keeps the dialog's width: {long_box:?} in {column}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dialog_s_long_field_keeps_its_width(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    skill_dialog_with_description("", cx, &shell);
+    at_full_width("skill-description-field", "skill-modal", cx);
+    at_full_width("skill-path-field", "skill-modal", cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    task_dialog(&shell, cx);
+    at_full_width("task-line", "task-modal", cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    vault_dialog(&shell, cx);
+    for long in ["vault-secret", "vault-description", "vault-url"] {
+        at_full_width(long, "vault-modal", cx);
+    }
 }
 
 #[gpui_kit::test]
