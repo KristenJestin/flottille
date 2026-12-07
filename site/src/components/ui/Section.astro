@@ -1,0 +1,30 @@
+---
+/**
+ * A band of the page: a hairline on top, its padding, and the page container inside.
+ * `section` is the default rhythm, `feature` the feature blocks', `band` a thin strip
+ * on a tinted ground.
+ */
+interface Props {
+  id?: string;
+  size?: 'section' | 'feature' | 'band';
+  /** On the `<section>`. */
+  class?: string;
+  /** On the container inside. */
+  container?: string;
+}
+
+const { id, size = 'section', class: className, container } = Astro.props;
+
+const sizes = {
+  section: 'py-24 sm:py-32',
+  feature: 'py-20 sm:py-28',
+  band: 'bg-surface-2/40 py-10',
+};
+---
+
+<section id={id} class:list={['border-t border-border', sizes[size], className]}>
+  <slot name="backdrop" />
+  <div class:list={['container-page', container]}>
+    <slot />
+  </div>
+</section>

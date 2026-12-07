@@ -1,0 +1,56 @@
+---
+/**
+ * One idea of Flottille: its words on one side, a picture or a mock-up of the window
+ * (the slot) on the other; `reverse` swaps the sides on wide screens.
+ */
+import Label from './ui/Label.astro';
+import Section from './ui/Section.astro';
+
+interface Props {
+  id: string;
+  eyebrow: string;
+  title: string;
+  lead: string;
+  points: readonly { label: string; body: string }[];
+  reverse?: boolean;
+  footnote?: string;
+}
+
+const { id, eyebrow, title, lead, points, reverse = false, footnote } = Astro.props;
+---
+
+<Section id={id} size="feature" container="grid items-center gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16">
+  <div class:list={['flex flex-col gap-5', reverse && 'lg:order-2']} data-reveal>
+    <Label kind="eyebrow">{eyebrow}</Label>
+    <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-feature sm:leading-[1.12]">
+      {title}
+    </h2>
+    <p class="text-lead leading-relaxed text-pretty text-muted-foreground">{lead}</p>
+
+    <ul class="mt-2 flex flex-col gap-4">
+      {
+        points.map((point) => (
+          <li class="flex gap-3.5">
+            <span class="mt-[7px] size-2 shrink-0 rounded-full border-[1.5px] border-foreground/60" aria-hidden="true" />
+            <div class="min-w-0">
+              <h3 class="text-point font-medium">{point.label}</h3>
+              <p class="rich mt-1 text-point leading-relaxed text-muted-foreground" set:html={point.body} />
+            </div>
+          </li>
+        ))
+      }
+    </ul>
+
+    {
+      footnote && (
+        <p class="mt-2 border-l-2 border-border-strong pl-3 font-mono text-2xs leading-relaxed text-muted-foreground">
+          {footnote}
+        </p>
+      )
+    }
+  </div>
+
+  <div class:list={['min-w-0', reverse && 'lg:order-1']} data-reveal>
+    <slot />
+  </div>
+</Section>
