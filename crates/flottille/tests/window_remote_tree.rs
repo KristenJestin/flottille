@@ -542,6 +542,63 @@ fn the_pilot_s_page_answers_a_question_of_a_launch_of_another_machine(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_launched_session_of_another_machine_s_request_is_answered_here(cx: &mut TestAppContext) {
+    // The launch on server asks to read `.env`: a call held there for the user.
+    let (_hub, pc, server) = pc_and_server();
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+            {"say": "I asked to read it."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let waiting = || {
+        server.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agent"] == agent.as_str() && r["tool"] == "fs_read")
+            .and_then(|r| r["number"].as_u64())
+    };
+    eventually("its call is held on server", || waiting().is_some());
+    let number = waiting().unwrap();
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    cx.update(|window, cx| window.click(format!("rail-remote-{agent}-row"), cx));
+    until(&shell, cx, "its conversation in its pilot's page", |cx| {
+        showing(&shell, cx).is_some_and(|(page, shown)| page == pilot && shown != pilot)
+            && conversation_rows(&shell, cx) > 0
+    });
+
+    // Its request is on its page as any request: its line, and its card with its actions.
+    let allow = gpui_kit::ElementId::Name(format!("allow-{number}").into());
+    until(&shell, cx, "its request's line and card", |cx| {
+        present(
+            cx,
+            gpui_kit::ElementId::Name(format!("approval-line-{number}").into()),
+        ) && present(cx, allow.clone())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(allow.clone(), cx));
+    eventually("server answered it", || waiting().is_none());
+    let decided = server
+        .user
+        .call("approval.list", json!({"tree": agent}))
+        .unwrap();
+    assert_eq!(
+        decided["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["number"] == number)
+            .map(|r| r["decision"].clone()),
+        Some(json!("once")),
+        "{decided}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_refused_stop_of_a_launch_of_another_machine_is_said_in_its_launcher_s_page(
     cx: &mut TestAppContext,
 ) {
