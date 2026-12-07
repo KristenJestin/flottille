@@ -5824,7 +5824,7 @@ fn a_name_that_is_not_a_binary_name_is_never_passed_on() {
 }
 
 #[test]
-fn the_unit_tests_of_a_small_crate_run_when_no_binary_is_selected() {
+fn the_unit_tests_of_a_crate_run_when_its_src_changes() {
     let base = [
         "crates/flottille-core/src/lib.rs",
         "crates/flottille-protocol/src/lib.rs",
@@ -5847,15 +5847,31 @@ fn the_unit_tests_of_a_small_crate_run_when_no_binary_is_selected() {
     );
 }
 
+/// #991 changed the window's `conversation.rs` and broke one of its unit tests: its pull request
+/// was green, dev went red (#1678).
 #[test]
-fn the_unit_tests_do_not_run_beside_a_binary_nor_for_a_big_crate_nor_for_a_crate_with_no_library() {
-    let base = [
+fn a_change_to_the_window_source_selects_its_unit_tests() {
+    let base = ["crates/flottille-window/src/lib.rs"];
+    assert_eq!(
+        selected_tests(
+            &base,
+            &["crates/flottille-window/src/conversation.rs"],
+            &[],
+            ""
+        ),
+        "-p flottille-window --lib"
+    );
+}
+
+#[test]
+fn the_unit_tests_run_beside_the_selected_binaries() {
+    let mut base = grouped_crate();
+    base.extend([
         "crates/flottille-core/src/lib.rs",
-        "crates/flottille/src/lib.rs",
         "crates/flottille-window/src/lib.rs",
-        "crates/flottille-fake-gh/src/main.rs",
-    ];
-    // A binary is selected (by a file, or by the description): the crates' unit tests are not.
+        "crates/flottille-protocol/tests/words.rs",
+    ]);
+    // Each binary's crate is named, so that `--lib` builds the changed crates' libraries only.
     assert_eq!(
         selected_tests(
             &base,
@@ -5866,22 +5882,45 @@ fn the_unit_tests_do_not_run_beside_a_binary_nor_for_a_big_crate_nor_for_a_crate
             &[],
             ""
         ),
-        "--test families"
+        "-p flottille-core --lib --test families"
     );
+    // A grouped file is filtered: the unit tests are in the filter too.
+    assert_eq!(
+        selected_tests(
+            &base,
+            &[
+                "crates/flottille-window/src/conversation.rs",
+                "crates/flottille/tests/window_conversation.rs"
+            ],
+            &[],
+            ""
+        ),
+        "-p flottille -p flottille-window --lib --test group_window_session -E \
+binary(=group_window_session)&(test(/^window_conversation::/))|package(=flottille-window)&kind(lib)"
+    );
+    // The description's binaries: their crates are found by their files.
     assert_eq!(
         selected_tests(
             &base,
             &["crates/flottille-core/src/lib.rs"],
             &[],
-            "Tests: release"
+            "Tests: group_agents words"
         ),
-        "--test release"
+        "-p flottille -p flottille-core -p flottille-protocol --lib --test group_agents --test words"
     );
-    // flottille and the window are too big to build for their unit tests alone; a fake has no
-    // library.
+}
+
+#[test]
+fn the_unit_tests_do_not_run_for_flottille_nor_for_a_crate_with_no_library() {
+    let base = [
+        "crates/flottille/src/main.rs",
+        "crates/flottille-fake-gh/src/main.rs",
+    ];
+    // flottille is a binary, whose unit tests the guards run on every pull request; a fake has
+    // no library.
     for path in [
+        "crates/flottille/src/main.rs",
         "crates/flottille/src/lib.rs",
-        "crates/flottille-window/src/lib.rs",
         "crates/flottille-fake-gh/src/main.rs",
     ] {
         assert_eq!(selected_tests(&base, &[path], &[], ""), "", "{path}");
