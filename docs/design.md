@@ -1307,7 +1307,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   last exchange (the later of the last message the user gave it and the end of its root's last
   turn, its creation before either: the session that last had one on top. Work done during a turn
   never moves a row, so two sessions working at once keep their places; a state is drawn by the
-  row's mark, never by reordering, with one exception: a root blocked by someone else, below). There is no row for `main` nor for a workspace: workspaces live on the project
+  row's mark, never by reordering, a root blocked by someone else included, below: no row of the
+  sidebar moves by itself, rows are reordered only by what the user does, #1694). There is no row for `main` nor for a workspace: workspaces live on the project
   page, and one with no session is not in the sidebar. A session is titled by the title its agent
   gives it in its first turn (`session_title`, 3 to 8 words, `docs/tools.md`, "The session's
   title") or the user gives it (`Rename…` in its row's "⋯" menu and its header, a dialog with a
@@ -1860,13 +1861,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   review of #123` (the words alone on the line, in the `away` ink, cut with an ellipsis inside
   the row and whole in a tooltip, fading as they change; a row that stops waiting gets its usual
   line 2 back, the words swapped by a fade). A blocked **root** stays a plain, visible row of its
-  project, moved to the foot of the project's sessions: after the others, which keep their
-  order, and the blocked ones in the order the project has them. There is no group, no fold and
-  no count for it, and nothing of it is kept with the sidebar's folds. The row slides into the
-  foot as the session becomes blocked and back to its place when the wait ends, the way a row
-  moves in any list. It is the one state that moves a row, and only at rest, never during a turn:
-  what the user waits on someone else for is out of the way of what needs them, and it comes back
-  by itself when its subscription fires (the agent takes a turn) or the person answers. A folded
+  project and keeps its place there (#1694, replacing the move to the foot of #1530): a session
+  at rest between two turns may still be the one the user works in (its dev servers running), and
+  no row of the sidebar moves by itself; rows are reordered only by what the user does. There is
+  no group, no fold and no count for it, and nothing of it is kept with the sidebar's folds. Its
+  mark and its line 2 say the wait, changing with the kit's motion (a cross-fade), and it stops
+  waiting by itself when its subscription fires (the agent takes a turn) or the person answers. A folded
   project shows its strongest mark: needs you, then a failure, running, waiting, and last the
   person of a blocked session, which never counts as needing the user. A **led** session that is
   blocked stays under its pilot, which speaks for it, and a blocked root that leads a live
