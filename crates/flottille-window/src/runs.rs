@@ -20,9 +20,9 @@ use flottille_core::ansi;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{MODAL, Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing, fade,
-    fold_frame, hoverable, icon, palette, presence, section_label, space, tipped, tipped_when_cut,
-    toast, turning,
+    Button, Group, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing,
+    fade, fold_frame, hoverable, icon, palette, presence, space, tipped, tipped_when_cut, toast,
+    turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -767,6 +767,8 @@ pub struct CommandList {
     ended: Listing<CommandRow>,
     /// The `N ended` row is open.
     open_ended: bool,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    pub(crate) open: bool,
     fold: EndedFold,
     /// How many ended runs the row last said, drawn while it folds away.
     ended_said: usize,
@@ -797,6 +799,7 @@ impl CommandList {
             running: Listing::default(),
             ended: Listing::default(),
             open_ended: false,
+            open: true,
             fold: EndedFold::new(),
             ended_said: 0,
             names: HashMap::new(),
@@ -1211,18 +1214,10 @@ impl Render for CommandList {
                 }),
         );
         // Run a task comes and goes with the project's tasks.
-        let picker = Some(
-            presence(
-                "rail-run-task-shown",
-                !self.tasks.is_empty(),
-                // The presence frame is as wide as the row: the button goes to its end.
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .child(self.run_picker(cx)),
-            )
-            .into_any_element(),
+        let picker = presence(
+            "rail-run-task-shown",
+            !self.tasks.is_empty(),
+            self.run_picker(cx),
         );
         // Switching the agent shown fades the other's runs in.
         let body = div()
@@ -1241,6 +1236,9 @@ impl Render for CommandList {
                     .test_support()
             }))
             .into_any_element();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-runs")
             .flex()
@@ -1250,17 +1248,14 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-runs-title")
-                    .aria_label("Runs")
-                    .child(rail_label("Runs", picker, cx))
-                    .test_support(),
+                rail_section("rail-runs-heading", "Runs", self.open, toggle)
+                    .trailing(picker)
+                    .child(changing(
+                        "rail-runs-body",
+                        self.agent.clone().unwrap_or_default(),
+                        move |_| body,
+                    )),
             )
-            .child(changing(
-                "rail-runs-body",
-                self.agent.clone().unwrap_or_default(),
-                move |_| body,
-            ))
             .test_support();
         // Before the first listing the section is a skeleton: a run's row, its mark, its line and
         // what it says under it, each bar of its text's size in a line of its height; it folds
@@ -1315,15 +1310,36 @@ impl Render for CommandList {
     }
 }
 
-/// A rail section's title row: 32 px, its label in small capitals, and what goes on its right.
-pub fn rail_label(text: &str, right: Option<AnyElement>, cx: &App) -> impl IntoElement {
-    div()
-        .h(px(32.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(section_label(text, cx))
-        .children(right)
+/// A section of the rail under its heading, which folds it: 32 px, its chevron, its name in small
+/// capitals and its count at the same edge for every section, a control at its end
+/// ([`Group::trailing`]). `<id>` is the heading, `<id>-title` its name (#1690).
+pub fn rail_section(
+    id: &'static str,
+    title: &'static str,
+    open: bool,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Group {
+    Group::new(id, title, 0)
+        .kept()
+        .header_height(px(32.))
+        .open(open)
+        .on_toggle(on_toggle)
+}
+
+/// What a click on a section's heading does: `set` keeps whether it is open on `entity`, which
+/// draws it again.
+pub fn rail_fold<T: 'static>(
+    entity: WeakEntity<T>,
+    set: fn(&mut T, bool),
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+    move |open, _, cx| {
+        entity
+            .update(cx, |this, cx| {
+                set(this, open);
+                cx.notify();
+            })
+            .ok();
+    }
 }
 
 /// The detail of one run, in the drawer that slides in from the right: what it runs, where, who

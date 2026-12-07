@@ -1238,17 +1238,14 @@ impl Answers {
     pub async fn next(&mut self) -> Option<Result<Value, LinkError>> {
         let frame = match self.frames.next(FRAME_LIMIT).await? {
             Ok(frame) => frame,
-            Err(Failure::Closed(reason)) => {
-                return Some(Err(LinkError::Closed(format!(
-                    "{} closed the link: {reason}",
-                    self.name
-                ))));
+            Err(Unanswered::TurnedAway) => {
+                return Some(Err(LinkError::TurnedAway(self.name.clone())));
             }
-            Err(Failure::Lost(why)) => {
-                return Some(Err(LinkError::Closed(format!(
-                    "the link to {} was lost: {why}",
-                    self.name
-                ))));
+            Err(unanswered) => {
+                return Some(Err(LinkError::Closed(match unanswered.failure() {
+                    Failure::Closed(reason) => format!("{} closed the link: {reason}", self.name),
+                    Failure::Lost(why) => format!("the link to {} was lost: {why}", self.name),
+                })));
             }
         };
         Some(match serde_json::from_slice::<Value>(&frame) {

@@ -2,15 +2,18 @@
 //! in weighted tokens, the cost per merged task and the cost of a review (#1643). The period (7,
 //! 30 or 90 days) and the project (all or one) are chosen at the top; the cost per merged task
 //! with its counts and the cost of a review, then the weighted tokens by day, by model, by tuning
-//! and by purpose, each a row with a meter, and the costliest sessions, each opening its session.
+//! and by purpose, each a row with a meter, the costliest sessions, each opening its session, and
+//! the tool calls refused and failed each week (#998), so that a rule's effect can be seen.
 //! The window computes nothing: each number is the daemon's (`usage.stats`), read, in one call,
 //! when the tab is first shown, when the period or the project changes, and on Check again.
 //!
 //! What moves: the sections enter staggered; each part waits for its read behind its skeleton
 //! (`awaiting`); the period's highlight slides (`Segmented`); the rows of a split unfold
-//! staggered, fold away and slide as the period changes (`Listing`); a number or a meter whose
+//! staggered, fold away and slide as the period changes (`Listing`), a week's row of the calls
+//! too; a number or a meter whose
 //! reading changed fades back in (`changing`), the meters growing in as they are drawn; the line
-//! about projects with no forge unfolds and folds away (`presence_of`); the buttons, the select
+//! about projects with no forge and the line of a period with no refused call unfold and fold away
+//! (`presence_of`); the buttons, the select
 //! and a session's row are the kit's (their hover and press fade).
 
 use gpui_design_system::{
@@ -71,6 +74,13 @@ struct Part {
     others: Option<u64>,
 }
 
+/// A week of tool calls refused and failed, as the daemon counted them.
+#[derive(Clone, Debug, PartialEq)]
+struct Week {
+    refused: u64,
+    failed: u64,
+}
+
 pub struct UsageSection {
     shell: ShellOf,
     started: bool,
@@ -83,6 +93,8 @@ pub struct UsageSection {
     /// The last answer.
     read: Option<Result<Value, String>>,
     rows: [Listing<Part>; 5],
+    /// The weeks of refused and failed calls, the newest first.
+    weeks: Listing<Week>,
 }
 
 impl UsageSection {
@@ -95,6 +107,7 @@ impl UsageSection {
             reading: 0,
             read: None,
             rows: Default::default(),
+            weeks: Listing::default(),
         }
     }
 
@@ -478,6 +491,102 @@ impl UsageSection {
             .into_any_element()
     }
 
+    /// The tool calls refused and failed each week, the newest first (#549's "Measured").
+    fn calls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let mut weeks: Vec<(String, Week)> = self
+            .stats()
+            .and_then(|stats| stats["calls"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|week| {
+                (
+                    week["week"].as_str().unwrap_or_default().to_owned(),
+                    Week {
+                        refused: week["refused"].as_u64().unwrap_or_default(),
+                        failed: week["failed"].as_u64().unwrap_or_default(),
+                    },
+                )
+            })
+            .collect();
+        weeks.reverse();
+        self.weeks.sync(weeks.clone(), now, reduce);
+        let drawn: Vec<_> = self
+            .weeks
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        let mut list = ListCard::new("usage-calls-list");
+        for (week, placement, counts) in drawn {
+            let id = format!("usage-calls-{week}");
+            let amount = {
+                let id = format!("{id}-value");
+                changing(
+                    ElementId::Name(format!("{id}-change").into()),
+                    (counts.refused + counts.failed).to_string(),
+                    move |text| {
+                        div()
+                            .id(ElementId::Name(id.into()))
+                            .aria_label(text.clone())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(text)
+                            .test_support()
+                            .into_any_element()
+                    },
+                )
+            };
+            let row = ListRow::new(
+                ElementId::Name(id.clone().into()),
+                format!("Week of {week}"),
+            )
+            .line(format!(
+                "{} refused, {} failed",
+                counts.refused, counts.failed
+            ))
+            .trailing(amount);
+            list = list.item(ElementId::Name(format!("{id}-item").into()), placement, row);
+        }
+        let empty = self.weeks.is_empty();
+        Section::new("usage-calls", "Refused and failed calls")
+            .count(weeks.len().to_string())
+            .sentence(
+                "Tool calls of the agents that were refused or failed, each week, the newest \
+                 first: the effect of a project's rule shows here. The first and the last week \
+                 count only their days in the period.",
+            )
+            .child(awaiting(
+                "usage-calls-awaiting",
+                self.read.is_none(),
+                Skeleton::new("usage-calls-skeleton").h(px(120.)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(presence_of(
+                        "usage-calls-empty-presence",
+                        empty.then(|| {
+                            SharedString::from("No call was refused or failed in this period.")
+                        }),
+                        move |line| {
+                            div()
+                                .id("usage-calls-empty")
+                                .aria_label(line.clone())
+                                .text_size(px(13.))
+                                .text_color(p.mute)
+                                .child(line)
+                                .test_support()
+                                .into_any_element()
+                        },
+                    ))
+                    .child(presence("usage-calls-list-presence", !empty, list)),
+            ))
+            .into_any_element()
+    }
+
     fn period(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let segmented = Segmented::new("usage-period", "Period", PERIODS, self.period).on_choose(
@@ -583,6 +692,7 @@ impl Render for UsageSection {
         for at in 0..SPLITS.len() {
             blocks.push(self.split(at, cx));
         }
+        blocks.push(self.calls(cx));
         div()
             .id("usage")
             .flex()

@@ -250,6 +250,24 @@ pub fn filters_on(paths: &Paths) -> bool {
     read(paths).map_or(true, |settings| settings.filters)
 }
 
+/// The optimisations on now for an agent of `provider`, as a turn records them in `tuning`
+/// (`docs/usage.md`, "What was on"): `filters`, `outline`, and `unchanged` when its provider can
+/// be told so.
+pub fn tuning(paths: &Paths, provider: &str) -> String {
+    flottille_core::usage::tuning(
+        [
+            (filters_on(paths), "filters"),
+            (offers_outline(paths), "outline"),
+            (
+                says_unchanged(paths) && crate::files::told_unchanged(provider),
+                "unchanged",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name)),
+    )
+}
+
 /// How many bytes of text a result may hold now and still go to the agent whole: a tool that
 /// pages its own output sizes its page to it. The limit less what a page says of itself.
 pub fn page_room(paths: &Paths) -> usize {

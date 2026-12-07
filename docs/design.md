@@ -99,7 +99,10 @@ child, and a child never asks the user anything: what it needs goes to its paren
   file system with the client except paths the user typed.
 - **Store**: SQLite (bundled), one file. Agents' conversations (the ACP events), tool calls,
   approvals, deliveries, sessions, projects, workspaces, steps, command runs, and every pull
-  request and ticket of the projects (`items.md`).
+  request and ticket of the projects (`items.md`). It keeps everything, and stays fast whatever
+  its size because every read the window causes goes through an index, never through the whole
+  log nor JSON read from it: the events by name (`events_by_name`), an agent's events by name
+  (the name kept beside them in `agent_events`).
 - **Events**: everything that changes emits an event on the bus; `flottille watch` prints them,
   the window renders them. The event names and fields are a documented contract (`docs/events.md`,
   written with the code). Every event has a sequence number and is stored: a client that drops
@@ -483,7 +486,9 @@ or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel t
 the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
 closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
-and how many are open; a click unfolds it, kept with the page as the rail's other folds are), and
+and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
+section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
+others open at first, #1690), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
