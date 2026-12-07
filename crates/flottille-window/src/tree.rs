@@ -2038,8 +2038,7 @@ pub struct SessionRow {
     /// The project it belongs to, said in the "Ended" group where projects are mixed; a row with
     /// none is a live one, which says its place on a second line.
     scope: Option<SharedString>,
-    /// Whether it waits for someone else: its project sorts it at the foot, and says who on its
-    /// second line.
+    /// Whether it waits for someone else: it says who on its second line.
     blocked: bool,
     /// Where it works: `main`, or a workspace.
     place: Place,

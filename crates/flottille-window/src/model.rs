@@ -1778,31 +1778,14 @@ impl Snapshot {
 
     /// The live sessions of one row of `project`: this machine's alone on the row of the project
     /// with no settings file (`gone`), and the others' on the group of that name, which has none
-    /// of this machine's while this machine's is that row. The ones that wait on someone else
-    /// come last, in the order the project has them: a blocked session stays a row of its
-    /// project, at its foot, and goes back to its place when the wait ends.
+    /// of this machine's while this machine's is that row. A session blocked by someone else keeps
+    /// its place: no row moves by itself (#1694).
     pub fn level_sessions(&self, project: &str, gone: bool) -> Vec<&Session> {
         let twin = self.is_gone_here(project);
-        let (blocked, mut sessions): (Vec<&Session>, Vec<&Session>) = self
-            .live_sessions_of(project)
+        self.live_sessions_of(project)
             .into_iter()
             .filter(|session| !twin || self.is_here(session) == gone)
-            .partition(|session| self.blocked_apart(session));
-        sessions.extend(blocked);
-        sessions
-    }
-
-    /// Whether `session` goes to its project's foot: a root no agent
-    /// leads, blocked by someone else, that leads no live session. A led one stays under its
-    /// pilot, which speaks for it; a pilot stays with the sessions it leads.
-    pub fn blocked_apart(&self, session: &Session) -> bool {
-        session.blocked.is_some()
-            && session.pilot.is_none()
-            && !self
-                .sessions
-                .iter()
-                .chain(&self.elsewhere)
-                .any(|led| !led.ended && led.pilot.as_deref() == Some(session.id.as_str()))
+            .collect()
     }
 
     /// The sessions that ended, whatever their project and their machine, the most recent end
