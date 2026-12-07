@@ -1150,9 +1150,11 @@ const MIGRATIONS: &[&str] = &[
 ",
     "
     -- An agent's event's name, beside it: its last event of a name (its last question, its last
-    -- report) is found without reading each of its events.
+    -- report) is found without reading each of its events. A row whose event is gone (a store
+    -- edited by hand, foreign keys off) keeps an empty name rather than stop the migration.
     ALTER TABLE agent_events ADD COLUMN name TEXT NOT NULL DEFAULT '';
-    UPDATE agent_events SET name = (SELECT e.name FROM events e WHERE e.seq = agent_events.seq);
+    UPDATE agent_events SET name = coalesce(
+        (SELECT e.name FROM events e WHERE e.seq = agent_events.seq), '');
     CREATE INDEX agent_events_by_name ON agent_events (agent, name, seq);
 ",
 ];
