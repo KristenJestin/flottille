@@ -1231,8 +1231,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   Add project choosing which, without anything else switching: the list stays this machine's, each
   machine has its own connections, kept open, and a page of another machine reads that machine
   only, `docs/remote.md`, "Built (#1271)"). **Each project row says where it lives**: with
-  another machine paired, a mark after its name for every machine that has it (at the end of the row,
-  before the row's own mark of what it holds), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
+  another machine paired, a mark after its name for every machine that has it (the last
+  thing of the row, at its right edge, after the row's own mark of what it holds, which unfolds and
+  folds away to their left: the machine icons stay in one column down the list, #1697), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
   included; hovering a mark says `server · online`, `server · offline since 14:02` or `pc · this
   machine`. **A machine's mark** is one component of the kit (`MachineMark`), drawn at three
   sizes (a group's heading 16 px, a project's row 14 px, a session's second line 12 px): the
