@@ -1625,7 +1625,7 @@ As built (#818):
   faint, and a title the user gave first with the key under it (#1488). A session blocked by
   someone else is said as in the window (`design.md` §10, "Blocked by others", #1478): the person's
   mark in the `away` ink, `waits for Maya · review of #12` on its second line, the row keeping its
-  place in its project (no group of its own; no row moves by itself, #1694); its page says under the top bar whom it waits for, since when, and that it comes
+  place in its project (no group of its own; no state moves a row, #1694); its page says under the top bar whom it waits for, since when, and that it comes
   back by itself. **Machines**: their state, their agents, their slots.
   The app opens on Needs you; a notification opens its session.
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the

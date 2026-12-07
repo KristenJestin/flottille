@@ -1307,8 +1307,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   last exchange (the later of the last message the user gave it and the end of its root's last
   turn, its creation before either: the session that last had one on top. Work done during a turn
   never moves a row, so two sessions working at once keep their places; a state is drawn by the
-  row's mark, never by reordering, a root blocked by someone else included, below: no row of the
-  sidebar moves by itself, rows are reordered only by what the user does, #1694). There is no row for `main` nor for a workspace: workspaces live on the project
+  row's mark, never by reordering: no state moves a row, and a root blocked by someone else keeps
+  its place, below, #1694; the order stays by last exchange, so a session whose turn ends rises). There is no row for `main` nor for a workspace: workspaces live on the project
   page, and one with no session is not in the sidebar. A session is titled by the title its agent
   gives it in its first turn (`session_title`, 3 to 8 words, `docs/tools.md`, "The session's
   title") or the user gives it (`Rename…` in its row's "⋯" menu and its header, a dialog with a
@@ -1863,14 +1863,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   line 2 back, the words swapped by a fade). A blocked **root** stays a plain, visible row of its
   project and keeps its place there (#1694, replacing the move to the foot of #1530): a session
   at rest between two turns may still be the one the user works in (its dev servers running), and
-  no row of the sidebar moves by itself; rows are reordered only by what the user does. There is
+  no state moves a row; the order stays by last exchange, as for any session. There is
   no group, no fold and no count for it, and nothing of it is kept with the sidebar's folds. Its
   mark and its line 2 say the wait, changing with the kit's motion (a cross-fade), and it stops
   waiting by itself when its subscription fires (the agent takes a turn) or the person answers. A folded
   project shows its strongest mark: needs you, then a failure, running, waiting, and last the
   person of a blocked session, which never counts as needing the user. A **led** session that is
-  blocked stays under its pilot, which speaks for it, and a blocked root that leads a live
-  session stays in its project with the sessions it leads, its mark saying it is blocked. The
+  blocked stays under its pilot, which speaks for it. The
   page of a blocked session says nothing above its composer and nothing in its header (title and
   place only): its Workspace section, in the right panel, holds a ticket line under the
   workspace's (the key, its title or what it is about, and an icon button `Open <key>`) and,
