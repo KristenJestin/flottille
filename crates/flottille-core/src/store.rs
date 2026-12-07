@@ -1148,6 +1148,15 @@ const MIGRATIONS: &[&str] = &[
     -- made by hand before this migration.
     CREATE INDEX IF NOT EXISTS events_by_name ON events (name, seq);
 ",
+    "
+    -- An agent's event's name, beside it: its last event of a name (its last question, its last
+    -- report) is found without reading each of its events. A row whose event is gone (a store
+    -- edited by hand, foreign keys off) keeps an empty name rather than stop the migration.
+    ALTER TABLE agent_events ADD COLUMN name TEXT NOT NULL DEFAULT '';
+    UPDATE agent_events SET name = coalesce(
+        (SELECT e.name FROM events e WHERE e.seq = agent_events.seq), '');
+    CREATE INDEX agent_events_by_name ON agent_events (agent, name, seq);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2149,7 +2158,7 @@ impl Store {
     pub fn last_agent_events(&self, agent: &str, name: &str, limit: usize) -> Result<Vec<Event>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
-             WHERE a.agent = ?1 AND e.name = ?2 ORDER BY a.seq DESC LIMIT ?3",
+             WHERE a.agent = ?1 AND a.name = ?2 ORDER BY a.seq DESC LIMIT ?3",
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
@@ -2166,7 +2175,7 @@ impl Store {
     ) -> Result<Option<u64>> {
         Ok(self.connection.query_row(
             "SELECT max(e.seq) FROM agent_events a JOIN events e ON e.seq = a.seq \
-             WHERE a.agent = ?1 AND e.name = ?2 AND json_extract(e.data, '$.number') = ?3 \
+             WHERE a.agent = ?1 AND a.name = ?2 AND json_extract(e.data, '$.number') = ?3 \
              AND (?4 IS NULL OR json_extract(e.data, '$.held_by') = ?4)",
             params![agent, name, number, held_by],
             |row| row.get(0),
@@ -2187,16 +2196,19 @@ impl Store {
     /// `agent.released`, `agent.requests_said` and `agent.questions_said`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
+    /// Of each agent's events, the last one written is read: a conversation of any length is
+    /// not walked.
     pub fn last_activity_of(&self, agents: &[String]) -> Result<Option<u64>> {
         Ok(self.connection.query_row(
             "WITH tree(id) AS (SELECT value FROM json_each(?1)) \
              SELECT max(at) FROM ( \
                SELECT max(created_at, coalesce(active_at, 0), coalesce(exchanged_at, 0)) AS at \
                  FROM agents WHERE id IN tree \
-               UNION ALL SELECT max(e.at) FROM agent_events a JOIN events e ON e.seq = a.seq \
-                 WHERE a.agent IN tree \
-                 AND e.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
+               UNION ALL SELECT (SELECT e.at FROM agent_events a JOIN events e ON e.seq = a.seq \
+                 WHERE a.agent = tree.id \
+                 AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said') \
+                 ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
                UNION ALL SELECT max(started_at, coalesce(ended_at, 0)) FROM runs \
@@ -6086,8 +6098,8 @@ fn append_agent_event(
 ) -> Result<Event> {
     let event = append_event(connection, name, data)?;
     connection.execute(
-        "INSERT INTO agent_events (seq, agent) VALUES (?1, ?2)",
-        params![event.seq, agent],
+        "INSERT INTO agent_events (seq, agent, name) VALUES (?1, ?2, ?3)",
+        params![event.seq, agent, name],
     )?;
     if name == "agent.turn_ended" {
         connection.execute(
@@ -6461,8 +6473,19 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     }
     transaction.pragma_update(None, "user_version", MIGRATIONS.len())?;
     transaction.commit()?;
+    // A migration of a large store (an index over millions of events) went through the WAL,
+    // which SQLite never shrinks by itself: it is given back once, before anything else runs.
+    if applied < MIGRATIONS.len() {
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     Ok(())
 }
+
+#[cfg(any(test, feature = "generated-store"))]
+pub mod generated;
+
+#[cfg(test)]
+mod large;
 
 #[cfg(test)]
 mod tests {
@@ -6677,7 +6700,10 @@ mod tests {
     #[test]
     fn a_store_whose_events_were_indexed_by_hand_is_migrated() {
         let mut connection = Connection::open_in_memory().unwrap();
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("events_by_name ON events"))
+            .unwrap();
         let transaction = connection.transaction().unwrap();
         for migration in &MIGRATIONS[..before] {
             transaction.execute_batch(migration).unwrap();
@@ -6691,6 +6717,52 @@ mod tests {
             .unwrap();
         let store = Store::prepare(connection).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    }
+
+    /// A store edited by hand (`sqlite3` checks no foreign key) may hold an agent's event whose
+    /// event is gone: the migration naming the agents' events still goes through, and the store
+    /// opens.
+    #[test]
+    fn a_store_with_an_agent_event_whose_event_is_gone_is_migrated() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("agent_events ADD COLUMN name"))
+            .unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, instructions, tools) \
+                 VALUES ('a1', 'claude', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]');
+                 INSERT INTO events (seq, at, name, data) VALUES (1, 0, 'agent.message', '{}');
+                 INSERT INTO agent_events (seq, agent) VALUES (1, 'a1'), (2, 'a1');",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        let names: Vec<(u64, String)> = store
+            .connection
+            .prepare("SELECT seq, name FROM agent_events ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![(1, "agent.message".to_owned()), (2, String::new())]
+        );
     }
 
     #[test]
