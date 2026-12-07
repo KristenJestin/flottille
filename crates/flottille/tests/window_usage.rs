@@ -402,3 +402,77 @@ fn a_session_that_comes_into_the_usage_tab_unfolds(cx: &mut TestAppContext) {
     assert!(start < whole, "it is there at once: {start:?} of {whole:?}");
     assert!(part > start && part < whole, "unfolding: {part:?}");
 }
+
+/// A tool call of the agent `a1` that ended `outcome`, `ago` milliseconds ago, as the daemon
+/// records it (`docs/events.md`, `agent.tool_served`).
+fn served(user: &User, outcome: &str, ago: u64) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let data = json!({"agent": "a1", "tool": "run", "outcome": outcome});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.tool_served', ?2)",
+            rusqlite::params![now() - ago, data.to_string()],
+        )
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    // This week, seconds ago: two refused, one failed, and a call that passed. Two weeks ago:
+    // one refused.
+    served(&user, "refused", 1000);
+    served(&user, "refused", 2000);
+    served(&user, "failed", 3000);
+    served(&user, "ok", 4000);
+    served(&user, "refused", 14 * 24 * 3_600_000);
+    let said = user.call("usage.stats", json!({"by": "model"})).unwrap();
+    let weeks = said["calls"].as_array().unwrap().clone();
+    assert_eq!(weeks.len(), 2, "{weeks:?}");
+    let (old, new) = (&weeks[0], &weeks[1]);
+    assert_eq!(
+        (old["refused"].as_u64(), old["failed"].as_u64()),
+        (Some(1), Some(0))
+    );
+    assert_eq!(
+        (new["refused"].as_u64(), new["failed"].as_u64()),
+        (Some(2), Some(1))
+    );
+    let (old, new) = (
+        old["week"].as_str().unwrap().to_owned(),
+        new["week"].as_str().unwrap().to_owned(),
+    );
+
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-calls-title").as_deref(),
+        Some("Refused and failed calls")
+    );
+    // A row per week, the newest first, its count beside it and what it is made of under it.
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}")),
+        Some(format!("Week of {new}"))
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}-value")).as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}-line")).as_deref(),
+        Some("2 refused, 1 failed")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{old}-line")).as_deref(),
+        Some("1 refused, 0 failed")
+    );
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, &format!("usage-calls-{new}")) < top(cx, &format!("usage-calls-{old}")),
+        "the newest week is not first"
+    );
+}
