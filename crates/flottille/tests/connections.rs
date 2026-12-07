@@ -7942,6 +7942,120 @@ fn login_goes_to_the_entrys_own_url() {
     );
 }
 
+/// The fake agent-browser whose `agent_browser_session` opens the session `work`, as an agent
+/// opens a second session for another page.
+fn agent_browser_with_a_second_session() -> Value {
+    let mut script = agent_browser("0.43.0");
+    script["tools"].as_array_mut().unwrap().push(json!({
+        "name": "agent_browser_session", "description": "Opens a named session.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}));
+    script["answers"]["agent_browser_session"] = json!({"session": "work"});
+    script
+}
+
+/// The session `work` opened by the agent through the server.
+fn second_session_opened(mcp: &Mcp) {
+    let opened = done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_session", "arguments": {"name": "work"}}),
+    ));
+    assert!(opened.contains("session work opened"), "{opened}");
+}
+
+/// Whether the command line of a log line runs on agent-browser's session `name`.
+fn on_session(line: &Value, name: &str) -> bool {
+    line["args"]
+        .to_string()
+        .contains(&format!("\"--session\",\"{name}\""))
+}
+
+#[test]
+fn login_signs_in_the_session_it_is_given() {
+    let user = user();
+    browser(&user, &agent_browser_with_a_second_session(), json!({}));
+    let (_, mcp) = signed_up(&user);
+    second_session_opened(&mcp);
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test", "session": "work"}}),
+    ));
+    assert!(said.contains("shop-test"), "{said}");
+    let filled = form(&user).expect("the form was filled");
+    assert_eq!(filled["password"], PASSWORD);
+    // The page loaded, the form looked at and the fill, all on that session, with every check
+    // of a login: the entry's own URL, filled without navigating.
+    let opened = logged(&user, "browser", "open");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(on_session(&opened[0], "work"), "{opened:?}");
+    let looked = logged(&user, "browser", "eval");
+    assert!(!looked.is_empty());
+    assert!(
+        looked.iter().all(|line| line["session"] == "work"),
+        "{looked:?}"
+    );
+    let login = logged(&user, "browser", "login");
+    assert_eq!(login.len(), 1, "{login:?}");
+    assert!(on_session(&login[0], "work"), "{login:?}");
+    let args = login[0]["args"].to_string();
+    for word in [
+        "\"--no-navigate\"",
+        "\"--url\",\"https://shop.example.com/login\"",
+    ] {
+        assert!(args.contains(word), "{word}: {args}");
+    }
+    let help = done(mcp.call("conn_browser", json!({"action": "help", "for": "login"})));
+    assert!(help.contains("session"), "{help}");
+}
+
+#[test]
+fn login_without_a_session_signs_in_the_server_s_own() {
+    let user = user();
+    browser(&user, &agent_browser_with_a_second_session(), json!({}));
+    let (_, mcp) = signed_up(&user);
+    second_session_opened(&mcp);
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test"}}),
+    ));
+    assert!(form(&user).is_some());
+    // No session named: agent-browser's own, the server's (`AGENT_BROWSER_SESSION`).
+    for event in ["open", "login"] {
+        let lines = logged(&user, "browser", event);
+        assert!(!lines.is_empty(), "{event}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line["args"].to_string().contains("\"--session\"")),
+            "{event}: {lines:?}"
+        );
+    }
+    let looked = logged(&user, "browser", "eval");
+    assert!(!looked.is_empty());
+    assert!(
+        looked.iter().all(|line| line["session"].is_null()),
+        "{looked:?}"
+    );
+}
+
+#[test]
+fn login_refuses_a_session_the_browser_does_not_have() {
+    let user = user();
+    browser(&user, &agent_browser_with_a_second_session(), json!({}));
+    let (_, mcp) = signed_up(&user);
+    second_session_opened(&mcp);
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test", "session": "other"}}),
+    ));
+    assert!(answer.contains("no session other"), "{answer}");
+    // Which sessions there are.
+    assert!(answer.contains("work"), "{answer}");
+    assert!(!answer.contains(PASSWORD), "{answer}");
+    assert!(form(&user).is_none());
+    assert!(logged(&user, "browser", "open").is_empty());
+    assert!(logged(&user, "browser", "login").is_empty());
+}
+
 #[test]
 fn an_url_argument_is_refused() {
     let user = user();
