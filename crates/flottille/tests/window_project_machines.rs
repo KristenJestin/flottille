@@ -21,6 +21,7 @@ use flottille_window::project::{
     machine_block_id, machine_session_ago_id, machine_session_mark_id, session_row_id,
 };
 use flottille_window::shell::Selection;
+use flottille_window::state::AgentState;
 use flottille_window::tree::{
     by_machine_id, group_header_id, machine_id, machine_mark_id, project_apart_id, project_id,
     project_mark_id, project_offline_id, projects_menu_id, session_id,
@@ -1719,5 +1720,108 @@ fn no_skeleton_in_the_sidebar_when_a_machine_comes_in_front(cx: &mut TestAppCont
             break;
         }
         assert!(Instant::now() < deadline, "the page never came");
+    }
+}
+
+/// The right edge of what `id` draws.
+fn right_edge(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
+    let drawn = bounds(cx, id);
+    f32::from(drawn.origin.x + drawn.size.width)
+}
+
+/// A session of `app` on `pc` at rest, whose agent asks to launch a session when it is told to
+/// begin the docs: the launch waits for the user, so `app` needs them.
+fn a_session_that_will_need_you(pc: &Machine) -> String {
+    pc.user.fake_script(json!({"turns": [
+        {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]}
+    ]}));
+    session(pc, "app", "hello")
+}
+
+fn needs_you(pc: &Machine, id: &str) {
+    pc.user
+        .call(
+            "agent.send",
+            json!({"agent": id, "message": "begin the docs session"}),
+        )
+        .unwrap();
+    eventually("the launch is held", || {
+        !pc.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+}
+
+/// The mark a project's row shows: the strongest of what it holds, while it is folded.
+fn project_mark(
+    shell: &Entity<Shell>,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> Option<AgentState> {
+    shell.read_with(cx, |shell, cx| {
+        shell.project(name).and_then(|node| node.read(cx).mark())
+    })
+}
+
+fn fold(cx: &mut VisualTestContext, name: &str) {
+    cx.update(|window, cx| window.click(gpui_design_system::toggle_id(project_id(name)), cx));
+}
+
+#[gpui_kit::test]
+fn the_machine_icon_of_a_project_is_in_the_same_column_on_every_row(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = machines();
+    add(&pc, "app", APP);
+    add(&pc, "docs", "");
+    add(&server, "site", SITE);
+    told(&pc, &["site"]);
+    let id = a_session_that_will_need_you(&pc);
+    needs_you(&pc, &id);
+
+    let (shell, cx) = with_row(&pc, "site", cx);
+    until(&shell, cx, "the session's row", |cx| {
+        present(cx, session_id(&id))
+    });
+    fold(cx, "app");
+    until(&shell, cx, "app's mark", |cx| {
+        project_mark(&shell, "app", cx) == Some(AgentState::NeedsYou)
+    });
+    settle(&shell, cx);
+
+    // A row with a state mark and rows without one: the machine icon ends each of them, in one
+    // column.
+    let marked = right_edge(cx, project_mark_id("app", "pc"));
+    assert_eq!(project_mark(&shell, "docs", cx), None);
+    assert_eq!(project_mark(&shell, "site", cx), None);
+    assert_eq!(right_edge(cx, project_mark_id("docs", "pc")), marked);
+    assert_eq!(right_edge(cx, project_mark_id("site", "server")), marked);
+}
+
+#[gpui_kit::test]
+fn a_mark_that_comes_does_not_move_the_machine_icon(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = machines();
+    add(&pc, "app", APP);
+    add(&server, "site", SITE);
+    told(&pc, &["site"]);
+    let id = a_session_that_will_need_you(&pc);
+
+    let (shell, cx) = with_row(&pc, "site", cx);
+    until(&shell, cx, "the session's row", |cx| {
+        present(cx, session_id(&id))
+    });
+    fold(cx, "app");
+    settle(&shell, cx);
+    assert_eq!(project_mark(&shell, "app", cx), None);
+    let icon = bounds(cx, project_mark_id("app", "pc"));
+
+    needs_you(&pc, &id);
+    until(&shell, cx, "app's mark", |cx| {
+        project_mark(&shell, "app", cx) == Some(AgentState::NeedsYou)
+    });
+    // On every frame of the mark's unfolding, the machine icon stays where it was.
+    for _ in 0..40 {
+        step(&shell, Duration::from_millis(16), cx);
+        assert_eq!(bounds(cx, project_mark_id("app", "pc")), icon);
     }
 }
