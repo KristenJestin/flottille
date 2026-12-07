@@ -584,14 +584,14 @@ fn a_blocked_led_session_stays_in_its_pilot_s_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_withdrawn_review_request_brings_the_row_back(cx: &mut TestAppContext) {
+fn a_withdrawn_review_request_ends_the_wait_in_place(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (id, mcp, other) = two_sessions(&user);
     wait_for_maya(&user, &id, &mcp);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the row at the foot", |cx| {
-        listed(&shell, cx) == [other.clone(), id.clone()]
+    until(&shell, cx, "the row blocked", |cx| {
+        blocked(&shell, cx) == [id.clone()]
     });
     let turns = user.received_requests("session/prompt").len();
 
@@ -602,11 +602,11 @@ fn a_withdrawn_review_request_brings_the_row_back(cx: &mut TestAppContext) {
     eventually("the session no longer blocked", || {
         line(&user, &id)["blocked"].is_null()
     });
-    // Nothing happened to it but the end of the wait: it takes its place back, whatever it is.
-    until(&shell, cx, "the row back in its place", |cx| {
+    // Nothing happened to it but the end of the wait: its row stops saying it, in its place.
+    until(&shell, cx, "the row no longer blocked", |cx| {
         blocked(&shell, cx).is_empty()
     });
-    assert_eq!(listed(&shell, cx).len(), 2);
+    assert_eq!(listed(&shell, cx), [id, other]);
     assert_eq!(
         user.received_requests("session/prompt").len(),
         turns,

@@ -1,6 +1,6 @@
 //! This machine's sessions while another machine is in front (#1595, `docs/remote.md`, "Machines
-//! are one"): a row of this machine says its place and its runs, and a blocked one goes to the end
-//! of its project, as when this machine is in front. On GPUI's test platform in front of two real
+//! are one"): a row of this machine says its place and its runs, and a blocked one keeps its place in
+//! its project, as when this machine is in front (#1694). On GPUI's test platform in front of two real
 //! daemons, each with its own temporary HOME and XDG folders, fake agents, the fake `gh` on this
 //! machine, no keyring, and a hub served in the test on 127.0.0.1. Throwaway repositories. No
 //! window opens on a screen.
@@ -331,7 +331,7 @@ fn a_session_of_this_machine_seen_while_another_is_in_front_says_its_place_and_r
 }
 
 #[gpui_kit::test]
-fn a_blocked_session_of_this_machine_seen_while_another_is_in_front_goes_to_the_end_of_its_project(
+fn a_blocked_session_of_this_machine_seen_while_another_is_in_front_keeps_its_place(
     cx: &mut TestAppContext,
 ) {
     let (_hub, pc, _server, there) = pc_and_server();
@@ -355,11 +355,12 @@ fn a_blocked_session_of_this_machine_seen_while_another_is_in_front_goes_to_the_
     eventually("the session blocked", || {
         !line(&pc.user, &id)["blocked"].is_null()
     });
-    until(&shell, cx, "the row at the end of its project", |cx| {
-        listed(&shell, cx) == [other_row.clone(), row.clone()]
+    until(&shell, cx, "the row blocked", |cx| {
+        blocked(&shell, cx) == [row.clone()]
     });
     settle(&shell, cx);
-    assert_eq!(blocked(&shell, cx), [row]);
+    // In its place, as when this machine is in front (#1694).
+    assert_eq!(listed(&shell, cx), [row, other_row]);
     assert_eq!(
         shell.read_with(cx, |s, _| s.machine_shown()),
         Some("server".to_owned()),
