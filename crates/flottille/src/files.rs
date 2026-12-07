@@ -41,6 +41,14 @@ const EDITS_MAX: usize = 50;
 /// many files per agent.
 const KEPT_BYTES: u64 = 256 * 1024;
 const KEPT_FILES: usize = 32;
+
+/// Whether "unchanged" can be said to an agent of `provider` at all: Flottille sees its
+/// compactions and its calls name themselves. Only the Claude bridge does both (`docs/agents.md`):
+/// Codex says its compactions but gives no call id, and any other provider says neither.
+pub(crate) fn told_unchanged(provider: &str) -> bool {
+    provider == "claude"
+}
+
 /// The pages each agent was shown that "unchanged" can answer, so many per agent.
 const SHOWN_PAGES: usize = 64;
 /// The tool calls of each agent the daemon remembers having seen.
@@ -323,15 +331,12 @@ impl Context<'_> {
             .map_err(|e| Outcome::Failed(e.to_string()))
     }
 
-    /// Whether "unchanged" can be said to this agent at all: Flottille sees its compactions and
-    /// its calls name themselves. Only the Claude bridge does both (`docs/agents.md`): Codex says
-    /// its compactions but gives no call id, and any other provider says neither.
     fn can_be_told_unchanged(&self) -> bool {
         let agent = self.daemon.read(|store| store.agent(self.agent));
-        matches!(
-            agent.ok().flatten().map(|agent| agent.provider).as_deref(),
-            Some("claude")
-        )
+        agent
+            .ok()
+            .flatten()
+            .is_some_and(|agent| told_unchanged(&agent.provider))
     }
 
     /// Whether "unchanged" is safe for this call: the switch is on, the provider is one that can

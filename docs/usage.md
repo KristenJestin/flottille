@@ -92,9 +92,12 @@ while its cost is in the review's.
 ## What was on: `tuning`
 
 Each turn records the optimisations that were on during it, as a sorted, comma-separated list of
-their names (empty when none was; none exists yet). The statistics split by it, so that the same
-period can be compared with and without each optimisation on real use, without spending quota on
-replayed tasks. Rows recorded before the list existed read as empty.
+their names (empty when none was): `filters` while the output of commands is filtered, `outline`
+while `fs_read` offers the outline of a source file, and `unchanged` while `fs_read` says a file is
+unchanged and the agent's provider can be told so (Claude only, `docs/tools.md`). The switches are
+read when the turn ends. The statistics split by it, so that the same period can be compared with
+and without each optimisation on real use, without spending quota on replayed tasks. Rows recorded
+before the list existed read as empty.
 
 ## Reading them
 
@@ -104,8 +107,9 @@ by day, model, provider, role, tuning, effort, purpose or session. A split by se
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
 part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
 second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost
-per merged task, a bar per purpose with its share of the total, and the costliest sessions, each
-opening its session.
+per merged task, a bar per purpose with its share of the total, the costliest sessions, each
+opening its session, and the tool calls refused or failed each week, so that the effect of a
+project's rule can be seen.
 
 ## Defaults taken, to confirm
 
@@ -133,3 +137,12 @@ opening its session.
   after the agent took it.
 - **Any two splits combine**, not only `purpose,effort` and `purpose,model`; the same one twice is
   refused.
+- **The switches of a turn are read when it ends**: one flipped during a turn counts as it was at
+  its end.
+- **A judge's turn keeps no tuning**: the judge has no tool for an optimisation to act on.
+- **A call refused for its input counts as refused** (`input_refused`, `events.md`), as a refusal
+  of the gate does; a call the gate held (`held`) is not counted.
+- **The first and the last week of a period are partial**: they count only their days in the
+  period, and the Usage tab says so under its title rather than leaving them out.
+- **A call is counted where it ran**, as a turn is: the call of an agent another machine launched
+  here is in this machine's counts, like any call of an agent that runs here.

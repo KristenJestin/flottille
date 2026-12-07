@@ -132,6 +132,15 @@ fn scans_the_log(plan: &str) -> bool {
 
 /// Every read the window's common actions cause, on `store`, timed.
 pub(super) fn measure_all(store: &mut Store) -> Vec<Measured> {
+    // The generated log spans a few hours, the maintainer's a year: the Usage tab's 30 days are a
+    // twelfth of its span.
+    let first: u64 = store
+        .connection
+        .query_row("SELECT coalesce(min(at), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let month = now_ms().saturating_sub(first) / 12;
     let traced = trace(store);
     let mut all = Vec::new();
     let mut m = |action, read: String, run: &dyn Fn(&Store) -> Result<()>| {
@@ -282,6 +291,23 @@ pub(super) fn measure_all(store: &mut Store) -> Vec<Measured> {
     m(usage, "workspace_branches (one project)".into(), &|s| {
         s.workspace_branches(Some("app")).map(drop)
     });
+    m(
+        usage,
+        "unserved_calls_between (a month, every project)".into(),
+        &|s| {
+            let now = now_ms();
+            s.unserved_calls_between(None, now - month, now).map(drop)
+        },
+    );
+    m(
+        usage,
+        "unserved_calls_between (a month, one project)".into(),
+        &|s| {
+            let now = now_ms();
+            s.unserved_calls_between(Some("app"), now - month, now)
+                .map(drop)
+        },
+    );
     let watch = "a window reconnecting";
     m(watch, "last_seq".into(), &|s| s.last_seq().map(drop));
     m(watch, "events_after (the last 100)".into(), &|s| {
@@ -528,6 +554,29 @@ fn workspace_branches_reads_no_json_from_the_whole_log() {
     assert_indexed(&of_events, 2);
     for (sql, plan) in &of_events {
         assert!(plan.contains("events_by_name"), "{sql}\n{plan}");
+    }
+}
+
+/// The refused and failed calls of a period are found by their name and their time, not by
+/// reading every call ever served.
+#[test]
+fn the_calls_of_a_period_are_read_by_name_and_time() {
+    let mut store = Store::open_in_memory().unwrap();
+    let plans = plans_of(&mut store, |store| {
+        store.unserved_calls_between(None, 1, 2)?;
+        store.unserved_calls_between(Some("app"), 1, 2)?;
+        Ok(())
+    });
+    let of_events: Vec<_> = plans
+        .into_iter()
+        .filter(|(sql, _)| sql.contains("FROM events"))
+        .collect();
+    assert_indexed(&of_events, 2);
+    for (sql, plan) in &of_events {
+        assert!(
+            plan.contains("events_by_name_at (name=? AND at>? AND at<?)"),
+            "{sql}\n{plan}"
+        );
     }
 }
 

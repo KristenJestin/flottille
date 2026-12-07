@@ -298,6 +298,22 @@ fn a_cancelled_turn_records_what_it_used() {
     assert_eq!(rows[0].used, claude_default());
 }
 
+/// The `tuning` of each turn recorded, in order, as the store keeps it.
+fn tunings(user: &User) -> Vec<String> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare("SELECT tuning FROM turn_usage ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn switch(user: &User, settings: Value) {
+    user.call("tool_results.set", settings).unwrap();
+}
+
 #[test]
 fn a_turn_records_the_tuning_that_was_on() {
     let user = User::with_fake_agent();
@@ -305,16 +321,63 @@ fn a_turn_records_the_tuning_that_was_on() {
 
     run(&user, "hello");
 
-    // The optimisations on during the turn, a sorted list of names: none is on yet.
-    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    let tuning: Vec<String> = store
-        .prepare("SELECT tuning FROM turn_usage")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(tuning, [""]);
+    // The optimisations on during the turn, a sorted list of names: the filters and the outline
+    // are on until the user turns them off.
+    assert_eq!(tunings(&user), ["filters,outline"]);
+}
+
+#[test]
+fn a_turn_with_filters_on_records_them_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": true, "outline": false}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"filters": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["filters", ""]);
+}
+
+#[test]
+fn a_turn_with_outline_on_records_it_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": false, "outline": true}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"outline": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["outline", ""]);
+}
+
+#[test]
+fn a_turn_with_unchanged_on_records_it_in_tuning() {
+    // Only the Claude bridge can be told a file is unchanged (`docs/tools.md`): its turns record
+    // the switch, another provider's do not.
+    let user = User::with_fake_claude();
+    project(&user);
+    switch(
+        &user,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"unchanged": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["unchanged", ""]);
+
+    let other = User::with_fake_codex();
+    other.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    project(&other);
+    switch(
+        &other,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    run(&other, "hello");
+    assert_eq!(tunings(&other), [""]);
 }
 
 #[test]
