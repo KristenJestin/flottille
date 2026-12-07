@@ -1157,6 +1157,11 @@ const MIGRATIONS: &[&str] = &[
         (SELECT e.name FROM events e WHERE e.seq = agent_events.seq), '');
     CREATE INDEX agent_events_by_name ON agent_events (agent, name, seq);
 ",
+    "
+    -- The calls refused and failed in a period (the Usage tab) are read by name and time: an
+    -- index finds a period's events without reading each of that name ever stored.
+    CREATE INDEX IF NOT EXISTS events_by_name_at ON events (name, at);
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -4992,6 +4997,28 @@ impl Store {
             "started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR project = ?3)",
             params![since, until, project],
         )
+    }
+
+    /// The tool calls that ended `refused` or `failed` in `[since, until)` (`agent.tool_served`),
+    /// of `project`'s agents or of every agent: when each was answered and how, in no order.
+    pub fn unserved_calls_between(
+        &self,
+        project: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> Result<Vec<(u64, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT e.at, json_extract(e.data, '$.outcome') FROM events e \
+             INDEXED BY events_by_name_at \
+             LEFT JOIN agents a ON a.id = json_extract(e.data, '$.agent') \
+             WHERE e.name = 'agent.tool_served' AND e.at >= ?1 AND e.at < ?2 \
+             AND json_extract(e.data, '$.outcome') IN ('refused', 'failed') \
+             AND (?3 IS NULL OR a.project = ?3)",
+        )?;
+        let rows = statement.query_map(params![since, until, project], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn turn_usage_where(

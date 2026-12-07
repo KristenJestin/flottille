@@ -402,3 +402,90 @@ fn a_session_that_comes_into_the_usage_tab_unfolds(cx: &mut TestAppContext) {
     assert!(start < whole, "it is there at once: {start:?} of {whole:?}");
     assert!(part > start && part < whole, "unfolding: {part:?}");
 }
+
+/// A tool call of the agent `a1` that ended `outcome` at `at`, as the daemon records it
+/// (`docs/events.md`, `agent.tool_served`).
+fn served(user: &User, outcome: &str, at: u64) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let data = json!({"agent": "a1", "tool": "run", "outcome": outcome});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.tool_served', ?2)",
+            rusqlite::params![at, data.to_string()],
+        )
+        .unwrap();
+}
+
+/// The Monday `weeks` weeks before this one's, in the machine's time zone as the daemon reads
+/// it, and noon of the Wednesday after it, in milliseconds: far from the edges of its week.
+fn week_ago(weeks: i64) -> (String, u64) {
+    let today = jiff::Zoned::now().date();
+    let monday = today
+        .checked_sub(
+            jiff::Span::new().days(today.weekday().to_monday_zero_offset() as i64 + 7 * weeks),
+        )
+        .unwrap();
+    let wednesday = monday
+        .checked_add(jiff::Span::new().days(2))
+        .unwrap()
+        .at(12, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .unwrap();
+    (
+        monday.to_string(),
+        wednesday.timestamp().as_millisecond() as u64,
+    )
+}
+
+#[gpui_kit::test]
+fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
+    let user = user();
+    turn(&user, Some("login"), "fable", 500, 0);
+    // Last week: two refused, one failed, and a call that passed. Three weeks ago: one refused.
+    // Each in the middle of its week, whenever the test runs.
+    let (new, at) = week_ago(1);
+    served(&user, "refused", at);
+    served(&user, "refused", at + 1000);
+    served(&user, "failed", at + 2000);
+    served(&user, "ok", at + 3000);
+    let (old, at) = week_ago(3);
+    served(&user, "refused", at);
+    let said = user.call("usage.stats", json!({"by": "model"})).unwrap();
+    assert_eq!(
+        said["calls"],
+        json!([{"week": old, "refused": 1, "failed": 0},
+            {"week": new, "refused": 2, "failed": 1}])
+    );
+
+    let (_shell, cx) = on_usage(&user, cx);
+
+    assert_eq!(
+        label(cx, "usage-calls-title").as_deref(),
+        Some("Refused and failed calls")
+    );
+    // A row per week, the newest first, its count beside it and what it is made of under it.
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}")),
+        Some(format!("Week of {new}"))
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}-value")).as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{new}-line")).as_deref(),
+        Some("2 refused, 1 failed")
+    );
+    assert_eq!(
+        label(cx, &format!("usage-calls-{old}-line")).as_deref(),
+        Some("1 refused, 0 failed")
+    );
+    let top = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| window.find(id.to_owned()).bounds().origin.y)
+    };
+    assert!(
+        top(cx, &format!("usage-calls-{new}")) < top(cx, &format!("usage-calls-{old}")),
+        "the newest week is not first"
+    );
+}

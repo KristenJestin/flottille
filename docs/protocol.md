@@ -3349,7 +3349,9 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
               "agents_per_review": 2.0, "efforts": ["xhigh"], "share_of_task": 0.24},
   "groups": [{"key": "outline", "weighted": 1350.0, "input": 300, "...": "...",
-              "tasks": {"merged": 1, "...": "..."}}]
+              "tasks": {"merged": 1, "...": "..."}}],
+  "calls": [{"week": "2026-11-23", "refused": 4, "failed": 1},
+            {"week": "2026-11-30", "refused": 2, "failed": 0}]
 }
 ```
 
@@ -3370,7 +3372,10 @@ the session's id, with its `title` (`null` when it has none); the groups come th
 the first 20, and one last group with an empty key and `others`, how many sessions it sums, when
 there are more. Split by two, each group has `split`, its own groups by the second. `also`, `{}`
 when none was asked, holds the `groups` of each split asked, by its name (`{"model": [...]}`,
-`{"purpose,effort": [...]}`). The cost in US dollars is never in it.
+`{"purpose,effort": [...]}`). `calls` counts the tool calls of the agents that ended `refused` or
+`failed` (`docs/events.md`, `agent.tool_served`) in the period, of the project's agents when one is
+asked, by week, the oldest first: `week` is the Monday it starts on, in the machine's time zone; a
+week with neither is left out. The cost in US dollars is never in it.
 
 ### `test.advance`
 

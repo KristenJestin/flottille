@@ -2507,6 +2507,7 @@ impl Recorder {
             .clone()
             .or_else(|| agent.chosen.effort.clone())
             .unwrap_or_default();
+        let tuning = crate::results::tuning(&self.daemon.paths, &agent.provider);
         let rows: Vec<TurnUsage> = used
             .into_iter()
             .map(|used| TurnUsage {
@@ -2524,8 +2525,7 @@ impl Recorder {
                     model: used.model.or_else(|| agent.taken.model.clone()),
                     ..used
                 },
-                // No optimisation exists yet to be on (`docs/usage.md`, "What was on").
-                tuning: flottille_core::usage::tuning([]),
+                tuning: tuning.clone(),
                 effort: Some(effort.clone()),
                 purpose: Some(purpose.as_str().to_owned()),
                 review: review.clone(),

@@ -826,3 +826,54 @@ fn a_review_s_judgements_and_compactions_are_in_its_cost() {
     assert_eq!(reviews["agents"], 1, "{stats}");
     assert_eq!(reviews["efforts"], json!(["xhigh"]), "{stats}");
 }
+
+/// An ended agent `id` of `project`, as the daemon stores one, and a tool call of it that ended
+/// `outcome` an hour ago (`docs/events.md`, `agent.tool_served`).
+fn served(user: &User, project: &str, id: &str, outcome: &str) {
+    user.call("daemon.status", json!({})).unwrap();
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let at = now() - HOUR;
+    store
+        .execute(
+            "INSERT OR IGNORE INTO agents (id, provider, role, project, folder, state, created_at, \
+             updated_at, instructions, tools) \
+             VALUES (?1, 'claude', 'lead', ?2, '/work', 'ended', ?3, ?3, '', '[]')",
+            rusqlite::params![id, project, at],
+        )
+        .unwrap();
+    let data = json!({"agent": id, "tool": "run", "outcome": outcome});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (?1, 'agent.tool_served', ?2)",
+            rusqlite::params![at, data.to_string()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_calls_of_a_project_are_its_agents_alone() {
+    let user = User::new();
+    served(&user, "app", "a1", "refused");
+    served(&user, "app", "a1", "failed");
+    served(&user, "web", "w1", "refused");
+    served(&user, "web", "w1", "refused");
+    served(&user, "web", "w1", "ok");
+
+    let count = |stats: &Value| {
+        stats["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|week| {
+                (
+                    week["refused"].as_u64().unwrap(),
+                    week["failed"].as_u64().unwrap(),
+                )
+            })
+            .fold((0, 0), |(r, f), (wr, wf)| (r + wr, f + wf))
+    };
+    assert_eq!(count(&stats(&user, Some("app"), "day")), (1, 1));
+    assert_eq!(count(&stats(&user, Some("web"), "day")), (2, 0));
+    assert_eq!(count(&stats(&user, None, "day")), (3, 1));
+}
