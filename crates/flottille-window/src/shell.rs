@@ -3255,21 +3255,22 @@ impl Shell {
     }
 
     /// The composer of a session launched to last, shown in its launcher's page (#1696): the one
-    /// its own page would have, under its row `row`, its id `agent` on `machine`.
+    /// its own page would have, under its row `row`, its id `agent` in `project` on `machine`.
     pub(crate) fn launched_reply(
         &mut self,
         row: &str,
         agent: &str,
+        project: &str,
         machine: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Reply> {
+        // Its row's project, else the one its tree says: its `/` commands are its project's.
         let project = self
             .snapshot
             .session(row)
             .or_else(|| self.snapshot.elsewhere(row))
-            .map(|session| session.project.clone())
-            .unwrap_or_default();
+            .map_or_else(|| project.to_owned(), |session| session.project.clone());
         self.reply_for(row, agent, &project, machine, window, cx)
     }
 

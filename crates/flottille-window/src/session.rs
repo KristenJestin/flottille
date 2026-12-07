@@ -3569,11 +3569,17 @@ impl Render for SessionPage {
             })
             // A session launched to last takes the user's messages, as on its own page: its
             // composer unfolds under the bar, and folds away with it.
+            // From one launched session to another, the composer cross-fades to the new one's.
             .children(self.launched_reply.clone().map(|reply| {
+                let whose = reply.read(cx).session().to_owned();
                 presence(
                     "session-launched-reply",
                     launched_reply.is_some(),
-                    div().pt(space::SM).child(reply),
+                    div().pt(space::SM).child(changing(
+                        "session-launched-reply-whose",
+                        whose,
+                        move |_| reply.into_any_element(),
+                    )),
                 )
             }))
             .relative()
@@ -3787,32 +3793,48 @@ impl SessionPage {
     /// its composer is kept under, its id on its machine and that machine. `None` for the root
     /// and a child.
     fn lasting_shown(&self) -> Option<(String, String, Option<String>)> {
-        let (agent, machine) = match &self.aside {
+        self.lasting_launch()
+            .map(|(row, agent, machine, _)| (row, agent, machine))
+    }
+
+    /// [`SessionPage::lasting_shown`], with its project as its tree says it (empty before its tree
+    /// is read).
+    fn lasting_launch(&self) -> Option<(String, String, Option<String>, String)> {
+        let (agent, machine, project) = match &self.aside {
             Some(aside) => {
                 if !aside.launch.lasting {
                     return None;
                 }
-                (aside.launch.agent.clone(), aside.machine.clone())
+                let project = aside
+                    .agent
+                    .as_ref()
+                    .map(|agent| agent.project.clone())
+                    .unwrap_or_default();
+                (aside.launch.agent.clone(), aside.machine.clone(), project)
             }
             None => {
-                let lasting = self.shown != self.opened.id
-                    && self.tree.iter().any(|a| a.id == self.shown && a.lasting);
-                if !lasting {
-                    return None;
-                }
-                (self.shown.clone(), self.machine.clone())
+                let found = self
+                    .tree
+                    .iter()
+                    .find(|a| a.id == self.shown && a.lasting)
+                    .filter(|_| self.shown != self.opened.id)?;
+                (
+                    self.shown.clone(),
+                    self.machine.clone(),
+                    found.project.clone(),
+                )
             }
         };
         let row = match &machine {
             Some(machine) => crate::model::elsewhere_id(machine, &agent),
             None => agent.clone(),
         };
-        Some((row, agent, machine))
+        Some((row, agent, machine, project))
     }
 
     /// The composer of the session launched to last shown, asked of the shell once it shows.
     fn ask_launched_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, agent, machine)) = self.lasting_shown() else {
+        let Some((row, agent, machine, project)) = self.lasting_launch() else {
             return;
         };
         let made = self
@@ -3827,7 +3849,7 @@ impl SessionPage {
         cx.defer_in(window, move |this, window, cx| {
             this.asking_reply = false;
             let Ok(reply) = shell.update(cx, |shell, cx| {
-                shell.launched_reply(&row, &agent, machine, window, cx)
+                shell.launched_reply(&row, &agent, &project, machine, window, cx)
             }) else {
                 return;
             };
@@ -13422,6 +13444,7 @@ mod tests {
             launcher_questions: Vec::new(),
             attention: None,
             workspace: None,
+            project: String::new(),
         }
     }
 

@@ -92,6 +92,8 @@ pub struct TreeAgent {
     pub attention: Option<crate::state::AgentState>,
     /// The ticket of its place, for a lasting launch's row: its key.
     pub workspace: Option<String>,
+    /// Its project.
+    pub project: String,
 }
 
 /// A root's wait for its quota's reset.
@@ -205,6 +207,7 @@ impl TreeAgent {
                 &json!({"questions": entry["launcher_questions"]}),
             ),
             workspace: text(&agent["workspace"]),
+            project: text(&agent["project"]).unwrap_or_default(),
             attention: match entry["attention"]["state"].as_str() {
                 Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
                 Some("running") => Some(crate::state::AgentState::Running),
