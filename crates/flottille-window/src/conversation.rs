@@ -3732,6 +3732,315 @@ mod tests {
         assert_eq!(c.held(), 0);
     }
 
+    /// Where the conversation read in two or three pages, cut anywhere, is not the conversation
+    /// folded whole.
+    fn every_cut(events: &[Event]) -> Vec<String> {
+        let whole = folded(events);
+        let mut bad = Vec::new();
+        for cut in 1..events.len() {
+            let mut c = folded(&events[cut..]);
+            c.prepend(&events[..cut], vec![PLACED]);
+            if rows(&c) != rows(&whole) {
+                bad.push(format!(
+                    "cut before {}:\n  got  {:?}\n  want {:?}",
+                    events[cut].seq,
+                    rows(&c),
+                    rows(&whole)
+                ));
+            }
+            for later in cut + 1..events.len() {
+                let mut c = folded(&events[later..]);
+                c.prepend(&events[cut..later], vec![PLACED]);
+                c.prepend(&events[..cut], vec![PLACED]);
+                if rows(&c) != rows(&whole) {
+                    bad.push(format!(
+                        "cut before {} and {}:\n  got  {:?}\n  want {:?}",
+                        events[cut].seq,
+                        events[later].seq,
+                        rows(&c),
+                        rows(&whole)
+                    ));
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn a_refused_call_retried_on_the_next_page_stays_marked_retried() {
+        let mut events: Vec<Event> = Vec::new();
+        events.push(event(1, "agent.prompted", json!({"text": "Go"})));
+        events.extend(ended(2, "a", "session_title", Some(TWO_WORDS), "refused"));
+        events.extend(ended(5, "b", "session_title", None, "ok"));
+        events.push(event(8, "agent.turn_ended", json!({})));
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_thought_the_next_page_ends_ends_when_its_turn_did() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(2, "agent.thought", json!({"text": "Hmm"})),
+            event(3, "agent.turn_ended", json!({})),
+            event(9, "agent.prompted", json!({"text": "Again"})),
+            event(
+                10,
+                "agent.message",
+                json!({"text": "ok", "message_id": "m"}),
+            ),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_command_whose_end_is_on_a_later_page_ends_its_card() {
+        let mut events: Vec<Event> = Vec::new();
+        events.push(event(0, "agent.prompted", json!({"text": "Go"})));
+        let [a, b] = answered("a", "run", RUNNING);
+        events.push(a);
+        events.push(b);
+        for seq in 2..6 {
+            events.push(event(
+                seq,
+                "agent.message",
+                json!({"text": "x", "message_id": format!("m{seq}")}),
+            ));
+        }
+        events.push(event(
+            20,
+            "agent.prompted",
+            json!({"text": ended_delivery("exited with code 3")}),
+        ));
+        events.retain(|e| e.seq != 0);
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_compaction_begun_again_on_the_next_page_is_one_row() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(2, "agent.compacting", json!({"source": "agent"})),
+            event(
+                3,
+                "agent.message",
+                json!({"text": "handoff", "message_id": "h"}),
+            ),
+            event(
+                4,
+                "agent.compaction_failed",
+                json!({"source": "agent", "reason": "late"}),
+            ),
+            event(5, "agent.compacting", json!({"source": "compactor"})),
+            event(
+                6,
+                "agent.compacted",
+                json!({"by": "flottille", "before": 9000, "after": 900, "summary": "S."}),
+            ),
+            event(
+                7,
+                "agent.message",
+                json!({"text": "after", "message_id": "a"}),
+            ),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        // A compaction that comes live after it gets its row.
+        let again = event(20, "agent.compacting", json!({"source": "compactor"}));
+        let mut whole = folded(&events);
+        whole.apply(&again);
+        let mut c = folded(&events[4..]);
+        c.prepend(&events[..4], vec![PLACED]);
+        c.apply(&again);
+        assert_eq!(rows(&c), rows(&whole));
+    }
+
+    #[test]
+    fn a_child_launched_on_one_page_has_one_list() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(
+                2,
+                "agent.tool_call",
+                json!({"id": "l", "title": "mcp__flottille__agent_launch", "status": "in_progress"}),
+            ),
+            event(
+                3,
+                "agent.tool_call",
+                json!({"id": "l", "update": true, "status": "completed", "raw_input": {"title": "Kid"}}),
+            ),
+            event(
+                4,
+                "agent.tool_call",
+                json!({"id": "r", "title": "mcp__flottille__fs_read", "status": "in_progress", "raw_input": {"path": "a"}}),
+            ),
+            event(
+                5,
+                "agent.tool_call",
+                json!({"id": "r", "update": true, "status": "completed"}),
+            ),
+            event(6, "agent.message", json!({"text": "ok", "message_id": "m"})),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_vault_ask_and_a_review_answered_on_a_later_page_are_answered() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(2, "vault.asked", json!({"name": "TOKEN", "reason": "r"})),
+            event(
+                3,
+                "connection.review_waits",
+                json!({"request": 5, "name": "c", "actions": ["a"]}),
+            ),
+            event(
+                4,
+                "agent.message",
+                json!({"text": "wait", "message_id": "m"}),
+            ),
+            event(
+                5,
+                "vault.ask_answered",
+                json!({"ask": 2, "outcome": "given"}),
+            ),
+            event(6, "connection.review_done", json!({"request": 5})),
+            event(7, "agent.message", json!({"text": "ok", "message_id": "n"})),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_message_held_on_one_page_and_allowed_on_a_later_one_is_said_sent_once() {
+        let send = |seq: u64, update: bool, status: &str, output: Value| {
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": "s1", "title": "mcp__flottille__session_send", "update": update,
+                    "status": status,
+                    "raw_input": {"session": "0123456789ab", "text": "Over to you."},
+                    "raw_output": output}),
+            )
+        };
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            send(2, false, "in_progress", Value::Null),
+            send(
+                3,
+                true,
+                "completed",
+                json!({"result": {"content": [{"type": "text", "text":
+                    "held: request #4 waits for the user"}]}}),
+            ),
+            event(
+                4,
+                "agent.message",
+                json!({"text": "Held.", "message_id": "m"}),
+            ),
+            event(5, "agent.turn_ended", json!({})),
+            event(
+                6,
+                "agent.prompted",
+                json!({"text": "[flottille:approval]\nRequest #4 (session_send) has now done it. Its result:\n\nSent to \"Docs\" (agent 0123456789ab): it reaches it on its next tool result, or as a new turn."}),
+            ),
+            event(
+                7,
+                "agent.message",
+                json!({"text": "Sent.", "message_id": "n"}),
+            ),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_request_line_answered_on_a_later_page_is_answered() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(
+                2,
+                "approval.requested",
+                json!({"held_by": "user", "number": 9}),
+            ),
+            event(
+                3,
+                "agent.message",
+                json!({"text": "Waiting.", "message_id": "m"}),
+            ),
+            event(4, "agent.turn_ended", json!({})),
+            event(
+                5,
+                "agent.prompted",
+                json!({"text": format!("[flottille:approval]\nRequest #9 (run) was approved by the user, and Flottille has now done it. Its result:\n\n{RUN_ANSWER}")}),
+            ),
+            event(
+                6,
+                "agent.message",
+                json!({"text": "Done.", "message_id": "n"}),
+            ),
+        ];
+        assert!(
+            folded(&events)
+                .blocks()
+                .contains(&Block::Answered { number: 9 })
+        );
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn an_agent_that_died_on_a_later_page_stops_the_compaction_and_the_calls() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(
+                2,
+                "agent.tool_call",
+                json!({"id": "r", "title": "mcp__flottille__fs_read", "status": "in_progress",
+                    "raw_input": {"path": "a"}}),
+            ),
+            event(3, "agent.compacting", json!({"source": "compactor"})),
+            event(4, "agent.thought", json!({"text": "Hmm"})),
+            event(5, "agent.died", json!({})),
+            event(6, "agent.resumed", json!({})),
+            event(
+                7,
+                "agent.message",
+                json!({"text": "Back.", "message_id": "m"}),
+            ),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn a_compaction_that_failed_on_a_later_page_says_so_in_its_row() {
+        let events = vec![
+            event(1, "agent.prompted", json!({"text": "Go"})),
+            event(2, "agent.compacting", json!({"source": "compactor"})),
+            event(
+                3,
+                "agent.message",
+                json!({"text": "On.", "message_id": "m"}),
+            ),
+            event(
+                4,
+                "agent.compaction_failed",
+                json!({"source": "compactor", "reason": "too long"}),
+            ),
+            event(
+                5,
+                "agent.message",
+                json!({"text": "Still.", "message_id": "n"}),
+            ),
+        ];
+        let bad = every_cut(&events);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     #[test]
     fn the_group_is_the_same_whatever_page_of_the_history_is_read() {
         let events = [
