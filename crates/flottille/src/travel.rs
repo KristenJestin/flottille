@@ -16,8 +16,8 @@ use std::time::Duration;
 use base64::Engine;
 use flottille_core::store::{Travel, now_ms};
 use flottille_link::{
-    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, MachineMessage, Message, PublicKey,
-    Received, Role,
+    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, LinkError, MachineMessage, Message,
+    PublicKey, Received, Role,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -710,21 +710,61 @@ async fn stream(remote: &Remote, from: &PublicKey, fetch: GitFetch, received: Re
 }
 
 /// Reads the bundle offered as `offer` from the machine on `link` into `file`: refused unless it
-/// is the length and the SHA-256 offered.
+/// is the length and the SHA-256 offered. A link let go for another as a machine links, the bundle
+/// is read again from its start on the link kept, once (`Remote::kept_after`).
 pub(crate) async fn read_offered(
-    _remote: &Remote,
+    remote: &Remote,
     link: &Link,
     offer: &GitOffer,
     file: &Path,
 ) -> Result<(), String> {
     fits(offer.size)?;
+    let failed = match read_on(link, offer, file).await {
+        Err(Unread::Link(failed)) => failed,
+        read => return read.map_err(String::from),
+    };
+    match remote.kept_after(link, &failed).await {
+        Some(kept) => read_on(&kept, offer, file).await.map_err(String::from),
+        None => Err(failed.to_string()),
+    }
+}
+
+/// Why a bundle was not read: its link failed, or what came is refused.
+enum Unread {
+    Link(LinkError),
+    Refused(String),
+}
+
+impl From<String> for Unread {
+    fn from(refused: String) -> Self {
+        Unread::Refused(refused)
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(refused: &str) -> Self {
+        Unread::Refused(refused.to_owned())
+    }
+}
+
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Link(failed) => failed.to_string(),
+            Unread::Refused(refused) => refused,
+        }
+    }
+}
+
+/// Reads the bundle offered as `offer` on `link` into `file`, from its start.
+async fn read_on(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), Unread> {
     let fetch = Git::Fetch(GitFetch {
         transfer: offer.transfer.clone(),
     });
     let mut answers = link
         .ask(&Message::Machine(MachineMessage::Git(fetch)))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(Unread::Link)?;
     let mut written = tokio::fs::File::create(file)
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
@@ -732,19 +772,19 @@ pub(crate) async fn read_offered(
     let mut size = 0u64;
     loop {
         let Ok(frame) = tokio::time::timeout(FRAME_WAIT, answers.next()).await else {
-            return Err("the bundle is refused: nothing of it came for a minute".to_owned());
+            return Err("the bundle is refused: nothing of it came for a minute".into());
         };
         let Some(frame) = frame else {
             break;
         };
-        let frame = frame.map_err(|error| error.to_string())?;
+        let frame = frame.map_err(Unread::Link)?;
         let bytes = frame["chunk"]
             .as_str()
             .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok())
             .ok_or("the bundle is refused: a frame of it is not a chunk")?;
         size += bytes.len() as u64;
         if size > offer.size {
-            return Err("the bundle is refused: it is longer than offered".to_owned());
+            return Err("the bundle is refused: it is longer than offered".into());
         }
         hash.update(&bytes);
         written
@@ -757,7 +797,7 @@ pub(crate) async fn read_offered(
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
     if size != offer.size || hex(&hash.finalize()) != offer.sha256 {
-        return Err("the bundle is refused: it is not what was offered".to_owned());
+        return Err("the bundle is refused: it is not what was offered".into());
     }
     Ok(())
 }

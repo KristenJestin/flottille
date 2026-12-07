@@ -2308,6 +2308,19 @@ impl Remote {
         }
     }
 
+    /// The link to ask again on what `link` failed to give whole (`error`), a stream that may be
+    /// read again from its start (a bundle's bytes): the link kept instead of `link`, waited for
+    /// as `send` does when `link` was let go for another unserved. A stream cut part way is
+    /// asked again on the link kept already: a link let go is cut at last (`Link::retire`), once
+    /// this machine holds the other. None for a refusal, and for a link lost for good.
+    pub(crate) async fn kept_after(&self, link: &Link, error: &LinkError) -> Option<Link> {
+        match error {
+            LinkError::Declined { .. } => None,
+            error if unserved_for_another(error) => self.kept_instead_of(link).await,
+            _ => self.kept_now(link),
+        }
+    }
+
     /// The link to `link`'s machine kept instead of it: waited for `WAIT_KEPT` at most, since the
     /// other machine may have chosen before this one had both links.
     async fn kept_instead_of(&self, link: &Link) -> Option<Link> {
@@ -2316,19 +2329,23 @@ impl Remote {
             let relinked = self.relinked.notified();
             tokio::pin!(relinked);
             relinked.as_mut().enable();
-            let kept = self
-                .seen
-                .lock()
-                .unwrap()
-                .get(link.peer().as_bytes())
-                .and_then(|seen| seen.link.as_ref())
-                .map(|(_, kept, _)| kept.clone())
-                .filter(|kept| !kept.same(link));
+            let kept = self.kept_now(link);
             if kept.is_some() {
                 return kept;
             }
             tokio::time::timeout_at(until, relinked).await.ok()?;
         }
+    }
+
+    /// The link to `link`'s machine this machine holds now, when it is another than `link`.
+    fn kept_now(&self, link: &Link) -> Option<Link> {
+        self.seen
+            .lock()
+            .unwrap()
+            .get(link.peer().as_bytes())
+            .and_then(|seen| seen.link.as_ref())
+            .map(|(_, kept, _)| kept.clone())
+            .filter(|kept| !kept.same(link))
     }
 
     /// The machine link to the machine named `machine`, and its key.

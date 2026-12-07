@@ -744,8 +744,9 @@ pub(crate) struct Frames {
 
 impl Frames {
     /// The next frame; `None` once the other side ended the stream. What it wrote last without a
-    /// newline is a frame too: a refusal of the whole stream is one frame, written so.
-    pub(crate) async fn next(&mut self, limit: usize) -> Option<Result<Vec<u8>, Failure>> {
+    /// newline is a frame too: a refusal of the whole stream is one frame, written so. A stream
+    /// the other side turned away unserved (`Reply::turn_away`) says so.
+    pub(crate) async fn next(&mut self, limit: usize) -> Option<Result<Vec<u8>, Unanswered>> {
         loop {
             if let Some(at) = self.buffer.iter().position(|byte| *byte == b'\n') {
                 let rest = self.buffer.split_off(at + 1);
@@ -754,15 +755,25 @@ impl Frames {
                 return Some(Ok(frame));
             }
             if self.buffer.len() > limit {
-                return Some(Err(Failure::Lost("a frame is too long".to_owned())));
+                let long = Failure::Lost("a frame is too long".to_owned());
+                return Some(Err(Unanswered::Sent(long)));
             }
-            match self.recv.read_chunk(64 * 1024, true).await {
-                Ok(Some(chunk)) => self.buffer.extend_from_slice(&chunk.bytes),
+            let failed = match self.recv.read_chunk(64 * 1024, true).await {
+                Ok(Some(chunk)) => {
+                    self.buffer.extend_from_slice(&chunk.bytes);
+                    continue;
+                }
                 Ok(None) if self.buffer.is_empty() => return None,
                 Ok(None) => return Some(Ok(std::mem::take(&mut self.buffer))),
-                Err(quinn::ReadError::ConnectionLost(error)) => return Some(Err(failure(error))),
-                Err(other) => return Some(Err(Failure::Lost(other.to_string()))),
-            }
+                Err(quinn::ReadError::Reset(code))
+                    if code.into_inner() == u64::from(TURNED_AWAY) =>
+                {
+                    Unanswered::TurnedAway
+                }
+                Err(quinn::ReadError::ConnectionLost(error)) => Unanswered::Sent(failure(error)),
+                Err(other) => Unanswered::Sent(Failure::Lost(other.to_string())),
+            };
+            return Some(Err(failed));
         }
     }
 }
