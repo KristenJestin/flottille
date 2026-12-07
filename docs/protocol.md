@@ -3438,7 +3438,8 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 `{"tree"?}`. `{"requests": [...]}`: the pending requests the user holds, oldest first. A request
 held by an agent is not there. With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user, pending, decided or cancelled, oldest first (`not-found` when
-there is no such agent).
+there is no such agent). The tree is the one `agent.tree` shows: the sessions an agent of it
+launched to last (a led session), at any depth, are of it (#1696).
 
 #### `approval.approve`
 

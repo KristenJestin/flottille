@@ -37,7 +37,7 @@ use crate::actions::Answer;
 use crate::commands::spaced;
 use crate::conversation::VaultAsk;
 use crate::runs::{rail_fold, rail_section};
-use crate::session::{ApprovalCard, SessionPage};
+use crate::session::{ApprovalCard, RequestKey, SessionPage};
 use crate::steps::{StepRow, StepTone};
 
 /// What waits for the user, as the section lists it: a request held for them, or an agent's
@@ -210,19 +210,19 @@ pub struct Waiting {
     asks: Vec<(VaultAsk, String)>,
     list: Listing<Held>,
     /// Answers sent and not yet taken.
-    busy: HashSet<u64>,
+    busy: HashSet<RequestKey>,
     /// What the daemon said when it refused an answer.
-    errors: HashMap<u64, SharedString>,
+    errors: HashMap<RequestKey, SharedString>,
     /// The card the user was sent to from the conversation: lit for a moment.
-    pointed: Option<u64>,
+    pointed: Option<RequestKey>,
     /// The cards whose details are unfolded.
-    open: HashSet<u64>,
+    open: HashSet<RequestKey>,
     /// The requests for a vault entry whose details are unfolded.
     open_asks: HashSet<u64>,
     /// The steps of the cards that need files, made with the card.
-    runs: HashMap<u64, Run>,
+    runs: HashMap<RequestKey, Run>,
     /// The cards allowed with their files, which show their marks a moment before they fold away.
-    lingering: HashSet<u64>,
+    lingering: HashSet<RequestKey>,
     /// The pulsing dot of a request to judge.
     dot: Entity<StateIcon>,
     scroll: ScrollHandle,
@@ -230,7 +230,7 @@ pub struct Waiting {
     section_open: bool,
     /// The card the section is to scroll to, what of it, and when to measure it: once what makes
     /// it taller (a failure's line) has unfolded, never before.
-    reveal: Option<(u64, Reveal, Instant)>,
+    reveal: Option<(RequestKey, Reveal, Instant)>,
     /// The section's scroll on its way to a card, over `PANEL`.
     scrolling: Option<Motion>,
     _lit: Option<Task<()>>,
@@ -283,29 +283,29 @@ impl Waiting {
 
     /// The card the user was sent to, while it is lit.
     pub fn pointed(&self) -> Option<u64> {
-        self.pointed
+        self.pointed.as_ref().map(|key| key.number)
     }
 
     /// The requests that wait now; nothing is drawn again when they are what was drawn. A card
     /// whose Allow shared its files stays a moment, its marks seen, before it folds away.
     pub fn set(&mut self, mut cards: Vec<ApprovalCard>, cx: &mut Context<Self>) {
         for (at, card) in self.cards.iter().enumerate() {
-            let number = card.number;
+            let key = card.key.clone();
             let allowed = self
                 .runs
-                .get(&number)
+                .get(&key)
                 .is_some_and(|run| matches!(run.approval(), Step::Allowing | Step::Allowed));
-            if cards.iter().any(|c| c.number == number) || !allowed {
+            if cards.iter().any(|c| c.key == key) || !allowed {
                 continue;
             }
             cards.insert(at.min(cards.len()), card.clone());
-            if self.lingering.insert(number) {
+            if self.lingering.insert(key.clone()) {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(LINGER).await;
                     this.update(cx, |this, cx| {
-                        this.lingering.remove(&number);
-                        this.runs.remove(&number);
-                        this.cards.retain(|card| card.number != number);
+                        this.lingering.remove(&key);
+                        this.runs.remove(&key);
+                        this.cards.retain(|card| card.key != key);
                         cx.notify();
                     })
                     .ok();
@@ -320,27 +320,25 @@ impl Waiting {
                 Some(needs)
                     if self
                         .runs
-                        .get(&card.number)
+                        .get(&card.key)
                         .is_none_or(|run| run.needs != *needs) =>
                 {
                     let run = Run::new(needs, cx);
-                    self.runs.insert(card.number, run);
+                    self.runs.insert(card.key.clone(), run);
                 }
                 None => {
-                    self.runs.remove(&card.number);
+                    self.runs.remove(&card.key);
                 }
                 _ => {}
             }
         }
-        self.runs
-            .retain(|n, _| cards.iter().any(|c| c.number == *n));
+        self.runs.retain(|n, _| cards.iter().any(|c| c.key == *n));
         if self.cards == cards {
             return;
         }
-        self.busy.retain(|n| cards.iter().any(|c| c.number == *n));
-        self.errors
-            .retain(|n, _| cards.iter().any(|c| c.number == *n));
-        self.open.retain(|n| cards.iter().any(|c| c.number == *n));
+        self.busy.retain(|n| cards.iter().any(|c| c.key == *n));
+        self.errors.retain(|n, _| cards.iter().any(|c| c.key == *n));
+        self.open.retain(|n| cards.iter().any(|c| c.key == *n));
         self.cards = cards;
         cx.notify();
     }
@@ -357,9 +355,9 @@ impl Waiting {
     }
 
     /// The daemon's answer to Allow or Deny on a card: it leaves with the request, or says why not.
-    pub fn answered(&mut self, number: u64, refused: Option<String>, cx: &mut Context<Self>) {
-        self.busy.remove(&number);
-        if let Some(run) = self.runs.get_mut(&number)
+    pub fn answered(&mut self, key: RequestKey, refused: Option<String>, cx: &mut Context<Self>) {
+        self.busy.remove(&key);
+        if let Some(run) = self.runs.get_mut(&key)
             && run.approval() == Step::Allowing
         {
             let step = match refused {
@@ -370,24 +368,24 @@ impl Waiting {
         }
         match refused {
             Some(why) => {
-                self.reveal_after_unfold(number, cx);
-                self.errors.insert(number, why.into())
+                self.reveal_after_unfold(key.clone(), cx);
+                self.errors.insert(key, why.into())
             }
-            None => self.errors.remove(&number),
+            None => self.errors.remove(&key),
         };
         cx.notify();
     }
 
     /// Lights a card for a moment, scrolled into sight: the user was sent to it from the
     /// conversation.
-    pub fn point_at(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.pointed = Some(number);
+    pub fn point_at(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        self.pointed = Some(key.clone());
         // The card is drawn already: the section measures it on the next frame and slides to it.
-        self.reveal = Some((number, Reveal::Card, cx.background_executor().now()));
+        self.reveal = Some((key.clone(), Reveal::Card, cx.background_executor().now()));
         self._lit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(POINTED).await;
             this.update(cx, |this, cx| {
-                if this.pointed == Some(number) {
+                if this.pointed.as_ref() == Some(&key) {
                     this.pointed = None;
                     cx.notify();
                 }
@@ -401,28 +399,28 @@ impl Waiting {
     /// `step`; one that failed says why, and the card takes Try again or Deny.
     pub fn allowing(
         &mut self,
-        number: u64,
+        key: RequestKey,
         at: Option<usize>,
         step: Step,
         why: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(run) = self.runs.get_mut(&number)
+        if let Some(run) = self.runs.get_mut(&key)
             && run.started
         {
             run.set(at, step, cx);
         }
         if let Some(why) = why {
-            self.busy.remove(&number);
-            self.errors.insert(number, why.into());
-            self.reveal_after_unfold(number, cx);
+            self.busy.remove(&key);
+            self.errors.insert(key.clone(), why.into());
+            self.reveal_after_unfold(key, cx);
         }
         cx.notify();
     }
 
     /// How many files the card `number` shared, once each one is.
-    pub fn shared(&self, number: u64) -> Option<usize> {
-        let run = self.runs.get(&number)?;
+    pub fn shared(&self, key: &RequestKey) -> Option<usize> {
+        let run = self.runs.get(key)?;
         let files = &run.steps[..run.steps.len() - 1];
         files
             .iter()
@@ -432,12 +430,12 @@ impl Waiting {
 
     /// Allow on a card that needs files: its steps run from the first not done, those done keep
     /// their mark.
-    fn allow_sharing(&mut self, number: u64, needs: Needs, cx: &mut Context<Self>) {
-        if !self.busy.insert(number) {
+    fn allow_sharing(&mut self, key: RequestKey, needs: Needs, cx: &mut Context<Self>) {
+        if !self.busy.insert(key.clone()) {
             return;
         }
-        self.errors.remove(&number);
-        let Some(run) = self.runs.get_mut(&number) else {
+        self.errors.remove(&key);
+        let Some(run) = self.runs.get_mut(&key) else {
             return;
         };
         run.started = true;
@@ -450,37 +448,35 @@ impl Waiting {
             run.set(Some(at), Step::Waiting, cx);
         }
         self.page
-            .update(cx, |page, cx| {
-                page.allow_sharing(number, needs, from_step, cx)
-            })
+            .update(cx, |page, cx| page.allow_sharing(key, needs, from_step, cx))
             .ok();
         cx.notify();
     }
 
-    fn answer(&mut self, number: u64, answer: Answer, cx: &mut Context<Self>) {
-        if !self.busy.insert(number) {
+    fn answer(&mut self, key: RequestKey, answer: Answer, cx: &mut Context<Self>) {
+        if !self.busy.insert(key.clone()) {
             return;
         }
-        self.errors.remove(&number);
+        self.errors.remove(&key);
         let shares = self
             .cards
             .iter()
-            .find(|card| card.number == number)
+            .find(|card| card.key == key)
             .and_then(|card| card.shares_about.clone())
             .filter(|_| answer == Answer::Once);
         self.page
             .update(cx, |page, cx| match shares {
-                Some(fields) => page.allow_about(number, fields, cx),
-                None => page.answer(number, answer, cx),
+                Some(fields) => page.allow_about(key, fields, cx),
+                None => page.answer(key, answer, cx),
             })
             .ok();
         cx.notify();
     }
 
     /// Opens or folds the rest of a card: the judge's words, why it was held, who asked.
-    pub fn toggle_details(&mut self, number: u64, cx: &mut Context<Self>) {
-        if !self.open.remove(&number) {
-            self.open.insert(number);
+    pub fn toggle_details(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        if !self.open.remove(&key) {
+            self.open.insert(key);
         }
         cx.notify();
     }
@@ -504,12 +500,14 @@ impl Waiting {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let number = card.number;
-        let id = |part: &str| ElementId::Name(format!("{part}-{number}").into());
-        let busy = self.busy.contains(&number);
-        let open = self.open.contains(&number);
+        // Each card is told by its machine and its number: two machines' numbers never mix.
+        let key = card.key.clone();
+        let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
+        let busy = self.busy.contains(&key);
+        let open = self.open.contains(&key);
         let lit = fade(
             id("approval-lit"),
-            self.pointed == Some(number),
+            self.pointed.as_ref() == Some(&key),
             PANEL,
             window,
             cx,
@@ -520,9 +518,10 @@ impl Waiting {
                 true => Button::primary(id(part), label.to_owned()),
                 false => Button::quiet(id(part), label.to_owned()),
             };
+            let key = key.clone();
             button
                 .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer(number, answer, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.answer(key.clone(), answer, cx)))
         };
         let tones = held_tones(p);
         let class = match card.base {
@@ -603,9 +602,7 @@ impl Waiting {
                     .skip(usize::from(from_says))
                     .map(|(i, said)| {
                         div()
-                            .id(ElementId::Name(
-                                format!("approval-says-{number}-{i}").into(),
-                            ))
+                            .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
                             .child(SharedString::from(said.clone()))
                             .test_support()
                     }),
@@ -648,7 +645,7 @@ impl Waiting {
                 // Said once a file is shared, and only then: before, Deny leaves nothing.
                 let shared = self
                     .runs
-                    .get(&number)
+                    .get(&key)
                     .is_some_and(|run| run.steps[..run.steps.len() - 1].contains(&Step::Shared));
                 let line = div()
                     .id(id("approval-shared-stay"))
@@ -661,6 +658,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-source"))
+                        .aria_label(SharedString::from(source.clone()))
                         .mono(11.)
                         .text_color(p.faint)
                         .child(SharedString::from(source))
@@ -672,7 +670,10 @@ impl Waiting {
             open,
             turn,
             p,
-            cx.listener(move |this, _, _, cx| this.toggle_details(number, cx)),
+            cx.listener({
+                let key = key.clone();
+                move |this, _, _, cx| this.toggle_details(key.clone(), cx)
+            }),
         );
         let body = div()
             .id(id("approval-card"))
@@ -695,7 +696,7 @@ impl Waiting {
                     .children(line.map(|line| {
                         div()
                             .id(match from_says {
-                                true => ElementId::Name(format!("approval-says-{number}-0").into()),
+                                true => ElementId::Name(format!("approval-says-{key}-0").into()),
                                 false => id("approval-call"),
                             })
                             .min_w_0()
@@ -736,14 +737,14 @@ impl Waiting {
             .children(
                 card.needs
                     .as_ref()
-                    .zip(self.runs.get(&number))
+                    .zip(self.runs.get(&key))
                     .filter(|(needs, run)| run.needs == **needs)
                     .map(|(needs, run)| {
                         // Other files are another block: it unfolds and fades in as one does.
                         presence(
                             id(&format!("allow-files-block{}", files_key(needs))),
                             true,
-                            files_block(number, needs, run, p),
+                            files_block(&key, needs, run, p),
                         )
                         .space(space::XS)
                     }),
@@ -754,7 +755,7 @@ impl Waiting {
                 let line = id("approval-error");
                 presence_of(
                     id("approval-error-block"),
-                    self.errors.get(&number).cloned(),
+                    self.errors.get(&key).cloned(),
                     move |error| {
                         div()
                             .id(line)
@@ -778,17 +779,24 @@ impl Waiting {
                     .child(div().flex_1().child(toggle))
                     .child(button("deny", "Deny", Answer::Deny, false))
                     .child(match card.proposes_a_connection() {
-                        // What it would write is read in its dialog before it is accepted.
+                        // What it would write is read in its dialog before it is accepted, on
+                        // the request's own machine.
                         true => Button::primary(id("open-request"), "Open")
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.page
-                                    .update(cx, |page, cx| page.open_connection_request(number, cx))
-                                    .ok();
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |this, _, _, cx| {
+                                    let key = key.clone();
+                                    this.page
+                                        .update(cx, |page, cx| {
+                                            page.open_connection_request(key, cx)
+                                        })
+                                        .ok();
+                                }
                             }))
                             .into_any_element(),
                         false => match card.needs.clone() {
-                            Some(needs) => self.allow_button(number, needs, busy, window, cx),
+                            Some(needs) => self.allow_button(&key, needs, busy, window, cx),
                             None => button("allow", "Allow", Answer::Once, true).into_any_element(),
                         },
                     }),
@@ -949,14 +957,14 @@ impl Waiting {
     /// changes. A device that may only view signs no share: it is off, and says why.
     fn allow_button(
         &self,
-        number: u64,
+        key: &RequestKey,
         needs: Needs,
         busy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = |part: &str| ElementId::Name(format!("{part}-{number}").into());
-        let label: SharedString = match self.runs.get(&number).is_some_and(Run::failed) {
+        let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
+        let label: SharedString = match self.runs.get(key).is_some_and(Run::failed) {
             true => "Try again".into(),
             false => "Allow".into(),
         };
@@ -972,11 +980,12 @@ impl Waiting {
                 let machines = shell.read(cx).machines().read(cx).machines();
                 crate::machines::sharing_held(&needs.from, machines)
             });
+        let key = key.clone();
         let mut button = Button::primary(id("allow"), label)
             .disabled(busy || viewer.is_some())
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.allow_sharing(number, needs.clone(), cx)),
-            );
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.allow_sharing(key.clone(), needs.clone(), cx)
+            }));
         if let Some(viewer) = viewer {
             button = button.tooltip(viewer.line);
         }
@@ -985,9 +994,9 @@ impl Waiting {
 
     /// A step failed: the section will scroll to the card's error and buttons once the error has
     /// unfolded and the card is as tall as it will be.
-    fn reveal_after_unfold(&mut self, number: u64, cx: &mut Context<Self>) {
+    fn reveal_after_unfold(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         let measured = cx.background_executor().now() + UNFOLDED;
-        self.reveal = Some((number, Reveal::Buttons, measured));
+        self.reveal = Some((key, Reveal::Buttons, measured));
     }
 
     /// The section scrolls, once, to a card (the buttons of a failed one, or the one the user was
@@ -1009,7 +1018,7 @@ impl Waiting {
                 false => self.scrolling = None,
             }
         }
-        let Some((number, what, measured)) = self.reveal else {
+        let Some((key, what, measured)) = self.reveal.clone() else {
             return;
         };
         if now < measured {
@@ -1017,7 +1026,7 @@ impl Waiting {
             return;
         }
         self.reveal = None;
-        let key = number.to_string();
+        let key = key.to_string();
         let card = listed
             .iter()
             .position(|(listed, _, _)| *listed == key)
@@ -1066,7 +1075,7 @@ impl Render for Waiting {
         self.list.sync(
             self.cards
                 .iter()
-                .map(|c| (c.number.to_string(), Held::Request(c.clone())))
+                .map(|c| (c.key.to_string(), Held::Request(c.clone())))
                 .chain(self.asks.iter().map(|(ask, source)| {
                     (
                         format!("vault-{}", ask.seq),
@@ -1155,8 +1164,8 @@ fn files_key(needs: &Needs) -> String {
 
 /// The files a held launch needs, on its card: where they go, what Allow does with them, then one
 /// step each and the approval's, each with its mark and its word.
-fn files_block(number: u64, needs: &Needs, run: &Run, p: Palette) -> impl IntoElement {
-    let id = |part: &str| ElementId::Name(format!("{part}-{number}").into());
+fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl IntoElement {
+    let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
     let count = match needs.files.len() {
         1 => "1 file".to_owned(),
         files => format!("{files} files"),
@@ -1173,11 +1182,11 @@ fn files_block(number: u64, needs: &Needs, run: &Run, p: Palette) -> impl IntoEl
     let row = |at: String, step: usize, verb: String, object: Option<String>| {
         let state = run.steps[step];
         let row = StepRow::new(
-            ElementId::Name(format!("allow-step-{number}-{at}").into()),
+            ElementId::Name(format!("allow-step-{key}-{at}").into()),
             run.marks[step].1.clone(),
             verb,
             state.tone(),
-            ElementId::Name(format!("allow-word-{number}-{at}").into()),
+            ElementId::Name(format!("allow-word-{key}-{at}").into()),
         )
         .wrapped(true)
         .time(state.word());

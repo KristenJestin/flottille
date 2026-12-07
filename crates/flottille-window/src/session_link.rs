@@ -92,6 +92,8 @@ pub struct TreeAgent {
     pub attention: Option<crate::state::AgentState>,
     /// The ticket of its place, for a lasting launch's row: its key.
     pub workspace: Option<String>,
+    /// Its project.
+    pub project: String,
 }
 
 /// A root's wait for its quota's reset.
@@ -205,6 +207,7 @@ impl TreeAgent {
                 &json!({"questions": entry["launcher_questions"]}),
             ),
             workspace: text(&agent["workspace"]),
+            project: text(&agent["project"]).unwrap_or_default(),
             attention: match entry["attention"]["state"].as_str() {
                 Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
                 Some("running") => Some(crate::state::AgentState::Running),
@@ -763,6 +766,7 @@ pub fn spawn(
         stream: Arc::new(Mutex::new(None)),
         watched: Arc::new(Mutex::new(None)),
         conversation_only: false,
+        requests_only: false,
     };
     start(link, connect, updates, shown)
 }
@@ -793,6 +797,39 @@ pub fn spawn_conversation(
         stream: Arc::new(Mutex::new(None)),
         watched: Arc::new(Mutex::new(None)),
         conversation_only: true,
+        requests_only: false,
+    };
+    start(link, connect, updates, agent)
+}
+
+/// A link that follows the tree of the session `agent` and the requests it asked the user, and
+/// no conversation: a launch of another machine of a page's tree, whose requests wait in that
+/// page's rail while it is open (#1696). `ghost` is where that machine's ghost of it is read
+/// first, which says them while the machine is off.
+pub fn spawn_requests(
+    connect: Connect,
+    updates: impl Into<Updates>,
+    agent: String,
+    ghost: Option<Ghosted>,
+) -> SessionLink {
+    let updates = updates.into();
+    let link = Link {
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
+        root: agent.clone(),
+        shown: agent.clone(),
+        place: Where {
+            project: String::new(),
+            workspace: None,
+        },
+        pages: 1,
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: true,
+        requests_only: true,
     };
     start(link, connect, updates, agent)
 }
@@ -833,6 +870,8 @@ struct Link {
     watched: Arc<Mutex<Option<String>>>,
     /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
     conversation_only: bool,
+    /// It follows its tree and the requests it asked the user alone ([`spawn_requests`]).
+    requests_only: bool,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -937,10 +976,10 @@ impl Link {
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
         let mut tree = self.read_tree(&mut conn)?;
-        if !self.conversation_only {
+        if !self.conversation_only || self.requests_only {
             self.read_requests(&mut conn, &tree)?;
         }
-        if !resume.read {
+        if !resume.read && !self.requests_only {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
                 return Ok(());
@@ -1114,6 +1153,7 @@ impl Link {
         resume: &mut Resume,
     ) -> Result<(), String> {
         let mut stale = None;
+        let mut requests = false;
         loop {
             if self.stopped() {
                 return Ok(());
@@ -1123,6 +1163,9 @@ impl Link {
                 if stale.take().is_some() {
                     tree = self.read_tree(conn)?;
                 }
+                if std::mem::take(&mut requests) {
+                    self.read_requests(conn, &tree)?;
+                }
                 continue;
             };
             resume.last = Some(event.seq);
@@ -1130,10 +1173,21 @@ impl Link {
             if !tree.contains(agent) {
                 continue;
             }
-            if TREE_EVENTS.contains(&event.name.as_str()) {
+            let name = event.name.as_str();
+            let approval = self.requests_only
+                && (name.starts_with("approval.")
+                    || matches!(
+                        name,
+                        "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
+                    ));
+            requests |= approval;
+            if TREE_EVENTS.contains(&name) || approval {
                 stale.get_or_insert_with(Instant::now);
             }
-            if agent == self.shown && !self.send(SessionUpdate::Live(event.clone())) {
+            if agent == self.shown
+                && !self.requests_only
+                && !self.send(SessionUpdate::Live(event.clone()))
+            {
                 return Ok(());
             }
         }

@@ -278,7 +278,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     let found = daemon.read(|store| store.agent(&agent))?.ok_or_else(|| {
                         Failure::new("not-found", format!("there is no agent {agent}"))
                     })?;
-                    let ids = tree::ids(&daemon, &tree::root_of(&daemon, &found.id))?;
+                    // The sessions its tree launched are its tree's, as `agent.tree` shows them:
+                    // what they ask the user is asked on its page (#1696).
+                    let root = tree::root_of(&daemon, &found.id);
+                    let ids = tree::ids_with_launches(&daemon, &root)?;
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };

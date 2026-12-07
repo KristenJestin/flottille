@@ -541,6 +541,145 @@ fn the_pilot_s_page_answers_a_question_of_a_launch_of_another_machine(cx: &mut T
     });
 }
 
+/// `pc`'s pilot and the session it led on `server`, which asks there to read `.env` (a call
+/// held for the user): the pilot, the session's id there, and the request's number there.
+fn launch_that_asks(pc: &Machine, server: &Machine) -> (String, String, u64) {
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+            {"say": "I asked to read it."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(pc, "auto");
+    let agent = led_on_server(&mcp);
+    let number = || held_on(server, &agent);
+    eventually("its call is held on server", || number().is_some());
+    (pilot, agent.clone(), number().unwrap())
+}
+
+/// The number of the call `agent` asked on `machine` that waits for the user.
+fn held_on(machine: &Machine, agent: &str) -> Option<u64> {
+    machine.user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["agent"] == agent && r["tool"] == "fs_read")
+        .and_then(|r| r["number"].as_u64())
+}
+
+/// The decision `machine` took on its request `number` of the tree of `agent`.
+fn decided_on(machine: &Machine, agent: &str, number: u64) -> serde_json::Value {
+    let listed = machine
+        .user
+        .call("approval.list", json!({"tree": agent}))
+        .unwrap();
+    listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["number"] == number)
+        .map_or(serde_json::Value::Null, |r| r["decision"].clone())
+}
+
+/// The id of a part of the card of `server`'s request `number`: told from this machine's own.
+fn server_card(part: &str, number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("{part}-server-{number}").into())
+}
+
+#[gpui_kit::test]
+fn a_launched_session_of_another_machine_s_request_is_answered_here(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, agent, number) = launch_that_asks(&pc, &server);
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    cx.update(|window, cx| window.click(format!("rail-remote-{agent}-row"), cx));
+    until(&shell, cx, "its conversation in its pilot's page", |cx| {
+        showing(&shell, cx).is_some_and(|(page, shown)| page == pilot && shown != pilot)
+            && conversation_rows(&shell, cx) > 0
+    });
+
+    // Its request is on its page as any request: its line, and its card with its actions.
+    until(&shell, cx, "its request's line and card", |cx| {
+        present(
+            cx,
+            gpui_kit::ElementId::Name(format!("approval-line-{number}").into()),
+        ) && present(cx, server_card("allow", number))
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(server_card("allow", number), cx));
+    eventually("server answered it", || held_on(&server, &agent).is_none());
+    assert_eq!(decided_on(&server, &agent, number), json!("once"));
+}
+
+#[gpui_kit::test]
+fn a_remote_launch_s_request_waits_for_you_in_its_launcher_s_rail_while_the_launcher_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, agent, number) = launch_that_asks(&pc, &server);
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    // The pilot's own conversation shown: the card waits in its rail, as a local launch's does.
+    until(&shell, cx, "its card in the pilot's rail", |cx| {
+        present(cx, server_card("allow", number))
+    });
+    settle(&shell, cx);
+    assert_eq!(showing(&shell, cx), Some((pilot.clone(), pilot.clone())));
+    // Its line is its own conversation's, not the pilot's.
+    assert!(!present(
+        cx,
+        gpui_kit::ElementId::Name(format!("approval-line-{number}").into())
+    ));
+    cx.update(|window, cx| window.click(server_card("allow", number), cx));
+    eventually("server answered it", || held_on(&server, &agent).is_none());
+    assert_eq!(decided_on(&server, &agent, number), json!("once"));
+    until(&shell, cx, "its card leaves", |cx| {
+        !present(cx, server_card("allow", number))
+    });
+}
+
+#[gpui_kit::test]
+fn a_local_answer_that_comes_back_while_a_remote_launch_is_shown_decides_only_its_own_request(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, agent, number) = launch_that_asks(&pc, &server);
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+    cx.update(|window, cx| window.click(format!("rail-remote-{agent}-row"), cx));
+    until(
+        &shell,
+        cx,
+        "the remote launch shown, its card waiting",
+        |cx| {
+            showing(&shell, cx).is_some_and(|(page, shown)| page == pilot && shown != pilot)
+                && present(cx, server_card("allow", number))
+        },
+    );
+    let page = shell.read_with(cx, |s, cx| {
+        s.main().read(cx).session_page().cloned().unwrap()
+    });
+
+    // The answer to a request of `pc` bearing the same number comes back now, as the Allow of a
+    // card of the pilot's tree clicked before the launch was opened.
+    page.update(cx, |page, cx| {
+        page.answered(
+            flottille_window::session::RequestKey::page(number),
+            Some("once".to_owned()),
+            None,
+            cx,
+        )
+    });
+    settle(&shell, cx);
+
+    // Server's request still waits, here and there.
+    assert!(present(cx, server_card("allow", number)));
+    assert_eq!(
+        page.read_with(cx, |p, _| p.decision(number).map(str::to_owned)),
+        None
+    );
+    assert_eq!(held_on(&server, &agent), Some(number));
+}
+
 #[gpui_kit::test]
 fn a_refused_stop_of_a_launch_of_another_machine_is_said_in_its_launcher_s_page(
     cx: &mut TestAppContext,
@@ -2731,4 +2870,57 @@ fn a_wait_ending_on_another_machine_clears_its_row_here(cx: &mut TestAppContext)
     settle(&shell, cx);
     let said = mark_said(&shell, &row, cx);
     assert!(!said.starts_with("Waiting"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_connection_card_of_a_remote_launch_offers_open_which_reads_it_on_its_machine(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    // The launch on server proposes a connection: what it would write is read before it is
+    // accepted, on server, as a local card's is.
+    let fake_mcp =
+        std::path::Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-mcp");
+    let script = server.user.path("almanac-script.json");
+    std::fs::write(
+        &script,
+        json!({"server": {"name": "almanac", "version": "1.0.0"}, "tools": []}).to_string(),
+    )
+    .unwrap();
+    let line = format!("{} --script {}", fake_mcp.display(), script.display());
+    server.user.fake_script(json!({"turns": [
+        {"when": "Finish the export of the report.", "times": 1, "do": [
+            {"mcp": {"tool": "connections", "arguments": {"action": "add", "name": "almanac",
+                "about": "The notes of the user.", "command": line}}},
+            {"say": "I proposed it."}
+        ]}
+    ]}));
+    let (pilot, mcp) = root(&pc, "auto");
+    let agent = led_on_server(&mcp);
+    let proposed = || {
+        server.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agent"] == agent.as_str() && r["tool"] == "connections")
+            .and_then(|r| r["number"].as_u64())
+    };
+    eventually("its proposal is held on server", || proposed().is_some());
+    let number = proposed().unwrap();
+    let (shell, cx, _) = the_led_row(&pc, &agent, cx);
+
+    until(
+        &shell,
+        cx,
+        "its card offers Open in the pilot's rail",
+        |cx| present(cx, server_card("open-request", number)),
+    );
+    settle(&shell, cx);
+    assert_eq!(showing(&shell, cx), Some((pilot.clone(), pilot.clone())));
+    assert!(!present(cx, server_card("allow", number)), "no Allow");
+    cx.update(|window, cx| window.click(server_card("open-request", number), cx));
+    let dialog = shell.read_with(cx, |s, _| s.connection_request().clone());
+    until(&shell, cx, "its dialog opens, on server", |cx| {
+        dialog.read_with(cx, |d, _| d.is_open() && d.machine() == Some("server"))
+    });
 }
