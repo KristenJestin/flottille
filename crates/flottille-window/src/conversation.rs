@@ -3278,7 +3278,12 @@ mod tests {
                 5 | 6 => {
                     let id = format!("c{seq}");
                     calls.push(id.clone());
-                    let data = match dice.below(5) {
+                    let data = match dice.below(6) {
+                        5 => call(
+                            &id,
+                            "session_send",
+                            json!({"session": "0123456789ab", "text": "Over to you."}),
+                        ),
                         0 => call(
                             &id,
                             "fs_edit",
@@ -3294,7 +3299,10 @@ mod tests {
                 }
                 7 | 8 => match dice.pick(&calls) {
                     Some(id) => {
-                        let data = match dice.below(6) {
+                        let data = match dice.below(7) {
+                            6 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": "Sent to \"Docs\" (agent 0123456789ab): it reaches it on its next tool result, or as a new turn."}]}}}),
                             5 => json!({"id": id, "update": true, "status": "completed",
                                 "raw_output": {"result": {"content": [{"type": "text",
                                     "text": format!("read\n<flottille-note id=\"d{seq}\">[flottille:child-report]\nDone.</flottille-note>\nmore")}]}}}),
