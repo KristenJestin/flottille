@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::about::AboutEditor;
 use crate::actions::{Command, SessionsSetting};
-use crate::all_settings::AllSettings;
+use crate::all_settings::{AllSettings, Scope};
 use crate::commands::{spaced, stack};
 use crate::extensions::Registry;
 use crate::extensions::connections::{self, ConnectionsSection};
@@ -2159,18 +2159,22 @@ impl SettingsPage {
             .border_color(p.line)
             .child(outline)
             .test_support();
-        Section::new("tool-results", "Long tool results")
-            .sentence(TOOL_RESULTS_SENTENCE)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(Field::new("tool-results-field", "Cut above", select))
-                    .child(unchanged_card)
-                    .child(outline_card)
-                    .child(filters_card),
-            )
+        self.scoped(
+            Section::new("tool-results", "Long tool results"),
+            "tool-results",
+            cx,
+        )
+        .sentence(TOOL_RESULTS_SENTENCE)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(Field::new("tool-results-field", "Cut above", select))
+                .child(unchanged_card)
+                .child(outline_card)
+                .child(filters_card),
+        )
     }
 
     /// Whether the daemon said the setting of inactive sessions.
@@ -2326,14 +2330,15 @@ impl SettingsPage {
             .border_color(p.line)
             .child(resume)
             .test_support();
-        Section::new("sessions", "Sessions").child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(card)
-                .child(resume_card),
-        )
+        self.scoped(Section::new("sessions", "Sessions"), "sessions", cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::MD)
+                    .child(card)
+                    .child(resume_card),
+            )
     }
 
     /// Whether the daemon answered about the window's appearance, with it or with why it cannot
@@ -2521,7 +2526,8 @@ impl SettingsPage {
                 .space(space::MD),
             )
             .test_support();
-        Section::new("appearance", "Appearance").child(card)
+        self.scoped(Section::new("appearance", "Appearance"), "appearance", cx)
+            .child(card)
     }
 
     fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2582,12 +2588,13 @@ impl SettingsPage {
             ))
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        Section::new("judge", "Auto judge").child(awaiting(
-            "judge-waiting",
-            !self.providers.known,
-            Skeleton::new("judge-skeleton").h(px(96.)),
-            card,
-        ))
+        self.scoped(Section::new("judge", "Auto judge"), "judge", cx)
+            .child(awaiting(
+                "judge-waiting",
+                !self.providers.known,
+                Skeleton::new("judge-skeleton").h(px(96.)),
+                card,
+            ))
     }
 
     /// "New sessions": the provider, model and effort a session starts on, from the same model
@@ -2719,14 +2726,18 @@ impl SettingsPage {
             .child(full_note)
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        Section::new("new-sessions", "New sessions")
-            .sentence(NEW_SESSIONS_SENTENCE)
-            .child(awaiting(
-                "new-sessions-waiting",
-                !self.providers.known,
-                Skeleton::new("new-sessions-skeleton").h(px(96.)),
-                card,
-            ))
+        self.scoped(
+            Section::new("new-sessions", "New sessions"),
+            "new-sessions",
+            cx,
+        )
+        .sentence(NEW_SESSIONS_SENTENCE)
+        .child(awaiting(
+            "new-sessions-waiting",
+            !self.providers.known,
+            Skeleton::new("new-sessions-skeleton").h(px(96.)),
+            card,
+        ))
     }
 
     /// A provider's row: its switch carries its name, its version is a tag (its program's path in
@@ -3184,6 +3195,21 @@ impl Render for SettingsPage {
         self.about.update(cx, |about, cx| {
             about.place(all, hub, self.of.clone(), window, cx)
         });
+        // The sections its views draw say their scope themselves, beside their heading.
+        let scopes = (
+            self.scope("workspaces", cx),
+            self.scope("rules", cx),
+            self.scope("guidance", cx),
+            self.scope("version", cx),
+        );
+        self.workspaces
+            .update(cx, |view, cx| view.scope.set(scopes.0, cx));
+        self.rules
+            .update(cx, |view, cx| view.scope.set(scopes.1, cx));
+        self.judge_guidance
+            .update(cx, |view, cx| view.scope.set(scopes.2, cx));
+        self.version
+            .update(cx, |view, cx| view.scope.set(scopes.3, cx));
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
             // Only what every machine may share.
             _ if all => {
@@ -3282,8 +3308,6 @@ impl Render for SettingsPage {
             Some(machine) => ElementId::Name(format!("enter-settings-{machine}-{part}").into()),
         };
         let hub = !all && self.has_hub(cx);
-        // The version section is this window's machine's, whichever machine's page this is.
-        let own_page = self.of.is_none();
         let column = |element: AnyElement| {
             div()
                 .w_full()
@@ -3318,17 +3342,6 @@ impl Render for SettingsPage {
             // with the sections, so that no text is ever drawn over it or under it (#1293).
             .child(column(self.own_line(cx).into_any_element()))
             .children(blocks.into_iter().enumerate().map(|(n, (part, section))| {
-                let section = match all || (part == "version" && !own_page) {
-                    true => section,
-                    false => crate::all_settings::around(
-                        &self.all_settings,
-                        part_of(part),
-                        hub,
-                        self.of.as_deref(),
-                        section,
-                        cx,
-                    ),
-                };
                 let section = match MACHINE_ONLY.contains(&part) {
                     true => machine_only(part, hub, section, cx),
                     false => section,
@@ -3391,6 +3404,26 @@ fn machine_only(part: &str, hub: bool, section: AnyElement, cx: &gpui_kit::App) 
 }
 
 impl SettingsPage {
+    /// What all machines have to do with the section `part` of this page: none on All machines,
+    /// nor for the version section of another machine's page (it is this window's machine's).
+    fn scope(&self, part: &'static str, cx: &gpui_kit::App) -> Option<Scope> {
+        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
+        if all || (part == "version" && self.of.is_some()) {
+            return None;
+        }
+        Scope::of_part(
+            &self.all_settings,
+            part_of(part),
+            self.has_hub(cx),
+            self.of.as_deref(),
+        )
+    }
+
+    /// `section`, the section `part`, with its scope beside its heading and under it.
+    fn scoped(&self, section: Section, part: &'static str, cx: &gpui_kit::App) -> Section {
+        crate::all_settings::scoped(section, self.scope(part, cx).as_ref(), cx)
+    }
+
     /// Whether this machine has a hub, the member of a list with another machine: the picker
     /// offers All machines, and a machine's own blocks say so.
     fn has_hub(&self, cx: &gpui_kit::App) -> bool {

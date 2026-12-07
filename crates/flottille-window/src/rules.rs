@@ -124,6 +124,8 @@ pub struct RulesEditor {
     /// The global rules above a project's editor are unfolded.
     global_open: bool,
     problem: Option<SharedString>,
+    /// What all machines have to do with its section, given by the Settings page that shows it.
+    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +145,7 @@ impl RulesEditor {
             resetting: false,
             global_open: false,
             problem: None,
+            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -780,7 +783,7 @@ impl Render for RulesEditor {
                     .into_any_element()
             }
         };
-        Section::new(section, title)
+        crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
             .tag(self.origin())
             .sentence(sentence)
             .child(
