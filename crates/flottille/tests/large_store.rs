@@ -44,7 +44,14 @@ fn start_and_load(sizes: &Sizes) -> (common::User, Vec<(String, Duration)>) {
     generated::write(&state.join("flottille.db"), &Sizes { idle: 0, ..*sizes });
     let mut steps = Vec::new();
     let began = Instant::now();
-    user.status();
+    // A command waits 10 seconds for a daemon to answer; the daemon migrating a large store goes
+    // on after it gives up, and a later one finds it.
+    while !user.run(&["status", "--json"]).status.success() {
+        assert!(
+            began.elapsed() < Duration::from_secs(300),
+            "the daemon never answered"
+        );
+    }
     steps.push((
         "the daemon's start, until it answers".to_owned(),
         began.elapsed(),
@@ -85,9 +92,12 @@ fn start_and_load(sizes: &Sizes) -> (common::User, Vec<(String, Duration)>) {
         .filter(|agent| agent["parent"].is_null())
         .map(|agent| agent["id"].as_str().unwrap().to_owned())
         .collect();
+    // As the window asks for a root's brief: after the last event it saw, no page of events.
+    let (watched, _) = timed(&user, "events.watch", json!({}));
+    let now = watched["after"].as_u64().unwrap();
     let mut shown = Duration::ZERO;
     for root in &roots {
-        shown += timed(&user, "agent.show", json!({"agent": root})).1;
+        shown += timed(&user, "agent.show", json!({"agent": root, "after": now})).1;
     }
     steps.push((
         format!("agent.show of each of {} roots", roots.len()),
@@ -124,6 +134,7 @@ fn the_daemon_s_start_and_the_window_s_first_load_on_a_large_store() {
 #[test]
 fn the_daemon_starts_and_the_window_loads_quickly_on_a_large_store() {
     let (_user, steps) = start_and_load(&SMALL);
+    println!("{}", table(&steps));
     let took = |name: &str| steps.iter().find(|(step, _)| step == name).unwrap().1;
     assert!(
         took("the daemon's start, until it answers") < Duration::from_secs(10),
