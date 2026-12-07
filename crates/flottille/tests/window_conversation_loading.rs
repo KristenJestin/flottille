@@ -735,12 +735,12 @@ fn show_earlier_folds_only_the_page_it_read(cx: &mut TestAppContext) {
             (view.folded(), view.held())
         })
     };
-    for step in 1..=3 {
+    for (step, &(read, _)) in sizes.iter().enumerate().skip(1).take(3) {
         let (before, _) = view(cx);
         step_back(&shell, &page, cx);
         settle(cx);
         let (folded, held) = view(cx);
-        let (read, folded) = (sizes[step].0, folded - before);
+        let folded = folded - before;
         // The page, and the few events after it that reach back into it (a call it began).
         assert!(
             folded <= read + 2,
