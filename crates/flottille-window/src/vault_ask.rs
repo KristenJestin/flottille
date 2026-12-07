@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::conversation::{VaultAsk, VaultChange};
+use crate::session::RequestKey;
 use crate::shell::Shell;
 use crate::vault::{EVERY_PROJECT, VaultEntry};
 
@@ -70,16 +71,16 @@ pub fn line(at: usize, ask: &VaultAsk, p: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// How a line of the card is named: `vault-ask-<number>-<part>`.
-pub fn part(number: u64, part: &str) -> ElementId {
-    ElementId::Name(format!("vault-ask-{number}-{part}").into())
+/// How a line of the card is named: `vault-ask-<key>-<part>`: its number for the page's machine.
+pub fn part(key: &RequestKey, part: &str) -> ElementId {
+    ElementId::Name(format!("vault-ask-{key}-{part}").into())
 }
 
 /// A labelled line of the card, its visible words said as its label. The label stands beside
 /// its value, or above it when the value is a sentence the card's narrow width would wrap into
 /// a tall column, which pushes the buttons out of the rail's sight.
 fn labelled(
-    number: u64,
+    key: &RequestKey,
     name: &str,
     label: &str,
     value: &str,
@@ -88,7 +89,7 @@ fn labelled(
 ) -> AnyElement {
     let said = format!("{label}: {value}");
     let line = div()
-        .id(part(number, name))
+        .id(part(key, name))
         .flex()
         .text_size(px(12.))
         .aria_label(SharedString::from(said));
@@ -142,50 +143,50 @@ fn change_said(change: &VaultChange) -> (&'static str, String) {
 
 /// The lines the compact card shows: the entry, where its secret goes, the project, the reason.
 /// A proposed edit shows each field changed, before → after, instead of the project.
-pub fn lines(number: u64, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
-    let mut lines = vec![labelled(number, "name", "Entry", &ask.name, false, p)];
+pub fn lines(key: &RequestKey, ask: &VaultAsk, p: Palette) -> Vec<AnyElement> {
+    let mut lines = vec![labelled(key, "name", "Entry", &ask.name, false, p)];
     for change in &ask.edit {
         let (label, said) = change_said(change);
         // An address or a sentence is too long to stand beside its label.
         let stacked = matches!(change.field.as_str(), "url" | "description");
         let name = format!("change-{}", change.field);
-        lines.push(labelled(number, &name, label, &said, stacked, p));
+        lines.push(labelled(key, &name, label, &said, stacked, p));
     }
     if let Some(host) = ask.host.as_deref() {
-        lines.push(labelled(number, "host", "Goes to", host, false, p));
+        lines.push(labelled(key, "host", "Goes to", host, false, p));
     }
     if ask.proposes() {
-        lines.push(labelled(number, "why", "Why", &ask.why, false, p));
+        lines.push(labelled(key, "why", "Why", &ask.why, false, p));
         return lines;
     }
     lines.push(labelled(
-        number,
+        key,
         "project",
         "Project",
         &project_said(ask),
         false,
         p,
     ));
-    lines.push(labelled(number, "why", "Why", &ask.why, false, p));
+    lines.push(labelled(key, "why", "Why", &ask.why, false, p));
     lines
 }
 
 /// What "Details" unfolds: what the entry is for, the use it is bound to, who asked.
-pub fn details(number: u64, ask: &VaultAsk, source: String, p: Palette) -> Vec<AnyElement> {
+pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> Vec<AnyElement> {
     let used = ask
         .bound
         .as_deref()
         .map(|bound| flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.to_owned()));
     let mut lines = Vec::new();
     if let Some(what) = ask.description.as_deref() {
-        lines.push(labelled(number, "what", "What it is for", what, true, p));
+        lines.push(labelled(key, "what", "What it is for", what, true, p));
     }
     if let Some(used) = used {
-        lines.push(labelled(number, "for", "For", &used, false, p));
+        lines.push(labelled(key, "for", "For", &used, false, p));
     }
     lines.push(
         div()
-            .id(part(number, "source"))
+            .id(part(key, "source"))
             .mono(11.)
             .text_color(p.faint)
             .aria_label(SharedString::from(source.clone()))
@@ -198,54 +199,70 @@ pub fn details(number: u64, ask: &VaultAsk, source: String, p: Palette) -> Vec<A
 
 /// Dismiss and New entry, or for a proposed edit Dismiss, Edit and Accept: the card's buttons,
 /// in the place and kind the other cards have theirs. New entry and Edit open the vault's form
-/// over the page; Dismiss and Accept are sent once, every button disabled while one runs.
+/// over the page; Dismiss and Accept are sent once, every button disabled while one runs. Each
+/// goes to the ask's own `machine` (`None`: this one), whose vault keeps the secret
+/// (`docs/vault.md`), as a request of the page's own machine does ("Machines are one").
 pub fn buttons(
-    number: u64,
+    key: &RequestKey,
+    machine: Option<String>,
     ask: &VaultAsk,
     shell: WeakEntity<Shell>,
     cx: &gpui_kit::App,
 ) -> Vec<Button> {
+    let number = ask.seq;
     let entry = prefilled(ask);
     let (why, host, connection) = (ask.why.clone(), ask.host.clone(), ask.connection.clone());
-    let dismiss_to = shell.clone();
     let answering = shell
         .upgrade()
-        .is_some_and(|shell| shell.read(cx).is_answering(number));
-    let dismiss = Button::quiet(part(number, "dismiss"), "Dismiss")
+        .is_some_and(|shell| shell.read(cx).is_answering_on(&machine, number));
+    let dismiss = Button::quiet(part(key, "dismiss"), "Dismiss")
         .disabled(answering)
-        .on_click(move |_, _, cx| {
-            dismiss_to
-                .update(cx, |shell, cx| shell.dismiss_vault_ask(number, cx))
-                .ok();
-        });
-    if ask.proposes() {
-        let (accept_to, name) = (shell.clone(), ask.name.clone());
-        let edit = Button::secondary(part(number, "edit"), "Edit")
-            .disabled(answering)
-            .on_click(move |_, window, cx| {
-                let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
+        .on_click({
+            let (shell, machine) = (shell.clone(), machine.clone());
+            move |_, window, cx| {
+                let machine = machine.clone();
                 shell
                     .update(cx, |shell, cx| {
-                        shell.edit_proposed_vault_entry(entry, why, host, window, cx)
+                        shell.dismiss_vault_ask_on(machine, number, window, cx)
                     })
                     .ok();
-            });
-        let accept = Button::primary(part(number, "accept"), "Accept")
+            }
+        });
+    if ask.proposes() {
+        let edit = Button::secondary(part(key, "edit"), "Edit")
             .disabled(answering)
-            .on_click(move |_, _, cx| {
-                let name = name.clone();
-                accept_to
-                    .update(cx, |shell, cx| shell.accept_vault_ask(number, name, cx))
+            .on_click({
+                let (shell, machine) = (shell.clone(), machine.clone());
+                move |_, window, cx| {
+                    let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
+                    let machine = machine.clone();
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell
+                                .edit_proposed_vault_entry_on(machine, entry, why, host, window, cx)
+                        })
+                        .ok();
+                }
+            });
+        let name = ask.name.clone();
+        let accept = Button::primary(part(key, "accept"), "Accept")
+            .disabled(answering)
+            .on_click(move |_, window, cx| {
+                let (machine, name) = (machine.clone(), name.clone());
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.accept_vault_ask_on(machine, number, name, window, cx)
+                    })
                     .ok();
             });
         return vec![dismiss, edit, accept];
     }
-    let add = Button::primary(part(number, "add"), "New entry").on_click(move |_, window, cx| {
+    let add = Button::primary(part(key, "add"), "New entry").on_click(move |_, window, cx| {
         let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
-        let connection = connection.clone();
+        let (machine, connection) = (machine.clone(), connection.clone());
         shell
             .update(cx, |shell, cx| {
-                shell.add_asked_vault_entry(entry, why, host, connection, window, cx)
+                shell.add_asked_vault_entry_on(machine, entry, why, host, connection, window, cx)
             })
             .ok();
     });

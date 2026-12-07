@@ -45,7 +45,7 @@ use crate::steps::{StepRow, StepTone};
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
     Request(ApprovalCard),
-    Vault(VaultAsk, String),
+    Vault(RequestKey, VaultAsk, String),
 }
 
 /// How long a card the user was sent to stays lit.
@@ -205,9 +205,9 @@ pub struct Waiting {
     page: WeakEntity<SessionPage>,
     /// The requests that wait, in the order they were asked.
     cards: Vec<ApprovalCard>,
-    /// The requests for a vault entry that wait, each with who asked it, in the order they were
-    /// asked, after the requests.
-    asks: Vec<(VaultAsk, String)>,
+    /// The requests for a vault entry that wait, each told by its machine and its number there,
+    /// with who asked it, in the order they were asked, after the requests.
+    asks: Vec<(RequestKey, VaultAsk, String)>,
     list: Listing<Held>,
     /// Answers sent and not yet taken.
     busy: HashSet<RequestKey>,
@@ -218,7 +218,7 @@ pub struct Waiting {
     /// The cards whose details are unfolded.
     open: HashSet<RequestKey>,
     /// The requests for a vault entry whose details are unfolded.
-    open_asks: HashSet<u64>,
+    open_asks: HashSet<RequestKey>,
     /// The steps of the cards that need files, made with the card.
     runs: HashMap<RequestKey, Run>,
     /// The cards allowed with their files, which show their marks a moment before they fold away.
@@ -269,7 +269,7 @@ impl Waiting {
 
     /// The requests for a vault entry that wait for the user.
     pub fn asks(&self) -> impl Iterator<Item = &VaultAsk> {
-        self.asks.iter().map(|(ask, _)| ask)
+        self.asks.iter().map(|(_, ask, _)| ask)
     }
 
     pub fn renders(&self) -> usize {
@@ -344,12 +344,12 @@ impl Waiting {
     }
 
     /// The requests for a vault entry that wait now, each with who asked it; one answered leaves.
-    pub fn set_asks(&mut self, asks: Vec<(VaultAsk, String)>, cx: &mut Context<Self>) {
+    pub fn set_asks(&mut self, asks: Vec<(RequestKey, VaultAsk, String)>, cx: &mut Context<Self>) {
         if self.asks == asks {
             return;
         }
         self.open_asks
-            .retain(|n| asks.iter().any(|(ask, _)| ask.seq == *n));
+            .retain(|n| asks.iter().any(|(key, _, _)| key == n));
         self.asks = asks;
         cx.notify();
     }
@@ -482,9 +482,9 @@ impl Waiting {
     }
 
     /// Opens or folds the rest of a request for a vault entry.
-    pub fn toggle_ask_details(&mut self, number: u64, cx: &mut Context<Self>) {
-        if !self.open_asks.remove(&number) {
-            self.open_asks.insert(number);
+    pub fn toggle_ask_details(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        if !self.open_asks.remove(&key) {
+            self.open_asks.insert(key);
         }
         cx.notify();
     }
@@ -817,6 +817,7 @@ impl Waiting {
     /// Deny and Allow.
     fn vault_card(
         &self,
+        key: &RequestKey,
         ask: &VaultAsk,
         source: &str,
         p: Palette,
@@ -824,17 +825,20 @@ impl Waiting {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let number = ask.seq;
-        let open = self.open_asks.contains(&number);
+        let open = self.open_asks.contains(key);
         let turn = turning(
-            ElementId::Name(format!("vault-ask-details-{number}").into()),
+            ElementId::Name(format!("vault-ask-details-{key}").into()),
             open,
             window,
             cx,
         );
-        let Some(shell) = self.page.upgrade().map(|page| page.read(cx).shell()) else {
+        let Some((shell, machine)) = self.page.upgrade().map(|page| {
+            let page = page.read(cx);
+            (page.shell(), page.machine_of(key))
+        }) else {
             return div().into_any_element();
         };
-        let buttons = crate::vault_ask::buttons(number, ask, shell, cx);
+        let buttons = crate::vault_ask::buttons(key, machine, ask, shell, cx);
         let title = match ask.proposes() {
             true => "Proposes a vault edit",
             false => "Asks for a vault entry",
@@ -853,7 +857,7 @@ impl Waiting {
             )
             .child(
                 div()
-                    .id(crate::vault_ask::part(number, "title"))
+                    .id(crate::vault_ask::part(key, "title"))
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
@@ -870,7 +874,7 @@ impl Waiting {
                     .child(SharedString::from(format!("#{number}"))),
             );
         let details = div()
-            .id(crate::vault_ask::part(number, "more"))
+            .id(crate::vault_ask::part(key, "more"))
             .pt(space::XS)
             .flex()
             .flex_col()
@@ -878,20 +882,23 @@ impl Waiting {
             .text_size(px(12.))
             .text_color(p.mute)
             .children(crate::vault_ask::details(
-                number,
+                key,
                 ask,
                 format!("asked by {source} · #{number}"),
                 p,
             ));
         let toggle = details_toggle(
-            crate::vault_ask::part(number, "details"),
+            crate::vault_ask::part(key, "details"),
             open,
             turn,
             p,
-            cx.listener(move |this, _, _, cx| this.toggle_ask_details(number, cx)),
+            cx.listener({
+                let key = key.clone();
+                move |this, _, _, cx| this.toggle_ask_details(key.clone(), cx)
+            }),
         );
         let body = div()
-            .id(crate::vault_ask::part(number, "card"))
+            .id(crate::vault_ask::part(key, "card"))
             .flex()
             .flex_col()
             .px(space::MD)
@@ -906,11 +913,11 @@ impl Waiting {
                     .flex_col()
                     .gap(space::XS)
                     .child(head)
-                    .children(crate::vault_ask::lines(number, ask, p)),
+                    .children(crate::vault_ask::lines(key, ask, p)),
             )
             .child(
                 presence(
-                    ElementId::Name(format!("vault-ask-more-block-{number}").into()),
+                    ElementId::Name(format!("vault-ask-more-block-{key}").into()),
                     open,
                     details,
                 )
@@ -945,7 +952,7 @@ impl Waiting {
                 },
             ));
         div()
-            .id(ElementId::Name(format!("vault-ask-{number}").into()))
+            .id(ElementId::Name(format!("vault-ask-{key}").into()))
             .p(space::XS)
             .rounded(px(14.))
             .child(body)
@@ -1076,10 +1083,10 @@ impl Render for Waiting {
             self.cards
                 .iter()
                 .map(|c| (c.key.to_string(), Held::Request(c.clone())))
-                .chain(self.asks.iter().map(|(ask, source)| {
+                .chain(self.asks.iter().map(|(key, ask, source)| {
                     (
-                        format!("vault-{}", ask.seq),
-                        Held::Vault(ask.clone(), source.clone()),
+                        format!("vault-{key}"),
+                        Held::Vault(key.clone(), ask.clone(), source.clone()),
                     )
                 })),
             at,
@@ -1098,7 +1105,9 @@ impl Render for Waiting {
             .map(|(key, held, placement)| {
                 let content = match &held {
                     Held::Request(card) => self.card(card, p, window, cx),
-                    Held::Vault(ask, source) => self.vault_card(ask, source, p, window, cx),
+                    Held::Vault(key, ask, source) => {
+                        self.vault_card(key, ask, source, p, window, cx)
+                    }
                 };
                 Item::new(
                     ElementId::Name(format!("waiting-item-{key}").into()),
