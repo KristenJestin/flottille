@@ -1923,14 +1923,17 @@ window reaches the page.
   session an agent opened beside it (a socket of the socket folder, as `login` finds them). A card
   belongs to the sessions whose agents used the browser; it goes when its browser closes (the
   agent's `close` takes the server's own card and leaves the sessions of their own, the
-  connection turned off or removed takes all, and a session whose socket no longer answers
-  goes, as one agent-browser closed on its own idle timeout), with a
+  connection turned off or removed takes all, and a session nobody listens on any more goes, as
+  one agent-browser closed on its own idle timeout), with a
   `connection.browser` event each time it opens, changes or closes (`docs/protocol.md`,
   `connection.browsers`). Each root's line of `agent.list` counts those of its session
   (`browsers`), which another machine's ghost carries as it carries the rest of the line.
 - **The daemon looks itself**, after each of the agent's actions of the server, once the agent
   has its answer and under the same turn (no other call meets it), through the server it already
-  drives: `get_title`, `get_url` and `screenshot` with no path, at once. Never `ifChanged`: its
+  drives: `get_title`, `get_url` and `screenshot` with no path, at once. Only at a browser that
+  runs: its socket answers and its daemon still runs Chrome (below). agent-browser starts a new
+  browser at its daemon's next command, so a look, or the window's refresh, at one the user
+  closed would open it again; none is sent, and no card is made of a browser that does not run. Never `ifChanged`: its
   baseline is agent-browser's, and the agent's own `ifChanged` would answer otherwise; a picture
   the same as the last is no change, the daemon compares them itself. The full-sized picture
   agent-browser writes to the vault folder's `screenshots/` for the look is removed once the small
@@ -1944,8 +1947,10 @@ window reaches the page.
 - **Shown or headless, the user as the agent.** `connection.show_browser {name, shown}` (the
   card's and the view's Show and Hide) does what the agent's `headed` does: the browser is
   started again in that mode, on the session's display alone (above), and the agent's calls are
-  never refused for it, before, during or after. Shown where no window can be (no display),
-  it is refused with why, and the browser runs on as it was. **Switching carries this visit**: before the
+  never refused for it, before, during or after. Shown means a window exists: where none can be
+  (no display), Show is refused with why, and the browser runs on as it was, even when the agent
+  asked for it shown and it runs headless. The window's Show or Hide waits for the answer, and
+  any answer ends the wait. **Switching carries this visit**: before the
   browser closes, the daemon has the server save its state (`state_save`, the daemon's alone: the
   agent's stays locked) to a file of the connection's vault folder (0700, out of every run's reach,
   never logged, never returned), loads it into the browser started again (`state_load`) and removes
@@ -1957,17 +1962,27 @@ window reaches the page.
   user shows or hides it (a delivery of kind `browser`, read with what wakes it next), and each
   conversation says it, and says it when the agent did (`connection.browser_shown`), with what
   was asked and what came of it. A switch that closed the browser and could not start it again
-  says it closed: its card goes, its agents are told.
+  says it closed: its card goes, and its agents are told (the agent whose switch it was has its
+  answer).
 - **Closing the shown window ends the browser for the agent too.** While a browser has a card,
   the daemon looks every 2 seconds at the sockets of its socket folder, agent-browser's own
   listing of its sessions, and never calls the server for it (a call to a browser that closed
-  would start one again). The server's own session that answered and no longer does ended: shown,
-  its window was closed (by the user, or idle past its timeout), and it ends for the agents too,
-  told, its server stopped so that the next browser starts headless: the user and the agent always
-  see the same browser. The watch is the connection's: it goes on while the browser outlives a
-  server stopped for idling, and stops with the last card. This is conservative: a browser whose
-  socket was never seen answering is never said ended, and whether agent-browser 0.43 ends its
-  daemon when its window is closed is not yet measured on the real tool.
+  would start one again). Measured on agent-browser 0.43.0: the user closing the window ends
+  Chrome, a child of agent-browser's daemon, within a second, while the daemon stays and its
+  socket answers on, with no end when no idle timeout applies (agent-browser exempts a shown
+  browser from its default of an hour, and Flottille sets none); an idle timeout ends the daemon
+  and removes its socket, shown or headless. So a session ended when nobody listens on its socket
+  (refused, or the file went), and the server's own also when its daemon, seen running Chrome,
+  answers with no child process left (read from `/proc`, its pid from the socket's peer). Either
+  must be seen on two looks in a row; a socket that cannot be told (it does not accept at once,
+  its mode refuses, its path is too long) ends nothing. The server's own session that ended,
+  shown, had its window closed (by the user, or idle past its timeout): its server is stopped and
+  the browser closed so that the next one starts headless, then it ends for the agents too, who
+  are told: the user and the agent always see the same browser. The watch is the connection's: it
+  goes on while the browser outlives a server stopped for idling, and stops with the last card. A
+  browser whose daemon was never seen running Chrome is never said ended. A browser Flottille
+  closes itself because it runs outside its network (above) takes its cards, its watch stopped
+  first: nobody is told the user closed it.
 - **In the window**: the rail's **Browser** section, under the Agents, holds one card per browser
   of the session (its title, `headless` or `shown`, its own Show/Hide, the picture, the address,
   `after click · 14:03:41`); a card unfolds when its browser opens and folds away when it closes,
