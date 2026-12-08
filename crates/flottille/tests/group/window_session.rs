@@ -43,6 +43,8 @@ mod window_new_session_page;
 mod window_pilot_leads;
 #[path = "../window_questions.rs"]
 mod window_questions;
+#[path = "../window_remote_browser.rs"]
+mod window_remote_browser;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]
