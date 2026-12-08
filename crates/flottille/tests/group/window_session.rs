@@ -61,6 +61,8 @@ mod window_shell_session;
 mod window_started_by;
 #[path = "../window_steps.rs"]
 mod window_steps;
+#[path = "../window_stream_markdown.rs"]
+mod window_stream_markdown;
 #[path = "../window_sub_agents.rs"]
 mod window_sub_agents;
 #[path = "../window_tools.rs"]

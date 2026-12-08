@@ -481,8 +481,8 @@ fn call(
     }
     if let Some(count) = answer["images"].as_u64() {
         use base64::Engine as _;
-        // A real picture, as a provider reads it, then zeros up to `image_bytes`: a PNG, which is
-        // scaled down when over the cap, or a GIF (`image_mime`), which is never scaled.
+        // A real picture, as a provider reads it, then zeros up to `image_bytes`: a PNG or a GIF
+        // (`image_mime`), re-encoded when over the cap.
         let mime = answer["image_mime"].as_str().unwrap_or("image/png");
         let picture = match mime {
             "image/gif" => "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",

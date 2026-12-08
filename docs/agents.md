@@ -937,6 +937,8 @@ history Flottille already holds, as it happened: it is not stored again, and it 
 activity (`docs/reference/hemera.md` §8.7). The agent's `active_at` is the time of its last
 update outside a replay. Texts are cut at 64 KiB and say how
 much was cut (`‹+N chars›`); secrets of the daemon's environment are masked in everything kept.
+A text that may hold a secret is masked, then cut, wherever Flottille shortens one: a cut made
+first would leave a part of it too short to be known.
 A reply is kept as it streams, so that `watch` and the window show it as it comes, and it is
 masked whole before it is kept, as a thought and an echo of the user's own message are: a secret
 split over several pieces of the provider (a token, for Codex) never shows in clear, in the

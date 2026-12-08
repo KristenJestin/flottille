@@ -2407,8 +2407,8 @@ impl Speech {
             held: String::new(),
             after: Vec::new(),
         });
-        said.held
-            .push_str(data["text"].as_str().unwrap_or_default());
+        let piece = data["text"].as_str().unwrap_or_default();
+        said.held.push_str(&acp::cut(piece, &self.secrets));
         let settled = said.held.drain(..self.secrets.settled(&said.held));
         self.record_said(name, said.id.as_deref(), settled.as_str(), record);
     }

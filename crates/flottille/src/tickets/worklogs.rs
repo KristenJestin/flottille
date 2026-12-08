@@ -124,7 +124,7 @@ impl Site<'_> {
             (status, text) => Err(format!(
                 "Jira on {} answered {status}: {}",
                 self.site,
-                self.clean(&super::worklog::first_words(&text))
+                super::worklog::first_words(&text, |said| self.clean(said))
             )),
         }
     }
@@ -140,7 +140,7 @@ impl Site<'_> {
             return Err(format!(
                 "Jira on {} answered {status}: {}",
                 self.site,
-                self.clean(&super::worklog::first_words(&text))
+                super::worklog::first_words(&text, |said| self.clean(said))
             ));
         }
         serde_json::from_str(&text)
@@ -160,7 +160,7 @@ impl Site<'_> {
                 "Jira on {} answered {status} to the look-up of the account {}: {}",
                 self.site,
                 self.clean(id),
-                self.clean(&super::worklog::first_words(&text))
+                super::worklog::first_words(&text, |said| self.clean(said))
             ));
         }
         let name = serde_json::from_str::<Value>(&text)
@@ -235,7 +235,7 @@ impl Site<'_> {
             Ok(Ok((status, text))) => Err(format!(
                 "Jira on {} answered {status}: {}; nothing was written",
                 self.site,
-                self.clean(&super::worklog::first_words(&text))
+                super::worklog::first_words(&text, |said| self.clean(said))
             )),
         }
     }

@@ -120,7 +120,9 @@ const SERVED: [Definition; 33] = [
         title: "Read a file",
         description: "Reads a text file of the place, a page at a time (32 KiB at most), lines \
             numbered. The end of the page names the offset of the next one: pass it as \
-            range.offset to read on. Reading a file is what lets fs_write and fs_edit change it \
+            range.offset to read on. A PNG, JPEG, GIF or WebP file, by its content and not its \
+            name, is shown to you as the image, scaled down or left out when too large: the line \
+            beside it says which. Reading a file is what lets fs_write and fs_edit change it \
             later. A page already read and unchanged since is answered in one line, unless again \
             is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
             Python or Go file with their lines and byte offsets, for range.offset: it is not a \
@@ -1335,6 +1337,12 @@ pub fn full_detail(tool: &str, detail: Option<&str>) -> Result<bool, Outcome> {
 /// A text masked of the daemon's secrets and of those of the place's secret files.
 pub fn masked(text: &str, place: &Place) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
+}
+
+/// `text` masked as `masked` does, then cut as `cut` does. The only order: a cut made first
+/// would leave a part of a secret too short to be known as one.
+pub fn masked_cut(text: &str, place: &Place, limit: usize) -> String {
+    cut(&masked(text, place), limit)
 }
 
 /// The server's state, held by the daemon.
@@ -3917,11 +3925,12 @@ async fn performed_once(
     }
 }
 
-/// The arguments as a call is recorded: every text cut and masked.
+/// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
+/// would leave a part too short to be known as one.
 pub fn record_of(args: &Value, place: &Place) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
-            Value::String(text) => Value::String(mask(&cut(text, ARGUMENT_CHARS))),
+            Value::String(text) => Value::String(cut(&mask(text), ARGUMENT_CHARS)),
             Value::Array(items) => Value::Array(items.iter().map(|v| walk(v, mask)).collect()),
             Value::Object(map) => Value::Object(
                 map.iter()

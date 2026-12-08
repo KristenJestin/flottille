@@ -26,6 +26,7 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, ErrorCode, Lines};
 use flottille_core::agent::{Agent, Choices, Used};
 use flottille_core::provider;
+use flottille_core::secrets::Secrets;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -935,7 +936,8 @@ fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
         if content["type"] != "text" {
             return None;
         }
-        Some(json!({"text": cut(content["text"].as_str()?)}))
+        // Whole: what records it masks it before it cuts it (`cut`).
+        Some(json!({"text": content["text"].as_str()?}))
     };
     let (name, data) = match update["sessionUpdate"].as_str()? {
         "user_message_chunk" => ("agent.user_message", text()?),
@@ -1035,10 +1037,15 @@ fn without_picture_bytes(value: &mut Value) {
     }
 }
 
-/// A text cut at the limit, saying how much was left out.
-fn cut(text: &str) -> String {
+/// A piece of a text cut at the limit, saying how much was left out; one that is cut is masked
+/// whole first, as a cut inside a secret would leave a part no mask knows.
+pub(crate) fn cut(text: &str, secrets: &Secrets) -> String {
     if text.len() <= TEXT_LIMIT {
         return text.to_owned();
+    }
+    let text = secrets.mask(text);
+    if text.len() <= TEXT_LIMIT {
+        return text;
     }
     let mut end = TEXT_LIMIT;
     while !text.is_char_boundary(end) {
@@ -1136,8 +1143,9 @@ mod tests {
     #[test]
     fn a_long_text_is_cut_and_says_how_much() {
         let text = "é".repeat(TEXT_LIMIT);
-        let kept = cut(&text);
+        let secrets = Secrets::new(&Default::default(), &[]);
+        let kept = cut(&text, &secrets);
         assert!(kept.ends_with(&format!("‹+{} chars›", TEXT_LIMIT / 2)));
-        assert_eq!(cut("short"), "short");
+        assert_eq!(cut("short", &secrets), "short");
     }
 }

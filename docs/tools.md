@@ -318,15 +318,17 @@ picture pasted in the conversation. The same gate and places apply as to any `fs
   is about text. One larger than 2000 px on its long side is scaled down, as a message's picture
   is; one still over 2 MiB is scaled again, its long side halved down to 500 px, a PNG being tried
   as a JPEG at each size (a JPEG of a phone's camera becomes a JPEG of 2000 px). A GIF and a WebP
-  are never scaled: past 2 MiB, or over 8000 px on a side (what the providers read), they are
-  left out. A file over 32 MiB is not opened. The size is read from the header before anything is
-  decoded: a PNG or a JPEG that declares more than 64 megapixels (8000 × 8000), or more than
+  are decoded and scaled like the others, and become a PNG or a JPEG when they are. An animated one
+  is always sent as its first frame, whatever its size, and the line says so (`40×30; its first
+  frame, as 1 KB PNG, 40×30`): the other frames are not checked, so they are not sent, and one cut
+  short further on still shows its first. A file over 32 MiB is not opened. The size is read from the header before
+  anything is decoded: a picture that declares more than 64 megapixels (8000 × 8000), or more than
   16384 px on a side, is left out, as a small file can declare gigabytes (and scaling one row of
   64 million pixels asks a gigabyte of buffer a time), and what is decoded is given at most
   320 MiB.
 - **When it is not shown** the line says why, in place of "is attached" (`[image: photo.gif,
-  8.0 MB GIF, left out: over 2 MiB]`): a file over a limit, one that cannot be read (its header
-  is unreadable, or a PNG is cut short or damaged, which the provider would refuse and keep in
+  2 KB GIF, left out: it cannot be decoded]`): a file over a limit, one that cannot be read (its
+  header is unreadable, or it is cut short or damaged, which the provider would refuse and keep in
   the history, breaking every later turn), and an agent whose provider reads no image in the
   result of a tool (OpenCode). Nothing is refused that `fs_read` allowed. Claude
   and Codex pass the image of a tool's result to their model.
@@ -594,7 +596,8 @@ pending requests.
     session forgotten for good, which go with it.
 - **Only the agent that started a run** reads or stops it: `refused: X is not a run this agent
   started`.
-- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB),
+- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB,
+  and inside a longer line never inside a word),
   standard output and error together, masked when shown and when stored: the values of the
   daemon's variables named like secrets, every value of the `KEY=VALUE` lines of the place's
   `.env` and `.env.*` files (at its top and each repository's), private keys, URL passwords,

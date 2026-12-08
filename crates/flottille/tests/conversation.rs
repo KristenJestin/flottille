@@ -712,3 +712,29 @@ fn a_token_streamed_over_three_pieces_of_a_user_message_never_shows_in_clear_in_
     );
     assert_eq!(text, "the token is [masked], keep it quiet");
 }
+
+#[test]
+fn a_long_message_chunk_is_masked_whole() {
+    // A piece keeps 64 KiB: the secret starts 11 bytes before.
+    let long = format!(
+        "{} {SECRET} tail {}",
+        "a ".repeat(32 * 1024 - 6),
+        "b ".repeat(100)
+    );
+    let user = user(json!([{"when": "go", "do": [{"say": long}]}]));
+    let (id, after) = run(&user, "go");
+
+    let mine = |e: &Value| e["data"]["agent"] == id.as_str();
+    let kept: String = user
+        .watch(&["--after", &after.to_string()])
+        .until(|e| mine(e) && e["name"] == "agent.turn_ended")
+        .iter()
+        .filter(|e| mine(e) && e["name"] == "agent.message")
+        .map(|e| e["data"]["text"].as_str().unwrap())
+        .collect();
+
+    let end = &kept[kept.len().saturating_sub(100)..];
+    assert!(!kept.contains(&SECRET[..6]), "{end}");
+    // Masked, then still cut.
+    assert!(end.contains("[masked] ta‹+"), "{end}");
+}

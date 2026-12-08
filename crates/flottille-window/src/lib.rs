@@ -71,6 +71,7 @@ pub mod sign_in;
 pub mod skills;
 pub mod state;
 pub mod steps;
+mod stream_markdown;
 pub mod subscriptions;
 pub mod tasks;
 pub mod text_viewer;

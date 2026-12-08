@@ -2109,17 +2109,16 @@ fn an_image_of_a_connection_result_reaches_the_agent() {
 #[test]
 fn an_image_past_the_cap_is_left_out_with_its_line() {
     let user = user();
+    // The 1x1 GIF of the fake, declaring 20000 px of width: past what is decoded to be scaled.
+    let gif = "R0lGODlhIE4BAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     let (_, text, images) = pictured(
         &user,
-        json!({"text": "a screenshot", "images": 1, "image_bytes": 3 * MIB, "image_mime": "image/gif"}),
+        json!({"text": "a screenshot", "image_data": gif, "image_mime": "image/gif"}),
     );
     assert!(images.is_empty(), "no image goes");
     assert!(text.contains("a screenshot"), "{text}");
     assert!(
-        text.contains(&format!(
-            "[an image (image/gif, about {} bytes) left out: over 2 MiB]",
-            3 * MIB
-        )),
+        text.contains("[an image (image/gif, about 42 bytes) left out: over 16384 px on a side]"),
         "{text}"
     );
 }
@@ -2286,20 +2285,39 @@ fn a_scaled_image_says_its_original_and_final_size() {
 }
 
 #[test]
-fn a_gif_over_the_cap_is_still_left_out() {
+fn a_gif_over_the_cap_is_scaled_like_the_others() {
     let user = user();
-    let mut gif = b"GIF89a".to_vec();
-    gif.resize(3 * MIB as usize, 0);
     let (_, text, images) = pictured(
         &user,
-        json!({"text": "a loop", "image_data": encoded(&gif), "image_mime": "image/gif"}),
+        json!({"text": "a loop", "images": 1, "image_bytes": 3 * MIB, "image_mime": "image/gif"}),
     );
-    assert!(images.is_empty(), "no image goes");
+    assert_eq!(images.len(), 1, "{text}");
+    assert_eq!(images[0].0, "image/png");
     assert!(
-        text.contains(&format!(
-            "[an image (image/gif, about {} bytes) left out: over 2 MiB]",
-            3 * MIB
-        )),
+        text.contains("[an image scaled from 3.1 MB GIF to "),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_animated_gif_of_a_connection_says_it_is_its_first_frame() {
+    let user = user();
+    let mut gif = std::io::Cursor::new(Vec::new());
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for red in [10u8, 200] {
+            let frame = image::RgbaImage::from_pixel(40, 30, image::Rgba([red, 0, 0, 255]));
+            encoder.encode_frame(image::Frame::new(frame)).unwrap();
+        }
+    }
+    let (_, text, images) = pictured(
+        &user,
+        json!({"text": "a loop", "image_data": encoded(&gif.into_inner()), "image_mime": "image/gif"}),
+    );
+    assert_eq!(images.len(), 1, "{text}");
+    assert_eq!(images[0].0, "image/png");
+    assert!(
+        text.contains("[the first frame of an image, from "),
         "{text}"
     );
 }

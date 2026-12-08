@@ -1323,6 +1323,35 @@ fn every_call_is_recorded_with_its_arguments_masked() {
 }
 
 #[test]
+fn a_tool_call_s_stored_arguments_never_hold_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    let (id, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A stored text keeps 484 of its characters: the token starts at the 470th, so a cut made
+    // first would keep `ghp_` and ten characters, too few to be known as a token.
+    let line = format!(
+        "echo {} ghp_fakefakefakefakefakefakefake0004 | cat {}",
+        "a".repeat(464),
+        "b".repeat(100)
+    );
+    refused(mcp.call("run", json!({"line": line})));
+
+    let events = user.call("agent.show", json!({"agent": id})).unwrap()["events"].clone();
+    let served = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "agent.tool_served")
+        .expect("agent.tool_served");
+    let stored = served["data"]["arguments"]["line"].as_str().unwrap();
+    assert!(!events.to_string().contains("ghp_"), "{events}");
+    assert!(stored.contains("a [masked] | cat"), "{stored}");
+    assert!(stored.ends_with("chars›"), "{stored}");
+}
+
+#[test]
 fn a_run_s_line_is_masked_in_its_record_its_event_and_its_answers() {
     let user = User::with_fake_agent();
     let (mcp, _) = session(&user);
@@ -2385,4 +2414,32 @@ fn a_call_of_the_current_epoch_still_passes() {
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "the session's\n"
     );
+}
+
+#[test]
+fn a_search_hit_or_diff_line_never_holds_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let folder = workspace(&user);
+    let (_, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A hit keeps 200 characters of its line, a diff's line 120: the token starts 14 before.
+    let line = |kept: usize, word: &str| {
+        format!(
+            "{word} {} ghp_fakefakefakefakefakefakefake0007 tail",
+            "a".repeat(kept - word.len() - 16)
+        )
+    };
+
+    std::fs::write(folder.join("hit.txt"), line(200, "needle") + "\n").unwrap();
+    let found = ok(mcp.call("search", json!({"pattern": "needle"})));
+    assert!(!found.contains("ghp_"), "{found}");
+    assert!(found.contains("a [masked]"), "{found}");
+
+    std::fs::write(folder.join("notes.txt"), "one\n").unwrap();
+    ok(mcp.call("fs_read", json!({"path": "notes.txt"})));
+    std::fs::write(folder.join("notes.txt"), line(120, "changed") + "\n").unwrap();
+    let said = refused(mcp.call("fs_write", json!({"path": "notes.txt", "content": "two\n"})));
+    assert!(!said.contains("ghp_"), "{said}");
+    assert!(said.contains("a [masked]"), "{said}");
 }
