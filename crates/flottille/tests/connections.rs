@@ -11224,6 +11224,41 @@ fn a_socket_that_cannot_be_told_ends_no_browser() {
 }
 
 #[test]
+fn an_agent_s_switch_that_fails_tells_the_other_agents_of_the_browser() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    let (other, other_mcp) = session(&user, "app");
+    set_mode(&user, &other, "full");
+    open_page(&mcp, None);
+    click_buy(&other_mcp);
+    eventually("both agents on the card", || {
+        server_card(&user, &id)["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.contains(&json!(other)))
+    });
+    // The next start of the server fails: it lists no tool.
+    let file = user.path("browser-script.json");
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    script["list_error"] = json!("broken");
+    std::fs::write(&file, script.to_string()).unwrap();
+    let _ = mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_open",
+            "arguments": {"url": "https://shop.example.com/", "headed": true}}),
+    );
+    eventually("the card goes", || browsers_of(&user, &id).is_empty());
+    // The other agent is told; the one that switched has its answer.
+    let told = told_of_the_browser(&user, &other);
+    assert!(
+        told.first()
+            .is_some_and(|said| said.contains("could not start again")),
+        "{told:?}"
+    );
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
+#[test]
 fn a_visit_s_state_left_behind_is_swept() {
     let user = user();
     let (id, mcp) = browser_ready(&user, &agent_browser_viewed());

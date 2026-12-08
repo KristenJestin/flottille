@@ -1227,6 +1227,14 @@ pub async fn call(
     // This visit's session cookies and storage, carried across the browser started again (#1691).
     let mut carried = None;
     let switched = wanted.is_some_and(|wanted| wanted != current);
+    // Told if the switch fails: the agents of its browser but this one, which has its answer.
+    let others: Vec<String> = match switched {
+        true => agents_of(&daemon.extensions.connections.views.of(name))
+            .into_iter()
+            .filter(|agent| *agent != grant.agent)
+            .collect(),
+        false => Vec::new(),
+    };
     if switched {
         if let Some(running) = turn.as_ref() {
             carried = Some(saved_state(daemon, name, running).await);
@@ -1244,13 +1252,13 @@ pub async fn call(
             Err(why) if super::row(daemon, name).signed_out.is_some() => {
                 drop(turn);
                 if switched {
-                    switch_failed(daemon, name, "agent", &[]);
+                    switch_failed(daemon, name, "agent", &others);
                 }
                 return Outcome::Failed(crate::mcp::masked(&why, &grant.place));
             }
             Err(why) => {
                 if switched {
-                    switch_failed(daemon, name, "agent", &[]);
+                    switch_failed(daemon, name, "agent", &others);
                 }
                 let why = not_started(&why, |why| crate::mcp::masked(why, &grant.place));
                 *server.failing.lock().unwrap() = Some(why.clone());
@@ -1278,7 +1286,7 @@ pub async fn call(
             stop_running(running).await;
             drop(turn);
             if switched {
-                switch_failed(daemon, name, "agent", &[]);
+                switch_failed(daemon, name, "agent", &others);
             }
             super::cut_off(daemon, name, &changed);
             return Outcome::Failed(format!(
