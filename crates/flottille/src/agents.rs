@@ -515,10 +515,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 params => serde_json::from_value(params)?,
             };
             let agents = daemon.read(Store::agents)?;
+            let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             Ok(json!({"agents": agents
                 .iter()
                 .filter(|a| project.as_ref().is_none_or(|p| &a.project == p))
-                .map(|agent| tree::summary(daemon, agent))
+                .map(|agent| tree::summary_with(daemon, agent, &elsewhere))
                 .collect::<Vec<_>>()}))
         }
         "agent.read" => {

@@ -2000,8 +2000,9 @@ window reaches the page.
   page is, the pictures coming over the link; Show opens the window on the screen of the machine
   the browser runs on. A child of the session on another machine has its cards in its root's rail,
   read there through the page's link to that launch (as its requests are, #1696), its Show and
-  Hide asked there. Its root's sidebar globe does not count it yet: no live line of a child of
-  another machine reaches its root's machine.
+  Hide asked there. Its root's sidebar globe counts it as a child of the same machine (#1716): the
+  root's machine keeps a ghost of each child it launched elsewhere (`docs/remote.md`, `ghost`), and
+  the root's line adds the `browsers` of their lines there.
 
 **Examples.** The first two are invented; the others are public programs, the first cases of
 0.3.
