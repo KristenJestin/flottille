@@ -1899,13 +1899,21 @@ fn unwatched(server: &Server) {
     }
 }
 
-/// `watching`'s loop: every [`watch_every`], the sessions that answer; the server's own ended
-/// once it answered and no longer does.
+/// `watching`'s loop: every [`watch_every`], what the sockets say of their sessions (never a
+/// command of agent-browser's). A session ends once nobody listens on its socket on two looks in
+/// a row; the server's own also once its daemon, seen running Chrome, answers with none (the
+/// user closed the window, which leaves agent-browser's daemon), two looks in a row too. A
+/// socket that cannot be told (any other error) ends nothing, and one look alone never does.
 async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
+    use super::network::Session;
     use super::views::SERVER_SESSION;
-    // The server's own session was seen answering since its card was made: a browser whose socket
-    // is not seen (another tool, a socket that cannot be told) is never said ended.
+    // How many looks in a row say a browser ended.
+    const ENDED_AFTER: u32 = 2;
+    // The server's own session was seen running its browser since its card was made: a browser
+    // whose socket is not seen (another tool, a socket that cannot be told) is never said ended.
     let mut seen = false;
+    let mut server_misses = 0;
+    let mut misses: HashMap<String, u32> = HashMap::new();
     loop {
         tokio::time::sleep(watch_every()).await;
         let Some(daemon) = daemon.upgrade() else {
@@ -1922,24 +1930,47 @@ async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
         let Some(vault) = server.vault.lock().unwrap().clone() else {
             continue;
         };
-        let open = super::adapters::sessions(vault.path()).await;
-        let named: Vec<String> = open
-            .iter()
-            .filter(|session| *session != SERVER_SESSION)
-            .cloned()
-            .collect();
-        for card in views.keep_sessions(&name, &named) {
+        let states = super::adapters::session_states(vault.path()).await;
+        let state_of = |session: &str| {
+            states
+                .iter()
+                .find(|(named, _)| named == session)
+                .map(|(_, state)| *state)
+        };
+        let mut kept = Vec::new();
+        for card in views.of(&name) {
+            if card.session == SERVER_SESSION {
+                continue;
+            }
+            match state_of(&card.session) {
+                None | Some(Session::Gone) => {
+                    let missed = misses.entry(card.session.clone()).or_default();
+                    *missed += 1;
+                    if *missed < ENDED_AFTER {
+                        kept.push(card.session);
+                    }
+                }
+                Some(_) => {
+                    misses.remove(&card.session);
+                    kept.push(card.session);
+                }
+            }
+        }
+        for card in views.keep_sessions(&name, &kept) {
+            misses.remove(&card.session);
             super::views::changed(&daemon, &name, &card, false);
         }
-        let answers = open.iter().any(|session| session == SERVER_SESSION);
-        match views.card(&name, SERVER_SESSION) {
-            None => seen = false,
-            Some(_) if answers => seen = true,
-            Some(card) if seen => {
-                seen = false;
-                ended(&daemon, &name, &server, &mut turn, card).await;
+        match (views.card(&name, SERVER_SESSION), state_of(SERVER_SESSION)) {
+            (None, _) => (seen, server_misses) = (false, 0),
+            (Some(_), Some(Session::Open)) => (seen, server_misses) = (true, 0),
+            (Some(card), None | Some(Session::Gone | Session::Closed)) if seen => {
+                server_misses += 1;
+                if server_misses >= ENDED_AFTER {
+                    (seen, server_misses) = (false, 0);
+                    ended(&daemon, &name, &server, &mut turn, card).await;
+                }
             }
-            Some(_) => {}
+            (Some(_), _) => server_misses = 0,
         }
     }
 }
@@ -1962,6 +1993,14 @@ async fn ended(
     if card.shown != Some(true) {
         return;
     }
+    // Its server stopped and the browser forgotten, so that the next one starts headless, before
+    // anyone is told: what they do next meets the browser closed.
+    if let Some(running) = turn.take() {
+        *server.leader.lock().unwrap() = None;
+        stop_running(running).await;
+    }
+    browser_closed(daemon, server).await;
+    super::changed_event(daemon, name, None);
     let said = format!(
         "The window of the browser of the connection {name} was closed, by the user or as it sat \
          idle past its timeout: that browser is closed for you too, and what its pages held is \
@@ -1976,13 +2015,6 @@ async fn ended(
             eprintln!("flottille daemon: connection {name}: {error}");
         }
     }
-    // Its server stopped and the browser forgotten, so that the next one starts headless.
-    if let Some(running) = turn.take() {
-        *server.leader.lock().unwrap() = None;
-        stop_running(running).await;
-    }
-    browser_closed(daemon, server).await;
-    super::changed_event(daemon, name, None);
 }
 
 /// The line the text says of an image block: that it is attached, or why it is left out.

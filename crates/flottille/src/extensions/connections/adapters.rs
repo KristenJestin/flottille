@@ -1863,6 +1863,16 @@ pub(super) async fn sessions(vault: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `sessions`, each with what its socket says of its browser (`network::Session`).
+pub(super) async fn session_states(vault: &Path) -> Vec<(String, network::Session)> {
+    let Some(sockets) = sockets_in(vault) else {
+        return Vec::new();
+    };
+    tokio::task::spawn_blocking(move || network::session_states(&sockets))
+        .await
+        .unwrap_or_default()
+}
+
 /// Why login is refused the session `session`, which the browser of the connection `name`, whose
 /// sessions are `open`, does not have.
 fn no_session(name: &str, session: &str, open: &[String]) -> String {

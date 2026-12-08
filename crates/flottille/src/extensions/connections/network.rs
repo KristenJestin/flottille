@@ -346,14 +346,62 @@ pub fn daemons(sockets: &Path) -> Vec<u32> {
 /// name, `<session>.sock`, as agent-browser names it. Those of the folder itself alone, where
 /// `--session` reaches: one in a subfolder is another namespace's.
 pub fn sessions(sockets: &Path) -> Vec<String> {
-    let mut found: Vec<String> = connected(sockets)
+    let mut found: Vec<String> = session_states(sockets)
         .into_iter()
-        .filter(|(path, result)| result.is_ok() && path.parent() == Some(sockets))
-        .filter_map(|(path, _)| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .filter(|(_, state)| matches!(state, Session::Open | Session::Closed))
+        .map(|(session, _)| session)
         .collect();
-    found.sort();
     found.dedup();
     found
+}
+
+/// What the socket of a session of agent-browser's says of its browser (#1691).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    /// Its daemon answers and runs a browser, or what it runs cannot be told.
+    Open,
+    /// Its daemon answers and runs no browser any more: the user closed the window, which ends
+    /// Chrome (the daemon's child) and leaves agent-browser 0.43.0's daemon answering, whose next
+    /// command would start a new browser.
+    Closed,
+    /// Nobody listens on it: refused, or its file went (closed, or its idle timeout).
+    Gone,
+    /// It cannot be told: it does not accept at once, its path is too long, its mode refuses us.
+    Unknown,
+}
+
+/// Each session of the socket folder `sockets` (`sessions`), sorted, and what its socket says:
+/// only a socket that refuses or went is `Gone`, any other error is `Unknown`. Never a command of
+/// agent-browser's, which would start a browser again.
+pub fn session_states(sockets: &Path) -> Vec<(String, Session)> {
+    let mut found: Vec<(String, Session)> = connected(sockets)
+        .into_iter()
+        .filter(|(path, _)| path.parent() == Some(sockets))
+        .filter_map(|(path, result)| {
+            let state = match result {
+                Ok(stream) => match peer(&stream).and_then(children) {
+                    Some(0) => Session::Closed,
+                    _ => Session::Open,
+                },
+                Err(error) if dead(&error) => Session::Gone,
+                Err(_) => Session::Unknown,
+            };
+            Some((path.file_stem()?.to_string_lossy().into_owned(), state))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// How many child processes the process `pid` has, as the kernel lists them; `None` when that
+/// cannot be read.
+fn children(pid: u32) -> Option<usize> {
+    let mut count = 0;
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        let listed = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
+        count += listed.split_whitespace().count();
+    }
+    Some(count)
 }
 
 /// Whether a daemon may still be alive on a socket of the socket folder `sockets`: one that
@@ -489,6 +537,28 @@ fn peer(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_session_whose_socket_cannot_be_told_is_not_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let sockets = folder.path();
+        // Nobody listens: gone. Its mode refuses us: it cannot be told.
+        drop(std::os::unix::net::UnixListener::bind(sockets.join("ended.sock")).unwrap());
+        let _refusing =
+            std::os::unix::net::UnixListener::bind(sockets.join("locked.sock")).unwrap();
+        std::fs::set_permissions(
+            sockets.join("locked.sock"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        assert_eq!(
+            session_states(sockets),
+            vec![
+                ("ended".to_owned(), Session::Gone),
+                ("locked".to_owned(), Session::Unknown),
+            ]
+        );
+    }
 
     #[test]
     fn a_record_of_a_process_that_took_the_pid_since_is_not_found() {

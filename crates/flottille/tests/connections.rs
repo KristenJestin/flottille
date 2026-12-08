@@ -10533,14 +10533,6 @@ fn agent_browser_viewed() -> Value {
     script
 }
 
-/// `agent_browser_viewed`, its server's own session answering on its socket while its browser
-/// runs, from a process that outlives the server, as agent-browser's daemon does.
-fn agent_browser_viewed_with_its_daemon() -> Value {
-    let mut script = agent_browser_viewed();
-    script["daemon_socket"] = json!(true);
-    script
-}
-
 /// `browser_ready`, `agent_browser_close` passed too.
 fn browser_ready_to_close(user: &User, script: &Value) -> (String, Mcp) {
     let (id, mcp) = browser_ready(user, script);
@@ -10568,8 +10560,9 @@ fn server_session_socket(user: &User) -> PathBuf {
     socket_folder(user).unwrap().join("default.sock")
 }
 
-/// The user closes the shown window of the browser: the browser's daemon ends with it. Once the
-/// watch saw it answer: a socket never seen is never said ended.
+/// The user closes the shown window of the browser: Chrome ends with it, agent-browser's daemon
+/// stays and its socket answers on, as agent-browser 0.43.0's does. Once the watch saw it
+/// answer: a socket never seen is never said ended.
 fn window_closed_by_the_user(user: &User) {
     std::thread::sleep(Duration::from_millis(600));
     let file = socket_folder(user).unwrap().join("browser.json");
@@ -10875,7 +10868,7 @@ fn switching_carries_the_visits_session_cookies() {
 fn closing_the_shown_window_ends_the_browser_and_tells_the_agent() {
     let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200");
     let _wayland = wayland_socket(&user);
-    let (id, mcp) = browser_ready(&user, &agent_browser_viewed_with_its_daemon());
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
     open_page(&mcp, Some(true));
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
@@ -10884,12 +10877,16 @@ fn closing_the_shown_window_ends_the_browser_and_tells_the_agent() {
         .as_u64()
         .unwrap();
     let before = calls(&user);
-    // The user closes the window: the browser's daemon ends, its socket with it.
+    // The user closes the window: Chrome ends, the daemon's socket answers on.
     window_closed_by_the_user(&user);
     eventually("the browser ends for the agent too", || {
         browsers_of(&user, &id).is_empty()
     });
     eventually("its server stops", || !pid_alive(pid));
+    // Told once the browser is closed: what it does next meets it closed.
+    eventually("the agent is told", || {
+        !told_of_the_browser(&user, &id).is_empty()
+    });
     let told = told_of_the_browser(&user, &id);
     assert!(told[0].contains("window of the browser"), "{told:?}");
     assert!(told[0].contains("closed for you too"), "{told:?}");
@@ -10909,7 +10906,7 @@ fn closing_the_shown_window_ends_the_browser_and_tells_the_agent() {
 fn the_agent_closing_its_shown_browser_leaves_nothing_looking_at_it() {
     let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
     let _wayland = wayland_socket(&user);
-    let (id, mcp) = browser_ready_to_close(&user, &agent_browser_viewed_with_its_daemon());
+    let (id, mcp) = browser_ready_to_close(&user, &agent_browser_viewed());
     open_page(&mcp, Some(true));
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
@@ -10943,7 +10940,7 @@ fn a_shown_browser_closed_after_its_server_idled_ends_for_the_agent() {
         .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200")
         .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
     let _wayland = wayland_socket(&user);
-    let (id, mcp) = browser_ready(&user, &agent_browser_viewed_with_its_daemon());
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
     open_page(&mcp, Some(true));
     eventually("the card says shown", || {
         server_card(&user, &id)["shown"] == true
@@ -10973,7 +10970,7 @@ fn a_shown_browser_closed_after_its_server_idled_ends_for_the_agent() {
 #[test]
 fn a_browser_that_closed_on_its_own_timeout_loses_its_card() {
     let user = user().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
-    let (id, mcp) = browser_ready(&user, &agent_browser_viewed_with_its_daemon());
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
     open_page(&mcp, None);
     server_card(&user, &id);
     // agent-browser's own idle timeout closes it, headless: its daemon ends.
@@ -11153,6 +11150,27 @@ fn a_switch_that_fails_says_the_browser_closed() {
     let said = shown_events(&user, &id);
     assert_eq!(said.last().unwrap()["closed"], true);
     assert_eq!(said.last().unwrap()["failed"], true);
+}
+
+#[test]
+fn a_socket_that_cannot_be_told_ends_no_browser() {
+    // A socket the watch cannot connect to for a reason other than nobody listening (its mode
+    // refuses, it does not accept at once) is not a browser that ended.
+    use std::os::unix::fs::PermissionsExt;
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let socket = server_session_socket(&user);
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(browsers_of(&user, &id).len(), 1);
+    assert!(told_of_the_browser(&user, &id).is_empty());
 }
 
 #[test]

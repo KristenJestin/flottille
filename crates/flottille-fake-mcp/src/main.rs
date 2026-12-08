@@ -77,16 +77,18 @@
 //! The browser's page and visit (#1691), kept in `browser.json` (below) as the real browser keeps
 //! them: `page` (`{"url", "title"}`) makes it the page open; `visit` sets what the page holds for
 //! this visit alone (a session cookie, its `sessionStorage`), which a browser that closes loses;
-//! `read` (`"url"` or `"title"`) answers that of the page open (`about:blank` with none), and the
-//! error `Browser closed` once the user closed its window (`closed` in `browser.json`); `state`
+//! `read` (`"url"` or `"title"`) answers that of the page open (`about:blank` with none); the
+//! user closes its window with `closed` in `browser.json`; `state`
 //! (`"save"` or `"load"`) plays `state_save` and `state_load` with the file `path` of its
 //! arguments: the visit written to it, or read from it into the browser, logged as `state`
 //! (`action`, `path`, whether the file was there). `closes` closes that browser, as
 //! `agent_browser_close` does; `shot` answers a screenshot of the page open, a picture of its own
-//! for each address, written to `AGENT_BROWSER_SCREENSHOT_DIR` as the real one writes it. With
-//! `"daemon_socket": true` in the script, the server's own session answers on `default.sock` while
-//! its browser runs, from a process of its own session that outlives the server, as
-//! agent-browser's daemon does.
+//! for each address, written to `AGENT_BROWSER_SCREENSHOT_DIR` as the real one writes it. The
+//! server's own session answers on `default.sock` once its browser started, from a process of its
+//! own session that outlives the server, as agent-browser's daemon does; its child plays Chrome,
+//! which ends when the window is closed while the daemon and its socket stay. As agent-browser
+//! 0.43.0 does, the next call to a browser whose window was closed starts a new one, on
+//! `about:blank` (logged `browser` with `started` and `relaunched`).
 //!
 //! With `auth login <name>` among its arguments, it plays agent-browser's command line instead
 //! (`agent-browser auth login <name> --credential-provider <plugin> --item <ref> [--url <url>]`,
@@ -185,6 +187,9 @@ fn main() {
     };
     if args.first().is_some_and(|arg| arg == "--hold-socket") {
         return hold_socket(&args[1], &args[2]);
+    }
+    if args.first().is_some_and(|arg| arg == "--chrome") {
+        return chrome(&args[1]);
     }
     let script_path = option("--script").expect("--script <file>");
     let log = option("--log");
@@ -336,10 +341,8 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let started = now_ms();
                 write_log(&log, json!({"event": "received", "tool": tool}));
-                browser(&log, &format!("call {tool}"));
-                if script["daemon_socket"] == true {
-                    held_socket();
-                }
+                let relaunched = browser(&log, &format!("call {tool}"));
+                held_socket(relaunched);
                 let answer = script["answers"][&tool].clone();
                 if let Some(message) = answer["rpc_error"].as_str() {
                     send(&json!({"jsonrpc": "2.0", "id": id,
@@ -430,14 +433,18 @@ fn display_environment() -> Value {
 
 /// The browser on `AGENT_BROWSER_SOCKET_DIR`, started by this command when none runs there: what
 /// agent-browser's daemon does, which then serves every command of that folder until it is closed.
-fn browser(log: &Option<String>, by: &str) {
+/// Whether it started one again after its window was closed.
+fn browser(log: &Option<String>, by: &str) -> bool {
     let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
-        return;
+        return false;
     };
     let file = std::path::Path::new(&folder).join("browser.json");
     let running = std::fs::read_to_string(&file)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    // A window the user closed ended Chrome, not the daemon: its next command starts a new one.
+    let relaunched = running.as_ref().is_some_and(|held| held["closed"] == true);
+    let running = running.filter(|_| !relaunched);
     let started = running.is_none();
     let browser = running.unwrap_or_else(|| {
         let shown =
@@ -455,8 +462,9 @@ fn browser(log: &Option<String>, by: &str) {
     write_log(
         log,
         json!({"event": "browser", "by": by.split(' ').next(), "tool": by.split(' ').nth(1),
-            "started": started, "browser": browser}),
+            "started": started, "relaunched": relaunched, "browser": browser}),
     );
+    relaunched
 }
 
 /// The names of agent-browser's variables (`AGENT_BROWSER_…`) this process got, sorted: the tests
@@ -573,7 +581,7 @@ fn browser_file() -> Option<(std::path::PathBuf, Value)> {
 }
 
 /// What an answer of the page and the visit says (`page`, `visit`, `read`, `state`), having done
-/// it; `None` for any other answer. A `read` of a closed window is an error.
+/// it; `None` for any other answer.
 fn visited(
     answer: &Value,
     arguments: &Value,
@@ -601,7 +609,6 @@ fn visited(
         held["visit"] = json!(visit);
     }
     let said = match (answer["read"].as_str(), answer["state"].as_str()) {
-        (Some(_), _) if held["closed"] == true => return Some(Err("Browser closed".to_owned())),
         (Some("url"), _) => held["page"]["url"]
             .as_str()
             .unwrap_or("about:blank")
@@ -644,19 +651,13 @@ const PAGE_PICTURES: [&str; 4] = [
 
 /// With `shot` in its answer, agent-browser's `screenshot` of the page open (`browser.json`): a
 /// picture of its own for each address, written to `AGENT_BROWSER_SCREENSHOT_DIR` as the real one
-/// writes it, and sent; an error once its window was closed.
+/// writes it, and sent.
 fn shot(answer: &Value) -> Option<Value> {
     use base64::Engine as _;
     if answer["shot"] != true {
         return None;
     }
     let (_, held) = browser_file()?;
-    if held["closed"] == true {
-        return Some(
-            json!({"content": [{"type": "text", "text": "Browser closed"}],
-            "isError": true}),
-        );
-    }
     let url = held["page"]["url"].as_str().unwrap_or("about:blank");
     let picture = PAGE_PICTURES[url.bytes().map(usize::from).sum::<usize>() % PAGE_PICTURES.len()];
     let mut said = "Screenshot taken".to_owned();
@@ -673,17 +674,24 @@ fn shot(answer: &Value) -> Option<Value> {
         {"type": "image", "mimeType": "image/png", "data": picture}]}))
 }
 
-/// With `daemon_socket` in the script, the server's own session answers on `default.sock` in
-/// `AGENT_BROWSER_SOCKET_DIR` while its browser runs, as agent-browser's daemon does: a process of
-/// its own session (`hold_socket`), which outlives this server, started once the browser is.
-fn held_socket() {
+/// The server's own session answers on `default.sock` in `AGENT_BROWSER_SOCKET_DIR` while its
+/// browser runs, as agent-browser's daemon does: a process of its own session (`hold_socket`),
+/// which outlives this server, started once the browser is. A browser `relaunched` after its
+/// window closed is the daemon's own: its Chrome is started again within its next tick.
+fn held_socket(relaunched: bool) {
     use std::os::unix::process::CommandExt as _;
     let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
         return;
     };
     let folder = std::path::Path::new(&folder);
     let (socket, file) = (folder.join("default.sock"), folder.join("browser.json"));
-    if socket.exists() || !file.exists() {
+    if socket.exists() {
+        if relaunched {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return;
+    }
+    if !file.exists() {
         return;
     }
     let Ok(program) = std::env::current_exe() else {
@@ -728,23 +736,69 @@ fn released(folder: &std::path::Path) {
     }
 }
 
-/// `--hold-socket <socket> <browser.json>`: listens on `socket` until the browser of `file` ends
-/// (the file is gone, or its window was closed), then removes it.
+/// `--hold-socket <socket> <browser.json>`: plays agent-browser's daemon. Its child plays Chrome
+/// while the browser of `file` runs, started before the socket answers; the window closed
+/// (`closed`), Chrome ends and the daemon goes on listening, as agent-browser 0.43.0's does; the
+/// file gone (closed, or its idle timeout), the daemon ends and removes `socket`. Ten minutes at
+/// most: a test that failed leaves nothing running.
 fn hold_socket(socket: &str, file: &str) {
-    let Ok(listener) = std::os::unix::net::UnixListener::bind(socket) else {
-        return;
-    };
-    let _ = listener.set_nonblocking(true);
+    let mut chrome: Option<std::process::Child> = None;
+    let began = std::time::Instant::now();
+    let mut listener = None;
     loop {
-        while listener.accept().is_ok() {}
-        let ended = std::fs::read_to_string(file)
+        let held = std::fs::read_to_string(file)
             .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .is_none_or(|held| held["closed"] == true);
-        if ended {
-            let _ = std::fs::remove_file(socket);
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let running = held.as_ref().is_some_and(|held| held["closed"] != true);
+        if let Some(child) = chrome.as_mut()
+            && (!running || child.try_wait().is_ok_and(|ended| ended.is_some()))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            chrome = None;
+        }
+        if running && chrome.is_none() {
+            chrome = std::env::current_exe().ok().and_then(|program| {
+                std::process::Command::new(program)
+                    .arg("--chrome")
+                    .arg(file)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .ok()
+            });
+        }
+        if held.is_none() || began.elapsed() > Duration::from_secs(600) {
+            if listener.is_some() {
+                let _ = std::fs::remove_file(socket);
+            }
             return;
         }
+        if listener.is_none() {
+            let Ok(bound) = std::os::unix::net::UnixListener::bind(socket) else {
+                return;
+            };
+            let _ = bound.set_nonblocking(true);
+            listener = Some(bound);
+        }
+        if let Some(listener) = &listener {
+            while listener.accept().is_ok() {}
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `--chrome <browser.json>`: plays Chrome, a child of agent-browser's daemon, while the browser
+/// of `file` runs and its window is open.
+fn chrome(file: &str) {
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_secs(600)
+        && std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .is_some_and(|held| held["closed"] != true)
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1425,7 +1479,7 @@ fn login(args: &[String], script: &Value, log: &Option<String>) {
         eprintln!("✗ no credential provider {provider}");
         std::process::exit(1);
     };
-    browser(log, "login");
+    let _ = browser(log, "login");
     // Beside the socket the plugin is given last: Flottille's files of the run.
     let beside = |file: &str| {
         plugin["args"]
