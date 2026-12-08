@@ -1933,14 +1933,14 @@ window reaches the page.
   drives: `get_title`, `get_url` and `screenshot` with no path, at once. Only at a browser that
   runs: its socket answers and its daemon still runs Chrome (below). agent-browser starts a new
   browser at its daemon's next command, so a look, or the window's refresh, at one the user
-  closed would open it again; none is sent, and no card is made of a browser that does not run. Never `ifChanged`: its
-  baseline is agent-browser's, and the agent's own `ifChanged` would answer otherwise; a picture
-  the same as the last is no change, the daemon compares them itself. The full-sized picture
-  agent-browser writes to the vault folder's `screenshots/` for the look is removed once the small
-  one is made. It makes the picture a JPEG 480 pixels wide at most (about 19 KB for a real page)
-  and keeps it with the card; the title and the address are masked as every output of the connection is (a picture's
-  pixels are not). These calls are the daemon's, never the agent's: not judged, not counted, never
-  an action that writes where the agent reads. A session of its own has a card with its name and
+  closed would open it again; none is sent, and no card is made of a browser that does not run.
+  Never `ifChanged`: its baseline is agent-browser's, and the agent's own `ifChanged` would answer
+  otherwise; a picture the same as the last is no change, the daemon compares them itself. The
+  full-sized picture agent-browser writes to the vault folder's `screenshots/` for the look is
+  removed once the small one is made. It makes the picture a JPEG 480 pixels wide at most (about
+  19 KB for a real page) and keeps it with the card; the title and the address are masked as every
+  output of the connection is (a picture's pixels are not). These calls are the daemon's, never the
+  agent's: not judged, not counted, never an action that writes where the agent reads. A session of its own has a card with its name and
   no picture, no state and no Show/Hide: it is another browser, which the server neither knows
   the mode of nor switches. `connection.refresh_browser` never waits for the turn: a call that
   holds it is followed by a look of its own, so the window's looks never pile up behind it.
