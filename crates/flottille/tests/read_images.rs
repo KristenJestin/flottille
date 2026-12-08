@@ -73,13 +73,35 @@ fn read(mcp: &Mcp, path: &str) -> (String, Vec<(String, String)>) {
 }
 
 #[test]
-fn an_image_file_is_read_as_an_image() {
+fn the_description_of_fs_read_says_it_shows_images() {
+    let user = user();
+    project(&user);
+    let mcp = session(&user);
+
+    let tools = mcp.tools();
+    let fs_read = tools.iter().find(|t| t["name"] == "fs_read").unwrap();
+    let said = fs_read["description"].as_str().unwrap();
+    for word in ["PNG, JPEG, GIF or WebP", "as the image", "scaled down"] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+}
+
+#[test]
+fn an_image_file_is_given_as_an_image() {
     let user = user();
     let folder = project(&user);
     let png = picture(40, 30, image::ImageFormat::Png);
     let jpeg = picture(64, 48, image::ImageFormat::Jpeg);
     std::fs::write(folder.join("piano.png"), &png).unwrap();
     std::fs::write(folder.join("piano.jpg"), &jpeg).unwrap();
+    // Neither name says what the file is.
+    let others = [
+        ("mockup", image::ImageFormat::Gif, "image/gif"),
+        ("screen.txt", image::ImageFormat::WebP, "image/webp"),
+    ];
+    for (path, format, _) in others {
+        std::fs::write(folder.join(path), picture(32, 24, format)).unwrap();
+    }
     let mcp = session(&user);
 
     let (text, images) = read(&mcp, "piano.png");
@@ -105,10 +127,17 @@ fn an_image_file_is_read_as_an_image() {
         text.contains("piano.jpg") && text.contains("64×48"),
         "{text}"
     );
+
+    for (path, _, mime) in others {
+        let (text, images) = read(&mcp, path);
+        assert_eq!(images.len(), 1, "{path}: {text}");
+        assert_eq!(images[0].0, mime, "{path}");
+        assert!(text.contains("32×24"), "{path}: {text}");
+    }
 }
 
 #[test]
-fn a_large_image_is_scaled_down_before_it_is_sent() {
+fn a_large_image_is_scaled_down_and_says_so() {
     let user = user();
     let folder = project(&user);
     // A phone photo's shape: well over the long side an image is shown at.
@@ -243,23 +272,32 @@ fn a_binary_file_that_is_not_an_image_is_read_as_before() {
     let user = user();
     let folder = project(&user);
     std::fs::write(folder.join("data.bin"), b"\x00\x01\x02 words\nmore\n").unwrap();
-    // Named as a picture, it is not one: its bytes say what a file is.
-    std::fs::write(folder.join("notes.png"), "just words\n").unwrap();
     let mcp = session(&user);
 
-    for (path, expect) in [("data.bin", "words"), ("notes.png", "just words")] {
-        let (text, images) = read(&mcp, path);
-        assert!(images.is_empty(), "{path}: no image goes");
-        assert!(text.contains(expect), "{path}: {text}");
-        assert!(
-            text.contains("(bytes 0-"),
-            "{path}: a page, as before: {text}"
-        );
-    }
+    let (text, images) = read(&mcp, "data.bin");
+    assert!(images.is_empty(), "no image goes");
+    assert!(text.contains("words"), "{text}");
+    assert!(text.contains("(bytes 0-"), "a page, as before: {text}");
 }
 
 #[test]
-fn an_agent_whose_provider_reads_no_image_is_told_so() {
+fn a_file_named_png_that_is_text_is_read_as_text() {
+    let user = user();
+    let folder = project(&user);
+    std::fs::write(folder.join("notes.png"), "just words\n").unwrap();
+    let mcp = session(&user);
+
+    let (text, images) = read(&mcp, "notes.png");
+    assert!(images.is_empty(), "no image goes");
+    assert!(
+        text.contains("     1\tjust words"),
+        "numbered lines: {text}"
+    );
+    assert!(text.contains("(bytes 0-"), "a page: {text}");
+}
+
+#[test]
+fn an_image_is_refused_when_the_provider_takes_none() {
     let user = User::with_fake_providers();
     user.provider_script(
         "opencode",

@@ -120,7 +120,9 @@ const SERVED: [Definition; 33] = [
         title: "Read a file",
         description: "Reads a text file of the place, a page at a time (32 KiB at most), lines \
             numbered. The end of the page names the offset of the next one: pass it as \
-            range.offset to read on. Reading a file is what lets fs_write and fs_edit change it \
+            range.offset to read on. A PNG, JPEG, GIF or WebP file, by its content and not its \
+            name, is shown to you as the image, scaled down or left out when too large: the line \
+            beside it says which. Reading a file is what lets fs_write and fs_edit change it \
             later. A page already read and unchanged since is answered in one line, unless again \
             is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
             Python or Go file with their lines and byte offsets, for range.offset: it is not a \
