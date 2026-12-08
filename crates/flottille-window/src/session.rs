@@ -14151,6 +14151,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_less_indented_than_its_item_s_text_is_not_the_item_s() {
+        // The text of a `1. ` item starts three columns in.
+        let code = "def f():\n    x\n\nmore_code()\n\n".repeat(300);
+        let block = format!("  ```py\n{code}  ```\n");
+        let text = format!("1. Step\n\n{block}\nAfter.\n");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(
+            pieces,
+            [format!("1. Step\n\n{block}\n"), "After.\n".to_owned()]
+        );
+        // The outer item's text, not that of one nested in it, is what a fence is held to.
+        keeps_the_block_whole("1. Step\n   - then\n\n   ```\n   never closed\n\n", "");
+    }
+
+    #[test]
     fn a_long_reply_is_never_cut_inside_a_code_block() {
         for before in [
             "~~~\n```\n~~~\n\n",

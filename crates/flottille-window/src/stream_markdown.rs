@@ -111,6 +111,8 @@ pub struct Fences {
     open: Option<Fence>,
     /// The lines are those of a list, where a fence is indented with its item.
     list: bool,
+    /// Where the text of that list's outermost item starts.
+    margin: usize,
     /// The last line was one of text: no blank line and no block of code ended before this one.
     text: bool,
 }
@@ -122,7 +124,8 @@ struct Fence {
     length: usize,
     column: usize,
     quoted: bool,
-    item: bool,
+    /// Where the text of the item it is in starts; 0 outside a list.
+    item: usize,
 }
 
 /// What a line is to the fenced blocks.
@@ -141,54 +144,59 @@ impl Fences {
     }
 
     pub fn read(&mut self, line: &str) -> Read {
-        let (inner, quoted) = dequoted(line);
-        let trimmed = inner.trim();
-        let column: usize = inner
-            .chars()
-            .map_while(|c| match c {
-                ' ' => Some(1),
-                '\t' => Some(4),
-                _ => None,
-            })
-            .sum();
         let run = |text: &str, mark: char| text.len() - text.trim_start_matches(mark).len();
-        // A block ends with the quote or the list item it is in.
-        if self.open.is_some_and(|fence| {
-            (fence.quoted && !quoted) || (fence.item && column == 0 && !trimmed.is_empty())
-        }) {
-            (self.open, self.text) = (None, false);
-        }
         if let Some(fence) = self.open {
-            let closes = quoted == fence.quoted
-                && column <= fence.column + 3
-                && run(trimmed, fence.mark) >= fence.length
-                && run(trimmed, fence.mark) == trimmed.len();
-            if !closes {
-                return Read::Inside;
+            // Inside a block that is not quoted, `>` is code.
+            let (inner, quoted) = match fence.quoted {
+                true => dequoted(line),
+                false => (line, false),
+            };
+            let (column, trimmed) = indented(inner);
+            // A block ends with the quote or the list item it is in.
+            if (!fence.quoted || quoted) && (column >= fence.item || trimmed.is_empty()) {
+                // Outside a list, a closing fence is indented three columns at most.
+                let most = match fence.item {
+                    0 => 3,
+                    _ => fence.column + 3,
+                };
+                let closes = column <= most
+                    && run(trimmed, fence.mark) >= fence.length
+                    && run(trimmed, fence.mark) == trimmed.len();
+                if !closes {
+                    return Read::Inside;
+                }
+                (self.open, self.text) = (None, false);
+                return Read::Closes;
             }
             (self.open, self.text) = (None, false);
-            return Read::Closes;
         }
+        let (inner, quoted) = dequoted(line);
+        let (column, trimmed) = indented(inner);
         let item = is_item(trimmed);
         // A fence may open on the line of its item's marker.
         let after = match trimmed.split_once(' ') {
-            Some((_, rest)) if item => rest.trim_start(),
+            Some((_, rest)) if item => rest.trim_ascii_start(),
             _ => trimmed,
         };
+        // Where this line's own text starts, past its marker if it has one.
+        let starts = column + trimmed.len() - after.len();
+        if item && (!self.list || column < self.margin) {
+            self.margin = starts;
+        }
         let mark = ['`', '~'].into_iter().find(|&mark| {
             // Backticks followed by another on the line are a span of code.
             run(after, mark) >= 3 && (mark == '~' || !after[run(after, mark)..].contains('`'))
         });
         // Four columns in, outside a list, they are the text of an indented block of code.
         if let Some(mark) = mark.filter(|_| column < 4 || self.list) {
+            self.list = item || (self.list && column >= self.margin);
             self.open = Some(Fence {
                 mark,
                 length: run(after, mark),
-                column: column + trimmed.len() - after.len(),
+                column: starts,
                 quoted,
-                item: item || (self.list && column >= 2),
+                item: if self.list { self.margin } else { 0 },
             });
-            self.list = item || (self.list && column > 0);
             return Read::Inside;
         }
         let text_before = std::mem::replace(&mut self.text, !trimmed.is_empty());
@@ -197,6 +205,19 @@ impl Fences {
         }
         Read::Outside
     }
+}
+
+/// How many columns a line is indented, and what it says: only spaces and tabs are blank.
+fn indented(line: &str) -> (usize, &str) {
+    let column = line
+        .chars()
+        .map_while(|c| match c {
+            ' ' => Some(1),
+            '\t' => Some(4),
+            _ => None,
+        })
+        .sum();
+    (column, line.trim_ascii())
 }
 
 /// A line without the marks of the quotes it is in, and whether it had any.
@@ -519,6 +540,9 @@ mod tests {
             "# a *title\n",
             "```\n**code\n",
             "```md\n[not a link",
+            // Neither closes: four columns in from the margin, or more than spaces after it.
+            "  ```\n    ```\n**code",
+            "```\n```\u{a0}\n**code",
             "text\n\n    **indented code",
         ] {
             assert_eq!(arriving(text), text);
@@ -535,6 +559,16 @@ mod tests {
         ]);
         let code = "> ```\n> a **b";
         assert_eq!(arriving(code), code);
+    }
+
+    #[test]
+    fn a_repl_prompt_inside_an_item_s_fence_stays_code() {
+        let code = "1. Try:\n\n   ```py\n   >>> a **b";
+        assert_eq!(arriving(code), code);
+        drawn_as(&[(
+            "- Try:\n\n  ```py\n  >>> a\n  ```\n\n**bo",
+            "- Try:\n\n  ```py\n  >>> a\n  ```\n\n**bo**",
+        )]);
     }
 
     /// Whatever has come is read: a panic here would take the window with it.
