@@ -4223,6 +4223,8 @@ pub struct ConversationView {
     /// The user's messages recorded while one sent from here waits for the daemon's answer: not
     /// drawn until it says which is that one, which then becomes it in place.
     held: HashSet<usize>,
+    /// The row of the reply still being written, whose end is drawn as what it is about to be.
+    writing: Option<usize>,
     /// What it shows until its first page has arrived, over the list.
     loading: Entity<ConversationLoading>,
     renders: usize,
@@ -4353,6 +4355,7 @@ impl ConversationView {
             pending: Vec::new(),
             in_place: HashMap::new(),
             held: HashSet::new(),
+            writing: None,
             loading,
             renders: 0,
         };
@@ -5150,12 +5153,15 @@ impl ConversationView {
             }
         }
         self.pending.retain(|shown| shown.motion.target() == 1.0);
+        self.writing = self.model.arriving();
         for at in 0..self.model.blocks().len() {
             let block = &self.model.blocks()[at];
             let row = kept
                 .remove(&self.key_of(at))
                 .filter(|row: &Entity<Row>| *row.read(cx).block == *block);
             self.add_row(at, row, page, cx);
+            let arriving = self.writing == Some(at);
+            self.rows[at].update(cx, |row, cx| row.set_arriving(arriving, cx));
             self.more[at] = self.rows[at].read(cx).more_pieces().len();
             self.place(at);
         }
@@ -5356,9 +5362,28 @@ impl ConversationView {
                 }
             }
         }
+        redraw |= self.follow_writing(cx);
         if redraw {
             cx.notify();
         }
+    }
+
+    /// The reply being written is another one, or none: the row that was is drawn as it is
+    /// written, whole now, and the one that is with its end settled. Whether one changed.
+    fn follow_writing(&mut self, cx: &mut Context<Self>) -> bool {
+        let writing = self.model.arriving();
+        let was = std::mem::replace(&mut self.writing, writing);
+        let mut changed = false;
+        for at in [was, writing].into_iter().flatten() {
+            let Some(row) = self.rows.get(at).cloned() else {
+                continue;
+            };
+            if row.update(cx, |row, cx| row.set_arriving(writing == Some(at), cx)) {
+                self.fit(at, cx);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A row's card was brought up to date: a request answered folds into its group.
@@ -6012,6 +6037,8 @@ pub struct Row {
     /// did not change counts none, one that grew counts its whole length (the parser reads
     /// again its last block, which is no more than that).
     parsed: usize,
+    /// It is the reply still being written: see [`crate::stream_markdown`].
+    arriving: bool,
     /// Where a selection begun in its text stays: see [`MarkdownPiece`].
     scope: TextSelectionScopeId,
     /// A user's message with chips (its pictures where they were put, its commands): drawn as
@@ -6093,6 +6120,7 @@ impl Row {
                 open: false,
                 markdown: Vec::new(),
                 parsed: 0,
+                arriving: false,
                 scope: TextSelectionScopeId::new(),
                 pieces: None,
                 thinking: None,
@@ -6422,7 +6450,13 @@ impl Row {
     /// grew parses what it gained.
     fn set_markdown(&mut self, text: &str, muted: bool, chips: bool, cx: &mut Context<Self>) {
         let pieces = markdown_pieces(text);
-        for (at, piece) in pieces.iter().enumerate() {
+        for (at, &piece) in pieces.iter().enumerate() {
+            // Only the end of a reply still arriving is not what it will be.
+            let piece = match self.arriving && at + 1 == pieces.len() {
+                true => crate::stream_markdown::arriving(piece),
+                false => piece.into(),
+            };
+            let piece: &str = &piece;
             match self.markdown.get(at) {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, _| {
@@ -6609,6 +6643,20 @@ impl Row {
         }
         self.block = Rc::new(block);
         cx.notify();
+    }
+
+    /// Its reply is still being written, or no longer. Whether that changed it.
+    fn set_arriving(&mut self, arriving: bool, cx: &mut Context<Self>) -> bool {
+        if self.arriving == arriving {
+            return false;
+        }
+        self.arriving = arriving;
+        if let Block::Text { text } = &*self.block {
+            let text = text.clone();
+            self.set_markdown(&text, false, false, cx);
+            cx.notify();
+        }
+        true
     }
 
     /// The reply or the thought it shows goes on with `piece`.
