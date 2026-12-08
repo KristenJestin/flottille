@@ -640,7 +640,15 @@ async fn start_with(
                     if let Some(program) = super::adapters::command_line(declaration) {
                         // Without one it runs as before, its browser in the runs' network, and
                         // login refuses: the gap is said (`flottille doctor`, the review).
-                        match super::adapters::network(daemon, &program, &folder, own).await {
+                        match super::adapters::network(
+                            daemon,
+                            &declaration.name,
+                            &program,
+                            &folder,
+                            own,
+                        )
+                        .await
+                        {
                             Ok(made) => network = Some(made),
                             Err(why) => eprintln!(
                                 "flottille daemon: connection {}: its browser runs in the runs' \
@@ -1927,6 +1935,16 @@ fn watching(daemon: &Arc<Daemon>, name: &str, server: &Arc<Server>) {
     let (weak, name, server) = (Arc::downgrade(daemon), name.to_owned(), server.clone());
     let task = tokio::spawn(async move { watch(weak, name, server).await });
     *watching = Some(task.abort_handle());
+}
+
+/// The browsers of the connection `name` closed by Flottille, not by the user (one outside its
+/// network, before a login or a start): its watch stopped first, so that nothing says the user
+/// closed them, and its cards gone, each said.
+pub(super) fn closed_outside(daemon: &Daemon, name: &str) {
+    if let Some(server) = existing(daemon, name) {
+        unwatched(&server);
+    }
+    super::views::all_closed(daemon, name);
 }
 
 /// The watch of the connection's browser stopped: its cards are gone.

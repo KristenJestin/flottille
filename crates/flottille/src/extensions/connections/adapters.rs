@@ -1548,9 +1548,11 @@ fn emptied_files(vault: &Path) {
 /// agent-browser's (`program`, run in `folder`) to start in: why not where none can be made. A
 /// browser that answers on the socket folder from outside it (started by a server that ran
 /// without one, or in one whose holder was killed) is closed first: a login would fill it, and a
-/// call of the server's would use it.
+/// call of the server's would use it. The cards of the connection `name` go with them, unwatched
+/// first: Flottille closed them, not the user.
 pub async fn network(
     daemon: &Daemon,
+    name: &str,
     program: &[String],
     folder: &Path,
     vault: &crate::display::Folder,
@@ -1564,6 +1566,7 @@ pub async fn network(
         }
     };
     if !outside(&network, vault).await.is_empty() {
+        super::client::closed_outside(daemon, name);
         closed_in(daemon, program, folder, vault, Some(&network), true).await;
     }
     Ok(network)
@@ -1795,7 +1798,7 @@ pub async fn perform(
         // Never in a browser any run reaches: its DevTools, with no token, reads the password
         // filled and every cookie.
         let made = match super::client::vault_of(daemon, name) {
-            Ok(vault) => network(daemon, &program, &folder(daemon, name), &vault)
+            Ok(vault) => network(daemon, name, &program, &folder(daemon, name), &vault)
                 .await
                 .map(|network| (network, vault)),
             Err(why) => Err(why),
