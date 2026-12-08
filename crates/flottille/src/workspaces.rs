@@ -20,7 +20,6 @@ use flottille_core::project::{Project, RepositorySet, SetupStep, StepKind, valid
 use flottille_core::protocol::{
     WorkspaceCreate, WorkspaceList, WorkspaceName, WorkspaceRenameBranch,
 };
-use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::variables::{self, Names};
 use flottille_core::workspace::{
@@ -77,9 +76,8 @@ impl StepLive {
     /// What it wrote, masked, and whether the start of it was cut.
     fn masked(&self) -> (String, bool) {
         let output = self.output.lock().unwrap();
-        let text = String::from_utf8_lossy(&output.kept);
         (
-            secrets::mask(&text, &self.env.lock().unwrap()),
+            output.masked(&self.env.lock().unwrap(), &[]),
             output.cut > 0,
         )
     }
@@ -2284,7 +2282,8 @@ async fn run_line(
         }
         live.push(&buffer[..read]);
     }
-    let kept = last_lines(&String::from_utf8_lossy(&live.output.lock().unwrap().kept));
+    // Masked whole before its last characters are taken.
+    let kept = last_lines(&live.masked().0);
     let Some(status) = status else {
         // Killed with its group: waited for until it has exited.
         let _ = child.wait().await;
@@ -2293,7 +2292,7 @@ async fn run_line(
         return Err(if kept.is_empty() {
             stopped
         } else {
-            format!("{}\n{stopped}", secrets::mask(&kept, &env))
+            format!("{kept}\n{stopped}")
         });
     };
     let status = status.map_err(|error| format!("cannot wait for {}: {error}", words[0]))?;
@@ -2308,7 +2307,7 @@ async fn run_line(
         live.note(&ended);
         ended
     } else {
-        secrets::mask(&kept, &env)
+        kept
     })
 }
 

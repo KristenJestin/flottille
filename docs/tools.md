@@ -594,7 +594,8 @@ pending requests.
     session forgotten for good, which go with it.
 - **Only the agent that started a run** reads or stops it: `refused: X is not a run this agent
   started`.
-- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB),
+- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB,
+  and inside a longer line never inside a word),
   standard output and error together, masked when shown and when stored: the values of the
   daemon's variables named like secrets, every value of the `KEY=VALUE` lines of the place's
   `.env` and `.env.*` files (at its top and each repository's), private keys, URL passwords,

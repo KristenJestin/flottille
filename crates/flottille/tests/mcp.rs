@@ -2415,3 +2415,31 @@ fn a_call_of_the_current_epoch_still_passes() {
         "the session's\n"
     );
 }
+
+#[test]
+fn a_search_hit_or_diff_line_never_holds_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let folder = workspace(&user);
+    let (_, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A hit keeps 200 characters of its line, a diff's line 120: the token starts 14 before.
+    let line = |kept: usize, word: &str| {
+        format!(
+            "{word} {} ghp_fakefakefakefakefakefakefake0007 tail",
+            "a".repeat(kept - word.len() - 16)
+        )
+    };
+
+    std::fs::write(folder.join("hit.txt"), line(200, "needle") + "\n").unwrap();
+    let found = ok(mcp.call("search", json!({"pattern": "needle"})));
+    assert!(!found.contains("ghp_"), "{found}");
+    assert!(found.contains("a [masked]"), "{found}");
+
+    std::fs::write(folder.join("notes.txt"), "one\n").unwrap();
+    ok(mcp.call("fs_read", json!({"path": "notes.txt"})));
+    std::fs::write(folder.join("notes.txt"), line(120, "changed") + "\n").unwrap();
+    let said = refused(mcp.call("fs_write", json!({"path": "notes.txt", "content": "two\n"})));
+    assert!(!said.contains("ghp_"), "{said}");
+    assert!(said.contains("a [masked]"), "{said}");
+}

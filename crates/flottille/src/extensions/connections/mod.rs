@@ -1908,8 +1908,13 @@ fn described(daemon: &Daemon, tool: &str, args: &Value) -> Option<String> {
     Some(cut(description, HELP_CHARS))
 }
 
-/// A third party's text, cut at `limit` characters with a line saying so.
+/// A third party's text, cut at `limit` characters with a line saying so; one that is cut is
+/// masked whole first.
 fn cut(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let text = flottille_core::secrets::mask(text, &std::env::vars_os().collect());
     let count = text.chars().count();
     if count <= limit {
         return text.to_owned();
@@ -3262,6 +3267,16 @@ fn pinned(row: &mut Row, listing: Listing, digest: String, settings: BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_third_party_s_help_text_never_holds_part_of_a_secret() {
+        let text = format!(
+            "{} ghp_fakefakefakefakefakefakefake0011 tail",
+            "a".repeat(185)
+        );
+        let kept = cut(&text, 200);
+        assert!(!kept.contains("ghp_"), "{kept}");
+    }
 
     #[test]
     fn accepting_what_was_due_clears_its_cut_off() {

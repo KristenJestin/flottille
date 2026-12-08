@@ -1339,6 +1339,12 @@ pub fn masked(text: &str, place: &Place) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
 }
 
+/// `text` masked as `masked` does, then cut as `cut` does. The only order: a cut made first
+/// would leave a part of a secret too short to be known as one.
+pub fn masked_cut(text: &str, place: &Place, limit: usize) -> String {
+    cut(&masked(text, place), limit)
+}
+
 /// The server's state, held by the daemon.
 pub struct Server {
     /// Where agents reach it.

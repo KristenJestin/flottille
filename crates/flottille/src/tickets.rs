@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
-use crate::forge::{self, Checkout, Forge, Gh, masked};
+use crate::forge::{self, Checkout, Forge, Gh, masked, masked_cut};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
 use crate::place::Place;
 use crate::projects::{self, Failure};
@@ -604,7 +604,7 @@ async fn viewed(key: &str, site: &str, fields: &str) -> Result<Value, String> {
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem view {key} failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let item: Value = serde_json::from_str(&stdout)
@@ -2277,7 +2277,7 @@ async fn list_work_items(
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem search failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let found: Value = serde_json::from_str(&stdout)
@@ -2693,10 +2693,7 @@ async fn acli_run(args: &[&str]) -> Result<String, String> {
                 .chain(stdout.lines())
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            Err(format!(
-                "{what} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("{what} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find acli".into()),
         Err(Gh::Failed(why)) => Err(format!("{what}: {why}")),
@@ -3566,7 +3563,7 @@ async fn transition(site: &str, key: &str, asked: &TicketsCall) -> Outcome {
                 .chain(stdout.lines())
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            Some(masked(&said.chars().take(300).collect::<String>()))
+            Some(masked_cut(said, 300))
         }
         Err(Gh::Missing) => return Outcome::Failed("Flottille cannot find acli".into()),
         Err(Gh::Failed(why)) => {
@@ -4187,7 +4184,7 @@ async fn jira_search(query: &str, fields: &str) -> Result<(Vec<Value>, usize), S
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem search failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let found: Value = serde_json::from_str(&stdout)

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use flottille_core::command::split_line;
 use flottille_core::project::{Ready, TaskUrl};
+use flottille_core::secrets;
 use flottille_core::variables::{self, Names};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -70,8 +71,14 @@ pub async fn address(
     url: &TaskUrl,
     names: &Names,
     env: &BTreeMap<OsString, OsString>,
+    secret_values: &[String],
     folder: &Path,
 ) -> Result<String, String> {
+    // What the command said is masked whole before it is cut.
+    let kept = |line: &str, chars: usize| -> String {
+        let masked = secrets::mask_also(line, env, secret_values);
+        masked.chars().take(chars).collect()
+    };
     let command = match url {
         TaskUrl::Address(template) => return variables::fill(template, names),
         TaskUrl::Command { command } => command,
@@ -106,7 +113,7 @@ pub async fn address(
             .map_or("was killed by a signal".to_owned(), |code| {
                 format!("exited with code {code}")
             });
-        return Err(match said {
+        return Err(match said.map(|said| kept(&said, 300)) {
             Some(said) => format!("the command for its address, `{shown}`, {code}: {said}"),
             None => format!("the command for its address, `{shown}`, {code}"),
         });
@@ -121,7 +128,7 @@ pub async fn address(
         Some(line) => Err(format!(
             "the command for its address, `{shown}`, printed “{}”, not an http:// or https:// \
              address",
-            line.chars().take(200).collect::<String>()
+            kept(&line, 200)
         )),
         None => Err(format!(
             "the command for its address, `{shown}`, printed nothing"
@@ -177,7 +184,7 @@ fn last_line(bytes: &[u8]) -> Option<String> {
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(300).collect())
+        .map(str::to_owned)
 }
 
 /// A line of the project's, started without a shell in a session of its own, with the

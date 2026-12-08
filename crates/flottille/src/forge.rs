@@ -218,13 +218,13 @@ async fn ssh_host(host: &str) -> Result<String, String> {
             })
             .filter(|real| !real.is_empty())
             .ok_or_else(|| not("no hostname line".into())),
-        Ok((false, _, stderr)) => Err(not(stderr
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("it failed")
-            .chars()
-            .take(200)
-            .collect())),
+        Ok((false, _, stderr)) => Err(not(masked_cut(
+            stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("it failed"),
+            200,
+        ))),
         Err(Gh::Missing) => Err(not("Flottille cannot find ssh".into())),
         Err(Gh::Failed(why)) => Err(not(why)),
     }
@@ -1014,10 +1014,7 @@ pub(crate) async fn gh_json(args: &[&str]) -> Result<Value, String> {
             .map_err(|error| format!("gh {shown} answered what is not JSON: {error}")),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
@@ -1050,6 +1047,12 @@ pub(crate) fn unmarked(text: &str) -> (&str, bool) {
 pub(crate) fn masked(text: &str) -> String {
     let env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     secrets::mask(text, &env)
+}
+
+/// `text` masked as `masked` does, then kept to its first `chars` characters. The only order: a
+/// cut made first would leave a part of a secret too short to be known as one.
+pub(crate) fn masked_cut(text: &str, chars: usize) -> String {
+    masked(text).chars().take(chars).collect()
 }
 
 /// What the protocol shows of a workspace's forges (`docs/protocol.md`, `workspace.forge`).
@@ -4110,10 +4113,7 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
