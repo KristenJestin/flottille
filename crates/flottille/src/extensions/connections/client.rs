@@ -1509,9 +1509,11 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
         None => false,
     };
     let headed = running.display.is_some();
-    if let Some(url) = url.filter(|url| super::adapters::web_address(url).is_some()) {
-        own_call(running, OPEN, json!({"url": url, "headed": headed})).await;
-    }
+    // Opened here, on the page it was on or a blank one: a look never starts a browser.
+    let url = url
+        .filter(|url| super::adapters::web_address(url).is_some())
+        .unwrap_or_else(|| "about:blank".to_owned());
+    own_call(running, OPEN, json!({"url": url, "headed": headed})).await;
     views.change(name, SERVER_SESSION, |card| {
         card.lost = Some(super::views::lost(loaded));
     });
@@ -1667,18 +1669,35 @@ async fn refreshed(
     by: Option<&Grant>,
     why: &str,
 ) {
+    use super::network::Session;
     use super::views::{SERVER_SESSION, thumbnail};
     let views = &daemon.extensions.connections.views;
     let vault = vault_of(daemon, name).ok();
     let shots = vault
         .as_ref()
         .map(|vault| super::adapters::screenshots(vault.path()));
+    let states = match &vault {
+        Some(vault) => super::adapters::session_states(vault.path()).await,
+        None => Vec::new(),
+    };
+    let state_of = |session: &str| {
+        states
+            .iter()
+            .find(|(named, _)| named == session)
+            .map(|(_, state)| *state)
+    };
+    // Only a browser whose daemon answers with Chrome running is asked: agent-browser starts one
+    // again at its daemon's next command, so a look at one the user closed would reopen it.
+    let live = state_of(SERVER_SESSION) == Some(Session::Open);
     let before = shots.as_deref().map(entries).unwrap_or_default();
-    let (title, url, shot) = tokio::join!(
-        own_call(running, "agent_browser_get_title", json!({})),
-        own_call(running, "agent_browser_get_url", json!({})),
-        own_call(running, "agent_browser_screenshot", json!({})),
-    );
+    let (title, url, shot) = match live {
+        true => tokio::join!(
+            own_call(running, "agent_browser_get_title", json!({})),
+            own_call(running, "agent_browser_get_url", json!({})),
+            own_call(running, "agent_browser_screenshot", json!({})),
+        ),
+        false => (None, None, None),
+    };
     // Under the turn: no screenshot of the agent's was taken meanwhile.
     if let Some(shots) = &shots {
         for made in entries(shots).difference(&before) {
@@ -1697,48 +1716,56 @@ async fn refreshed(
     let root = by.map(|grant| crate::tree::root_of(daemon, &grant.agent));
     let shown = running.display.is_some();
     let now = flottille_core::store::now_ms() as u64;
-    let changed = views.change(name, SERVER_SESSION, |card| {
-        if let (Some(grant), Some(root)) = (by, &root) {
-            card.agents.insert(grant.agent.clone());
-            card.roots.insert(root.clone());
-            card.place = Some(grant.place.clone());
-        }
-        card.shown = Some(shown);
-        let place = card.place.clone();
-        let masked = |text: String| match &place {
-            Some(place) => crate::mcp::masked(&text, place),
-            None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
-        };
-        if let Some(title) = title.as_ref().and_then(said_by) {
-            card.title = masked(title);
-        }
-        if let Some(url) = url.as_ref().and_then(said_by) {
-            card.url = masked(url);
-        }
-        if let Some((picture, size)) = picture
-            && card.picture.as_ref() != Some(&picture)
-        {
-            card.picture = Some(picture);
-            card.size = Some(size);
-            card.changed_at = Some(now);
-            card.why = Some(why.to_owned());
-        }
-    });
+    // No browser runs: no card is made of it, and one that is there is the watch's to end.
+    let changed = live
+        && views.change(name, SERVER_SESSION, |card| {
+            if let (Some(grant), Some(root)) = (by, &root) {
+                card.agents.insert(grant.agent.clone());
+                card.roots.insert(root.clone());
+                card.place = Some(grant.place.clone());
+            }
+            card.shown = Some(shown);
+            let place = card.place.clone();
+            let masked = |text: String| match &place {
+                Some(place) => crate::mcp::masked(&text, place),
+                None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
+            };
+            if let Some(title) = title.as_ref().and_then(said_by) {
+                card.title = masked(title);
+            }
+            if let Some(url) = url.as_ref().and_then(said_by) {
+                card.url = masked(url);
+            }
+            if let Some((picture, size)) = picture
+                && card.picture.as_ref() != Some(&picture)
+            {
+                card.picture = Some(picture);
+                card.size = Some(size);
+                card.changed_at = Some(now);
+                card.why = Some(why.to_owned());
+            }
+        });
     let server = views.card(name, SERVER_SESSION).unwrap_or_default();
     if changed {
         super::views::changed(daemon, name, &server, true);
     }
     // The sessions of agent-browser's the agents opened beside the server's: a card each, of the
     // sessions the server's card belongs to. Whether one is shown is its own, which the server
-    // does not know: none is said.
-    let open: Vec<String> = match &vault {
-        Some(vault) => super::adapters::sessions(vault.path())
-            .await
-            .into_iter()
-            .filter(|session| session != SERVER_SESSION)
-            .collect(),
-        None => Vec::new(),
+    // does not know: none is said. One whose socket cannot be told keeps its card; only one
+    // nobody listens on any more goes.
+    let named = || {
+        states
+            .iter()
+            .filter(|(session, _)| session != SERVER_SESSION)
     };
+    let open: Vec<String> = named()
+        .filter(|(_, state)| matches!(state, Session::Open | Session::Closed))
+        .map(|(session, _)| session.clone())
+        .collect();
+    let kept: Vec<String> = named()
+        .filter(|(_, state)| *state != Session::Gone)
+        .map(|(session, _)| session.clone())
+        .collect();
     for session in &open {
         let changed = views.change(name, session, |card| {
             card.agents.clone_from(&server.agents);
@@ -1749,7 +1776,7 @@ async fn refreshed(
             super::views::changed(daemon, name, &card, true);
         }
     }
-    for card in views.keep_sessions(name, &open) {
+    for card in views.keep_sessions(name, &kept) {
         super::views::changed(daemon, name, &card, false);
     }
 }

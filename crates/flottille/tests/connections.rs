@@ -11153,6 +11153,35 @@ fn a_switch_that_fails_says_the_browser_closed() {
 }
 
 #[test]
+fn a_closed_window_is_never_looked_at_again() {
+    // agent-browser starts a browser again at its daemon's next command: the window's refresh
+    // of a browser whose window the user closed sends none.
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    for _ in 0..3 {
+        user.call("connection.refresh_browser", json!({"name": "browser"}))
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        calls(&user),
+        before,
+        "{:?}",
+        logged(&user, "browser", "call")
+    );
+    assert_eq!(browser_running(&user).unwrap()["closed"], true);
+}
+
+#[test]
 fn a_socket_that_cannot_be_told_ends_no_browser() {
     // A socket the watch cannot connect to for a reason other than nobody listening (its mode
     // refuses, it does not accept at once) is not a browser that ended.
