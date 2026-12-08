@@ -1744,6 +1744,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the same message in the sender's conversation marked with whom it went to, never as the user's;
   in both, the session's name is a link that opens it (an ended session too; a session that no
   longer exists is named with no link);
+  while the agent still writes a reply, its end is drawn as what it is about to be: an emphasis, a
+  strike or a code span not closed yet is already styled, a link still arriving is a link (with
+  nothing to open until its address is whole), markers at the very end and a table's header wait
+  for what says what they are; a finished reply is drawn as written;
   a hover on a message (the user's, the agent's, another session's) shows, under it, its date and
   time and a Copy icon button (a toast says it is copied); each step the Auto judge let through
   says "allowed by the judge" (a ticket or a pull request created included), and the folded line
