@@ -1445,9 +1445,11 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
     if views.card(name, SERVER_SESSION).is_none() {
         return Err(format!("the connection {name} has no browser open"));
     }
+    // Shown is a window that exists, as the card says: one asked for where no window can be
+    // runs headless, and Show then says why.
     let current = turn.as_ref().map_or_else(
         || browser_display(daemon, name).is_some(),
-        |running| running.headed,
+        |running| running.display.is_some(),
     );
     if current == shown {
         return Ok(json!({"name": name, "shown": shown}));

@@ -11153,6 +11153,27 @@ fn a_switch_that_fails_says_the_browser_closed() {
 }
 
 #[test]
+fn show_after_the_agent_asked_to_show_with_no_display_says_why() {
+    // The agent asked to show it where no window can be: it runs headless, and Show says why
+    // rather than answering that it is shown already.
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+    assert!(refused.1.contains("cannot be shown"), "{}", refused.1);
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
 fn a_closed_window_is_never_looked_at_again() {
     // agent-browser starts a browser again at its daemon's next command: the window's refresh
     // of a browser whose window the user closed sends none.

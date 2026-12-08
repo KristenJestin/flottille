@@ -472,6 +472,32 @@ fn show_with_no_display_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn show_after_the_agent_asked_to_show_with_no_display_ends_its_wait(cx: &mut TestAppContext) {
+    // The agent asked to show it with no display: it runs headless, and the user's Show says why
+    // and is offered again, never left on `Showing…`.
+    let user = user_without_display();
+    let (id, mcp) = browsing(&user);
+    act(
+        &mcp,
+        "agent_browser_open",
+        json!({"url": "https://shop.example.com/", "headed": true}),
+    );
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
+    until(&shell, cx, "the rail says why", |cx| {
+        label(cx, "rail-browser-error").is_some_and(|said| said.contains("cannot be shown"))
+    });
+    settle(cx);
+    shown.read_with(cx, |page, cx| {
+        assert_eq!(page.browsers(cx).read(cx).pending(), None);
+    });
+    assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
+}
+
+#[gpui_kit::test]
 fn the_refresh_runs_only_while_a_shown_browser_s_view_is_open(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
     let (id, mcp) = browsing(&user);

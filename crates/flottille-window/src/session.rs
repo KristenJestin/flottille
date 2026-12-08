@@ -1812,7 +1812,7 @@ impl SessionPage {
     /// What the daemon answered to Show or Hide: the section says why when it refused.
     pub fn browser_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         let list = self.browsers(cx);
-        list.update(cx, |list, cx| list.failed(refused, cx));
+        list.update(cx, |list, cx| list.answered(refused, cx));
     }
 
     /// The user cancels a subscription: the daemon ends it, and the list follows its event.

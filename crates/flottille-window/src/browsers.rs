@@ -324,6 +324,13 @@ impl BrowserList {
         cx.notify();
     }
 
+    /// The daemon answered Show or Hide, refusing it and why or not: the switch that waited ends
+    /// whatever the answer, as one that changed nothing has no card to end it.
+    pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.failed(refused, cx);
+    }
+
     /// The larger view of the card `key` opens.
     pub fn view(&mut self, key: &str, cx: &mut Context<Self>) {
         self.viewing = Some(key.to_owned());
