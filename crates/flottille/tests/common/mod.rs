@@ -211,16 +211,7 @@ impl User {
         let mut user = User {
             dir,
             _runtime: runtime,
-            // A connection's browser runs in a network of its own, which passt's `pasta` gives a
-            // way out (`docs/vault.md`, "The browser's network"): a test's stands on `true`, which
-            // gives none, so that no test needs passt. A test of the real one names `pasta`.
-            env: vec![
-                ("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs),
-                (
-                    "FLOTTILLE_TEST_PASTA".to_owned(),
-                    program("true").display().to_string(),
-                ),
-            ],
+            env: vec![("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs)],
             closed: Arc::new(Mutex::new(false)),
             reaper: None,
         };
@@ -300,19 +291,24 @@ impl User {
             .with_env("FLOTTILLE_FAKE_AGENT_DIR", dir.to_str().unwrap())
     }
 
-    /// This user with the fake MCP server (`fake_mcp`) as `agent-browser` in its folder `bin`, first in its
-    /// `PATH`: the one program a browser connection's command may name, by its name or by the
-    /// path of the file the daemon's `PATH` finds.
-    pub fn with_fake_agent_browser(self, fake_mcp: &Path) -> User {
-        self.with_agent_browser(fake_mcp)
+    /// This user with the fake MCP server (`fake_mcp`) as `playwright-mcp` in its folder `bin`,
+    /// first in its `PATH`: the one program a browser connection's command may name, by its name
+    /// or by the path of the file the daemon's `PATH` finds. Run so, with none of its own
+    /// options (Flottille refuses them), it reads the script `<connection>-script.json` of this
+    /// user's folder and logs to `<connection>-log.jsonl` there, by the name of the connection's
+    /// folder it runs in.
+    pub fn with_fake_playwright(self, fake_mcp: &Path) -> User {
+        let dir = self.path("").display().to_string();
+        self.with_playwright(fake_mcp)
+            .with_env("FLOTTILLE_FAKE_MCP_DIR", &dir)
     }
 
-    /// This user with `program` as `agent-browser` in its folder `bin`, first in its `PATH`, as
+    /// This user with `program` as `playwright-mcp` in its folder `bin`, first in its `PATH`, as
     /// an install puts the program on the `PATH` a user's daemon starts with: the connection
-    /// names it `agent-browser`, which is the one name the daemon's `PATH` finds there.
-    pub fn with_agent_browser(self, program: &Path) -> User {
+    /// names it `playwright-mcp`, which is the one name the daemon's `PATH` finds there.
+    pub fn with_playwright(self, program: &Path) -> User {
         std::fs::create_dir_all(self.path("bin")).unwrap();
-        std::os::unix::fs::symlink(program, self.path("bin/agent-browser")).unwrap();
+        std::os::unix::fs::symlink(program, self.path("bin/playwright-mcp")).unwrap();
         let path = format!(
             "{}:{}",
             self.path("bin").display(),

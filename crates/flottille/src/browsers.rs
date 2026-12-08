@@ -55,7 +55,7 @@ impl Folder {
         &self.0
     }
 
-    /// The browser's profile, which agent-browser makes in it.
+    /// The browser's profile (Playwright's `--user-data-dir`).
     pub fn profile(&self) -> PathBuf {
         self.0.join("profile")
     }

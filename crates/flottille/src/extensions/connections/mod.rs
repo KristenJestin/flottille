@@ -9,7 +9,6 @@ mod adapters;
 mod bounded;
 mod client;
 pub mod command;
-pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
@@ -36,15 +35,13 @@ use crate::gate::{Ask, Class, Verdict};
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 
-pub use adapters::{in_clear, provide, site};
+pub use adapters::{in_clear, site};
 pub use client::{Live, stop_all};
 
-/// The browsers a daemon that died left, shown or hidden, closed before any server or login of
-/// theirs starts: agent-browser's daemon outlives the daemon that started it, a shown one confined
-/// with the display folder this daemon removed (`display::clean`) and makes again, a folder out of
-/// its reach (#1040), and every one with its vault folder within its reach, under a mode the
-/// user's switch may have changed since. Each is closed the way a stop closes it, by its socket
-/// folder; one that does not answer is no error.
+/// The browsers a daemon that died left, closed before any server or login of theirs starts:
+/// Chrome ends with its server's pipe, but one that outlived it (a server killed before it could
+/// tell it) would hold its profile, which the next server is refused. What a login left (its
+/// secrets pipe) and what agent-browser's adapter left go too.
 pub async fn close_left_at_start(daemon: &Daemon) {
     adapters::swept_at_start(&daemon.paths);
     let Ok(declared) = declarations(&daemon.paths) else {
@@ -1837,6 +1834,13 @@ fn decide<'a>(
             action.name
         ));
     }
+    // Flottille's own arguments (`headed`) are checked here and never reach the server.
+    let arguments = match adapter {
+        Some(adapter) => Value::Object(
+            adapter.servers_arguments(&action.name, arguments.as_object().expect("an object"))?,
+        ),
+        None => arguments,
+    };
     schema::fits(&action.schema, &arguments, "arguments").map_err(|why| {
         format!(
             "{tool} {}: {why}; help with for: {:?} gives its arguments",
@@ -1847,7 +1851,6 @@ fn decide<'a>(
         adapter
             .refuses_url(&action.name, &arguments)
             .or_else(|| adapter.refuses_files(&action.name, &arguments))
-            .or_else(|| adapter.refuses_idle(&action.name, &arguments))
     }) {
         return Err(why);
     }
@@ -3033,7 +3036,7 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, now, &proposed, config, in_clear),
+        "adapter": adapter_said(declaration, now, config, in_clear),
     })
 }
 
@@ -3043,7 +3046,6 @@ fn diff(
 fn adapter_said(
     declaration: &Declaration,
     now: &Listing,
-    proposed: &BTreeMap<String, String>,
     config: &std::path::Path,
     in_clear: &[String],
 ) -> Value {
@@ -3053,28 +3055,7 @@ fn adapter_said(
                 "Flottille's adapter for {} {} applies.",
                 adapter.server, adapter.range
             );
-            // login comes beside an action the user turned on before it, with no new review.
-            let scripts_on = adapter.scripts_on(
-                proposed
-                    .iter()
-                    .filter(|(_, setting)| *setting != "off")
-                    .map(|(action, _)| action.as_str()),
-            );
-            if !scripts_on.is_empty() {
-                let verb = if scripts_on.len() == 1 { "is" } else { "are" };
-                said.push_str(&format!(
-                    " {} {verb} on: a page script can read what login types.",
-                    scripts_on.join(", ")
-                ));
-            }
-            if let Reach::Command(words) = &declaration.reach
-                && let Some(why) = adapter
-                    .own_config(words)
-                    .or_else(|| adapter.sends_elsewhere(words, &declaration.env))
-                    .or_else(|| adapter.unsafe_start(words, &declaration.env))
-                    .or_else(|| adapter.moves_folders(words, &declaration.env))
-                    .or_else(|| adapter.launched(words, &declaration.env))
-            {
+            if let Some(why) = adapter.sends_elsewhere(&declaration.env) {
                 said.push_str(&format!(" {why}."));
             }
             for why in in_clear {
@@ -3090,6 +3071,11 @@ fn adapter_said(
             "Flottille has no adapter for this version: its adapter for {} knows {} alone, so \
              this is a generic connection.",
             adapter.server, adapter.range
+        )}),
+        adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
+        "retired": true, "said": format!(
+            "Flottille no longer drives {}: {}. Until then this connection does not start.",
+            retired.server, retired.instead
         )}),
         adapters::Found::None => Value::Null,
     }

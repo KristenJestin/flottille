@@ -770,24 +770,6 @@ pub fn secrets_in(value: &str) -> Vec<String> {
     connections::secrets_in(value)
 }
 
-/// `flottille vault provide <socket>`: the credential provider a connection's adapter names to
-/// its server (agent-browser's plugin protocol), which asks the daemon's login that runs.
-pub fn vault_provide(socket: &std::path::Path) -> std::process::ExitCode {
-    connections::provide(socket)
-}
-
-/// `flottille browser-network`: holds the network namespace of a connection's browser
-/// (`connections::network`).
-pub fn browser_network() -> ! {
-    connections::network::hold()
-}
-
-/// Whether a connection's browser can run in a network of its own here, and why not
-/// (`flottille doctor`).
-pub fn browser_network_available() -> Result<(), String> {
-    connections::network::available()
-}
-
 /// The sign-in of the connection `name` waiting for the browser on this machine, if one does: what
 /// a tunnel of another machine's client may reach (`tunnel.rs`).
 pub fn sign_in_waiting(daemon: &Daemon, name: &str) -> Option<connections::SignInWaiting> {

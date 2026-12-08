@@ -50,7 +50,7 @@ const VIEW_HEIGHT: f32 = 440.;
 pub struct BrowserCard {
     /// The connection it is of.
     pub name: String,
-    /// The session of agent-browser's it is (`default`: the server's own).
+    /// The browser of the connection it is (`default`: the connection's one browser).
     pub session: String,
     pub title: String,
     pub url: String,

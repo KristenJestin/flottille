@@ -2,7 +2,7 @@
 //! #1716, `docs/remote.md`, "Machines are one"): the root's rail lists the child's card, read on
 //! the child's machine, and the root's sidebar row lights its globe, as for a child of the same
 //! machine. On GPUI's test platform in front of two real
-//! daemons, each with its own temporary HOME and XDG folders, fake agents, the fake agent-browser
+//! daemons, each with its own temporary HOME and XDG folders, fake agents, the fake Playwright MCP
 //! on the child's machine, no keyring, and a hub served in the test on 127.0.0.1. Throwaway
 //! repositories. No window opens on a screen, and no browser runs.
 
@@ -76,38 +76,27 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The actions of the fake agent-browser the agents use, each passed.
-const ACTIONS: [&str; 3] = [
-    "agent_browser_open",
-    "agent_browser_close",
-    "agent_browser_session",
-];
+/// The actions of the fake Playwright MCP the agents use, each passed.
+const ACTIONS: [&str; 2] = ["browser_navigate", "browser_close"];
 
-/// The fake agent-browser's script: an invented shop that `open` lands on, a second session
-/// `work`, the close, and the daemon's own looks (title, address, a picture).
+/// The fake Playwright MCP's script: an invented shop that a navigation lands on, the close, and
+/// the daemon's own looks (the tabs, a picture).
 fn script() -> Value {
     let tools = ACTIONS.map(|name| {
         json!({"name": name, "description": format!("{name} of the browser."),
-            "inputSchema": {"type": "object", "properties": {
-                "url": {"type": "string"}, "name": {"type": "string"}}}})
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}})
     });
     json!({
-        "server": {"name": "agent-browser", "version": "0.43.0"},
-        "instructions": "Open a page, then snapshot it.",
+        "server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+        "instructions": "Navigate, then snapshot.",
         "tools": tools,
-        "answers": {
-            "agent_browser_open": {"text": "opened", "page": {
-                "url": "https://shop.example.com/products", "title": "Delivery · Invented shop"}},
-            "agent_browser_session": {"session": "work"},
-            "agent_browser_close": {"closes": true},
-            "agent_browser_get_title": {"read": "title"},
-            "agent_browser_get_url": {"read": "url"},
-            "agent_browser_screenshot": {"shot": true},
-        },
+        "pages": {"https://shop.example.com/": {"title": "Delivery · Invented shop",
+            "lands_on": "https://shop.example.com/products"}},
     })
 }
 
-/// The connection `browser` of `machine`, on its fake agent-browser, its actions passed.
+/// The connections `browser` and `browser2` of `machine`, two browsers on its fake Playwright
+/// MCP, their actions passed.
 fn add_browser(machine: &Machine) {
     let user = &machine.user;
     user.call(
@@ -115,28 +104,42 @@ fn add_browser(machine: &Machine) {
         json!({"name": "connections", "enabled": true}),
     )
     .unwrap();
-    let script_file = user.path("browser-script.json");
-    std::fs::write(&script_file, script().to_string()).unwrap();
-    user.call(
-        "connection.add",
-        json!({"name": "browser", "about": "A browser for the tests.", "command": [
-            user.path("bin/agent-browser"), "--script", script_file,
-            "--log", user.path("browser-log.jsonl"), "mcp"]}),
-    )
-    .unwrap();
-    let passed: serde_json::Map<String, Value> = ACTIONS
-        .iter()
-        .map(|action| ((*action).to_owned(), json!("passes")))
-        .collect();
-    user.call(
-        "connection.accept",
-        json!({"name": "browser", "actions": passed}),
-    )
-    .unwrap();
+    for name in ["browser", "browser2"] {
+        std::fs::write(
+            user.path(&format!("{name}-script.json")),
+            script().to_string(),
+        )
+        .unwrap();
+        user.call(
+            "connection.add",
+            json!({"name": name, "about": "A browser for the tests.",
+                "command": ["playwright-mcp"]}),
+        )
+        .unwrap();
+        let passed: serde_json::Map<String, Value> = ACTIONS
+            .iter()
+            .map(|action| ((*action).to_owned(), json!("passes")))
+            .collect();
+        user.call(
+            "connection.accept",
+            json!({"name": name, "actions": passed}),
+        )
+        .unwrap();
+    }
+}
+
+/// The agent opens a page in its second browser, the connection `browser2`'s.
+fn second_browser(mcp: &Mcp) {
+    let answer = mcp.call(
+        "conn_browser2",
+        json!({"action": "browser_navigate",
+            "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(!answer.error, "{}", answer.text);
 }
 
 /// A hub, `pc` with the project `app` on `feat/shop`, and `server` a runner paired with it, `app` registered
-/// there with the connection `browser` on the fake agent-browser, its judge allowing; the two
+/// there with the connection `browser` on the fake Playwright MCP, its judge allowing; the two
 /// linked, `server` offering.
 fn pc_and_server() -> (TestHub, Machine, Machine) {
     pc_and_server_with(runner())
@@ -145,7 +148,7 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
 /// `pc_and_server`, `pc` its user `pc`.
 fn pc_and_server_with(pc: User) -> (TestHub, Machine, Machine) {
     let server = runner()
-        .with_fake_agent_browser(&fake_mcp())
+        .with_fake_playwright(&fake_mcp())
         .with_judge(json!([
             {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
         ]));
@@ -262,7 +265,7 @@ fn a_child_on_another_machine_shows_its_browser_in_its_root_s_rail(cx: &mut Test
     // The child drives the browser of its own machine.
     let opened = child.call(
         "conn_browser",
-        json!({"action": "agent_browser_open",
+        json!({"action": "browser_navigate",
             "arguments": {"url": "https://shop.example.com/"}}),
     );
     assert!(!opened.error, "{}", opened.text);
@@ -299,7 +302,7 @@ fn act(mcp: &Mcp, action: &str, arguments: Value) {
 fn open_page(mcp: &Mcp) {
     act(
         mcp,
-        "agent_browser_open",
+        "browser_navigate",
         json!({"url": "https://shop.example.com/"}),
     );
 }
@@ -358,7 +361,7 @@ fn a_child_s_browser_on_another_machine_lights_its_root_s_globe(cx: &mut TestApp
     assert!(width(cx) > px(0.), "the globe unfolded");
 
     // The child closes it: the globe folds away, animated, as on one machine.
-    act(&child, "agent_browser_close", json!({}));
+    act(&child, "browser_close", json!({}));
     until(&shell, cx, "the globe says nothing more", |cx| {
         label(cx, session_browsers_id(&id)).as_deref() != Some("Browser open")
     });
@@ -371,7 +374,7 @@ fn a_child_s_browser_on_another_machine_lights_its_root_s_globe(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_globe_counts_the_browsers_of_the_whole_tree_across_machines(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server_with(runner().with_fake_agent_browser(&fake_mcp()));
+    let (_hub, pc, server) = pc_and_server_with(runner().with_fake_playwright(&fake_mcp()));
     add_browser(&pc);
     let (id, mcp) = root(&pc);
     let child = child_on_server(&server, &mcp);
@@ -386,7 +389,7 @@ fn the_globe_counts_the_browsers_of_the_whole_tree_across_machines(cx: &mut Test
     });
     // The child's two, on the other.
     open_page(&child);
-    act(&child, "agent_browser_session", json!({"name": "work"}));
+    second_browser(&child);
     until(&shell, cx, "the row counts the whole tree's", |cx| {
         label(cx, session_browsers_id(&id)).as_deref() == Some("3 browsers open")
     });
@@ -421,7 +424,7 @@ fn a_remote_child_s_ghost_keeps_its_line_not_its_conversation() {
     let child = child_on_server(&server, &mcp);
     let session = child_id(&server);
     open_page(&child);
-    act(&child, "agent_browser_session", json!({"name": "work"}));
+    second_browser(&child);
     eventually("the root counts the child's browsers", || {
         browsers_of(&pc, &id) == 2
     });
@@ -436,7 +439,7 @@ fn a_remote_child_s_ghost_keeps_its_line_not_its_conversation() {
     assert!(kept["view"]["tree"].is_array(), "{kept}");
 
     // It still follows the browsers, and goes with them.
-    act(&child, "agent_browser_close", json!({}));
+    act(&child, "browser_close", json!({}));
     eventually("the root counts one less", || browsers_of(&pc, &id) < 2);
     assert_eq!(ghost(&pc, &session).unwrap()["events"], json!([]));
 }
