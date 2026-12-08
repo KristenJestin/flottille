@@ -1203,7 +1203,9 @@ read**:
   description, schema, annotations) are the same, the pin moves to the new version, the settings
   stay, the connection is not cut off and an inbox line says it (`connection.version_moved`:
   `almanac 1.0.0 → 1.1.0, nothing changed in what it gives agents`). The comparison is exactly the
-  pin's, strict: anything else that differs, a doubt, is a change.
+  pin's, strict: anything else that differs, a doubt, is a change; so is a version an adapter
+  applies to on one side alone (a Playwright release the adapter was not checked on), which would
+  take away its locks and refusals unreviewed.
   **Any other change cuts the connection off**: another server name, other instructions (given,
   removed or changed), an action added, removed or changed
   in its description, schema or annotations. An action name that is not made of letters, digits,
@@ -1606,11 +1608,14 @@ the browser itself.
      start, never a file on disk (quoted with a quote the secret does not hold; one that holds
      all three, or a line's end, is refused). The pipe is removed once the server answered;
   3. opens the entry's own URL, and refuses if the page landed on another origin (scheme, host and
-     port) than the entry's: nothing is typed;
+     port) than the entry's: nothing is typed. The page's address is always read by the daemon's
+     own `browser_run_code_unsafe` (`page.url()`, as JSON), never from an answer's text, which
+     the page writes into (its title, its console, an address that holds `](`); the form is
+     found in the main frame, whose address that is;
   4. looks at the form with its own call of `browser_evaluate` (the agent's stays locked), the
      same look as before (the first password field shown, the username field before it in its
      form, its submit button; each selector guarded so that a page that moved matches nothing);
-  5. types the username, checks the page's origin again in that answer, types the secret's
+  5. types the username, checks the page's origin again, types the secret's
      **name**, which the server fills with its value (its answer shows
      `fill(process.env['FLOTTILLE_LOGIN_SECRET'])`, never the value), and clicks the submit;
   6. after a failure, loads the entry's page again (a password field is not restored);
@@ -1618,7 +1623,9 @@ the browser itself.
      carries the visit across, and goes back to the page the login ended on.
 
   The secret is in no answer, event, store, log or file, and the agent never has a turn while the
-  server holds it. **What remains** (measured, #1609): the secret is not tied to a host in
+  server holds it; a login dropped while it does (the call cancelled, the daemon stopping) ends
+  that server. Where a run could reach the browser's socket (`docs/vault.md`, "The gaps"), no
+  browser runs, so no login either. **What remains** (measured, #1609): the secret is not tied to a host in
   Playwright, so a page that navigates between the origin check and the fill could still receive
   it; the window is the time of one call. A secret tied to an origin is asked upstream.
 - **Several browsers, a card each.** Playwright's `browser_tabs` with `isolatedContext` opens a

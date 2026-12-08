@@ -170,6 +170,11 @@ pub fn sandbox() -> serde_json::Value {
         Some(why) => warnings.push(crate::pushed::unlifted_said(&why)),
         None => warnings.extend(unlent.as_ref().map(|why| crate::pushed::said(why))),
     }
+    // The agent's browser, whose socket a run would reach here (`docs/vault.md`, "The runtime
+    // folder").
+    if let Err(why) = crate::extensions::browser_out_of_reach() {
+        warnings.push(why);
+    }
     serde_json::json!({
         "landlock_abi": crate::landlock::abi(),
         "private_mounts": namespaces == Namespaces::Available,

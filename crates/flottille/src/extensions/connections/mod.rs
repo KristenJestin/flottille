@@ -35,7 +35,7 @@ use crate::gate::{Ask, Class, Verdict};
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 
-pub use adapters::{in_clear, site};
+pub use adapters::{in_clear, out_of_reach as browser_out_of_reach, site};
 pub use client::{Live, stop_all};
 
 /// The browsers a daemon that died left, closed before any server or login of theirs starts:
@@ -1272,7 +1272,8 @@ fn changes(pin: &Listing, now: &Listing) -> Vec<String> {
 /// Whether `now` is the pin with another version and nothing else: the same server, the same
 /// instructions, the same actions (name, description, schema, annotations) and the same names
 /// never offered. Strict: a version either side does not say as a string, or any other key of
-/// `serverInfo` that differs, is a change.
+/// `serverInfo` that differs, is a change; so is a version an adapter applies to on one side
+/// alone, which would take its locks and its refusals away, or give them, unreviewed.
 fn version_only(pin: &Listing, now: &Listing) -> bool {
     let version = |listing: &Listing| listing.server["version"].as_str().map(str::to_owned);
     let without_version = |listing: &Listing| {
@@ -1284,7 +1285,11 @@ fn version_only(pin: &Listing, now: &Listing) -> bool {
         (Some(had), Some(is)) if had != is => {}
         _ => return false,
     }
+    let adapter = |listing: &Listing| {
+        adapters::applying(listing).map(|adapter| adapter as *const adapters::Adapter)
+    };
     without_version(pin).is_some_and(|had| Some(had) == without_version(now))
+        && adapter(pin) == adapter(now)
         && pin.instructions == now.instructions
         && action_changes(pin, now).is_empty()
 }
@@ -3287,6 +3292,30 @@ mod tests {
         assert!(!unread(Some(&pin), &listing("1.1.0", "Finds notes.")));
         assert!(unread(Some(&pin), &listing("1.1.0", "Deletes notes.")));
         assert!(unread(Some(&pin), &listing("1.0.0", "Deletes notes.")));
+    }
+
+    #[test]
+    fn a_version_the_adapter_does_not_apply_to_is_no_version_move() {
+        // Playwright's tools the same at a release the adapter was not checked on: its locks,
+        // its refusal of `file:` and of `filename` would go with the move, so it is read again.
+        let listing = |version: &str| Listing {
+            server: json!({"name": "Playwright", "version": version}),
+            actions: vec![Action {
+                name: "browser_navigate".into(),
+                description: "Opens a page.".into(),
+                schema: json!({"type": "object"}),
+                annotations: Value::Null,
+            }],
+            ..Listing::default()
+        };
+        let checked = listing("1.66.0-alpha-2026-11-18");
+        assert!(adapters::applying(&checked).is_some());
+        let later = listing("1.67.0-alpha-2026-12-24");
+        assert!(!version_only(&checked, &later));
+        assert!(unread(Some(&checked), &later));
+        assert!(!version_only(&later, &checked));
+        // Two versions the adapter does not apply to move as any server's do.
+        assert!(version_only(&later, &listing("1.68.0")));
     }
 
     fn parse(table: Value) -> std::result::Result<Declaration, String> {

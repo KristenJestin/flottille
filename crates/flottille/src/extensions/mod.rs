@@ -770,6 +770,12 @@ pub fn secrets_in(value: &str) -> Vec<String> {
     connections::secrets_in(value)
 }
 
+/// Why a connection's browser does not run on this machine, where a run would reach the socket
+/// that drives it (`flottille doctor`).
+pub fn browser_out_of_reach() -> Result<(), String> {
+    connections::browser_out_of_reach()
+}
+
 /// The sign-in of the connection `name` waiting for the browser on this machine, if one does: what
 /// a tunnel of another machine's client may reach (`tunnel.rs`).
 pub fn sign_in_waiting(daemon: &Daemon, name: &str) -> Option<connections::SignInWaiting> {

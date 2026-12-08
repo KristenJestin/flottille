@@ -698,6 +698,11 @@ async fn start_with(
             {
                 return Err(why);
             }
+            // Where a run would reach its socket, the browser does not run at all: its profile
+            // keeps the user's sign-ins, whatever a login fills.
+            if adapter.is_some() {
+                super::adapters::out_of_reach()?;
+            }
             let folder = super::adapters::folder(daemon, &declaration.name);
             flottille_core::paths::ensure_private_dir(&folder)
                 .map_err(|error| error.to_string())?;
@@ -756,13 +761,18 @@ async fn start_with(
                 }
                 _ => None,
             };
+            // The adapter's server runs in its vault folder: npx looks for a package in each
+            // folder above the one it runs in, and no run writes above the vault folder.
+            let cwd = vault
+                .as_ref()
+                .map_or(folder.as_path(), |vault| vault.path());
             let mut command = tokio::process::Command::new(&words[0]);
             command
                 .args(&words[1..])
                 .args(&options)
                 .env_clear()
                 .envs(&env)
-                .current_dir(&folder)
+                .current_dir(cwd)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -1535,6 +1545,8 @@ pub(super) async fn login(
         )));
     }
     super::adapters::at_turn(row.pin.as_ref()).map_err(Failed::Refused)?;
+    // Before the browser it runs is stopped: nothing is loaded where a run would reach it.
+    super::adapters::out_of_reach().map_err(Failed::Refused)?;
     let pin = row.pin.clone().expect("a ready connection is pinned");
     let secret = super::adapters::secret_of(daemon, login)
         .await
@@ -1551,12 +1563,21 @@ pub(super) async fn login(
     browser_closed(daemon, &server).await;
     let started = start_holding(daemon, &declaration, headed, Some(&secret)).await;
     drop(secret);
+    let holding = started
+        .as_ref()
+        .ok()
+        .map(|running| HoldingSecret::of(&server, running));
     let result = match started {
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
             keep(daemon, name, &server, &mut turn, running);
             let running = turn.as_ref().expect("kept");
             loaded_state(running, &saved).await;
-            signed_in(running, login).await
+            // The snapshot its click linked given inline, as every answer's is.
+            let output = vault_of(daemon, name).map(|vault| super::adapters::output(vault.path()));
+            signed_in(running, login).await.map(|said| match &output {
+                Ok(output) => super::adapters::inlined(&said, output),
+                Err(_) => said,
+            })
         }
         Ok(running) => {
             stop_running(running).await;
@@ -1578,6 +1599,9 @@ pub(super) async fn login(
     if let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
+    }
+    if let Some(holding) = holding {
+        holding.stopped();
     }
     browser_closed(daemon, &server).await;
     let result = match start(daemon, &declaration, headed).await {
@@ -1605,6 +1629,59 @@ pub(super) async fn login(
     result
 }
 
+/// The server a login started with the entry's secret, while it runs: ended, with its browser, if
+/// the login is dropped before it is stopped (the agent's call cancelled, the daemon stopping),
+/// so that the secret never outlives the login in a server the connection keeps.
+struct HoldingSecret {
+    server: Arc<Server>,
+    start: u64,
+    leader: Option<u32>,
+    armed: bool,
+}
+
+impl HoldingSecret {
+    fn of(server: &Arc<Server>, running: &Running) -> Self {
+        Self {
+            server: server.clone(),
+            start: running.start,
+            leader: running.leader,
+            armed: true,
+        }
+    }
+
+    /// Stopped by the login itself.
+    fn stopped(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HoldingSecret {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (server, start, leader) = (self.server.clone(), self.start, self.leader);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            if let Some(leader) = leader {
+                crate::children::end_session_now(leader);
+            }
+            return;
+        };
+        runtime.spawn(async move {
+            if let Some(leader) = leader {
+                crate::children::end_session(leader).await;
+            }
+            let mut turn = server.turn.lock().await;
+            if turn.as_ref().is_some_and(|running| running.start == start)
+                && let Some(running) = turn.take()
+            {
+                *server.leader.lock().unwrap() = None;
+                stop_running(running).await;
+            }
+        });
+    }
+}
+
 /// How long each of a login's own calls may take: a page that loads.
 const LOGIN_CALL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -1620,27 +1697,35 @@ async fn login_call(running: &Running, action: &str, arguments: Value) -> Result
     }
 }
 
+/// The daemon's script that reads the address of the page open, as JSON.
+const PAGE_ADDRESS: &str = "async (page) => JSON.stringify({ url: page.url() })";
+
 /// `login`'s steps on the server holding the secret.
 async fn signed_in(
     running: &Running,
     login: &super::adapters::Login,
 ) -> Result<String, super::adapters::Failed> {
-    use super::adapters::{Failed, chosen, fields_of, page_of, same_origin};
+    use super::adapters::{Failed, chosen, fields_of, same_origin};
     let host = url::Url::parse(&login.url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default();
     // Never into a page of another origin than the entry's: its page may redirect elsewhere,
-    // and the server's secret is not tied to a host.
-    // The page an answer says, else the current tab's: Playwright's answer to a typing says no
-    // page (measured on 0.0.86).
-    let page_now = async |said: &str| match page_of(said).0 {
-        Some(page) => page,
-        None => login_call(running, "browser_tabs", json!({"action": "list"}))
-            .await
-            .ok()
-            .and_then(|tabs| page_of(&tabs).0)
-            .unwrap_or_default(),
+    // and the server's secret is not tied to a host. The address is the browser's own, read by
+    // the daemon's script as JSON: never the text of an answer, which the page writes into (its
+    // title, its console, an address that holds `](`). The form's fields are found in the main
+    // frame alone (`FIELDS_SCRIPT`, and a locator does not enter a frame), whose address this is.
+    let page_now = async || {
+        login_call(
+            running,
+            "browser_run_code_unsafe",
+            json!({"code": PAGE_ADDRESS}),
+        )
+        .await
+        .ok()
+        .and_then(|said| super::adapters::result_of(&said))
+        .and_then(|result| result["url"].as_str().map(str::to_owned))
+        .unwrap_or_default()
     };
     let elsewhere = |page: &str, typed: &str| -> Option<Failed> {
         (!same_origin(page, &login.url)).then(|| {
@@ -1655,10 +1740,10 @@ async fn signed_in(
             ))
         })
     };
-    let opened = login_call(running, super::adapters::OPEN, json!({"url": login.url}))
+    login_call(running, super::adapters::OPEN, json!({"url": login.url}))
         .await
         .map_err(|why| Failed::Failed(format!("Flottille could not load {}: {why}", login.url)))?;
-    if let Some(refused) = elsewhere(&page_now(&opened).await, "nothing") {
+    if let Some(refused) = elsewhere(&page_now().await, "nothing") {
         return Err(refused);
     }
     let deadline = tokio::time::Instant::now() + super::adapters::FORM_WAIT;
@@ -1682,7 +1767,7 @@ async fn signed_in(
             Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     };
-    let typed = login_call(
+    login_call(
         running,
         "browser_type",
         json!({"element": "the username field", "target": form.username,
@@ -1690,7 +1775,7 @@ async fn signed_in(
     )
     .await
     .map_err(|why| Failed::Failed(format!("the username could not be typed: {why}")))?;
-    if let Some(refused) = elsewhere(&page_now(&typed).await, "the username alone") {
+    if let Some(refused) = elsewhere(&page_now().await, "the username alone") {
         return Err(refused);
     }
     let filled = async {
@@ -2389,6 +2474,41 @@ mod tests {
             held,
             "a review could start a server before the pin is written"
         );
+    }
+
+    #[tokio::test]
+    async fn a_login_dropped_while_its_server_holds_the_secret_ends_that_server() {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("1000");
+        crate::children::in_own_session(&mut command);
+        let mut child = command.spawn().unwrap();
+        let holding = HoldingSecret {
+            server: Arc::new(Server::default()),
+            start: 7,
+            leader: child.id(),
+            armed: true,
+        };
+        drop(holding);
+        let ended = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+        assert!(ended.is_ok(), "the server holding the secret still runs");
+        // Stopped by the login, it is left alone.
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("1000");
+        crate::children::in_own_session(&mut command);
+        let mut child = command.spawn().unwrap();
+        HoldingSecret {
+            server: Arc::new(Server::default()),
+            start: 8,
+            leader: child.id(),
+            armed: true,
+        }
+        .stopped();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "a stopped login killed"
+        );
+        child.kill().await.unwrap();
     }
 
     #[test]

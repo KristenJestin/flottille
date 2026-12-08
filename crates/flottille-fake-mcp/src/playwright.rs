@@ -19,8 +19,9 @@
 //! - `browser_tabs` with `list` says the current tab;
 //! - `browser_take_screenshot` answers a picture of its own per address, written to the output
 //!   folder and linked;
-//! - `browser_run_code_unsafe` plays the daemon's two scripts: reading the session cookies
-//!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`;
+//! - `browser_run_code_unsafe` plays the daemon's three scripts: reading the session cookies
+//!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`, and reading the
+//!   page's address (`page.url()`, logged `address`);
 //! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
 //!   standard sign-in form without it; `login.eval_fail` fails it);
 //! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
@@ -161,6 +162,10 @@ impl Playwright {
                     }
                     write_log(&self.log, json!({"event": "state", "action": "load"}));
                     Some(text("### Result\n\"loaded\""))
+                } else if code.contains("page.url()") {
+                    write_log(&self.log, json!({"event": "address"}));
+                    let read = json!({"url": held["page"]["url"]}).to_string();
+                    Some(text(&format!("### Result\n{}", json!(read))))
                 } else if code.contains("cookies()") {
                     let cookies = match held["visit"].as_str() {
                         Some(visit) => {

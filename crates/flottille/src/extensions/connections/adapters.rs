@@ -823,8 +823,58 @@ fn command_sets(named: &str) -> String {
 /// one it needs, and a connection sets none.
 fn moves_the_browser(name: &str) -> bool {
     FOLDERS_OF_THE_BROWSER.contains(&name)
+        || RUNS_OTHER_CODE.contains(&name)
         || name.starts_with("PLAYWRIGHT_MCP_")
         || name.starts_with("PWTEST_")
+        || name
+            .get(..NPM_CONFIG.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(NPM_CONFIG))
+}
+
+/// The variables that have Node, npm or the dynamic linker load code or packages of another
+/// place into the server that holds a login's secret.
+const RUNS_OTHER_CODE: [&str; 4] = ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+/// npm's settings by variable (`npm_config_registry`, `npm_config_prefix`…), whatever their case.
+const NPM_CONFIG: &str = "npm_config_";
+
+/// Why the adapter's browser is not started on this machine: a confined run could reach the
+/// socket that drives it with no gate, or the pipe a login's secret goes through, both in the
+/// vault folder (`docs/vault.md`, "The runtime folder"). Landlock below its second ABI lets a run
+/// list that folder and open the pipe before the server does; below its ninth, connecting to a
+/// socket by its path is not governed, and `/proc/net/unix` names the socket, so only the private
+/// mount namespace, which empties the runtime folders, keeps the run out. The browser's profile
+/// keeps the user's sign-ins: neither the browser nor its login runs then. `landlock` is the
+/// kernel's ABI, `namespaces` whether a confined command starts in its private mount namespace.
+pub fn within_runs_reach(landlock: i64, namespaces: bool) -> Option<String> {
+    if landlock < 2 {
+        return Some(format!(
+            "the agent's browser {REFUSED_START} the kernel's Landlock is below its second ABI \
+             ({landlock}): a run could list the browser's folder, connect to the socket that \
+             drives the browser with no gate, its sign-ins included, and open the pipe a login's \
+             secret goes through. A kernel with Landlock enabled (lsm=landlock) lets it run"
+        ));
+    }
+    if landlock < 9 && !namespaces {
+        return Some(format!(
+            "the agent's browser {REFUSED_START} the kernel gives no user namespace to the \
+             commands Flottille confines and its Landlock (ABI {landlock}) does not rule \
+             connecting to a socket: a run would find the socket that drives the browser by its \
+             name in /proc/net/unix and drive it with no gate, its sign-ins included. Allowing \
+             unprivileged user namespaces (on Ubuntu 23.10 and later, \
+             kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile that gives \
+             Flottille userns), or a kernel whose Landlock rules connecting (its ninth ABI), \
+             lets it run"
+        ));
+    }
+    None
+}
+
+/// [`within_runs_reach`] on this machine.
+pub fn out_of_reach() -> Result<(), String> {
+    match within_runs_reach(crate::landlock::abi(), crate::mounts::available()) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 // ── The start ────────────────────────────────────────────────────────────────────────────────
@@ -1985,11 +2035,57 @@ mod tests {
                 .unwrap_or_else(|| panic!("not refused: {name}"));
             assert!(said.contains(name), "{said}");
         }
+        for name in [
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "npm_config_registry",
+            "NPM_CONFIG_PREFIX",
+        ] {
+            let env = BTreeMap::from([(name.to_owned(), "an-entry".to_owned())]);
+            let said = PLAYWRIGHT
+                .command_refused(&words(&["playwright-mcp"]), &env)
+                .unwrap_or_else(|| panic!("not refused: {name}"));
+            assert!(said.contains(name), "{said}");
+        }
         let harmless = BTreeMap::from([("NODE_OPTIONS_X".to_owned(), "e".to_owned())]);
         assert_eq!(
             PLAYWRIGHT.command_refused(&words(&["playwright-mcp"]), &harmless),
             None
         );
+    }
+
+    #[test]
+    fn a_browser_is_started_only_where_a_run_stays_out_of_reach() {
+        // Below Landlock's second ABI a run lists the vault folder and opens the secret's pipe;
+        // below its ninth, without the private mount namespace, it finds the socket in
+        // /proc/net/unix and connects to it.
+        for (landlock, namespaces) in [(0, true), (1, true), (0, false)] {
+            let refused = within_runs_reach(landlock, namespaces)
+                .unwrap_or_else(|| panic!("started: Landlock {landlock}, namespaces {namespaces}"));
+            assert!(is_start_refusal(&refused), "{refused}");
+            assert!(refused.contains("lsm=landlock"), "{refused}");
+        }
+        for landlock in [2, 6, 8] {
+            let refused = within_runs_reach(landlock, false)
+                .unwrap_or_else(|| panic!("started: Landlock {landlock}, no namespace"));
+            assert!(is_start_refusal(&refused), "{refused}");
+            for says in [
+                "/proc/net/unix",
+                "kernel.apparmor_restrict_unprivileged_userns=0",
+                "ninth ABI",
+            ] {
+                assert!(refused.contains(says), "{says}: {refused}");
+            }
+        }
+        for (landlock, namespaces) in [(2, true), (6, true), (9, false), (9, true)] {
+            assert_eq!(
+                within_runs_reach(landlock, namespaces),
+                None,
+                "Landlock {landlock}, namespaces {namespaces}"
+            );
+        }
     }
 
     #[test]

@@ -822,9 +822,17 @@ The gaps, where the platform does not allow more:
   below Landlock's ninth ABI it connects to the bus and the other sockets of the runtime folder
   by their path, and it reaches X11's by theirs. The daemon's log says so at its start, and `flottille doctor` in its warnings
   (`sandbox.private_mounts` false in `--json`). That includes a connection's vault folder: it
-  cannot list it nor read Playwright's configuration, and the browser's socket has a name of its
-  own (`browser-<14 random hex>.sock`, Playwright's) it cannot list, but one that guessed it
-  would connect;
+  cannot list it, but `/proc/net/unix` names every socket bound in its network, the browser's
+  (`…/vault/<connection>/run/playwright/browser/browser-<hex>.sock`) and Chrome's singleton socket
+  among them, and it would connect to them: drive the browser with no gate, read its cookies, read
+  a password field as a login fills it. **The agent's browser is then not started at all**, nor
+  its login: a connection that runs Playwright MCP is refused before anything runs, and
+  `flottille doctor` says it among its warnings, with what lets it run (unprivileged user
+  namespaces, or a kernel whose Landlock rules connecting, its ninth ABI). The browser, not only
+  its login, since its profile keeps the sites the user signed in to, by a login or by hand in a
+  shown window. Without Landlock at all (below its second ABI) a run would also list the vault
+  folder and open the pipe a login's secret goes through before the server does: the browser is
+  refused there too, user namespaces or not;
 - where the kernel refuses user namespaces, Landlock denies the browsers' profiles
   (`$XDG_STATE_HOME/flottille/browsers`) itself, and the folders on the way to it, the home
   among them, lose the right to make, remove or rename an entry directly in them, for every
@@ -863,7 +871,10 @@ The gaps, where the platform does not allow more:
   trust a certificate authority a run wrote there. Flottille does not
   check them: the owner is the user either way, and a hash recorded at first use could be taken
   of a program a run had already replaced, and would refuse every update the user makes.
-  Installing Playwright MCP and its Chromium
+  The server runs in its vault folder, so that npx, which looks for a package in each folder
+  above the one it runs in, finds none a run planted (no run writes above the vault folder); a
+  connection's `env` that sets `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or an
+  `npm_config_*` is refused. Installing Playwright MCP and its Chromium
   where root alone writes closes the programs' part; the rest needs a sandbox that keeps the
   home's programs read-only, a change of its own;
 - a session bus outside the runtime folders is hidden at its path only: where its socket is in
