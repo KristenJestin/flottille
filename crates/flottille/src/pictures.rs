@@ -37,6 +37,8 @@ pub struct Scaled {
     pub mime: String,
     pub bytes: usize,
     pub size: Option<(u32, u32)>,
+    /// It was an animation, of which only the first frame is sent.
+    pub first_frame: bool,
 }
 
 /// The images of one result, taken or left out, as the agent's folder and the caps say.
@@ -101,6 +103,7 @@ impl<'a> Pictures<'a> {
             mime: mime.to_owned(),
             bytes: bytes.len(),
             size: flottille_core::images::dimensions(mime, &bytes),
+            first_frame: false,
         };
         // What cannot be decoded, or is too large to be, is left out: sent as it is, the provider
         // would refuse it, and it would stay in the history.
@@ -114,6 +117,10 @@ impl<'a> Pictures<'a> {
                     "png"
                 };
                 let size = Some((fitted.width, fitted.height));
+                let before = Scaled {
+                    first_frame: fitted.first_frame,
+                    ..before
+                };
                 (fitted.bytes, extension, fitted.mime, size, Some(before))
             }
             None => {
@@ -176,17 +183,24 @@ pub fn described(named: &str, size: Option<(u32, u32)>, taken: &Result<Taken, St
     match taken {
         Err(why) => format!("[image: {named}, left out: {why}]"),
         Ok(Taken {
-            scaled_from: Some(_),
+            scaled_from: Some(before),
             mime,
             bytes,
             size: after,
-        }) => format!(
-            "[image: {named}{}; scaled to {} {}{}, is attached]",
-            pixels(size),
-            size_said(*bytes),
-            kind_said(mime),
-            pixels(*after)
-        ),
+        }) => {
+            let how = match (before.first_frame, *after == before.size) {
+                (false, _) => "scaled to",
+                (true, false) => "its first frame, scaled to",
+                (true, true) => "its first frame, as",
+            };
+            format!(
+                "[image: {named}{}; {how} {} {}{}, is attached]",
+                pixels(size),
+                size_said(*bytes),
+                kind_said(mime),
+                pixels(*after)
+            )
+        }
         Ok(_) => format!("[image: {named}{}, is attached]", pixels(size)),
     }
 }

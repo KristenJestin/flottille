@@ -267,6 +267,82 @@ fn a_truncated_image_is_left_out() {
     }
 }
 
+/// A GIF of `width` by `height` of two frames, a dark red one then a light one.
+fn animation(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+        for red in [10u8, 200] {
+            let frame = image::RgbaImage::from_pixel(width, height, image::Rgba([red, 0, 0, 255]));
+            encoder.encode_frame(image::Frame::new(frame)).unwrap();
+        }
+    }
+    out.into_inner()
+}
+
+#[test]
+fn a_truncated_gif_is_never_sent_as_an_image() {
+    let user = user();
+    let folder = project(&user);
+    for (path, format) in [
+        ("cut.gif", image::ImageFormat::Gif),
+        ("cut.webp", image::ImageFormat::WebP),
+    ] {
+        let whole = picture(300, 200, format);
+        std::fs::write(folder.join(path), &whole[..whole.len() / 2]).unwrap();
+    }
+    let mcp = session(&user);
+
+    for path in ["cut.gif", "cut.webp"] {
+        let text = left_out(&mcp, path);
+        assert!(text.contains("cannot be decoded"), "{path}: {text}");
+    }
+}
+
+#[test]
+fn a_large_webp_is_scaled_down_and_says_so() {
+    let user = user();
+    let folder = project(&user);
+    let large = picture(3000, 2000, image::ImageFormat::WebP);
+    std::fs::write(folder.join("large.webp"), &large).unwrap();
+    let mcp = session(&user);
+
+    let (text, images) = read(&mcp, "large.webp");
+    assert_eq!(images.len(), 1, "{text}");
+    assert_ne!(images[0].0, "image/webp", "re-encoded: {text}");
+    assert_eq!(size_of(&images[0].1), (2000, 1333), "scaled to 2000 px");
+    assert!(text.contains("3000×2000; scaled to"), "{text}");
+    assert!(text.contains("2000×1333, is attached"), "{text}");
+}
+
+#[test]
+fn an_animated_gif_is_shown_by_its_first_frame() {
+    let user = user();
+    let folder = project(&user);
+    std::fs::write(folder.join("small.gif"), animation(40, 30)).unwrap();
+    std::fs::write(folder.join("wide.gif"), animation(2400, 120)).unwrap();
+    let mcp = session(&user);
+
+    for (path, size, said) in [
+        ("small.gif", (40, 30), "its first frame, as"),
+        ("wide.gif", (2000, 100), "its first frame, scaled to"),
+    ] {
+        let (text, images) = read(&mcp, path);
+        assert_eq!(images.len(), 1, "{path}: {text}");
+        assert_eq!(images[0].0, "image/png", "{path}: {text}");
+        assert_eq!(size_of(&images[0].1), size, "{path}");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&images[0].1)
+            .unwrap();
+        let shown = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert!(
+            shown.get_pixel(size.0 / 2, size.1 / 2)[0] < 100,
+            "{path}: the first frame, not the second"
+        );
+        assert!(text.contains(said), "{path}: {text}");
+    }
+}
+
 #[test]
 fn a_binary_file_that_is_not_an_image_is_read_as_before() {
     let user = user();
