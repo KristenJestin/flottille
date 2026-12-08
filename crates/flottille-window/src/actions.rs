@@ -762,6 +762,18 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
+    /// Shows the browser of the connection `name` on the screen of its machine, or hides it
+    /// (`connection.show_browser`, #1691).
+    ShowBrowser {
+        session: String,
+        name: String,
+        shown: bool,
+    },
+    /// Has the daemon look at the browser of the connection `name` again
+    /// (`connection.refresh_browser`): its view is open.
+    RefreshBrowser {
+        name: String,
+    },
     /// Ends a subscription of the session's agents, as the agent's own `unsubscribe` does.
     CancelSubscription {
         session: String,
@@ -1611,6 +1623,13 @@ pub enum Outcome {
     NotificationsRead {
         failed: bool,
     },
+    /// A browser was shown or hidden as asked, or the daemon refused with why.
+    BrowserShown {
+        session: String,
+        refused: Option<String>,
+    },
+    /// The daemon was asked to look at a browser again: what it sees comes as its event.
+    BrowserRefreshed,
     /// A subscription was cancelled, or a following resumed, as asked, or the daemon refused with
     /// why.
     SubscriptionCancelled {
@@ -4362,6 +4381,31 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::ShowBrowser {
+            session,
+            name,
+            shown,
+        } => {
+            let refused = match ask_alone(
+                connect,
+                "connection.show_browser",
+                json!({"name": name, "shown": shown}),
+                bounds.quick,
+            ) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::BrowserShown { session, refused }
+        }
+        Command::RefreshBrowser { name } => {
+            let _ = ask_alone(
+                connect,
+                "connection.refresh_browser",
+                json!({"name": name}),
+                bounds.quick,
+            );
+            Outcome::BrowserRefreshed
+        }
         Command::CancelSubscription {
             session,
             subscription,

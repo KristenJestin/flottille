@@ -464,6 +464,33 @@ pub const TIME_LOGGING_KIND: &str = "jira api";
 const TIME_LOGGING_TEXT: &str = "Not done: this project has no Jira API vault entry. \
     Choose one in its Settings, Tracker, or write worklog_token in its file.";
 
+/// The kind of the line that says a browser of the agent was shown, hidden or closed, and of what
+/// the agent is told of it.
+pub const BROWSER_KIND: &str = "browser";
+
+/// What that line says, from `connection.browser_shown`.
+pub fn browser_shown_text(data: &Value) -> String {
+    let name = data["name"].as_str().unwrap_or_default();
+    match (
+        data["by"].as_str(),
+        data["shown"] == true,
+        data["closed"] == true,
+    ) {
+        (_, _, true) => format!(
+            "You closed the window of the browser of {name}: it is closed for the agent too, \
+             and the agent is told"
+        ),
+        (Some("user"), true, _) => {
+            format!("You showed the browser of {name} on the screen · the agent is told")
+        }
+        (Some("user"), false, _) => {
+            format!("You hid the browser of {name}: it runs headless · the agent is told")
+        }
+        (_, true, _) => format!("The agent showed the browser of {name} on the screen"),
+        (_, false, _) => format!("The agent hid the browser of {name}: it runs headless"),
+    }
+}
+
 /// The kind of the line that says the session runs on another model or effort than the one it
 /// was stored on: the agent no longer offers that one.
 pub const REPLACED_KIND: &str = "replaced";
@@ -1297,6 +1324,12 @@ impl Conversation {
             "agent.resumed" => self.push(Block::Notice {
                 kind: "resumed".into(),
                 text: "by you, on its own session".into(),
+            }),
+            // The browser shown or hidden by the user or the agent, or its window closed: both
+            // always see the same browser, and each sees what the other did (#1691).
+            "connection.browser_shown" => self.push(Block::Notice {
+                kind: BROWSER_KIND.into(),
+                text: browser_shown_text(data),
             }),
             // A model or an effort the agent no longer offers: the session runs on what replaced
             // it, said once.

@@ -54,6 +54,7 @@ use crate::actions::{
     Answer, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
+use crate::browsers::BrowserList;
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
@@ -1213,6 +1214,11 @@ impl SessionPage {
         self.rail.read(cx).subscriptions.clone()
     }
 
+    /// The rail's Browser section (#1691).
+    pub fn browsers(&self, cx: &gpui_kit::App) -> Entity<BrowserList> {
+        self.rail.read(cx).browsers.clone()
+    }
+
     /// The rail's Write access section.
     pub fn leaves(&self, cx: &gpui_kit::App) -> Entity<LeaveList> {
         self.rail.read(cx).leaves.clone()
@@ -1763,6 +1769,37 @@ impl SessionPage {
             },
             cx,
         );
+    }
+
+    /// The user shows a browser of the session's agents, or hides it: the daemon starts it again
+    /// in that mode, and the card follows its event.
+    pub fn show_browser(&mut self, name: &str, shown: bool, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.failed(None, cx));
+        self.perform(
+            Command::ShowBrowser {
+                session: self.opened.id.clone(),
+                name: name.to_owned(),
+                shown,
+            },
+            cx,
+        );
+    }
+
+    /// The daemon looks at a browser again: its view is open while it is shown.
+    pub fn refresh_browser(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.perform(
+            Command::RefreshBrowser {
+                name: name.to_owned(),
+            },
+            cx,
+        );
+    }
+
+    /// What the daemon answered to Show or Hide: the section says why when it refused.
+    pub fn browser_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.failed(refused, cx));
     }
 
     /// The user cancels a subscription: the daemon ends it, and the list follows its event.
@@ -2347,6 +2384,10 @@ impl SessionPage {
             SessionUpdate::Subscriptions(rows) => {
                 let list = self.subscriptions(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
+            }
+            SessionUpdate::Browsers(cards) => {
+                let list = self.browsers(cx);
+                list.update(cx, |list, cx| list.set(cards, cx));
             }
             SessionUpdate::Leaves(rows) => {
                 let list = self.leaves(cx);
@@ -9134,6 +9175,8 @@ pub struct SessionRail {
     commands: Entity<CommandList>,
     /// What the agents of the session's tree wait for outside Flottille.
     subscriptions: Entity<SubscriptionList>,
+    /// The browsers its agents drive (#1691).
+    browsers: Entity<BrowserList>,
     /// The leaves that let the session write to another, or another to write to it.
     leaves: Entity<LeaveList>,
     /// The rules of the gate the user lifted for the session.
@@ -9186,6 +9229,7 @@ impl SessionRail {
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
+        let browsers = cx.new(|_| BrowserList::new(page.clone()));
         let leaves = cx.new(|_| LeaveList::new(page.clone(), root.clone()));
         let exceptions = cx.new(|_| ExceptionList::new(page.clone(), root.clone()));
         let waiting = cx.new(|cx| Waiting::new(page.clone(), cx));
@@ -9193,6 +9237,7 @@ impl SessionRail {
             page,
             commands,
             subscriptions,
+            browsers,
             leaves,
             exceptions,
             waiting,
@@ -11506,6 +11551,7 @@ impl Render for SessionRail {
                     .flex()
                     .flex_col()
                     .child(agents)
+                    .child(self.browsers.clone())
                     .child(workspace)
                     .child(self.subscriptions.clone())
                     .child(self.leaves.clone())

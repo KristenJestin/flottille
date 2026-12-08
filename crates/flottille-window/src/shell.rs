@@ -4666,6 +4666,14 @@ impl Shell {
                     self.marked.clear();
                 }
             }
+            Outcome::BrowserShown { session, refused } => {
+                if let Some(page) = self.session_page.clone()
+                    && page.read(cx).id() == session
+                {
+                    page.update(cx, |page, cx| page.browser_answered(refused, cx));
+                }
+            }
+            Outcome::BrowserRefreshed => {}
             Outcome::SubscriptionCancelled { session, refused } => {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
@@ -6233,6 +6241,9 @@ impl Shell {
             }
             if row.read(cx).commands() != session.commands {
                 row.update(cx, |row, cx| row.set_commands(session.commands, cx));
+            }
+            if row.read(cx).browsers() != session.browsers {
+                row.update(cx, |row, cx| row.set_browsers(session.browsers, cx));
             }
             let held = self.draft_held(&session.id, cx);
             if row.read(cx).draft() != held {

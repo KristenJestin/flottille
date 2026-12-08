@@ -297,6 +297,27 @@ pub fn session_pull_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-pull-{id}").into())
 }
 
+/// The element id of the globe on a session's second line while a browser its agents drive is
+/// open (#1691).
+pub fn session_browsers_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-browsers-{id}").into())
+}
+
+/// The globe that says a browser is open.
+pub const GLOBE: gpui_design_system::Icon = gpui_design_system::Icon::Lucide("globe");
+
+/// The width the globe and its count take on the second line, unfolded.
+const BROWSERS_WIDTH: f32 = 36.;
+
+/// What the globe says: `Browser open`, `2 browsers open`; nothing with none.
+pub fn browsers_said(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("Browser open".to_owned()),
+        count => Some(format!("{count} browsers open")),
+    }
+}
+
 /// The element id of the key of what a session is about, on its row's second line: it never goes
 /// on the first, which the title keeps whole.
 pub fn session_key_beside_id(id: &str) -> ElementId {
@@ -2015,6 +2036,10 @@ pub struct SessionRow {
     mark: Mark,
     /// How many commands its agents run now.
     commands: usize,
+    /// How many browsers its agents drive are open (#1691): a globe on its second line, with the
+    /// count when there are more than one; the last count stays drawn while the globe folds away.
+    browsers: usize,
+    browsers_shown: usize,
     /// What is new in the session since it was last opened, the last of it in words: a small dot
     /// on the row says it until the session is opened, unless a state takes its place.
     unread: Option<SharedString>,
@@ -2094,6 +2119,8 @@ impl SessionRow {
             title: SharedString::default(),
             mark: Mark::new(cx),
             commands: 0,
+            browsers: 0,
+            browsers_shown: 0,
             unread: None,
             draft: false,
             said: SharedString::default(),
@@ -2431,6 +2458,21 @@ impl SessionRow {
     pub fn set_commands(&mut self, commands: usize, cx: &mut Context<Self>) {
         if self.commands != commands {
             self.commands = commands;
+            cx.notify();
+        }
+    }
+
+    /// How many browsers its agents drive are open.
+    pub fn browsers(&self) -> usize {
+        self.browsers
+    }
+
+    pub fn set_browsers(&mut self, browsers: usize, cx: &mut Context<Self>) {
+        if self.browsers != browsers {
+            self.browsers = browsers;
+            if browsers > 0 {
+                self.browsers_shown = browsers;
+            }
             cx.notify();
         }
     }
@@ -2902,6 +2944,7 @@ impl SessionRow {
         .chain([runs.as_ref().map(|r| r.to_string())])
         .flatten()
         .chain(pull.as_ref().map(pull_said))
+        .chain(browsers_said(self.browsers))
         .collect::<Vec<_>>()
         .join(" · ");
         if let Some(there) = self.elsewhere.clone().filter(|there| !there.listed) {
@@ -2962,6 +3005,7 @@ impl SessionRow {
                     .h(px(LINE))
                     .children(self.key_chip(window, cx))
                     .child(place)
+                    .child(self.browser_mark(window, cx))
                     .children(waits.map(|waits| {
                         div()
                             .id(session_waits_id(&self.id))
@@ -3040,6 +3084,43 @@ impl SessionRow {
                     .test_support()
             }));
         tipped(line, SharedString::from(tip), LINE, window, cx).into_any_element()
+    }
+
+    /// The globe of the browsers its agents drive, after its place: it unfolds in width and fades
+    /// in when one opens, and folds away when the last closes, so the row's height never changes;
+    /// the count says itself when there are more than one.
+    fn browser_mark(&self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
+        let p = palette(cx);
+        let open = fade(
+            ElementId::Name(format!("session-browsers-fade-{}", self.id).into()),
+            self.browsers > 0,
+            PANEL,
+            window,
+            cx,
+        );
+        let count = self.browsers_shown;
+        // Said while one is open: a globe folding away says nothing more.
+        let said = browsers_said(self.browsers).unwrap_or_default();
+        div()
+            .id(session_browsers_id(&self.id))
+            .aria_label(SharedString::from(said))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::XS)
+            .h(px(LINE))
+            .overflow_hidden()
+            .max_w(px(BROWSERS_WIDTH * open))
+            .opacity(open)
+            .child(div().flex_none().child("·"))
+            .child(
+                gpui_design_system::icon(GLOBE)
+                    .size(px(11.))
+                    .text_color(p.faint),
+            )
+            .children((count > 1).then(|| SharedString::from(count.to_string())))
+            .test_support()
+            .into_any_element()
     }
 
     /// A pilot's summary on its second line, `shown` as far as it unfolded: each part in the ink
