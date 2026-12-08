@@ -27,6 +27,8 @@ pub const TEXT_FILE: Icon = Icon::Lucide("file-text");
 pub const MILESTONE: Icon = Icon::Lucide("milestone");
 /// Someone else: what a session blocked by a person waits on.
 pub const PERSON: Icon = Icon::Lucide("user-round");
+/// The address of a page a browser shows.
+pub const LOCK: Icon = Icon::Lucide("lock");
 /// Changing how a device is drawn.
 pub const LOOK: Icon = Icon::Lucide("palette");
 /// A device's icon, by its word in the member list (`desktop`, `laptop`, `server`, `phone`,
@@ -71,7 +73,9 @@ gpui_kit::assets::icon_assets!(
         Tablet,
         Palette,
         ShieldCheck,
-        UserRound
+        UserRound,
+        Globe,
+        Lock
     ]
 );
 
@@ -130,6 +134,8 @@ mod tests {
             device("tablet"),
             LOOK,
             PERSON,
+            LOCK,
+            crate::tree::GLOBE,
         ] {
             assert!(
                 Assets.load(&icon.path()).unwrap().is_some(),

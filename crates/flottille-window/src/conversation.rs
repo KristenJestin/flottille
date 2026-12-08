@@ -471,13 +471,28 @@ pub const BROWSER_KIND: &str = "browser";
 /// What that line says, from `connection.browser_shown`.
 pub fn browser_shown_text(data: &Value) -> String {
     let name = data["name"].as_str().unwrap_or_default();
+    let who = match data["by"].as_str() {
+        Some("user") => "You",
+        _ => "The agent",
+    };
+    if data["failed"] == true {
+        return format!(
+            "The browser of {name} closed: switching it between shown and headless failed to \
+             start it again"
+        );
+    }
+    // Asked to show where no window can be: what it runs as, and why.
+    if data["asked"] == true && data["shown"] == false && data["closed"] != true {
+        let why = data["why"].as_str().unwrap_or("no display");
+        return format!("{who} asked to show the browser of {name}, but it runs headless: {why}");
+    }
     match (
         data["by"].as_str(),
         data["shown"] == true,
         data["closed"] == true,
     ) {
         (_, _, true) => format!(
-            "You closed the window of the browser of {name}: it is closed for the agent too, \
+            "The window of the browser of {name} was closed: it is closed for the agent too, \
              and the agent is told"
         ),
         (Some("user"), true, _) => {

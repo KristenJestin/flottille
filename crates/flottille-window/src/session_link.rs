@@ -983,6 +983,11 @@ impl Link {
         if !self.conversation_only || self.requests_only {
             self.read_requests(&mut conn, &tree)?;
         }
+        // A launch of the tree on another machine: the browsers its agents drive there are the
+        // page's when it is a child, as a child's of the page's machine are (#1691).
+        if self.requests_only {
+            self.read_browsers(&mut conn)?;
+        }
         if !resume.read && !self.requests_only {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
@@ -1086,11 +1091,7 @@ impl Link {
                 stale.since.get_or_insert_with(Instant::now);
             }
             // A browser of the session's agents opened, changed or closed: it names their roots.
-            if name == "connection.browser"
-                && data["roots"]
-                    .as_array()
-                    .is_some_and(|roots| roots.iter().any(|r| r == self.root.as_str()))
-            {
+            if self.browser_of_its_tree(name, data) {
                 stale.browsers = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
@@ -1171,6 +1172,7 @@ impl Link {
     ) -> Result<(), String> {
         let mut stale = None;
         let mut requests = false;
+        let mut browsers = false;
         loop {
             if self.stopped() {
                 return Ok(());
@@ -1182,6 +1184,9 @@ impl Link {
                 }
                 if std::mem::take(&mut requests) {
                     self.read_requests(conn, &tree)?;
+                }
+                if std::mem::take(&mut browsers) {
+                    self.read_browsers(conn)?;
                 }
                 continue;
             };
@@ -1198,7 +1203,9 @@ impl Link {
                         "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
                     ));
             requests |= approval;
-            if TREE_EVENTS.contains(&name) || approval {
+            let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
+            browsers |= browser;
+            if TREE_EVENTS.contains(&name) || approval || browser {
                 stale.get_or_insert_with(Instant::now);
             }
             if agent == self.shown
@@ -1391,6 +1398,15 @@ impl Link {
             .collect();
         self.send(SessionUpdate::Exceptions(rows));
         Ok(())
+    }
+
+    /// Whether the event `name` is a browser of the session's agents that opened, changed or
+    /// closed: it names their roots.
+    fn browser_of_its_tree(&self, name: &str, data: &Value) -> bool {
+        name == "connection.browser"
+            && data["roots"]
+                .as_array()
+                .is_some_and(|roots| roots.iter().any(|root| root == self.root.as_str()))
     }
 
     /// The browsers the session's agents drive, sent. A daemon whose Connections are off answers

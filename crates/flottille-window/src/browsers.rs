@@ -12,7 +12,11 @@
 //! The user and the agent are on an equal footing: Show and Hide start the browser again in that
 //! mode, as the agent's own `headed` does, and nothing refuses the agent's calls meanwhile. The
 //! state lives in the card's word and the view's header and footer, never in a block that moves
-//! the picture.
+//! the picture. Only the server's own browser has them: a session the agent opened of its own is
+//! another browser, whose mode the server neither knows nor switches.
+//!
+//! A child of the session that runs on another machine drives its browsers there: their cards are
+//! read there and listed here, and their Show and Hide go there (`via`), as one of this machine's.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,7 +41,8 @@ use crate::session::{SessionPage, clock};
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 /// The thumbnail's size in the rail: 16:9, as a page usually is.
 const THUMB_HEIGHT: f32 = 132.;
-/// The larger view's picture, at most.
+/// The larger view's picture, at most: its height follows the browser's aspect and the dialog's
+/// width below that.
 const VIEW_HEIGHT: f32 = 440.;
 
 /// A browser open, as `connection.browsers` gives it.
@@ -49,7 +54,8 @@ pub struct BrowserCard {
     pub session: String,
     pub title: String,
     pub url: String,
-    pub shown: bool,
+    /// Shown or headless; `None` for a session of its own, whose mode the server does not know.
+    pub shown: Option<bool>,
     /// Its picture, a JPEG in base64, as the daemon sent it.
     pub picture: Option<String>,
     pub size: Option<(u32, u32)>,
@@ -58,6 +64,9 @@ pub struct BrowserCard {
     pub why: Option<String>,
     /// What the last switch between shown and headless did not carry across.
     pub lost: Option<String>,
+    /// The launch of another machine of the page's tree it is read from (its watch's key),
+    /// `None` for the page's own machine: what is asked of it goes there.
+    pub via: Option<String>,
 }
 
 impl BrowserCard {
@@ -72,18 +81,22 @@ impl BrowserCard {
             session: text("session"),
             title: text("title"),
             url: text("url"),
-            shown: value["shown"] == true,
+            shown: value["shown"].as_bool(),
             picture: value["picture"].as_str().map(str::to_owned),
             size,
             changed_at: value["changed_at"].as_u64(),
             why: value["why"].as_str().map(str::to_owned),
             lost: value["lost"].as_str().map(str::to_owned),
+            via: None,
         }
     }
 
-    /// Its key among the cards: one per session of a connection's browser.
+    /// Its key among the cards: one per session of a connection's browser, of each machine.
     pub fn key(&self) -> String {
-        format!("{}/{}", self.name, self.session)
+        match &self.via {
+            Some(via) => format!("{via}:{}/{}", self.name, self.session),
+            None => format!("{}/{}", self.name, self.session),
+        }
     }
 
     /// What its heading says: the page's title, else its address, else the session's name.
@@ -95,12 +108,13 @@ impl BrowserCard {
             .unwrap_or_default()
     }
 
-    /// `headless` or `shown`, as the card and the view's pill say it.
-    pub fn state_word(&self) -> &'static str {
-        match self.shown {
+    /// `headless` or `shown`, as the card and the view's pill say it; nothing for a session of
+    /// its own.
+    pub fn state_word(&self) -> Option<&'static str> {
+        self.shown.map(|shown| match shown {
             true => "shown",
             false => "headless",
-        }
+        })
     }
 
     /// The faint line under the address: `after click · 14:03:41`.
@@ -114,7 +128,7 @@ impl BrowserCard {
 
     /// The view's footer: that it is read only, and when it was refreshed.
     pub fn footer(&self) -> String {
-        let how = match self.shown {
+        let how = match self.shown == Some(true) {
             true => {
                 "Refreshed after each action of the agent, and every 2 s while this view is open"
             }
@@ -126,11 +140,19 @@ impl BrowserCard {
         }
     }
 
-    /// What Show/Hide says.
-    pub fn toggle_label(&self) -> &'static str {
-        match self.shown {
+    /// What Show/Hide says; none for a session of its own, which the server cannot switch.
+    pub fn toggle_label(&self) -> Option<&'static str> {
+        self.shown.map(|shown| match shown {
             true => "Hide",
             false => "Show",
+        })
+    }
+
+    /// What Show/Hide says while the switch it asked runs.
+    fn pending_label(&self) -> &'static str {
+        match self.shown == Some(true) {
+            true => "Hiding…",
+            false => "Showing…",
         }
     }
 }
@@ -159,14 +181,25 @@ impl Pictures {
     }
 
     /// Only those still drawn are kept.
-    fn keep(&mut self, cards: &[BrowserCard], frames: &HashMap<String, Vec<String>>) {
+    fn keep(&mut self, cards: &[BrowserCard], frames: &HashMap<String, Vec<Frame>>) {
         self.decoded.retain(|picture, _| {
             cards
                 .iter()
                 .any(|card| card.picture.as_ref() == Some(picture))
-                || frames.values().flatten().any(|frame| frame == picture)
+                || frames
+                    .values()
+                    .flatten()
+                    .any(|frame| &frame.picture == picture)
         });
     }
+}
+
+/// A picture a card drew, numbered as it came: its layer's id, which no other picture shares, so
+/// that the old one fades out under the new one, each with its own fade.
+#[derive(Clone)]
+struct Frame {
+    number: u64,
+    picture: String,
 }
 
 /// The rail's Browser section.
@@ -177,7 +210,14 @@ pub struct BrowserList {
     list: Listing<BrowserCard>,
     pictures: Pictures,
     /// The pictures each card drew, the newest last: the one before fades out under the new.
-    frames: HashMap<String, Vec<String>>,
+    frames: HashMap<String, Vec<Frame>>,
+    /// The number of the next picture.
+    next_frame: u64,
+    /// How many pictures each card drew in the last frame: two while one fades over the other.
+    drawn: HashMap<String, usize>,
+    /// The card whose Show or Hide runs, and the state it asked: its button says so until the
+    /// card says that state, or the daemon refuses.
+    pending: Option<(String, bool)>,
     /// Open under its heading: it is what the agents do now.
     open: bool,
     /// The card whose larger view is open.
@@ -195,6 +235,9 @@ impl BrowserList {
             list: Listing::default(),
             pictures: Pictures::default(),
             frames: HashMap::new(),
+            next_frame: 0,
+            drawn: HashMap::new(),
+            pending: None,
             open: true,
             viewing: None,
             refresher: None,
@@ -215,6 +258,21 @@ impl BrowserList {
         self.error.as_deref()
     }
 
+    /// Whether the daemon is asked to look at the viewed browser again every [`REFRESH_EVERY`].
+    pub fn refreshing_now(&self) -> bool {
+        self.refresher.is_some()
+    }
+
+    /// How many pictures the card `key` drew in its rail in the last frame.
+    pub fn layers_drawn(&self, key: &str) -> usize {
+        self.drawn.get(key).copied().unwrap_or(0)
+    }
+
+    /// The card whose Show or Hide runs.
+    pub fn pending(&self) -> Option<&str> {
+        self.pending.as_ref().map(|(key, _)| key.as_str())
+    }
+
     /// What the daemon listed; nothing is drawn again when it is what was drawn.
     pub fn set(&mut self, cards: Vec<BrowserCard>, cx: &mut Context<Self>) {
         if self.cards == cards {
@@ -223,12 +281,23 @@ impl BrowserList {
         for card in &cards {
             if let Some(picture) = &card.picture {
                 let frames = self.frames.entry(card.key()).or_default();
-                if frames.last() != Some(picture) {
-                    frames.push(picture.clone());
+                if frames.last().map(|frame| &frame.picture) != Some(picture) {
+                    frames.push(Frame {
+                        number: self.next_frame,
+                        picture: picture.clone(),
+                    });
+                    self.next_frame += 1;
                     // The new one and the one it fades over.
                     let extra = frames.len().saturating_sub(2);
                     frames.drain(..extra);
                 }
+            }
+        }
+        // A switch ends when its card says the state asked, or goes with its card.
+        if let Some((key, shown)) = &self.pending {
+            let card = cards.iter().find(|card| &card.key() == key);
+            if card.is_none_or(|card| card.shown == Some(*shown)) {
+                self.pending = None;
             }
         }
         self.frames
@@ -245,8 +314,12 @@ impl BrowserList {
         cx.notify();
     }
 
-    /// The daemon refused to show or hide a browser, and why; none clears it.
+    /// The daemon refused to show or hide a browser, and why; none clears it. A refusal ends the
+    /// switch that waited.
     pub fn failed(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        if why.is_some() {
+            self.pending = None;
+        }
         self.error = why.map(Into::into);
         cx.notify();
     }
@@ -267,23 +340,22 @@ impl BrowserList {
     /// While the view of a shown browser is open, the daemon looks at it again every
     /// [`REFRESH_EVERY`]; otherwise nothing is asked.
     fn refreshing(&mut self, cx: &mut Context<Self>) {
-        let Some(card) = self.viewing().filter(|card| card.shown).cloned() else {
+        if self.viewing().is_none_or(|card| card.shown != Some(true)) {
             self.refresher = None;
             return;
-        };
+        }
         if self.refresher.is_some() {
             return;
         }
         let page = self.page.clone();
-        let name = card.name.clone();
         self.refresher = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH_EVERY).await;
-                if this.update(cx, |_, _| ()).is_err() {
+                let Ok(Some(card)) = this.update(cx, |list, _| list.viewing().cloned()) else {
                     break;
-                }
+                };
                 if page
-                    .update(cx, |page, cx| page.refresh_browser(&name, cx))
+                    .update(cx, |page, cx| page.refresh_browser(&card, cx))
                     .is_err()
                 {
                     break;
@@ -293,19 +365,37 @@ impl BrowserList {
     }
 
     /// Show or Hide, for the browser of `card`: a quiet button `id`, its word fading into the
-    /// other's as the browser switches.
-    fn toggle(&self, card: &BrowserCard, id: String) -> AnyElement {
-        let (page, name, shown) = (self.page.clone(), card.name.clone(), !card.shown);
-        let label = card.toggle_label();
-        changing(format!("{id}-fade"), label, move |label| {
-            Button::quiet(ElementId::Name(id.into()), label.clone())
-                .on_click(move |_, _, cx| {
-                    page.update(cx, |page, cx| page.show_browser(&name, shown, cx))
+    /// other's as the browser switches, and into `Showing…` or `Hiding…`, the button disabled,
+    /// while the switch it asked runs. None for a session of its own.
+    fn toggle(&self, card: &BrowserCard, id: String, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = card.toggle_label()?;
+        let key = card.key();
+        let pending = self.pending.as_ref().is_some_and(|(of, _)| of == &key);
+        let label = match pending {
+            true => card.pending_label(),
+            false => label,
+        };
+        let (page, list, target) = (self.page.clone(), cx.entity().downgrade(), card.clone());
+        let shown = card.shown != Some(true);
+        Some(
+            changing(format!("{id}-fade"), label, move |label| {
+                let (page, list, target, key) =
+                    (page.clone(), list.clone(), target.clone(), key.clone());
+                Button::quiet(ElementId::Name(id.clone().into()), label.clone())
+                    .disabled(pending)
+                    .on_click(move |_, _, cx| {
+                        list.update(cx, |list, cx| {
+                            list.pending = Some((key.clone(), shown));
+                            cx.notify();
+                        })
                         .ok();
-                })
-                .into_any_element()
-        })
-        .into_any_element()
+                        page.update(cx, |page, cx| page.show_browser(&target, shown, cx))
+                            .ok();
+                    })
+                    .into_any_element()
+            })
+            .into_any_element(),
+        )
     }
 
     /// The card's pictures, the newest fading in over the one before, `height` high, letterboxed.
@@ -323,9 +413,9 @@ impl BrowserList {
             .iter()
             .enumerate()
             .filter_map(|(n, frame)| {
-                let image = self.pictures.of(frame)?;
+                let image = self.pictures.of(&frame.picture)?;
                 let shown = fade(
-                    ElementId::Name(format!("browser-{part}-frame-{key}-{frame:.24}").into()),
+                    ElementId::Name(format!("browser-{part}-frame-{key}-{}", frame.number).into()),
                     n == newest,
                     PANEL,
                     window,
@@ -345,6 +435,9 @@ impl BrowserList {
                 })
             })
             .collect();
+        if part == "thumb" {
+            self.drawn.insert(key, layers.len());
+        }
         div()
             .relative()
             .size_full()
@@ -380,18 +473,20 @@ impl BrowserList {
                     .into_any_element()
             }
         });
-        let word = changing(id("state-fade"), card.state_word(), {
-            let line = id("state");
-            move |said| {
-                div()
-                    .id(line)
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .aria_label(said.clone())
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            }
+        let word = card.state_word().map(|word| {
+            changing(id("state-fade"), word, {
+                let line = id("state");
+                move |said| {
+                    div()
+                        .id(line)
+                        .mono(11.)
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                }
+            })
         });
         let picture = self.picture(card, "thumb", window, cx);
         let thumb = {
@@ -486,8 +581,8 @@ impl BrowserList {
                     .items_center()
                     .gap(space::SM)
                     .child(div().flex_1().min_w_0().child(heading))
-                    .child(word)
-                    .child(self.toggle(card, format!("browser-toggle-{key}"))),
+                    .children(word)
+                    .children(self.toggle(card, format!("browser-toggle-{key}"), cx)),
             )
             .child(thumb)
             .child(address)
@@ -506,17 +601,19 @@ impl BrowserList {
             return crate::dialogs::modal(VIEW, "Browser", false, cx).into_any_element();
         };
         let key = card.key();
-        let height = card
+        // The browser's aspect, 16:10 until a picture says it: the dialog's width decides the
+        // height, never a width assumed here.
+        let aspect = card
             .size
-            .map(|(width, height)| (VIEW_HEIGHT).min(height as f32 * 720. / width.max(1) as f32))
-            .unwrap_or(VIEW_HEIGHT);
+            .map(|(width, height)| width.max(1) as f32 / height.max(1) as f32)
+            .unwrap_or(16. / 10.);
         let address = div()
             .id("browser-view-address")
             .flex()
             .items_center()
             .gap(space::XS)
             .min_w_0()
-            .child(icon(Icon::Key).size(px(12.)).text_color(p.faint))
+            .child(icon(crate::glyphs::LOCK).size(px(12.)).text_color(p.faint))
             .child(changing(
                 "browser-view-url-fade",
                 card.url.clone(),
@@ -536,7 +633,9 @@ impl BrowserList {
             ))
             .test_support();
         // The kit's tag: a bordered mono chip whose word fades into the next.
-        let pill = gpui_design_system::Tag::new("browser-view-state", card.state_word());
+        let pill = card
+            .state_word()
+            .map(|word| gpui_design_system::Tag::new("browser-view-state", word));
         let picture = self.picture(&card, "view", window, cx);
         let footer = changing("browser-view-footer-fade", card.footer(), move |said| {
             div()
@@ -571,8 +670,8 @@ impl BrowserList {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(pill)
-                    .child(self.toggle(&card, "browser-view-toggle".to_owned())),
+                    .children(pill)
+                    .children(self.toggle(&card, "browser-view-toggle".to_owned(), cx)),
             )
             .on_close(move |_, cx| {
                 this.update(cx, |list, cx| list.close_view(cx)).ok();
@@ -589,7 +688,8 @@ impl BrowserList {
                                 format!("browser-view-picture-{key}").into(),
                             ))
                             .w_full()
-                            .h(px(height))
+                            .aspect_ratio(aspect)
+                            .max_h(px(VIEW_HEIGHT))
                             .rounded(px(8.))
                             .border_1()
                             .border_color(p.line)
@@ -709,10 +809,25 @@ mod tests {
 
     #[test]
     fn a_card_says_its_state_and_what_its_toggle_does() {
-        assert_eq!(card(false).state_word(), "headless");
-        assert_eq!(card(false).toggle_label(), "Show");
-        assert_eq!(card(true).state_word(), "shown");
-        assert_eq!(card(true).toggle_label(), "Hide");
+        assert_eq!(card(false).state_word(), Some("headless"));
+        assert_eq!(card(false).toggle_label(), Some("Show"));
+        assert_eq!(card(true).state_word(), Some("shown"));
+        assert_eq!(card(true).toggle_label(), Some("Hide"));
+    }
+
+    #[test]
+    fn a_session_of_its_own_has_no_state_and_no_toggle() {
+        let mut card = card(false);
+        card.shown = None;
+        assert_eq!(card.state_word(), None);
+        assert_eq!(card.toggle_label(), None);
+    }
+
+    #[test]
+    fn a_card_of_another_machine_has_a_key_of_its_own() {
+        let mut there = card(false);
+        there.via = Some("server-1".into());
+        assert_ne!(there.key(), card(false).key());
     }
 
     #[test]

@@ -3005,7 +3005,7 @@ impl SessionRow {
                     .h(px(LINE))
                     .children(self.key_chip(window, cx))
                     .child(place)
-                    .child(self.browser_mark(window, cx))
+                    .children(self.browser_mark(window, cx))
                     .children(waits.map(|waits| {
                         div()
                             .id(session_waits_id(&self.id))
@@ -3089,7 +3089,7 @@ impl SessionRow {
     /// The globe of the browsers its agents drive, after its place: it unfolds in width and fades
     /// in when one opens, and folds away when the last closes, so the row's height never changes;
     /// the count says itself when there are more than one.
-    fn browser_mark(&self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
+    fn browser_mark(&self, window: &mut Window, cx: &mut App) -> Option<gpui_kit::AnyElement> {
         let p = palette(cx);
         let open = fade(
             ElementId::Name(format!("session-browsers-fade-{}", self.id).into()),
@@ -3098,10 +3098,14 @@ impl SessionRow {
             window,
             cx,
         );
+        // Folded away, it is not there: no gap of the line's for it on a row without a browser.
+        if self.browsers == 0 && open <= 0.0 {
+            return None;
+        }
         let count = self.browsers_shown;
         // Said while one is open: a globe folding away says nothing more.
         let said = browsers_said(self.browsers).unwrap_or_default();
-        div()
+        let mark = div()
             .id(session_browsers_id(&self.id))
             .aria_label(SharedString::from(said))
             .flex()
@@ -3120,7 +3124,8 @@ impl SessionRow {
             )
             .children((count > 1).then(|| SharedString::from(count.to_string())))
             .test_support()
-            .into_any_element()
+            .into_any_element();
+        Some(mark)
     }
 
     /// A pilot's summary on its second line, `shown` as far as it unfolded: each part in the ink

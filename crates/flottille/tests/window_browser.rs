@@ -32,6 +32,15 @@ fn fake_mcp() -> PathBuf {
     path
 }
 
+/// A user whose agents are the fake agent and `agent-browser` the fake server, whose daemon has no
+/// display: a browser cannot be shown.
+fn user_without_display() -> User {
+    let user = User::with_fake_agent().with_fake_agent_browser(&fake_mcp());
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
 /// A user whose agents are the fake agent, `agent-browser` the fake server, and whose daemon has
 /// a display, as a desktop session gives it (a socket of its own, never a real compositor).
 fn user() -> (User, std::os::unix::net::UnixListener) {
@@ -74,7 +83,8 @@ fn script() -> Value {
             "agent_browser_session": {"session": "work"},
             "agent_browser_get_title": {"read": "title"},
             "agent_browser_get_url": {"read": "url"},
-            "agent_browser_screenshot": {"text": "a screenshot", "image": true},
+            "agent_browser_screenshot": {"shot": true},
+            "agent_browser_close": {"closes": true},
             "agent_browser_state_save": {"state": "save"},
             "agent_browser_state_load": {"state": "load"},
         },
@@ -319,11 +329,14 @@ fn its_sidebar_row_has_a_browser_mark_while_it_is_open(cx: &mut TestAppContext) 
         json!({"name": "browser", "enabled": false}),
     )
     .unwrap();
-    until(&shell, cx, "the globe folds away", |cx| {
-        label(cx, session_browsers_id(&id)).as_deref() == Some("")
+    until(&shell, cx, "the globe says nothing more", |cx| {
+        label(cx, session_browsers_id(&id)).as_deref() != Some("2 browsers open")
     });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(width(cx) > px(0.), "the globe left at once");
     settle(cx);
-    assert_eq!(width(cx), px(0.));
+    // Folded away, it takes no place on the line, nor its gap.
+    assert!(label(cx, session_browsers_id(&id)).is_none());
 }
 
 #[gpui_kit::test]
@@ -380,10 +393,154 @@ fn each_open_browser_has_its_own_card(cx: &mut TestAppContext) {
     settle(cx);
     assert!(present(cx, &format!("browser-card-{CARD}")));
     assert!(present(cx, "browser-card-browser/work"));
-    // Each with its own Show.
-    assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
-    assert_eq!(label(cx, "browser-toggle-browser/work").unwrap(), "Show");
     assert_eq!(label(cx, "rail-browser-heading-count").unwrap(), "2");
+    // The server's own has its state and its Show; a session of its own is another browser,
+    // whose mode the server neither knows nor switches: no word, no toggle.
+    assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
+    assert_eq!(
+        label(cx, format!("browser-state-{CARD}")).unwrap(),
+        "headless"
+    );
+    assert!(label(cx, "browser-toggle-browser/work").is_none());
+    assert!(label(cx, "browser-state-browser/work").is_none());
+    // Show on the server's card switches its browser alone.
+    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
+    until(&shell, cx, "the server's card says shown", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .any(|card| card.session == "default" && card.shown == Some(true))
+    });
+    settle(cx);
+    assert_eq!(label(cx, format!("browser-state-{CARD}")).unwrap(), "shown");
+    // The fake's sessions of their own end with its server, which the switch started again; a
+    // real one's outlive it, and stay unsaid.
+    assert!(
+        cards(&shown, cx)
+            .iter()
+            .filter(|card| card.session == "work")
+            .all(|card| card.shown.is_none())
+    );
+}
+
+#[gpui_kit::test]
+fn the_toggle_says_its_switch_runs(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    // The switch starts the browser again: the button says so, and takes no second click.
+    assert_eq!(
+        label(cx, format!("browser-toggle-{CARD}")).unwrap(),
+        "Showing…"
+    );
+    shown.read_with(cx, |page, cx| {
+        assert_eq!(page.browsers(cx).read(cx).pending(), Some(CARD));
+    });
+    until(&shell, cx, "the switch ends", |cx| {
+        label(cx, format!("browser-toggle-{CARD}")).as_deref() == Some("Hide")
+    });
+    shown.read_with(cx, |page, cx| {
+        assert_eq!(page.browsers(cx).read(cx).pending(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn show_with_no_display_says_why(cx: &mut TestAppContext) {
+    let user = user_without_display();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
+    until(&shell, cx, "the rail says why", |cx| {
+        label(cx, "rail-browser-error").is_some_and(|said| said.contains("cannot be shown"))
+    });
+    settle(cx);
+    // Nothing switched: the card still says headless, and Show is offered again.
+    assert_eq!(
+        label(cx, format!("browser-state-{CARD}")).unwrap(),
+        "headless"
+    );
+    assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
+}
+
+#[gpui_kit::test]
+fn the_refresh_runs_only_while_a_shown_browser_s_view_is_open(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
+    settle(cx);
+    let refreshing = |cx: &mut VisualTestContext| {
+        shown.read_with(cx, |page, cx| page.browsers(cx).read(cx).refreshing_now())
+    };
+    // Shown, its view closed: nothing asked.
+    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
+    until(&shell, cx, "the card says shown", |cx| {
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.shown == Some(true))
+    });
+    assert!(!refreshing(cx));
+    // Its view open: looked at again every 2 s.
+    cx.update(|window, cx| window.click(format!("browser-thumb-{CARD}"), cx));
+    settle(cx);
+    assert!(refreshing(cx));
+    // Hidden, the view still open: no more.
+    cx.update(|window, cx| window.click("browser-view-toggle", cx));
+    until(&shell, cx, "the card says headless", |cx| {
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.shown == Some(false))
+    });
+    assert!(!refreshing(cx));
+    // Shown again with the view open, then the view closed: no more either.
+    cx.update(|window, cx| window.click("browser-view-toggle", cx));
+    until(&shell, cx, "the card says shown again", |cx| {
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.shown == Some(true))
+    });
+    assert!(refreshing(cx));
+    shown.update(cx, |page, cx| {
+        page.browsers(cx).update(cx, |list, cx| list.close_view(cx))
+    });
+    assert!(!refreshing(cx));
+}
+
+#[gpui_kit::test]
+fn a_new_picture_cross_fades_then_rests(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
+    settle(cx);
+    let drawn = |cx: &mut VisualTestContext| {
+        shown.read_with(cx, |page, cx| page.browsers(cx).read(cx).layers_drawn(CARD))
+    };
+    assert_eq!(drawn(cx), 1);
+    // Another page, another picture: it fades in over the last, which then goes.
+    act(&mcp, "agent_browser_click", json!({"name": "basket"}));
+    until(&shell, cx, "the new picture", |cx| {
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.title == "Basket · Invented shop")
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(drawn(cx), 2, "the old one fades under the new");
+    settle(cx);
+    assert_eq!(drawn(cx), 1, "the old one is gone once faded");
 }
 
 #[gpui_kit::test]
@@ -399,7 +556,9 @@ fn the_user_and_the_agent_can_both_show_and_hide_the_browser(cx: &mut TestAppCon
     // The user shows it from its card.
     cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
     until(&shell, cx, "the card says shown", |cx| {
-        cards(&shown, cx).first().is_some_and(|card| card.shown)
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.shown == Some(true))
     });
     settle(cx);
     assert_eq!(label(cx, format!("browser-state-{CARD}")).unwrap(), "shown");
@@ -429,7 +588,9 @@ fn the_user_and_the_agent_can_both_show_and_hide_the_browser(cx: &mut TestAppCon
         json!({"url": "https://shop.example.com/", "headed": false}),
     );
     until(&shell, cx, "the card says headless", |cx| {
-        cards(&shown, cx).first().is_some_and(|card| !card.shown)
+        cards(&shown, cx)
+            .first()
+            .is_some_and(|card| card.shown == Some(false))
     });
     until(&shell, cx, "the conversation says the agent hid it", |cx| {
         notices(cx)
