@@ -734,6 +734,77 @@ pub struct Conversation {
     open_text: Option<Option<String>>,
     /// A message came and its turn has not ended.
     writing: bool,
+    /// The rows an event names, found without walking the rows.
+    found: Found,
+    /// How many rows the fold looked at to find one, for the cost of a fold.
+    walked: Walked,
+}
+
+/// The rows an event may name, by what it names them with: each holds what a walk through the
+/// rows would find, so that the fold of an event costs the same however long the conversation.
+#[derive(Default)]
+struct Found {
+    /// The question cards, by the event that asked them.
+    questions: HashMap<u64, usize>,
+    /// The vault asks, by the event that asked them.
+    vault_asks: HashMap<u64, usize>,
+    /// The connection reviews, by their request.
+    reviews: HashMap<u64, usize>,
+    /// The lines of requests still to answer, by their number, the oldest first.
+    approvals: HashMap<u64, Vec<usize>>,
+    /// The command cards, by their run, the oldest first.
+    cards: HashMap<String, Vec<usize>>,
+    /// The questions to the pilot not asked of the user again, by their text, the oldest first.
+    asked: HashMap<String, Vec<usize>>,
+    /// The compactions that run, the oldest first.
+    compacting: Vec<usize>,
+}
+
+impl Found {
+    /// The block pushed at `at`.
+    fn add(&mut self, at: usize, block: &Block) {
+        match block {
+            Block::Question { seq, .. } => {
+                self.questions.entry(*seq).or_insert(at);
+            }
+            Block::VaultAsk(ask) => {
+                self.vault_asks.entry(ask.seq).or_insert(at);
+            }
+            Block::ConnectionReview(review) => {
+                self.reviews.entry(review.request).or_insert(at);
+            }
+            Block::Approval { number } => self.approvals.entry(*number).or_default().push(at),
+            Block::Command(card) => self.cards.entry(card.run.clone()).or_default().push(at),
+            Block::Asked { text, moved: false } => {
+                self.asked.entry(text.clone()).or_default().push(at)
+            }
+            Block::Compacting { until: None, .. } => self.compacting.push(at),
+            _ => {}
+        }
+    }
+
+    /// A row was put before all the others.
+    fn shift(&mut self) {
+        let one = |at: &mut usize| *at += 1;
+        self.questions.values_mut().for_each(one);
+        self.vault_asks.values_mut().for_each(one);
+        self.reviews.values_mut().for_each(one);
+        self.approvals.values_mut().flatten().for_each(one);
+        self.cards.values_mut().flatten().for_each(one);
+        self.asked.values_mut().flatten().for_each(one);
+        self.compacting.iter_mut().for_each(one);
+    }
+}
+
+/// A count of the rows a fold looked at, kept by the tests only.
+#[derive(Default)]
+struct Walked(#[cfg(test)] std::cell::Cell<usize>);
+
+impl Walked {
+    fn step(&self) {
+        #[cfg(test)]
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 impl Conversation {
@@ -770,6 +841,8 @@ impl Conversation {
             ended_lines: HashSet::new(),
             open_text: None,
             writing: false,
+            found: Found::default(),
+            walked: Walked::default(),
         }
     }
 
@@ -902,6 +975,7 @@ impl Conversation {
         let shift = |at: &mut usize| *at += 1;
         self.calls.values_mut().for_each(shift);
         self.running = self.running.iter().map(|at| at + 1).collect();
+        self.found.shift();
     }
 
     /// Folds one event of the agent in. Events numbered at or before the last one applied are
@@ -1203,7 +1277,10 @@ impl Conversation {
                 let card = self
                     .blocks
                     .iter()
-                    .rposition(|block| !matches!(block, Block::Thought { .. }) && !is_hidden(block))
+                    .rposition(|block| {
+                        self.walked.step();
+                        !matches!(block, Block::Thought { .. }) && !is_hidden(block)
+                    })
                     .filter(|&at| matches!(self.blocks[at], Block::Links { .. }));
                 match card {
                     Some(at) => {
@@ -1240,8 +1317,13 @@ impl Conversation {
             // The answers the user gave from a question's card: the card shows them.
             "agent.answered" if data["asked"].is_u64() => {
                 let asked = data["asked"].as_u64();
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::Question { seq, .. } if Some(*seq) == asked),
+                let at = asked.and_then(|asked| self.found.questions.get(&asked).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(
+                        |block| matches!(block, Block::Question { seq, .. } if Some(*seq) == asked)
+                    )
                 );
                 match at.map(|at| (at, &mut self.blocks[at])) {
                     Some((at, Block::Question { answers, .. })) => {
@@ -1265,8 +1347,15 @@ impl Conversation {
                 changes
             }
             "vault.ask_answered" => {
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq),
+                let at = data["ask"]
+                    .as_u64()
+                    .and_then(|ask| self.found.vault_asks.get(&ask).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(
+                        |block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq)
+                    )
                 );
                 match at {
                     Some(at) => {
@@ -1297,9 +1386,14 @@ impl Conversation {
             }
             "connection.review_done" => {
                 let request = data["request"].as_u64();
-                let at = self.blocks.iter().position(|block| {
-                    matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
-                });
+                let at = request.and_then(|request| self.found.reviews.get(&request).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(|block| {
+                        matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
+                    })
+                );
                 match at {
                     Some(at) => {
                         if let Block::ConnectionReview(review) = &mut self.blocks[at] {
@@ -1460,6 +1554,7 @@ impl Conversation {
     }
 
     fn push(&mut self, block: Block) -> Vec<Change> {
+        self.found.add(self.blocks.len(), &block);
         self.blocks.push(block);
         self.times.push(self.now);
         self.seqs.push(self.last_seq);
@@ -1470,8 +1565,13 @@ impl Conversation {
     /// The question `text`, asked of a pilot that no longer follows the session, was asked of the
     /// user again: its card of the pilot's is the last one of that text still waiting.
     fn move_asked(&mut self, text: &str) -> Vec<Change> {
-        let at = self.blocks.iter().rposition(
-            |block| matches!(block, Block::Asked { text: asked, moved: false } if asked == text),
+        let at = self.found.asked.get_mut(text).and_then(Vec::pop);
+        #[cfg(test)]
+        assert_eq!(
+            at,
+            self.blocks.iter().rposition(
+                |block| matches!(block, Block::Asked { text: asked, moved: false } if asked == text)
+            )
         );
         match at.map(|at| (at, &mut self.blocks[at])) {
             Some((at, Block::Asked { moved, .. })) => {
@@ -1502,14 +1602,21 @@ impl Conversation {
         if let Block::Compacting { until, .. } = &mut self.blocks[row] {
             *until = Some(at);
         }
+        self.found.compacting.pop();
         vec![Change::Changed(row)]
     }
 
     /// The row of the compaction that runs, if one does.
     fn compaction(&self) -> Option<usize> {
-        self.blocks
-            .iter()
-            .rposition(|block| matches!(block, Block::Compacting { until: None, .. }))
+        let at = self.found.compacting.last().copied();
+        #[cfg(test)]
+        assert_eq!(
+            at,
+            self.blocks
+                .iter()
+                .rposition(|block| matches!(block, Block::Compacting { until: None, .. }))
+        );
+        at
     }
 
     /// The compaction ended: its row becomes `block`; a compaction nobody announced (by the
@@ -1518,6 +1625,7 @@ impl Conversation {
         match self.compaction() {
             Some(at) => {
                 self.blocks[at] = block;
+                self.found.compacting.pop();
                 vec![Change::Changed(at)]
             }
             None => self.push(block),
@@ -1726,8 +1834,20 @@ impl Conversation {
                     // The card says who allowed the call: the line above it, that the request
                     // was asked and decided, has nothing to add.
                     self.approvals.insert(number);
-                    let line = Block::Approval { number };
-                    if let Some(at) = self.blocks.iter().position(|b| *b == line) {
+                    let at = self
+                        .found
+                        .approvals
+                        .get_mut(&number)
+                        .filter(|rows| !rows.is_empty())
+                        .map(|rows| rows.remove(0));
+                    #[cfg(test)]
+                    assert_eq!(
+                        at,
+                        self.blocks
+                            .iter()
+                            .position(|b| *b == Block::Approval { number })
+                    );
+                    if let Some(at) = at {
                         self.blocks[at] = Block::Answered { number };
                         changes.push(Change::Changed(at));
                     }
@@ -1751,13 +1871,26 @@ impl Conversation {
     fn command_ended(&mut self, ended: Ended) -> Vec<Change> {
         let mut changes = Vec::new();
         let mut shown = false;
-        for (at, block) in self.blocks.iter_mut().enumerate() {
-            let Block::Command(card) = block else {
+        let rows = self
+            .found
+            .cards
+            .get(&ended.run)
+            .cloned()
+            .unwrap_or_default();
+        #[cfg(test)]
+        assert_eq!(
+            rows,
+            (0..self.blocks.len())
+                .filter(
+                    |&at| matches!(&self.blocks[at], Block::Command(card) if card.run == ended.run)
+                )
+                .collect::<Vec<_>>()
+        );
+        for at in rows {
+            self.walked.step();
+            let Block::Command(card) = &mut self.blocks[at] else {
                 continue;
             };
-            if card.run != ended.run {
-                continue;
-            }
             shown = true;
             if card.ending == Ending::Running {
                 card.ending = ended.ending;
@@ -3603,6 +3736,18 @@ mod tests {
             bad.len(),
             bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
         );
+    }
+
+    #[test]
+    fn a_long_history_is_folded_without_walking_its_rows_for_each_event() {
+        for len in [2_000, 20_000] {
+            let events = generated(3, len);
+            let walked = folded(&events).walked.0.get();
+            assert!(
+                walked <= len,
+                "{walked} rows looked at to fold {len} events"
+            );
+        }
     }
 
     /// How many conversations the generated check folds.
