@@ -732,6 +732,19 @@ pub struct Conversation {
     /// The message the last row of text may still grow with: the id its pieces share, `Some(None)`
     /// when its source gives none. Nothing once a delivery came after it, hidden or not.
     open_text: Option<Option<String>>,
+    /// How many rows the fold looked at to find one, for the cost of a fold.
+    walked: Walked,
+}
+
+/// A count of the rows a fold looked at, kept by the tests only.
+#[derive(Default)]
+struct Walked(#[cfg(test)] std::cell::Cell<usize>);
+
+impl Walked {
+    fn step(&self) {
+        #[cfg(test)]
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 impl Conversation {
@@ -767,6 +780,7 @@ impl Conversation {
             held_sends: HashMap::new(),
             ended_lines: HashSet::new(),
             open_text: None,
+            walked: Walked::default(),
         }
     }
 
@@ -1183,7 +1197,10 @@ impl Conversation {
                 let card = self
                     .blocks
                     .iter()
-                    .rposition(|block| !matches!(block, Block::Thought { .. }) && !is_hidden(block))
+                    .rposition(|block| {
+                        self.walked.step();
+                        !matches!(block, Block::Thought { .. }) && !is_hidden(block)
+                    })
                     .filter(|&at| matches!(self.blocks[at], Block::Links { .. }));
                 match card {
                     Some(at) => {
@@ -1220,9 +1237,10 @@ impl Conversation {
             // The answers the user gave from a question's card: the card shows them.
             "agent.answered" if data["asked"].is_u64() => {
                 let asked = data["asked"].as_u64();
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::Question { seq, .. } if Some(*seq) == asked),
-                );
+                let at = self.blocks.iter().position(|block| {
+                    self.walked.step();
+                    matches!(block, Block::Question { seq, .. } if Some(*seq) == asked)
+                });
                 match at.map(|at| (at, &mut self.blocks[at])) {
                     Some((at, Block::Question { answers, .. })) => {
                         *answers = Some(question::answers_of(data));
@@ -1245,9 +1263,10 @@ impl Conversation {
                 changes
             }
             "vault.ask_answered" => {
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq),
-                );
+                let at = self.blocks.iter().position(|block| {
+                    self.walked.step();
+                    matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq)
+                });
                 match at {
                     Some(at) => {
                         if let Block::VaultAsk(ask) = &mut self.blocks[at] {
@@ -1278,6 +1297,7 @@ impl Conversation {
             "connection.review_done" => {
                 let request = data["request"].as_u64();
                 let at = self.blocks.iter().position(|block| {
+                    self.walked.step();
                     matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
                 });
                 match at {
@@ -1450,9 +1470,10 @@ impl Conversation {
     /// The question `text`, asked of a pilot that no longer follows the session, was asked of the
     /// user again: its card of the pilot's is the last one of that text still waiting.
     fn move_asked(&mut self, text: &str) -> Vec<Change> {
-        let at = self.blocks.iter().rposition(
-            |block| matches!(block, Block::Asked { text: asked, moved: false } if asked == text),
-        );
+        let at = self.blocks.iter().rposition(|block| {
+            self.walked.step();
+            matches!(block, Block::Asked { text: asked, moved: false } if asked == text)
+        });
         match at.map(|at| (at, &mut self.blocks[at])) {
             Some((at, Block::Asked { moved, .. })) => {
                 *moved = true;
@@ -1489,7 +1510,10 @@ impl Conversation {
     fn compaction(&self) -> Option<usize> {
         self.blocks
             .iter()
-            .rposition(|block| matches!(block, Block::Compacting { until: None, .. }))
+            .rposition(|block| {
+                self.walked.step();
+                matches!(block, Block::Compacting { until: None, .. })
+            })
     }
 
     /// The compaction ended: its row becomes `block`; a compaction nobody announced (by the
@@ -1707,7 +1731,11 @@ impl Conversation {
                     // was asked and decided, has nothing to add.
                     self.approvals.insert(number);
                     let line = Block::Approval { number };
-                    if let Some(at) = self.blocks.iter().position(|b| *b == line) {
+                    let at = self.blocks.iter().position(|b| {
+                        self.walked.step();
+                        *b == line
+                    });
+                    if let Some(at) = at {
                         self.blocks[at] = Block::Answered { number };
                         changes.push(Change::Changed(at));
                     }
@@ -1732,6 +1760,7 @@ impl Conversation {
         let mut changes = Vec::new();
         let mut shown = false;
         for (at, block) in self.blocks.iter_mut().enumerate() {
+            self.walked.step();
             let Block::Command(card) = block else {
                 continue;
             };
@@ -3583,6 +3612,18 @@ mod tests {
             bad.len(),
             bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
         );
+    }
+
+    #[test]
+    fn a_long_history_is_folded_without_walking_its_rows_for_each_event() {
+        for len in [2_000, 20_000] {
+            let events = generated(3, len);
+            let walked = folded(&events).walked.0.get();
+            assert!(
+                walked <= len,
+                "{walked} rows looked at to fold {len} events"
+            );
+        }
     }
 
     /// How many conversations the generated check folds.
