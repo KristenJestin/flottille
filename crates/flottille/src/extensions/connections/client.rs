@@ -1442,6 +1442,7 @@ pub async fn call(
 /// the server's own session is switched: a session of its own is another browser, which the
 /// server does not start.
 pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value, String> {
+    use super::network::Session;
     use super::views::SERVER_SESSION;
     let server = server_of(daemon, name);
     let mut turn = server.turn.clone().lock_owned().await;
@@ -1458,8 +1459,35 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
         ));
     }
     let views = &daemon.extensions.connections.views;
-    if views.card(name, SERVER_SESSION).is_none() {
+    let Some(card) = views.card(name, SERVER_SESSION) else {
         return Err(format!("the connection {name} has no browser open"));
+    };
+    // Before anything is asked of it: agent-browser starts a browser again at any command but
+    // `close`, and a window the user closed keeps its card until the watch has looked twice.
+    let session = match vault_of(daemon, name) {
+        Ok(vault) => super::adapters::session_states(vault.path())
+            .await
+            .into_iter()
+            .find(|(session, _)| session == SERVER_SESSION)
+            .map(|(_, state)| state),
+        Err(_) => Some(Session::Unknown),
+    };
+    match session {
+        Some(Session::Open) => {}
+        // As the watch holds it: a socket that cannot be told ends no browser.
+        Some(Session::Unknown) => {
+            return Err(format!(
+                "whether the browser of the connection {name} still runs cannot be told now: \
+                 nothing was changed"
+            ));
+        }
+        None | Some(Session::Closed | Session::Gone) => {
+            ended(daemon, name, &server, &mut turn, card).await;
+            let asked = if shown { "shown" } else { "hidden" };
+            return Err(format!(
+                "the browser of the connection {name} was not {asked}: its browser was closed"
+            ));
+        }
     }
     // Shown is a window that exists, as the card says: one asked for where no window can be
     // runs headless, and Show then says why.

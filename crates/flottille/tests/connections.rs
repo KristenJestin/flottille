@@ -11202,6 +11202,124 @@ fn a_closed_window_is_never_looked_at_again() {
     assert_eq!(browser_running(&user).unwrap()["closed"], true);
 }
 
+/// The commands that started a browser again after its window was closed.
+fn relaunches(user: &User) -> usize {
+    logged(user, "browser", "browser")
+        .iter()
+        .filter(|line| line["relaunched"] == true)
+        .count()
+}
+
+#[test]
+fn hiding_a_browser_whose_window_was_closed_starts_nothing() {
+    // The card says shown until the watch has looked twice: Hide clicked meanwhile asks the
+    // closed browser nothing, which would start it again.
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+    assert!(
+        refused.1.contains("its browser was closed"),
+        "{}",
+        refused.1
+    );
+    assert_eq!(
+        calls(&user),
+        before,
+        "{:?}",
+        logged(&user, "browser", "call")
+    );
+    assert!(logged(&user, "browser", "state").is_empty());
+    assert_eq!(relaunches(&user), 0);
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    // It ends as the watch would end it: no card, no browser, the agent told it was closed.
+    assert!(browsers_of(&user, &id).is_empty());
+    assert!(browser_running(&user).is_none());
+    assert!(display_folder(&user).is_none());
+    let told = told_of_the_browser(&user, &id);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("closed for you too"), "{told:?}");
+    assert_eq!(shown_events(&user, &id).last().unwrap()["closed"], true);
+}
+
+#[test]
+fn hiding_a_closed_window_after_its_server_idled_starts_no_server() {
+    let user = user_with_display()
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000")
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    assert!(
+        refused.1.contains("its browser was closed"),
+        "{}",
+        refused.1
+    );
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    assert_eq!(calls(&user), before);
+    assert_eq!(relaunches(&user), 0);
+    assert!(browsers_of(&user, &id).is_empty());
+}
+
+#[test]
+fn hiding_a_browser_whose_socket_cannot_be_told_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let socket = server_session_socket(&user);
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let before = calls(&user);
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused.1.contains("cannot be told"), "{}", refused.1);
+    assert_eq!(calls(&user), before);
+    assert_eq!(server_card(&user, &id)["shown"], true);
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
 #[test]
 fn a_socket_that_cannot_be_told_ends_no_browser() {
     // A socket the watch cannot connect to for a reason other than nobody listening (its mode

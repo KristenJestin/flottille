@@ -1950,7 +1950,10 @@ window reaches the page.
   never refused for it, before, during or after. Shown means a window exists: where none can be
   (no display), Show is refused with why, and the browser runs on as it was, even when the agent
   asked for it shown and it runs headless. The window's Show or Hide waits for the answer, and
-  any answer ends the wait. **Switching carries this visit**: before the
+  any answer ends the wait. Show and Hide ask nothing of a browser that does not run (the card of
+  a window just closed stays until the second look, below): it ends there and then as below, and
+  the answer says its browser was closed; where its socket cannot be told, nothing is changed and
+  the answer says so. **Switching carries this visit**: before the
   browser closes, the daemon has the server save its state (`state_save`, the daemon's alone: the
   agent's stays locked) to a file of the connection's vault folder (0700, out of every run's reach,
   never logged, never returned), loads it into the browser started again (`state_load`) and removes

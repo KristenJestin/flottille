@@ -1150,9 +1150,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
   alone and the page it was on opened again; its agents are told. The server's own browser alone:
-  a session of its own is not switched. `refused` when the connection has no browser open, when it
-  cannot be shown there (no display: the browser runs on as it was), or when the switch closed it
-  and could not start it again (said closed). Answers `{name, shown}`.
+  a session of its own is not switched. `refused` when the connection has no browser open, when
+  its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
+  (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
+  when the switch closed it and could not start it again (said closed). Answers `{name, shown}`.
 - `connection.refresh_browser {name}` has the daemon look at the connection's browser again (its
   title, its address, its picture) while its server runs and no call holds it, as the window does
   every 2 seconds while a browser's view is open; it answers at once, and the card's change comes
