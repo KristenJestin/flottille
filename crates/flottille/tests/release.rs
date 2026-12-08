@@ -5308,11 +5308,10 @@ fn the_rust_suite_always_runs_off_a_pull_request() {
 
 #[test]
 fn the_real_browsers_job_runs_for_the_files_of_its_sandbox_and_on_every_push() {
-    // The tests that drive the real agent-browser (#1395) are in a job of their own, which a pull
+    // The tests that drive the real Playwright MCP (#1395, #1718) are in a job of their own, which a pull
     // request runs when it changes what they exercise.
     for paths in [
-        &["crates/flottille/src/extensions/connections/network.rs"][..],
-        &["crates/flottille/src/extensions/connections/adapters.rs"],
+        &["crates/flottille/src/extensions/connections/adapters.rs"][..],
         &["crates/flottille/src/landlock.rs"],
         &["crates/flottille/src/mounts.rs"],
         &["crates/flottille/src/browsers.rs"],
@@ -5364,10 +5363,14 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
     assert!(job.contains("FLOTTILLE_REAL_BROWSER: required"), "{job}");
     let workflow = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
     assert_eq!(workflow.matches("FLOTTILLE_REAL_BROWSER: ").count(), 1);
-    for installed in ["passt", "weston", "FLOTTILLE_TEST_AGENT_BROWSER"] {
+    for installed in [
+        "weston",
+        "FLOTTILLE_TEST_PLAYWRIGHT",
+        "playwright install chromium",
+    ] {
         assert!(job.contains(installed), "{installed}: {job}");
     }
-    // The version the adapter is checked on (`range: "0.43.x"`), no other.
+    // The version the adapter is checked on (`range: "@playwright/mcp 0.0.86"`), no other.
     let adapters = std::fs::read_to_string(tool(
         "crates/flottille/src/extensions/connections/adapters.rs",
     ))
@@ -5375,12 +5378,10 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
     let range = adapters
         .lines()
         .find_map(|l| l.trim().strip_prefix("range: \""))
-        .and_then(|l| l.strip_suffix("x\","))
+        .and_then(|l| l.strip_suffix("\","))
         .expect("the adapter's range");
-    assert!(
-        job.contains(&format!("agent-browser@{range}0")),
-        "agent-browser@{range}0: {job}"
-    );
+    let pinned = range.replace(' ', "@");
+    assert!(job.contains(&pinned), "{pinned}: {job}");
     // The tests of `connections::` in `group_remote`, none filtered out.
     assert!(job.contains("connections::"), "{job}");
     assert!(job.contains("--test group_remote"), "{job}");
