@@ -6999,17 +6999,16 @@ pub fn markdown_pieces(text: &str) -> Vec<&str> {
             || (numbered.len() < line.len() && numbered.starts_with(". "))
     };
     let (mut pieces, mut start, mut at) = (Vec::new(), 0, 0);
-    let (mut fenced, mut previous): (bool, Option<&str>) = (false, None);
+    let mut fences = crate::stream_markdown::Fences::default();
+    let mut previous: Option<&str> = None;
     for line in text.split_inclusive('\n') {
         let margin = line.starts_with(|c: char| !c.is_whitespace());
         let starts_block = previous.is_some_and(|p| p.trim().is_empty() || (item(p) && item(line)));
-        if !fenced && margin && starts_block && at - start >= MARKDOWN_PIECE {
+        if !fences.open() && margin && starts_block && at - start >= MARKDOWN_PIECE {
             pieces.push(&text[start..at]);
             start = at;
         }
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-        }
+        fences.read(line);
         previous = Some(line);
         at += line.len();
     }
@@ -14110,6 +14109,84 @@ mod tests {
             ["**a**\n\n- b\n- c\n"]
         );
         assert_eq!(markdown_pieces(""), [""]);
+    }
+
+    /// A reply with `before`, then a block of code too long for one piece, holding `inside`:
+    /// the block comes whole in one piece, and what follows it is still cut.
+    fn keeps_the_block_whole(before: &str, inside: &str) {
+        let block = format!(
+            "```sh\n{inside}{}```\n",
+            "make all\n\necho done\n\n".repeat(300)
+        );
+        let after = format!("{}\n\n", "word ".repeat(200)).repeat(10);
+        let text = format!("{before}{block}\n{after}");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(pieces.concat(), text);
+        assert!(
+            pieces.iter().any(|piece| piece.contains(&block)),
+            "cut inside the block, after {before:?} with {inside:?} in it"
+        );
+        assert!(
+            pieces.last().is_some_and(|last| last.len() < after.len()),
+            "nothing cut after the block, after {before:?} with {inside:?} in it"
+        );
+    }
+
+    #[test]
+    fn a_line_starting_with_an_inline_code_span_opens_no_fence() {
+        keeps_the_block_whole("```make``` is the command.\n\n", "");
+    }
+
+    #[test]
+    fn a_shorter_fence_inside_a_longer_one_closes_nothing() {
+        let code = "make all\n\necho done\n\n".repeat(300);
+        let block = format!("````md\n```sh\n{code}```\n{code}````\n");
+        let text = format!("{block}\nAfter.\n");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(pieces, [format!("{block}\n"), "After.\n".to_owned()]);
+    }
+
+    #[test]
+    fn a_fence_less_indented_than_its_item_s_text_is_not_the_item_s() {
+        // The text of a `1. ` item starts three columns in.
+        let code = "def f():\n    x\n\nmore_code()\n\n".repeat(300);
+        let block = format!("  ```py\n{code}  ```\n");
+        let text = format!("1. Step\n\n{block}\nAfter.\n");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(
+            pieces,
+            [format!("1. Step\n\n{block}\n"), "After.\n".to_owned()]
+        );
+        // The outer item's text, not that of one nested in it, is what a fence is held to.
+        keeps_the_block_whole("1. Step\n   - then\n\n   ```\n   never closed\n\n", "");
+    }
+
+    #[test]
+    fn a_long_reply_is_never_cut_inside_a_code_block() {
+        for before in [
+            "~~~\n```\n~~~\n\n",
+            "- ```sh\n  make\n  ```\n\n",
+            "1. Run:\n\n    ```sh\n    make\n    ```\n\n",
+            "Open a block with:\n\n    ```sh\n\n",
+            "> ```\n> quoted, never closed\n\n",
+            "- ```\n  in an item, never closed\n\n",
+        ] {
+            keeps_the_block_whole(before, "");
+        }
+        for inside in [
+            "    ```\n\n",
+            "> ```\n\n",
+            "- ```\n\n",
+            "``` not a close\n\n",
+        ] {
+            keeps_the_block_whole("", inside);
+        }
     }
 
     #[test]

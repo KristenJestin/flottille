@@ -59,52 +59,174 @@ enum Last {
 }
 
 fn last_block(text: &str) -> Last {
-    let (mut at, mut start) = (0, 0);
-    let mut fence: Option<(char, usize)> = None;
-    let (mut blank, mut list, mut code) = (true, false, false);
+    let (mut at, mut start, mut code) = (0, 0, false);
+    let mut fences = Fences::default();
     for line in text.split_inclusive('\n') {
         let next = at + line.len();
-        let trimmed = unquoted(line);
-        let run = |mark: char| trimmed.len() - trimmed.trim_start_matches(mark).len();
-        if let Some((mark, length)) = fence {
-            if run(mark) >= length && run(mark) == trimmed.len() {
-                fence = None;
-                (start, blank) = (next, true);
-            }
-        } else if let Some(mark) = ['`', '~'].into_iter().find(|&mark| {
-            // Backticks followed by another on the line are a span of code.
-            run(mark) >= 3 && (mark == '~' || !trimmed[run(mark)..].contains('`'))
-        }) {
-            fence = Some((mark, run(mark)));
-        } else if trimmed.is_empty() {
-            (start, blank) = (next, true);
-        } else {
-            let indented = line.starts_with("    ") || line.starts_with('\t');
-            let item = is_item(trimmed);
-            code = indented && !list && !item && (code || blank);
-            list = item || (list && (indented || line.starts_with(' ') || !blank));
-            if item {
-                start = at;
-            }
-            // A heading and a table's row end with their line.
-            if trimmed.starts_with('#') || trimmed.starts_with('|') {
-                start = at;
-                if line.ends_with('\n') {
+        let (fenced, list, blank) = (fences.open.is_some(), fences.list, !fences.text);
+        match fences.read(line) {
+            Read::Inside => {}
+            Read::Closes => start = next,
+            Read::Outside => {
+                // Its quote or its item ended an open block: the code is not this prose.
+                if fenced {
+                    start = at;
+                }
+                let trimmed = unquoted(line);
+                if trimmed.is_empty() {
                     start = next;
-                } else if trimmed.starts_with('|') {
-                    // Each cell is on its own.
-                    start = at + cells_start(line);
+                } else {
+                    let indented = line.starts_with("    ") || line.starts_with('\t');
+                    let item = is_item(trimmed);
+                    code = indented && !list && !item && (code || blank);
+                    if item {
+                        start = at;
+                    }
+                    // A heading and a table's row end with their line.
+                    if trimmed.starts_with('#') || trimmed.starts_with('|') {
+                        start = at;
+                        if line.ends_with('\n') {
+                            start = next;
+                        } else if trimmed.starts_with('|') {
+                            // Each cell is on its own.
+                            start = at + cells_start(line);
+                        }
+                    }
                 }
             }
-            blank = false;
         }
         at = next;
     }
-    match fence {
-        Some((mark, _)) => Last::Fenced(mark),
+    match fences.open {
+        Some(fence) => Last::Fenced(fence.mark),
         None if code => Last::Code,
         None => Last::Prose(start),
     }
+}
+
+/// The fenced blocks of code of a text read line by line, by CommonMark's rules: one reading for
+/// the end of a reply and for where a long one is cut.
+#[derive(Default)]
+pub struct Fences {
+    open: Option<Fence>,
+    /// The lines are those of a list, where a fence is indented with its item.
+    list: bool,
+    /// Where the text of that list's outermost item starts.
+    margin: usize,
+    /// The last line was one of text: no blank line and no block of code ended before this one.
+    text: bool,
+}
+
+/// The fence of an open block.
+#[derive(Clone, Copy)]
+struct Fence {
+    mark: char,
+    length: usize,
+    column: usize,
+    quoted: bool,
+    /// Where the text of the item it is in starts; 0 outside a list.
+    item: usize,
+}
+
+/// What a line is to the fenced blocks.
+pub enum Read {
+    Outside,
+    /// The fence that opens a block, or a line of the block.
+    Inside,
+    /// The fence that closes it.
+    Closes,
+}
+
+impl Fences {
+    /// Whether the lines read so far leave a block open.
+    pub fn open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn read(&mut self, line: &str) -> Read {
+        let run = |text: &str, mark: char| text.len() - text.trim_start_matches(mark).len();
+        if let Some(fence) = self.open {
+            // Inside a block that is not quoted, `>` is code.
+            let (inner, quoted) = match fence.quoted {
+                true => dequoted(line),
+                false => (line, false),
+            };
+            let (column, trimmed) = indented(inner);
+            // A block ends with the quote or the list item it is in.
+            if (!fence.quoted || quoted) && (column >= fence.item || trimmed.is_empty()) {
+                // Outside a list, a closing fence is indented three columns at most.
+                let most = match fence.item {
+                    0 => 3,
+                    _ => fence.column + 3,
+                };
+                let closes = column <= most
+                    && run(trimmed, fence.mark) >= fence.length
+                    && run(trimmed, fence.mark) == trimmed.len();
+                if !closes {
+                    return Read::Inside;
+                }
+                (self.open, self.text) = (None, false);
+                return Read::Closes;
+            }
+            (self.open, self.text) = (None, false);
+        }
+        let (inner, quoted) = dequoted(line);
+        let (column, trimmed) = indented(inner);
+        let item = is_item(trimmed);
+        // A fence may open on the line of its item's marker.
+        let after = match trimmed.split_once(' ') {
+            Some((_, rest)) if item => rest.trim_ascii_start(),
+            _ => trimmed,
+        };
+        // Where this line's own text starts, past its marker if it has one.
+        let starts = column + trimmed.len() - after.len();
+        if item && (!self.list || column < self.margin) {
+            self.margin = starts;
+        }
+        let mark = ['`', '~'].into_iter().find(|&mark| {
+            // Backticks followed by another on the line are a span of code.
+            run(after, mark) >= 3 && (mark == '~' || !after[run(after, mark)..].contains('`'))
+        });
+        // Four columns in, outside a list, they are the text of an indented block of code.
+        if let Some(mark) = mark.filter(|_| column < 4 || self.list) {
+            self.list = item || (self.list && column >= self.margin);
+            self.open = Some(Fence {
+                mark,
+                length: run(after, mark),
+                column: starts,
+                quoted,
+                item: if self.list { self.margin } else { 0 },
+            });
+            return Read::Inside;
+        }
+        let text_before = std::mem::replace(&mut self.text, !trimmed.is_empty());
+        if self.text {
+            self.list = item || (self.list && (line.starts_with([' ', '\t']) || text_before));
+        }
+        Read::Outside
+    }
+}
+
+/// How many columns a line is indented, and what it says: only spaces and tabs are blank.
+fn indented(line: &str) -> (usize, &str) {
+    let column = line
+        .chars()
+        .map_while(|c| match c {
+            ' ' => Some(1),
+            '\t' => Some(4),
+            _ => None,
+        })
+        .sum();
+    (column, line.trim_ascii())
+}
+
+/// A line without the marks of the quotes it is in, and whether it had any.
+fn dequoted(line: &str) -> (&str, bool) {
+    let mut rest = line;
+    while let Some(after) = rest.trim_start_matches(' ').strip_prefix('>') {
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    (rest, rest.len() < line.len())
 }
 
 fn is_item(trimmed: &str) -> bool {
@@ -418,6 +540,9 @@ mod tests {
             "# a *title\n",
             "```\n**code\n",
             "```md\n[not a link",
+            // Neither closes: four columns in from the margin, or more than spaces after it.
+            "  ```\n    ```\n**code",
+            "```\n```\u{a0}\n**code",
             "text\n\n    **indented code",
         ] {
             assert_eq!(arriving(text), text);
@@ -429,9 +554,21 @@ mod tests {
         drawn_as(&[
             ("> a\n>\n> | x | y |", "> a\n>\n"),
             ("> ```\n> code\n> ``", "> ```\n> code\n"),
+            // The block ends with its quote, closed or not.
+            ("> ```\n> code\n\n**bo", "> ```\n> code\n\n**bo**"),
         ]);
         let code = "> ```\n> a **b";
         assert_eq!(arriving(code), code);
+    }
+
+    #[test]
+    fn a_repl_prompt_inside_an_item_s_fence_stays_code() {
+        let code = "1. Try:\n\n   ```py\n   >>> a **b";
+        assert_eq!(arriving(code), code);
+        drawn_as(&[(
+            "- Try:\n\n  ```py\n  >>> a\n  ```\n\n**bo",
+            "- Try:\n\n  ```py\n  >>> a\n  ```\n\n**bo**",
+        )]);
     }
 
     /// Whatever has come is read: a panic here would take the window with it.
