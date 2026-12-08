@@ -732,6 +732,8 @@ pub struct Conversation {
     /// The message the last row of text may still grow with: the id its pieces share, `Some(None)`
     /// when its source gives none. Nothing once a delivery came after it, hidden or not.
     open_text: Option<Option<String>>,
+    /// A message came and its turn has not ended.
+    writing: bool,
     /// The rows an event names, found without walking the rows.
     found: Found,
     /// How many rows the fold looked at to find one, for the cost of a fold.
@@ -838,6 +840,7 @@ impl Conversation {
             held_sends: HashMap::new(),
             ended_lines: HashSet::new(),
             open_text: None,
+            writing: false,
             found: Found::default(),
             walked: Walked::default(),
         }
@@ -886,6 +889,16 @@ impl Conversation {
 
     pub fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// The row of the reply the agent is still writing: the last one, when it is text the next
+    /// piece may be added to.
+    pub fn arriving(&self) -> Option<usize> {
+        let last = self.blocks.len().checked_sub(1)?;
+        (self.writing
+            && self.open_text.is_some()
+            && matches!(self.blocks[last], Block::Text { .. }))
+        .then_some(last)
     }
 
     /// What the agent does now, from the last thing it did: a tool call that runs, text it
@@ -988,6 +1001,12 @@ impl Conversation {
         {
             self.turn.clear();
         }
+        if matches!(
+            event.name.as_str(),
+            "agent.turn_ended" | "agent.died" | "agent.failed" | "agent.ended"
+        ) {
+            self.writing = false;
+        }
         changes.extend(self.fold(event));
         if matches!(event.name.as_str(), "agent.tool_call" | "agent.tool_served") {
             for change in self.settle_retries() {
@@ -1041,6 +1060,7 @@ impl Conversation {
                 let id = Some(data["message_id"].as_str().map(str::to_owned));
                 let same = self.open_text == id;
                 self.open_text = id;
+                self.writing = true;
                 match self.blocks.last_mut() {
                     Some(Block::Text { text: said }) if changes.is_empty() && same => {
                         let piece = text("text");
