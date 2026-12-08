@@ -1856,6 +1856,7 @@ fn decide<'a>(
         adapter
             .refuses_url(&action.name, &arguments)
             .or_else(|| adapter.refuses_files(&action.name, &arguments))
+            .or_else(|| adapter.refuses_secret_name(&action.name, &arguments))
     }) {
         return Err(why);
     }

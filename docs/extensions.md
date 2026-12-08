@@ -1626,7 +1626,8 @@ the browser itself.
 
   The secret is in no answer, event, store, log or file, and the agent never has a turn while the
   server holds it; a login dropped while it does (the call cancelled, the daemon stopping) ends
-  that server. Where a run could reach the browser's socket (`docs/vault.md`, "The gaps"), no
+  that server before it lets the turn go, so a call queued behind the login never reaches it. An
+  agent's call whose arguments hold `FLOTTILLE_LOGIN_SECRET` is refused anyway. Where a run could reach the browser's socket (`docs/vault.md`, "The gaps"), no
   browser runs, so no login either. **What remains** (measured, #1609): the secret is not tied to a host in
   Playwright, so a page that navigates between the origin check and the fill could still receive
   it; the window is the time of one call. A secret tied to an origin is asked upstream.

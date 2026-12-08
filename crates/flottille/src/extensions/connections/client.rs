@@ -1606,7 +1606,7 @@ pub(super) async fn login(
     let session = login.session.as_str();
     let key = super::adapters::browser_key(name, session);
     let server = server_of(daemon, &key);
-    let mut turn = server.turn.clone().lock_owned().await;
+    let mut turn = LoginTurn::of(&server).await;
     // Read again under the connection's turn: the user may have changed a setting since the
     // gate let the call through.
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
@@ -1637,10 +1637,9 @@ pub(super) async fn login(
     browser_closed(daemon, &server).await;
     let started = start_holding(daemon, &declaration, session, headed, Some(&secret)).await;
     drop(secret);
-    let holding = started
-        .as_ref()
-        .ok()
-        .map(|running| HoldingSecret::of(&server, running));
+    if let Ok(running) = started.as_ref() {
+        turn.holds(running);
+    }
     let result = match started {
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
             keep(daemon, name, &server, &mut turn, running);
@@ -1674,9 +1673,7 @@ pub(super) async fn login(
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
     }
-    if let Some(holding) = holding {
-        holding.stopped();
-    }
+    turn.released();
     browser_closed(daemon, &server).await;
     let result = match start(daemon, &declaration, session, headed).await {
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
@@ -1703,41 +1700,69 @@ pub(super) async fn login(
     result
 }
 
-/// The server a login started with the entry's secret, while it runs: ended, with its browser, if
-/// the login is dropped before it is stopped (the agent's call cancelled, the daemon stopping),
-/// so that the secret never outlives the login in a server the connection keeps.
-struct HoldingSecret {
+/// The turn a login holds, and the server it started with the entry's secret while that runs:
+/// if the login is dropped before it stops that server (the agent's call cancelled, the daemon
+/// stopping), the server is ended, with its browser, before the turn is let go, so that a call
+/// queued on the turn never reaches a server holding the secret, and the secret never outlives
+/// the login in a server the connection keeps.
+struct LoginTurn {
     server: Arc<Server>,
-    start: u64,
-    leader: Option<u32>,
-    armed: bool,
+    turn: Option<tokio::sync::OwnedMutexGuard<Option<Running>>>,
+    /// The start and the leader of the server holding the secret, while it runs.
+    holding: Option<(u64, Option<u32>)>,
 }
 
-impl HoldingSecret {
-    fn of(server: &Arc<Server>, running: &Running) -> Self {
+impl LoginTurn {
+    async fn of(server: &Arc<Server>) -> Self {
         Self {
             server: server.clone(),
-            start: running.start,
-            leader: running.leader,
-            armed: true,
+            turn: Some(server.turn.clone().lock_owned().await),
+            holding: None,
         }
     }
 
-    /// Stopped by the login itself.
-    fn stopped(mut self) {
-        self.armed = false;
+    /// `running` holds the secret.
+    fn holds(&mut self, running: &Running) {
+        self.holding = Some((running.start, running.leader));
+    }
+
+    /// The login stopped the server holding the secret itself.
+    fn released(&mut self) {
+        self.holding = None;
     }
 }
 
-impl Drop for HoldingSecret {
+impl std::ops::Deref for LoginTurn {
+    type Target = Option<Running>;
+
+    fn deref(&self) -> &Self::Target {
+        self.turn.as_ref().expect("held until dropped")
+    }
+}
+
+impl std::ops::DerefMut for LoginTurn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.turn.as_mut().expect("held until dropped")
+    }
+}
+
+impl Drop for LoginTurn {
     fn drop(&mut self) {
-        if !self.armed {
+        let Some(mut turn) = self.turn.take() else {
             return;
-        }
-        let (server, start, leader) = (self.server.clone(), self.start, self.leader);
+        };
+        let Some((start, leader)) = self.holding.take() else {
+            return;
+        };
+        let server = self.server.clone();
+        // The turn goes with the server's end, and is let go only once it ended.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             if let Some(leader) = leader {
                 crate::children::end_session_now(leader);
+            }
+            if turn.as_ref().is_some_and(|running| running.start == start) {
+                *server.leader.lock().unwrap() = None;
+                drop(turn.take());
             }
             return;
         };
@@ -1745,13 +1770,13 @@ impl Drop for HoldingSecret {
             if let Some(leader) = leader {
                 crate::children::end_session(leader).await;
             }
-            let mut turn = server.turn.lock().await;
             if turn.as_ref().is_some_and(|running| running.start == start)
                 && let Some(running) = turn.take()
             {
                 *server.leader.lock().unwrap() = None;
                 stop_running(running).await;
             }
+            drop(turn);
         });
     }
 }
@@ -2589,13 +2614,9 @@ mod tests {
         command.arg("1000");
         crate::children::in_own_session(&mut command);
         let mut child = command.spawn().unwrap();
-        let holding = HoldingSecret {
-            server: Arc::new(Server::default()),
-            start: 7,
-            leader: child.id(),
-            armed: true,
-        };
-        drop(holding);
+        let mut login = LoginTurn::of(&Arc::new(Server::default())).await;
+        login.holding = Some((7, child.id()));
+        drop(login);
         let ended = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
         assert!(ended.is_ok(), "the server holding the secret still runs");
         // Stopped by the login, it is left alone.
@@ -2603,19 +2624,41 @@ mod tests {
         command.arg("1000");
         crate::children::in_own_session(&mut command);
         let mut child = command.spawn().unwrap();
-        HoldingSecret {
-            server: Arc::new(Server::default()),
-            start: 8,
-            leader: child.id(),
-            armed: true,
-        }
-        .stopped();
+        let mut login = LoginTurn::of(&Arc::new(Server::default())).await;
+        login.holding = Some((8, child.id()));
+        login.released();
+        drop(login);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
             child.try_wait().unwrap().is_none(),
             "a stopped login killed"
         );
         child.kill().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_queued_behind_a_dropped_login_never_reaches_a_server_holding_the_secret() {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("1000");
+        crate::children::in_own_session(&mut command);
+        let mut child = command.spawn().unwrap();
+        let server = Arc::new(Server::default());
+        let mut login = LoginTurn::of(&server).await;
+        login.holding = Some((9, child.id()));
+        // An agent's call, queued on the turn the login holds.
+        let queued = tokio::spawn({
+            let server = server.clone();
+            async move {
+                let _turn = server.turn.lock().await;
+                child.try_wait().unwrap().is_some()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(login);
+        assert!(
+            queued.await.unwrap(),
+            "the queued call got the turn while the server holding the secret ran"
+        );
     }
 
     #[test]

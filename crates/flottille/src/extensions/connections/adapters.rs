@@ -432,6 +432,29 @@ impl Adapter {
         ))
     }
 
+    /// Why a call of `action` with `arguments` is refused: it names the login's secret
+    /// ([`SECRET_NAME`]), which the server would type as the secret itself if it ever held one
+    /// when the call reached it.
+    pub fn refuses_secret_name(&self, action: &str, arguments: &Value) -> Option<String> {
+        fn names(value: &Value) -> bool {
+            match value {
+                Value::String(text) => text.contains(SECRET_NAME),
+                Value::Array(values) => values.iter().any(names),
+                Value::Object(map) => map
+                    .iter()
+                    .any(|(key, value)| key.contains(SECRET_NAME) || names(value)),
+                _ => false,
+            }
+        }
+        names(arguments).then(|| {
+            format!(
+                "{action} takes no {SECRET_NAME} while Flottille's adapter applies: it is the name \
+                 the daemon's login gives a vault entry's secret, and only the login types it; \
+                 sign in with login"
+            )
+        })
+    }
+
     /// Why a call of `action` with `arguments` is refused: a file's name, which the server would
     /// write or read by its path (`file_arguments`).
     pub fn refuses_files(&self, action: &str, arguments: &Value) -> Option<String> {
@@ -2484,6 +2507,27 @@ mod tests {
         assert_ne!(
             display_owner(&browser_key("run", id)),
             display_owner(&browser_key("run", FIRST_SESSION))
+        );
+    }
+
+    #[test]
+    fn an_agent_call_that_names_the_login_secret_is_refused() {
+        for arguments in [
+            json!({"ref": "e3", "text": SECRET_NAME}),
+            json!({"fields": [{"ref": "e3", "value": format!("x{SECRET_NAME}y")}]}),
+            json!({"function": format!("() => '{SECRET_NAME}'")}),
+        ] {
+            let said = PLAYWRIGHT
+                .refuses_secret_name("browser_type", &arguments)
+                .unwrap_or_else(|| panic!("not refused: {arguments}"));
+            assert!(
+                said.contains(SECRET_NAME) && said.contains("login"),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            PLAYWRIGHT.refuses_secret_name("browser_type", &json!({"ref": "e3", "text": "hello"})),
+            None
         );
     }
 
