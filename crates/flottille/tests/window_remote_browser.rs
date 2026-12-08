@@ -392,3 +392,134 @@ fn the_globe_counts_the_browsers_of_the_whole_tree_across_machines(cx: &mut Test
     });
     assert_eq!(browsers_of(&pc, &id), 3);
 }
+
+/// The id of the child `server` runs: the one agent there.
+fn child_id(server: &Machine) -> String {
+    let listed = server.user.call("agent.list", json!({})).unwrap();
+    let agents = listed["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 1, "{listed}");
+    agents[0]["id"].as_str().unwrap().to_owned()
+}
+
+/// What `pc` keeps of the session `session` of `server`, as `remote.ghost` says it.
+fn ghost(pc: &Machine, session: &str) -> Result<Value, (String, String)> {
+    pc.user.call(
+        "remote.ghost",
+        json!({"machine": "server", "session": session}),
+    )
+}
+
+fn off(machine: &Machine) {
+    let stopped = machine.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", machine.log());
+}
+
+#[test]
+fn a_remote_child_s_ghost_keeps_its_line_not_its_conversation() {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    let session = child_id(&server);
+    open_page(&child);
+    act(&child, "agent_browser_session", json!({"name": "work"}));
+    eventually("the root counts the child's browsers", || {
+        browsers_of(&pc, &id) == 2
+    });
+    // Its conversation moved (its brief, its calls): none of it crossed.
+    let there = server
+        .user
+        .call("agent.show", json!({"agent": session, "after": 0}))
+        .unwrap();
+    assert!(!there["events"].as_array().unwrap().is_empty());
+    let kept = ghost(&pc, &session).unwrap();
+    assert_eq!(kept["events"], json!([]), "{kept}");
+    assert!(kept["view"]["tree"].is_array(), "{kept}");
+
+    // It still follows the browsers, and goes with them.
+    act(&child, "agent_browser_close", json!({}));
+    eventually("the root counts one less", || browsers_of(&pc, &id) < 2);
+    assert_eq!(ghost(&pc, &session).unwrap()["events"], json!([]));
+}
+
+#[test]
+fn an_ended_child_leaves_its_root_s_count_when_the_machines_meet_again() {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    let session = child_id(&server);
+    open_page(&child);
+    eventually("the root counts the child's browser", || {
+        browsers_of(&pc, &id) == 1
+    });
+    // The child ends while the root's machine is off.
+    off(&pc);
+    server.wait_for("pc", "offline");
+    server
+        .user
+        .call("agent.stop", json!({"agent": session}))
+        .unwrap();
+    eventually("the child ended", || {
+        let shown = server.user.call("agent.show", json!({"agent": session}));
+        shown
+            .is_ok_and(|shown| matches!(shown["agent"]["state"].as_str(), Some("ended" | "failed")))
+    });
+    pc.user.status();
+    pc.wait_for("server", "online");
+    eventually("the ended child's browser is counted no more", || {
+        browsers_of(&pc, &id) == 0 && ghost(&pc, &session).is_err()
+    });
+}
+
+#[test]
+fn a_live_child_s_count_catches_up_when_its_machine_is_back() {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    let session = child_id(&server);
+    open_page(&child);
+    eventually("the root counts the child's browser", || {
+        browsers_of(&pc, &id) == 1
+    });
+    // The child's machine stops and starts again: the child lives on, as its browsers say there.
+    off(&server);
+    pc.wait_for("server", "offline");
+    server.user.status();
+    pc.wait_for("server", "online");
+    let there = || {
+        let tree = server
+            .user
+            .call("agent.tree", json!({"agent": session}))
+            .unwrap();
+        assert!(
+            !matches!(
+                tree["agents"][0]["agent"]["state"].as_str(),
+                Some("ended" | "failed")
+            ),
+            "{tree}"
+        );
+        tree["agents"][0]["agent"]["browsers"].as_u64().unwrap_or(0)
+    };
+    eventually("the root counts what the child has open there", || {
+        browsers_of(&pc, &id) == there()
+    });
+    assert_eq!(ghost(&pc, &session).unwrap()["events"], json!([]));
+}
+
+#[test]
+fn a_live_child_s_browsers_catch_up_when_its_root_s_machine_is_back() {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    let session = child_id(&server);
+    eventually("pc keeps the child's line", || ghost(&pc, &session).is_ok());
+    // The root's machine is off while the child opens its browser.
+    off(&pc);
+    server.wait_for("pc", "offline");
+    open_page(&child);
+    pc.user.status();
+    pc.wait_for("server", "online");
+    eventually("the child's browser is counted on its root", || {
+        browsers_of(&pc, &id) == 1
+    });
+    assert_eq!(ghost(&pc, &session).unwrap()["events"], json!([]));
+}
