@@ -5742,6 +5742,9 @@ fn a_connection_whose_command_starts_with_a_launcher_is_refused() {
 #[test]
 fn a_missing_playwright_says_what_to_install() {
     let user = User::with_fake_agent();
+    // A `PATH` of no program: the machine's own may have `playwright-mcp` (CI's `real-browser`).
+    let nothing = user.path("no-programs").display().to_string();
+    let user = user.with_env("PATH", &nothing);
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     turn_on(&user);
     user.call(
