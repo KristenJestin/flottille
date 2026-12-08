@@ -6500,6 +6500,40 @@ fn profile_of(start: &Value) -> String {
 }
 
 #[test]
+fn a_connection_opens_at_most_four_browsers_at_once() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    let open = |session: &str| {
+        mcp.call(
+            "conn_browser",
+            json!({"action": "browser_navigate", "arguments":
+                {"url": "https://shop.example.com/products", "session": session}}),
+        )
+    };
+    for session in ["second", "third", "fourth"] {
+        done(open(session));
+    }
+    let starts = logged(&user, "browser", "start").len();
+    // A fifth is refused before anything starts, and says how many and what to do.
+    let said = refused(open("fifth"));
+    assert!(
+        said.contains('4') && said.contains("browser_close"),
+        "{said}"
+    );
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    // One open goes on as it was.
+    done(open("third"));
+    // One closed makes room: its server ends with its browser.
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_close", "arguments": {"session": "second"}}),
+    ));
+    done(open("fifth"));
+    assert_eq!(logged(&user, "browser", "start").len(), starts + 1);
+}
+
+#[test]
 fn an_agent_opens_two_browsers_in_one_connection() {
     // `session` names another browser of the connection: a server of its own, with its own
     // profile and vault folder (its socket), opened at its first action, and a card of its own.

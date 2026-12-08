@@ -1642,7 +1642,11 @@ the browser itself.
   display folder (`display/browser-<connection>-<session>`). It has its own turn (its calls run one at a time, beside the other browsers'),
   its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop,
   and its own login: `login {entry, session}` restarts that session's server with the secret and
-  signs in that browser alone, its profile keeping the sign-in. The connection's stop, its edit,
+  signs in that browser alone, its profile keeping the sign-in. A connection has **four browsers
+  open at once** at most, its first among them: a fifth session is refused before anything starts,
+  and the refusal says to go on in one or close one; `browser_close` on a session other than the
+  first ends its server too, which frees its place (the first's server stays, as Playwright keeps
+  it). The connection's stop, its edit,
   its removal and the daemon's stop end every session; its removal takes their folders. Chosen
   over `browser_tabs` with `isolatedContext` inside one server: those contexts share one Chrome,
   so its mode (one Show/Hide for all), and live in its memory, so a login's restart or a switch of

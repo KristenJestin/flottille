@@ -332,6 +332,28 @@ pub fn running(daemon: &Daemon, name: &str) -> bool {
         .any(|(_, server)| server.turn.try_lock().map_or(true, |turn| turn.is_some()))
 }
 
+/// The browsers a connection may have open at once, its first among them: each is a browser and a
+/// server of its own, in the machine's memory.
+const SESSIONS_AT_ONCE: usize = 4;
+
+/// Why the browser of `server`, which runs no server, may not start now: the connection has
+/// [`SESSIONS_AT_ONCE`] others open. Asked under `server`'s turn, so that two starting at once
+/// each count the other.
+fn too_many(daemon: &Daemon, name: &str, server: &Arc<Server>) -> Option<String> {
+    let open = sessions_of(daemon, name)
+        .iter()
+        .filter(|(_, other)| !Arc::ptr_eq(other, server))
+        .filter(|(_, other)| other.turn.try_lock().map_or(true, |turn| turn.is_some()))
+        .count();
+    (open >= SESSIONS_AT_ONCE).then(|| {
+        format!(
+            "the connection {name} has {SESSIONS_AT_ONCE} browsers open, the most it may have at \
+             once: go on in one of them (its session), or close one with browser_close {{session: \
+             <its name>}} first"
+        )
+    })
+}
+
 /// Why the browser of its running server is not shown though the user shows it, if it is not.
 pub fn headless(daemon: &Daemon, name: &str) -> Option<String> {
     let server = existing(daemon, name)?;
@@ -1405,6 +1427,16 @@ pub async fn call(
         browser_closed(daemon, &server).await;
     }
     let headed = wanted.unwrap_or(current);
+    if turn.is_none()
+        && adapter.is_some()
+        && let Some(why) = too_many(daemon, name, &server)
+    {
+        drop(turn);
+        if switched {
+            switch_failed(daemon, name, session, "agent", &others);
+        }
+        return Outcome::Refused(format!("refused: {why}"));
+    }
     if turn.is_none() {
         let running = match start(daemon, &declaration, session, headed).await {
             Ok(running) => running,
@@ -1553,6 +1585,16 @@ pub async fn call(
                 super::views::changed(daemon, name, &card, false);
             }
             unwatched(&server);
+            // Another session closed is gone, its server with it: its place is free for another
+            // (`SESSIONS_AT_ONCE`). The first stays, as Playwright keeps its server.
+            if session != super::adapters::FIRST_SESSION
+                && let Some(running) = turn.take()
+            {
+                *server.leader.lock().unwrap() = None;
+                stop_running(running).await;
+                browser_closed(daemon, &server).await;
+                super::changed_event(daemon, name, None);
+            }
         } else {
             if switched && let Some(running) = turn.as_ref() {
                 let why = running
@@ -1621,6 +1663,11 @@ pub(super) async fn login(
     super::adapters::at_turn(row.pin.as_ref()).map_err(Failed::Refused)?;
     // Before the browser it runs is stopped: nothing is loaded where a run would reach it.
     super::adapters::out_of_reach().map_err(Failed::Refused)?;
+    if turn.is_none()
+        && let Some(why) = too_many(daemon, name, &server)
+    {
+        return Err(Failed::Refused(why));
+    }
     let pin = row.pin.clone().expect("a ready connection is pinned");
     let secret = super::adapters::secret_of(daemon, login)
         .await
@@ -1925,7 +1972,10 @@ pub async fn show(
 ) -> Result<Value, String> {
     use super::adapters::Session;
     let key = super::adapters::browser_key(name, session);
-    let server = server_of(daemon, &key);
+    // A session that never started has no server to make for it.
+    let Some(server) = existing(daemon, &key) else {
+        return Err(format!("the connection {name} has no browser open"));
+    };
     let mut turn = server.turn.clone().lock_owned().await;
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Err(format!("there is no connection {name}"));
