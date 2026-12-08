@@ -3917,11 +3917,12 @@ async fn performed_once(
     }
 }
 
-/// The arguments as a call is recorded: every text cut and masked.
+/// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
+/// would leave a part too short to be known as one.
 pub fn record_of(args: &Value, place: &Place) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
-            Value::String(text) => Value::String(mask(&cut(text, ARGUMENT_CHARS))),
+            Value::String(text) => Value::String(cut(&mask(text), ARGUMENT_CHARS)),
             Value::Array(items) => Value::Array(items.iter().map(|v| walk(v, mask)).collect()),
             Value::Object(map) => Value::Object(
                 map.iter()
