@@ -927,7 +927,13 @@ fn moves_the_browser(name: &str) -> bool {
 
 /// The variables that have Node, npm or the dynamic linker load code or packages of another
 /// place into the server that holds a login's secret.
-const RUNS_OTHER_CODE: [&str; 4] = ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+const RUNS_OTHER_CODE: [&str; 5] = [
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "LD_LIBRARY_PATH",
+];
 /// npm's settings by variable (`npm_config_registry`, `npm_config_prefix`…), whatever their case.
 const NPM_CONFIG: &str = "npm_config_";
 
@@ -2144,6 +2150,7 @@ mod tests {
             "NODE_OPTIONS",
             "NODE_PATH",
             "LD_PRELOAD",
+            "LD_AUDIT",
             "LD_LIBRARY_PATH",
             "npm_config_registry",
             "NPM_CONFIG_PREFIX",

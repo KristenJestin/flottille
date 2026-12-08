@@ -830,7 +830,7 @@ The gaps, where the platform does not allow more:
   `flottille doctor` says it among its warnings, with what lets it run (unprivileged user
   namespaces, or a kernel whose Landlock rules connecting, its ninth ABI). The browser, not only
   its login, since its profile keeps the sites the user signed in to, by a login or by hand in a
-  shown window. Without Landlock at all (below its second ABI) a run would also list the vault
+  shown window. With Landlock below its second ABI a run would also list the vault
   folder and open the pipe a login's secret goes through before the server does: the browser is
   refused there too, user namespaces or not;
 - where the kernel refuses user namespaces, Landlock denies the browsers' profiles
@@ -873,7 +873,7 @@ The gaps, where the platform does not allow more:
   of a program a run had already replaced, and would refuse every update the user makes.
   The server runs in its vault folder, so that npx, which looks for a package in each folder
   above the one it runs in, finds none a run planted (no run writes above the vault folder); a
-  connection's `env` that sets `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or an
+  connection's `env` that sets `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` or an
   `npm_config_*` is refused. Installing Playwright MCP and its Chromium
   where root alone writes closes the programs' part; the rest needs a sandbox that keeps the
   home's programs read-only, a change of its own;
