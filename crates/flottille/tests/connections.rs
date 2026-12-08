@@ -6456,6 +6456,157 @@ fn a_session_with_an_open_browser_has_its_card() {
     );
 }
 
+/// The card of the browser `session` of the connection `name`, once it is there.
+fn session_card(user: &User, root: &str, name: &str, session: &str) -> Value {
+    let mut card = None;
+    eventually("the browser's card", || {
+        card = browsers_of(user, root)
+            .into_iter()
+            .find(|card| card["name"] == name && card["session"] == session);
+        card.is_some()
+    });
+    card.unwrap()
+}
+
+/// The profile folder the start `start` of the fake was given (`--user-data-dir`).
+fn profile_of(start: &Value) -> String {
+    let args: Vec<&str> = start["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let at = args
+        .iter()
+        .position(|arg| *arg == "--user-data-dir")
+        .unwrap();
+    args[at + 1].to_owned()
+}
+
+#[test]
+fn an_agent_opens_two_browsers_in_one_connection() {
+    // `session` names another browser of the connection: a server of its own, with its own
+    // profile and vault folder (its socket), opened at its first action, and a card of its own.
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments":
+            {"url": "https://shop.example.com/products", "session": "second"}}),
+    ));
+    let starts = logged(&user, "browser", "start");
+    let profiles: std::collections::BTreeSet<String> = starts.iter().map(profile_of).collect();
+    assert_eq!(profiles.len(), 2, "{profiles:?}");
+    assert!(
+        profiles
+            .iter()
+            .any(|p| p.ends_with("browsers/browser/profile")),
+        "{profiles:?}"
+    );
+    assert!(
+        profiles
+            .iter()
+            .any(|p| p.ends_with("browsers/browser-second/profile")),
+        "{profiles:?}"
+    );
+    // Each socket in its own vault folder, out of every run's reach as the first's.
+    let sockets: Vec<String> = logged(&user, "browser", "browser")
+        .iter()
+        .filter_map(|line| line["socket"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        sockets
+            .iter()
+            .any(|s| s.starts_with(vault_folder(&user).to_str().unwrap())),
+        "{sockets:?}"
+    );
+    let second = user.path("runtime/flottille/vault/browser-second/run/playwright/browser");
+    assert!(
+        sockets
+            .iter()
+            .any(|s| s.starts_with(second.to_str().unwrap())),
+        "{sockets:?}"
+    );
+    // A card each, each on its own page.
+    let first = session_card(&user, &id, "browser", "default");
+    let other = session_card(&user, &id, "browser", "second");
+    assert_eq!(first["url"], "https://shop.example.com/products", "{first}");
+    assert_eq!(other["url"], "https://shop.example.com/products", "{other}");
+    assert_eq!(other["shown"], false, "{other}");
+    // The agent's next action without `session` goes to the first: no third server.
+    click_buy(&mcp);
+    assert_eq!(logged(&user, "browser", "start").len(), starts.len());
+    // A name that is no session's is refused before anything runs.
+    let refused = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments":
+            {"url": "https://shop.example.com/", "session": "../other"}}),
+    ));
+    assert!(refused.contains("session"), "{refused}");
+    // Closing the second closes it alone.
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_close", "arguments": {"session": "second"}}),
+    ));
+    eventually("the second card goes", || {
+        browsers_of(&user, &id)
+            .iter()
+            .all(|card| card["session"] != "second")
+    });
+    assert_eq!(browsers_of(&user, &id).len(), 1);
+}
+
+#[test]
+fn a_login_signs_in_the_session_it_is_given() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    let before = logged(&user, "browser", "start").len();
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test", "session": "second"}}),
+    ));
+    assert!(said.contains("shop-test"), "{said}");
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+    // The server that held the secret was the session's, on its own profile; the first browser
+    // was never started again.
+    let starts = logged(&user, "browser", "start");
+    let holding: Vec<&Value> = starts
+        .iter()
+        .filter(|start| start["secrets"] == json!(["FLOTTILLE_LOGIN_SECRET"]))
+        .collect();
+    assert_eq!(holding.len(), 1, "{starts:?}");
+    assert!(
+        profile_of(holding[0]).ends_with("browsers/browser-second/profile"),
+        "{}",
+        holding[0]
+    );
+    assert!(
+        starts[before..]
+            .iter()
+            .all(|start| profile_of(start).ends_with("browsers/browser-second/profile")),
+        "{starts:?}"
+    );
+    // The session signed in keeps it: its profile, not the first's.
+    assert!(
+        user.path("state/flottille/browsers/browser-second/profile/signed_in")
+            .exists()
+    );
+    assert!(
+        !user
+            .path("state/flottille/browsers/browser/profile/signed_in")
+            .exists()
+    );
+    session_card(&user, &id, "browser", "second");
+    // A session's name the login does not take is refused.
+    let refused = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test", "session": "Not-One"}}),
+    ));
+    assert!(refused.contains("session"), "{refused}");
+}
+
 #[test]
 fn show_and_hide_switch_the_browser_of_their_card() {
     // Two browsers, one per connection, each its card: Show and Hide switch the browser of the

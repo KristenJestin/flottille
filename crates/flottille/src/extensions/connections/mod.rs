@@ -49,7 +49,7 @@ pub async fn close_left_at_start(daemon: &Daemon) {
     };
     let left: Vec<adapters::Browser> = declared
         .iter()
-        .filter_map(|declaration| adapters::left(daemon, declaration))
+        .flat_map(|declaration| adapters::left(daemon, declaration))
         .collect();
     // At once, as `stop_all` does: each close is bounded.
     futures::future::join_all(left.iter().map(|browser| adapters::close(daemon, browser))).await;
@@ -2466,11 +2466,12 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             "connection.share" => share(&daemon, params).await,
             "connection.browsers" => Ok(views::list(&daemon, &params)),
             "connection.show_browser" => show_browser(&daemon, &params).await,
-            "connection.refresh_browser" => named(&params).map(|name| {
+            "connection.refresh_browser" => named(&params).and_then(|name| {
+                let session = browser_session(&params)?;
                 // The look runs beside the answer: the window draws the card when it changes.
                 let daemon = daemon.clone();
-                tokio::spawn(async move { client::refresh(&daemon, &name).await });
-                json!({})
+                tokio::spawn(async move { client::refresh(&daemon, &name, &session).await });
+                Ok(json!({}))
             }),
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
@@ -2496,16 +2497,30 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     })
 }
 
-/// `connection.show_browser {name, shown}`: the user shows the browser of the connection, or
-/// hides it (#1691).
+/// `connection.show_browser {name, session?, shown}`: the user shows a browser of the connection,
+/// or hides it (#1691), its first one when no `session` names another.
 async fn show_browser(daemon: &Arc<Daemon>, params: &Value) -> std::result::Result<Value, Failure> {
     let name = named(params)?;
+    let session = browser_session(params)?;
     let shown = params["shown"]
         .as_bool()
         .ok_or_else(|| Failure::refused("`shown` is required: true shows it, false hides it"))?;
-    client::show(daemon, &name, shown)
+    client::show(daemon, &name, &session, shown)
         .await
         .map_err(Failure::refused)
+}
+
+/// The browser of the connection a method names (`session`), its first one when it names none.
+fn browser_session(params: &Value) -> std::result::Result<String, Failure> {
+    let given = params
+        .get("session")
+        .filter(|session| !session.is_null())
+        .map(|session| json!({ adapters::SESSION: session }));
+    match given {
+        Some(given) => adapters::session_of(given.as_object().expect("an object"))
+            .map_err(|why| Failure::refused(&why)),
+        None => Ok(adapters::FIRST_SESSION.to_owned()),
+    }
 }
 
 fn named(params: &Value) -> std::result::Result<String, Failure> {

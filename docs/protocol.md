@@ -1137,8 +1137,9 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
   when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
-  changed_at, why, lost, agents, roots}]}`, one per connection whose browser is open (`session`
-  is always `default`, its one browser). `picture` is a small JPEG in base64 the daemon took
+  changed_at, why, lost, agents, roots}]}`, one per browser of a connection that is open (`session`
+  `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
+  browsers"). `picture` is a small JPEG in base64 the daemon took
   through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. Each root's line of `agent.list` says how many are open for its session
@@ -1147,15 +1148,18 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
   the root, as for a browser of its own, `agent` the child that drives it. A machine of before serves no ghost of a child: its
   browsers are not counted on the root's row.
-- `connection.show_browser {name, shown}` shows the browser of the connection on the screen of
+- `connection.show_browser {name, session?, shown}` shows a browser of the connection (`session`,
+  its first when left out) on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
-  alone and the page it was on opened again; its agents are told. The server's own browser alone:
-  a session of its own is not switched. `refused` when the connection has no browser open, when
+  alone and the page it was on opened again; its agents are told. That browser alone: the
+  connection's others stay as they are. `refused` when the connection has no browser open, when
   its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
   (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
-  when the switch closed it and could not start it again (said closed). Answers `{name, shown}`.
-- `connection.refresh_browser {name}` has the daemon look at the connection's browser again (its
+  when the switch closed it and could not start it again (said closed), and when `session` is no
+  session's name. Answers `{name, session, shown}`.
+- `connection.refresh_browser {name, session?}` has the daemon look at a browser of the
+  connection again (`session`, its first when left out: its
   title, its address, its picture) while its server runs and no call holds it, as the window does
   every 2 seconds while a browser's view is open; it answers at once, and the card's change comes
   as `connection.browser`.

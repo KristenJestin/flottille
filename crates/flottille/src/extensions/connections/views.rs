@@ -16,9 +16,6 @@ use serde_json::{Value, json};
 use crate::daemon::Daemon;
 use crate::place::Place;
 
-/// The browser the connection's server drives, one per connection: its card's session.
-pub const SERVER_SESSION: &str = "default";
-
 /// The width of a card's picture, in pixels: light enough to cross the link after every action
 /// (a JPEG of about 19 KB, `docs/extensions.md`).
 pub const WIDTH: u32 = 480;
@@ -28,7 +25,8 @@ const QUALITY: u8 = 70;
 /// One browser open, as the window shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Card {
-    /// The browser of the connection it is ([`SERVER_SESSION`]).
+    /// The browser of the connection it is: `default`, its first, or a session an agent named
+    /// (`adapters::session_of`).
     pub session: String,
     pub title: String,
     pub url: String,
@@ -107,16 +105,6 @@ impl Views {
 
     pub fn card(&self, name: &str, session: &str) -> Option<Card> {
         self.cards.lock().unwrap().get(name)?.get(session).cloned()
-    }
-
-    /// The cards of the connection `name`.
-    pub fn of(&self, name: &str) -> Vec<Card> {
-        self.cards
-            .lock()
-            .unwrap()
-            .get(name)
-            .map(|cards| cards.values().cloned().collect())
-            .unwrap_or_default()
     }
 
     /// Every card, by connection.
@@ -257,10 +245,10 @@ mod tests {
     #[test]
     fn a_card_belongs_to_the_sessions_of_its_roots() {
         let views = Views::default();
-        assert!(views.change("browser", SERVER_SESSION, |card| {
+        assert!(views.change("browser", "default", |card| {
             card.roots.insert("root-1".into());
         }));
-        assert!(!views.change("browser", SERVER_SESSION, |_| {}));
+        assert!(!views.change("browser", "default", |_| {}));
         assert_eq!(views.count_of("root-1"), 1);
         assert_eq!(views.count_of("root-2"), 0);
         views.change("browser", "work", |card| {

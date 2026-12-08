@@ -164,7 +164,9 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
            browser_file_upload, browser_drop and browser_pdf_save are off, and no action takes \
            a filename; a screenshot comes back as an image, and the snapshot after an action \
-           comes back in its answer.",
+           comes back in its answer. Every action takes session, Flottille's own argument: the name \
+           of another browser of the connection, with its own profile and sign-ins, opened at \
+           its first action (a second account, a second user); left out, the first browser.",
     shows: Some((OPEN, SHOWS)),
 };
 
@@ -210,7 +212,68 @@ pub(super) const SECRET_NAME: &str = "FLOTTILLE_LOGIN_SECRET";
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
+        "session": {"type": "string", "description": SESSION_SAID},
     }, "required": ["entry"], "additionalProperties": false})
+}
+
+/// Flottille's own argument of every action of the adapter's: the browser of the connection it
+/// goes to.
+pub(super) const SESSION: &str = "session";
+/// The connection's first browser, the one an action without `session` goes to.
+pub const FIRST_SESSION: &str = "default";
+/// The longest name of a session.
+const SESSION_CHARS: usize = 32;
+const SESSION_SAID: &str = "Flottille's own argument: the browser of the connection to use, by a \
+    name of your choice (lower-case letters, digits and _, 32 at most), each a browser of its own \
+    with its own profile, sign-ins and window, opened at its first action; left out, the \
+    connection's first browser (default).";
+
+/// The session an action's `arguments` name (Flottille's `session`), [`FIRST_SESSION`] when
+/// they name none.
+pub fn session_of(arguments: &Map<String, Value>) -> Result<String, String> {
+    match arguments.get(SESSION) {
+        None | Some(Value::Null) => Ok(FIRST_SESSION.to_owned()),
+        Some(Value::String(name))
+            if !name.is_empty()
+                && name.len() <= SESSION_CHARS
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') =>
+        {
+            Ok(name.clone())
+        }
+        Some(_) => Err(format!(
+            "session is Flottille's own argument, the name of one of the connection's browsers: \
+             lower-case letters, digits and _, {SESSION_CHARS} at most"
+        )),
+    }
+}
+
+/// The key of the browser `session` of the connection `name`: its folders' names and its
+/// server's. The connection's own name for its first browser, `<name>-<session>` for another (a
+/// connection's name never holds `-`).
+pub fn browser_key(name: &str, session: &str) -> String {
+    match session == FIRST_SESSION {
+        true => name.to_owned(),
+        false => format!("{name}-{session}"),
+    }
+}
+
+/// The keys of the browsers of the connection `name` in `folder`, a folder that holds a folder
+/// per browser: its first and every session's.
+pub fn browser_keys(folder: &Path, name: &str) -> Vec<String> {
+    let other = format!("{name}-");
+    let mut keys: Vec<String> = std::fs::read_dir(folder)
+        .map(|listed| {
+            listed
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|key| *key == name || key.starts_with(&other))
+                .collect()
+        })
+        .unwrap_or_default();
+    keys.sort();
+    keys
 }
 
 /// What a server's `serverInfo` is to the adapters.
@@ -326,13 +389,15 @@ impl Adapter {
     }
 
     /// `arguments` as the server takes them, and its schema checks them: without Flottille's own
-    /// `headed`, which must be a boolean.
+    /// `session`, a session's name, and `headed`, which must be a boolean.
     pub fn servers_arguments(
         &self,
         action: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Map<String, Value>, String> {
         let mut arguments = arguments.clone();
+        session_of(&arguments)?;
+        arguments.remove(SESSION);
         let Some((opens, _)) = self.shows.filter(|(opens, _)| *opens == action) else {
             return Ok(arguments);
         };
@@ -1154,14 +1219,20 @@ pub fn swept_at_start(paths: &flottille_core::paths::Paths) {
 
 /// The browser a daemon that died left for `declaration`: a Chrome that still runs on its
 /// profile, its server gone with the daemon.
-pub fn left(daemon: &Daemon, declaration: &Declaration) -> Option<Browser> {
-    let browser = crate::browsers::folder(&daemon.paths, &declaration.name).ok()?;
-    let profile = browser.profile();
-    (!chromes(&profile, None).ok()?.is_empty()).then(|| Browser {
-        profile,
-        vault: daemon.paths.runtime.join("vault").join(&declaration.name),
-        _shown: None,
-    })
+pub fn left(daemon: &Daemon, declaration: &Declaration) -> Vec<Browser> {
+    let base = daemon.paths.state.join(crate::browsers::FOLDER);
+    browser_keys(&base, &declaration.name)
+        .into_iter()
+        .filter_map(|key| {
+            let browser = crate::browsers::folder(&daemon.paths, &key).ok()?;
+            let profile = browser.profile();
+            (!chromes(&profile, None).ok()?.is_empty()).then(|| Browser {
+                profile,
+                vault: daemon.paths.runtime.join("vault").join(&key),
+                _shown: None,
+            })
+        })
+        .collect()
 }
 
 /// The browser a connection's server runs: Chrome on its profile, a child of the server, which
@@ -1173,16 +1244,16 @@ pub struct Browser {
     _shown: Option<crate::display::Shown>,
 }
 
-/// The browser of `declaration`, started with `shown`.
+/// The browser of the key `key` (`browser_key`), started with `shown`.
 pub fn browser(
     daemon: &Daemon,
-    declaration: &Declaration,
+    key: &str,
     shown: Option<&crate::display::Shown>,
 ) -> Option<Browser> {
-    let browser = crate::browsers::folder(&daemon.paths, &declaration.name).ok()?;
+    let browser = crate::browsers::folder(&daemon.paths, key).ok()?;
     Some(Browser {
         profile: browser.profile(),
-        vault: daemon.paths.runtime.join("vault").join(&declaration.name),
+        vault: daemon.paths.runtime.join("vault").join(key),
         _shown: shown.cloned(),
     })
 }
@@ -1541,6 +1612,8 @@ pub fn entries_for(daemon: &Daemon, name: &str, project: &str) -> Vec<String> {
 /// A sign-in the daemon runs: the entry, its page and its username, for the agent of `project`.
 pub(super) struct Login {
     pub connection: String,
+    /// The browser of the connection it signs in.
+    pub session: String,
     pub entry: String,
     pub project: String,
     pub url: String,
@@ -1556,6 +1629,10 @@ pub async fn perform(
 ) -> Outcome {
     let name = &declaration.name;
     let entry = arguments["entry"].as_str().unwrap_or_default().to_owned();
+    let session = match session_of(&arguments) {
+        Ok(session) => session,
+        Err(why) => return Outcome::Refused(format!("refused: {why}")),
+    };
     // Only an entry the calling agent's project sees: another project's is no entry for it, so
     // an entry of one project's alone is never read for another project's agent.
     let found = daemon
@@ -1625,6 +1702,7 @@ pub async fn perform(
     }
     let login = Login {
         connection: name.clone(),
+        session,
         entry: entry_of.name.clone(),
         project: grant.place.project.clone(),
         url,

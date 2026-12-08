@@ -101,8 +101,16 @@ pub fn folder(paths: &Paths, connection: &str) -> Result<Folder, String> {
 /// Removes the folder of the browser of `connection`, its profile with it: called once the
 /// connection is removed and its browser closed.
 pub fn remove(paths: &Paths, connection: &str) {
-    if connection.is_empty() || connection.contains(['/', '.']) {
+    if connection.is_empty() || connection.contains(['/', '.', '-']) {
         return;
     }
-    let _ = std::fs::remove_dir_all(paths.state.join(FOLDER).join(connection));
+    let base = paths.state.join(FOLDER);
+    // Its first browser's, and each of its sessions' (`<connection>-<session>`).
+    let other = format!("{connection}-");
+    for entry in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key == connection || key.starts_with(&other) {
+            let _ = std::fs::remove_dir_all(base.join(key));
+        }
+    }
 }

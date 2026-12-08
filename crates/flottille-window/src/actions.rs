@@ -762,17 +762,19 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
-    /// Shows the browser of the connection `name` on the screen of its machine, or hides it
-    /// (`connection.show_browser`, #1691).
+    /// Shows the browser `browser` of the connection `name` on the screen of its machine, or
+    /// hides it (`connection.show_browser`, #1691).
     ShowBrowser {
         session: String,
         name: String,
+        browser: String,
         shown: bool,
     },
-    /// Has the daemon look at the browser of the connection `name` again
+    /// Has the daemon look at the browser `browser` of the connection `name` again
     /// (`connection.refresh_browser`): its view is open.
     RefreshBrowser {
         name: String,
+        browser: String,
     },
     /// Ends a subscription of the session's agents, as the agent's own `unsubscribe` does.
     CancelSubscription {
@@ -4384,12 +4386,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         Command::ShowBrowser {
             session,
             name,
+            browser,
             shown,
         } => {
             let refused = match ask_alone(
                 connect,
                 "connection.show_browser",
-                json!({"name": name, "shown": shown}),
+                json!({"name": name, "session": browser, "shown": shown}),
                 bounds.quick,
             ) {
                 Ok(Ok(_)) => None,
@@ -4397,11 +4400,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::BrowserShown { session, refused }
         }
-        Command::RefreshBrowser { name } => {
+        Command::RefreshBrowser { name, browser } => {
             let _ = ask_alone(
                 connect,
                 "connection.refresh_browser",
-                json!({"name": name}),
+                json!({"name": name, "session": browser}),
                 bounds.quick,
             );
             Outcome::BrowserRefreshed

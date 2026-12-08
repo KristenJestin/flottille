@@ -120,7 +120,9 @@ fn main() {
     let named = |suffix: &str| {
         let dir = std::env::var("FLOTTILLE_FAKE_MCP_DIR").ok()?;
         let cwd = std::env::current_dir().ok()?;
-        let connection = cwd.file_name()?.to_string_lossy().into_owned();
+        // A session's browser runs in `<connection>-<session>`: a connection's name has no `-`.
+        let folder = cwd.file_name()?.to_string_lossy().into_owned();
+        let connection = folder.split('-').next().unwrap_or_default().to_owned();
         Some(format!("{dir}/{connection}-{suffix}"))
     };
     let script_path = option("--script")

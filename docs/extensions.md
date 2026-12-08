@@ -1628,9 +1628,22 @@ the browser itself.
   browser runs, so no login either. **What remains** (measured, #1609): the secret is not tied to a host in
   Playwright, so a page that navigates between the origin check and the fill could still receive
   it; the window is the time of one call. A secret tied to an origin is asked upstream.
-- **Several browsers, a card each.** Playwright's `browser_tabs` with `isolatedContext` opens a
-  tab of another context in the same browser, which shares its mode; a browser of its own is a
-  connection of its own, with its own profile and card, its own Show and Hide.
+- **Several browsers, a card each** (#1718 §5). Every action of the connection, and `login`, takes
+  **`session`**, Flottille's own argument (checked and removed before the server's schema check,
+  as `headed`): a name of the agent's choice (lower-case letters, digits and `_`, 32 at most), each
+  a browser of its own, opened at its first action; left out, the connection's first browser
+  (`default`). Each session is **a Playwright MCP server of its own**, started with the same
+  command and checks as the first, on its own folders, named `<connection>-<session>` (a
+  connection's name has no `-`): its profile (`browsers/<connection>-<session>/profile`), its
+  vault folder (its socket, its runtime and temporary folders, its output, a login's pipe) and its
+  display folder. It has its own turn (its calls run one at a time, beside the other browsers'),
+  its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop,
+  and its own login: `login {entry, session}` restarts that session's server with the secret and
+  signs in that browser alone, its profile keeping the sign-in. The connection's stop, its edit,
+  its removal and the daemon's stop end every session; its removal takes their folders. Chosen
+  over `browser_tabs` with `isolatedContext` inside one server: those contexts share one Chrome,
+  so its mode (one Show/Hide for all), and live in its memory, so a login's restart or a switch of
+  one would drop the others' pages and sign-ins.
 
 **Its browser ends with its server.** Chrome is the server's child, launched on a pipe: it ends with
 the server (stopped, idle, cut off), and the server ends with Flottille's stop of the connection

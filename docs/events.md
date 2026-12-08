@@ -303,6 +303,7 @@ when the user did it.
 |---|---|
 | `agent` | The agent whose conversation says it. |
 | `name` | The connection's. |
+| `session` | Which of its browsers: `default`, its first, or the session an agent named. |
 | `by` | `user` or `agent`. |
 | `asked` | Whether it was asked to be shown (a switch). |
 | `shown` | Whether it is shown now. |

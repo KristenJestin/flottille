@@ -451,6 +451,58 @@ fn each_open_browser_has_its_own_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn each_browser_has_its_own_card_and_switch(cx: &mut TestAppContext) {
+    // Two browsers of one connection, the second a session the agent named: a card each, its
+    // own state and its own Show, which switches that browser alone.
+    let (user, _wayland) = user();
+    let (id, mcp) = browsing(&user);
+    open_page(&mcp);
+    let (shell, cx) = window(&user, cx);
+    let shown = open(&shell, cx, &id);
+    until(&shell, cx, "the card", |cx| cards(&shown, cx).len() == 1);
+    act(
+        &mcp,
+        "browser_navigate",
+        json!({"url": "https://shop.example.com/", "session": "second"}),
+    );
+    until(&shell, cx, "a second card unfolds", |cx| {
+        cards(&shown, cx).len() == 2
+    });
+    settle(cx);
+    const SECOND: &str = "browser/second";
+    assert!(present(cx, &format!("browser-card-{CARD}")));
+    assert!(present(cx, &format!("browser-card-{SECOND}")));
+    for card in [CARD, SECOND] {
+        assert_eq!(label(cx, format!("browser-toggle-{card}")).unwrap(), "Show");
+        assert_eq!(
+            label(cx, format!("browser-state-{card}")).unwrap(),
+            "headless"
+        );
+    }
+    cx.update(|window, cx| window.click(format!("browser-toggle-{SECOND}"), cx));
+    until(&shell, cx, "the second card says shown", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .any(|card| card.session == "second" && card.shown == Some(true))
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, format!("browser-state-{SECOND}")).unwrap(),
+        "shown"
+    );
+    assert_eq!(
+        label(cx, format!("browser-state-{CARD}")).unwrap(),
+        "headless"
+    );
+    cx.update(|window, cx| window.click(format!("browser-toggle-{SECOND}"), cx));
+    until(&shell, cx, "the second card says headless", |cx| {
+        cards(&shown, cx)
+            .iter()
+            .any(|card| card.session == "second" && card.shown == Some(false))
+    });
+}
+
+#[gpui_kit::test]
 fn the_toggle_says_its_switch_runs(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
     let (id, mcp) = browsing(&user);
