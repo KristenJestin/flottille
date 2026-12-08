@@ -13,6 +13,7 @@ pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
+pub mod views;
 
 pub use oauth::Waiting as SignInWaiting;
 
@@ -2455,6 +2456,14 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             "connection.accept" => accept(&daemon, params).await,
             "connection.login" => login(&daemon, params).await,
             "connection.share" => share(&daemon, params).await,
+            "connection.browsers" => Ok(views::list(&daemon, &params)),
+            "connection.show_browser" => show_browser(&daemon, &params).await,
+            "connection.refresh_browser" => named(&params).map(|name| {
+                // The look runs beside the answer: the window draws the card when it changes.
+                let daemon = daemon.clone();
+                tokio::spawn(async move { client::refresh(&daemon, &name).await });
+                json!({})
+            }),
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
                 requests::widened(&daemon, &method, &params).await
@@ -2477,6 +2486,18 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
         }
         answered
     })
+}
+
+/// `connection.show_browser {name, shown}`: the user shows the browser of the connection, or
+/// hides it (#1691).
+async fn show_browser(daemon: &Arc<Daemon>, params: &Value) -> std::result::Result<Value, Failure> {
+    let name = named(params)?;
+    let shown = params["shown"]
+        .as_bool()
+        .ok_or_else(|| Failure::refused("`shown` is required: true shows it, false hides it"))?;
+    client::show(daemon, &name, shown)
+        .await
+        .map_err(Failure::refused)
 }
 
 fn named(params: &Value) -> std::result::Result<String, Failure> {

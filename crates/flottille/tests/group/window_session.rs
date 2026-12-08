@@ -17,6 +17,8 @@ mod remote;
 mod window;
 #[path = "../window_about_all_machines.rs"]
 mod window_about_all_machines;
+#[path = "../window_browser.rs"]
+mod window_browser;
 #[path = "../window_cards.rs"]
 mod window_cards;
 #[path = "../window_commit_checks.rs"]
@@ -41,6 +43,8 @@ mod window_new_session_page;
 mod window_pilot_leads;
 #[path = "../window_questions.rs"]
 mod window_questions;
+#[path = "../window_remote_browser.rs"]
+mod window_remote_browser;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]

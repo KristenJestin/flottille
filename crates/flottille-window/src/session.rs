@@ -54,6 +54,7 @@ use crate::actions::{
     Answer, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
+use crate::browsers::{BrowserCard, BrowserList};
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
@@ -466,6 +467,11 @@ struct Watch {
     vault_asks: Vec<VaultAsk>,
     /// The decisions answered from here, before its link reads them.
     decisions: HashMap<u64, String>,
+    /// A child of the tree, not a session it leads: the browsers it drives there are the page's,
+    /// as a child's of this machine are (#1691).
+    child: bool,
+    /// The browsers its tree drives there that are open.
+    browsers: Vec<crate::browsers::BrowserCard>,
 }
 
 /// Where a request was asked: on the machine of the page, or on another one (`None`: this one),
@@ -575,6 +581,8 @@ pub struct SessionPage {
     shared: HashMap<RequestKey, usize>,
     /// The launches of other machines of its tree, by their row's key, whose requests it holds.
     watches: HashMap<String, Watch>,
+    /// The browsers of the page's own machine its agents drive (#1691).
+    own_browsers: Vec<crate::browsers::BrowserCard>,
     /// Those whose link is being made.
     opening_watches: HashSet<String>,
     /// How many pages of the shown agent's conversation are read, from its end.
@@ -791,6 +799,7 @@ impl SessionPage {
             decisions: HashMap::new(),
             shared: HashMap::new(),
             watches: HashMap::new(),
+            own_browsers: Vec::new(),
             opening_watches: HashSet::new(),
             pages: 1,
             read: false,
@@ -1211,6 +1220,11 @@ impl SessionPage {
     /// The rail's Subscriptions section.
     pub fn subscriptions(&self, cx: &gpui_kit::App) -> Entity<SubscriptionList> {
         self.rail.read(cx).subscriptions.clone()
+    }
+
+    /// The rail's Browser section (#1691).
+    pub fn browsers(&self, cx: &gpui_kit::App) -> Entity<BrowserList> {
+        self.rail.read(cx).browsers.clone()
     }
 
     /// The rail's Write access section.
@@ -1763,6 +1777,42 @@ impl SessionPage {
             },
             cx,
         );
+    }
+
+    /// The user shows a browser of the session's agents, or hides it: the daemon of its machine
+    /// starts it again in that mode, and the card follows its event.
+    pub fn show_browser(&mut self, card: &BrowserCard, shown: bool, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.failed(None, cx));
+        let command = Command::ShowBrowser {
+            session: self.opened.id.clone(),
+            name: card.name.clone(),
+            shown,
+        };
+        self.perform_for(card, command, cx);
+    }
+
+    /// The daemon of its machine looks at a browser again: its view is open while it is shown.
+    pub fn refresh_browser(&mut self, card: &BrowserCard, cx: &mut Context<Self>) {
+        let command = Command::RefreshBrowser {
+            name: card.name.clone(),
+        };
+        self.perform_for(card, command, cx);
+    }
+
+    /// `command` asked of the machine of the browser of `card`: the page's own, or that of the
+    /// launch of the tree it is read from.
+    fn perform_for(&self, card: &BrowserCard, command: Command, cx: &mut Context<Self>) {
+        match card.via.as_ref().and_then(|key| self.watches.get(key)) {
+            Some(watch) => watch.asks.send(command),
+            None => self.perform(command, cx),
+        }
+    }
+
+    /// What the daemon answered to Show or Hide: the section says why when it refused.
+    pub fn browser_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.answered(refused, cx));
     }
 
     /// The user cancels a subscription: the daemon ends it, and the list follows its event.
@@ -2348,6 +2398,10 @@ impl SessionPage {
                 let list = self.subscriptions(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
             }
+            SessionUpdate::Browsers(cards) => {
+                self.own_browsers = cards;
+                self.sync_browsers(cx);
+            }
             SessionUpdate::Leaves(rows) => {
                 let list = self.leaves(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
@@ -2385,9 +2439,31 @@ impl SessionPage {
                 watch.requests = requests.into_iter().map(|r| (r.number, r)).collect();
             }
             SessionUpdate::VaultAsks(asks) => watch.vault_asks = asks,
+            SessionUpdate::Browsers(cards) => {
+                watch.browsers = cards;
+                self.sync_browsers(cx);
+                return;
+            }
             _ => return,
         }
         self.refresh_conversation(cx);
+    }
+
+    /// The rail's Browser section: the browsers of the page's own machine, and those the children
+    /// of its tree on other machines drive there, each marked with where it is asked (`via`).
+    fn sync_browsers(&mut self, cx: &mut Context<Self>) {
+        let mut cards = self.own_browsers.clone();
+        let mut watched: Vec<(&String, &Watch)> =
+            self.watches.iter().filter(|(_, w)| w.child).collect();
+        watched.sort_by_key(|(key, _)| key.as_str());
+        for (key, watch) in watched {
+            cards.extend(watch.browsers.iter().cloned().map(|mut card| {
+                card.via = Some(key.clone());
+                card
+            }));
+        }
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.set(cards, cx));
     }
 
     /// Keeps a link to each launch of another machine of the tree while the page is open, and
@@ -2400,6 +2476,7 @@ impl SessionPage {
             .retain(|key, _| wanted.iter().any(|remote| &remote.key == key));
         if self.watches.len() != before {
             self.refresh_conversation(cx);
+            self.sync_browsers(cx);
         }
         let missing: Vec<crate::model::RemoteAgent> = wanted
             .into_iter()
@@ -2439,6 +2516,8 @@ impl SessionPage {
                     requests: HashMap::new(),
                     vault_asks: Vec::new(),
                     decisions: HashMap::new(),
+                    child: remote.kind == "child",
+                    browsers: Vec::new(),
                 };
                 this.watches.insert(remote.key.clone(), watch);
             }
@@ -9134,6 +9213,8 @@ pub struct SessionRail {
     commands: Entity<CommandList>,
     /// What the agents of the session's tree wait for outside Flottille.
     subscriptions: Entity<SubscriptionList>,
+    /// The browsers its agents drive (#1691).
+    browsers: Entity<BrowserList>,
     /// The leaves that let the session write to another, or another to write to it.
     leaves: Entity<LeaveList>,
     /// The rules of the gate the user lifted for the session.
@@ -9186,6 +9267,7 @@ impl SessionRail {
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
+        let browsers = cx.new(|_| BrowserList::new(page.clone()));
         let leaves = cx.new(|_| LeaveList::new(page.clone(), root.clone()));
         let exceptions = cx.new(|_| ExceptionList::new(page.clone(), root.clone()));
         let waiting = cx.new(|cx| Waiting::new(page.clone(), cx));
@@ -9193,6 +9275,7 @@ impl SessionRail {
             page,
             commands,
             subscriptions,
+            browsers,
             leaves,
             exceptions,
             waiting,
@@ -11506,6 +11589,7 @@ impl Render for SessionRail {
                     .flex()
                     .flex_col()
                     .child(agents)
+                    .child(self.browsers.clone())
                     .child(workspace)
                     .child(self.subscriptions.clone())
                     .child(self.leaves.clone())

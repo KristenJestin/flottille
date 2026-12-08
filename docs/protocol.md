@@ -189,6 +189,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `connection.share_entry` | drive |
 | `connection.bind_entry` | drive |
 | `connection.share` | drive |
+| `connection.browsers` | read |
+| `connection.show_browser` | drive |
+| `connection.refresh_browser` | read |
 | `spec.new` | drive |
 | `spec.from_ticket` | drive |
 | `spec.answer` | drive |
@@ -1134,6 +1137,27 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   one that waited. `unavailable` when the server asks for no sign-in, publishes no metadata, or
   its authorization server cannot be used (no PKCE `S256`, no way to get a client id); `refused`
   for a command.
+- `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
+  `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
+  when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
+  changed_at, why, lost, agents, roots}]}`, one per session of agent-browser's open in a
+  connection's browser (`session` `default` for the server's own). `picture` is a small JPEG in
+  base64 the daemon took through the server (`null` until one is, and for a session of its own),
+  `why` what it followed (`after click`), `lost` what the last switch between shown and headless
+  did not carry across. Each root's line of `agent.list` says how many are open for its session
+  (`browsers`).
+- `connection.show_browser {name, shown}` shows the browser of the connection on the screen of
+  the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
+  agent's `headed` does, this visit's session cookies and storage carried across by the daemon
+  alone and the page it was on opened again; its agents are told. The server's own browser alone:
+  a session of its own is not switched. `refused` when the connection has no browser open, when
+  its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
+  (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
+  when the switch closed it and could not start it again (said closed). Answers `{name, shown}`.
+- `connection.refresh_browser {name}` has the daemon look at the connection's browser again (its
+  title, its address, its picture) while its server runs and no call holds it, as the window does
+  every 2 seconds while a browser's view is open; it answers at once, and the card's change comes
+  as `connection.browser`.
 - `connection.share {name, machine, entries?}` sends the `https://` connection `name` to the user's
   machine `machine`, a runner, with the vault entries `entries` it names (`docs/remote.md`,
   "Connections"): served only as a request the user's device signed for this machine, as

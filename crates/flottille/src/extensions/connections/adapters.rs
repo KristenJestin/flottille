@@ -1349,6 +1349,11 @@ const BROWSERS_FILES: [(&str, &str); 2] = [
     ("AGENT_BROWSER_DOWNLOAD_PATH", "downloads"),
 ];
 
+/// The folder agent-browser writes the screenshots of the browser of the vault folder `vault` to.
+pub(super) fn screenshots(vault: &Path) -> PathBuf {
+    vault.join(BROWSERS_FILES[0].1)
+}
+
 /// The folder `name` of the vault folder, made the user's alone: the temporary folder of
 /// agent-browser and its Chrome, where agent-browser makes Chrome's profile
 /// (`agent-browser-chrome-…`: cookies, Local Storage, History, and the `Preferences` that name a
@@ -1418,6 +1423,8 @@ pub fn swept_at_start(paths: &flottille_core::paths::Paths) {
         for name in [TOKEN_FILE, WHY_FILE, PLUGIN_SOCKET] {
             let _ = std::fs::remove_file(vault.join(name));
         }
+        // A visit's state a switch saved, left by a daemon that died before it loaded it.
+        super::client::states_swept(&vault);
         // No browser left to close (`left`), whose `close` would empty it: what is there is a
         // profile no browser uses, a Chrome that crashed left it.
         let no_browser = sockets_in(&vault)
@@ -1541,9 +1548,11 @@ fn emptied_files(vault: &Path) {
 /// agent-browser's (`program`, run in `folder`) to start in: why not where none can be made. A
 /// browser that answers on the socket folder from outside it (started by a server that ran
 /// without one, or in one whose holder was killed) is closed first: a login would fill it, and a
-/// call of the server's would use it.
+/// call of the server's would use it. The cards of the connection `name` go with them, unwatched
+/// first: Flottille closed them, not the user.
 pub async fn network(
     daemon: &Daemon,
+    name: &str,
     program: &[String],
     folder: &Path,
     vault: &crate::display::Folder,
@@ -1557,6 +1566,7 @@ pub async fn network(
         }
     };
     if !outside(&network, vault).await.is_empty() {
+        super::client::closed_outside(daemon, name);
         closed_in(daemon, program, folder, vault, Some(&network), true).await;
     }
     Ok(network)
@@ -1788,7 +1798,7 @@ pub async fn perform(
         // Never in a browser any run reaches: its DevTools, with no token, reads the password
         // filled and every cookie.
         let made = match super::client::vault_of(daemon, name) {
-            Ok(vault) => network(daemon, &program, &folder(daemon, name), &vault)
+            Ok(vault) => network(daemon, name, &program, &folder(daemon, name), &vault)
                 .await
                 .map(|network| (network, vault)),
             Err(why) => Err(why),
@@ -1846,12 +1856,22 @@ pub async fn perform(
 /// The sessions of agent-browser's open in the browser of the vault folder `vault`, sorted: the
 /// name of each socket of its socket folder that answers, as agent-browser names its daemon's
 /// socket after its session.
-async fn sessions(vault: &Path) -> Vec<String> {
+pub(super) async fn sessions(vault: &Path) -> Vec<String> {
     let Some(sockets) = sockets_in(vault) else {
         return Vec::new();
     };
     // Each socket is connected to, which blocks: on a thread of its own.
     tokio::task::spawn_blocking(move || network::sessions(&sockets))
+        .await
+        .unwrap_or_default()
+}
+
+/// `sessions`, each with what its socket says of its browser (`network::Session`).
+pub(super) async fn session_states(vault: &Path) -> Vec<(String, network::Session)> {
+    let Some(sockets) = sockets_in(vault) else {
+        return Vec::new();
+    };
+    tokio::task::spawn_blocking(move || network::session_states(&sockets))
         .await
         .unwrap_or_default()
 }
@@ -1893,7 +1913,7 @@ fn at_turn(pin: Option<&Listing>) -> Result<(), String> {
 
 /// `text` as a web address (`http` or `https`, with a host), written as the URL parser writes
 /// it: never a word agent-browser reads as an option, nor a scheme the page runs.
-fn web_address(text: &str) -> Option<String> {
+pub(super) fn web_address(text: &str) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then(|| url.to_string())
 }

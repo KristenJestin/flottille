@@ -457,6 +457,8 @@ pub struct Session {
     pub created_at: u64,
     /// How many commands the agents of its tree run now.
     pub commands: usize,
+    /// How many browsers its agents drive are open (#1691): a globe on its row.
+    pub browsers: usize,
     /// The agent that started it for the user, by the name it goes by: `None` for a session the
     /// user started. Its title stays the first line of its brief.
     pub started_by: Option<String>,
@@ -1277,6 +1279,8 @@ pub(crate) const PAUSED: &str = "paused, resumes when you write";
 #[derive(Default)]
 struct Carried {
     place: Option<String>,
+    /// The browsers its agents drive that are open, as its root's line says.
+    browsers: usize,
     runs: String,
     subject: Option<Subject>,
     run_red: bool,
@@ -1351,6 +1355,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
             .blocked
             .map(|blocked| (blocked, session.mark_said, session.waits)),
         place: session.place,
+        browsers: session.browsers,
         runs: session.runs,
         subject: session.subject,
         run_red: session.run_red,
@@ -1609,6 +1614,7 @@ impl Snapshot {
                     ended_at: agent["ended_at"].as_u64().unwrap_or(active_at),
                     created_at: number(agent, "created_at"),
                     commands: commands_of("root", &id),
+                    browsers: agent["browsers"].as_u64().unwrap_or(0) as usize,
                     started_by: agent["launched_by"].as_str().map(|by| across(agent, by)),
                     led_by: match &led_across {
                         Some((machine, lead)) => Some(format!("agent {lead} of {machine}")),
@@ -1928,6 +1934,7 @@ impl Snapshot {
                 ended_at: launched.heard_at.unwrap_or(launched.at),
                 created_at: launched.at,
                 commands: 0,
+                browsers: there.browsers,
                 started_by: None,
                 led_by: Some(pilot.title.clone()),
                 runs: there.runs,
@@ -2054,6 +2061,7 @@ impl Snapshot {
                     ended_at: session.exchanged_at,
                     created_at: session.created_at,
                     commands: 0,
+                    browsers: there.browsers,
                     started_by: None,
                     led_by: None,
                     runs: there.runs,

@@ -20,6 +20,7 @@ use flottille_protocol::Event;
 use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
+use crate::browsers::BrowserCard;
 use crate::conversation::{VaultAsk, one_line};
 use crate::exceptions::ExceptionRow;
 use crate::leaves::LeaveRow;
@@ -573,6 +574,8 @@ pub enum SessionUpdate {
     Exceptions(Vec<ExceptionRow>),
     /// The root's session refused a model or an effort the user changed to, with why.
     OptionsRefused(String),
+    /// The browsers its agents drive that are open (`connection.browsers`, #1691).
+    Browsers(Vec<BrowserCard>),
 }
 
 /// Where the session works.
@@ -900,6 +903,7 @@ struct Stale {
     subscriptions: bool,
     leaves: bool,
     exceptions: bool,
+    browsers: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -979,6 +983,11 @@ impl Link {
         if !self.conversation_only || self.requests_only {
             self.read_requests(&mut conn, &tree)?;
         }
+        // A launch of the tree on another machine: the browsers its agents drive there are the
+        // page's when it is a child, as a child's of the page's machine are (#1691).
+        if self.requests_only {
+            self.read_browsers(&mut conn)?;
+        }
         if !resume.read && !self.requests_only {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
@@ -994,6 +1003,7 @@ impl Link {
         let mut followed = self.read_subscriptions(&mut conn)?;
         self.read_leaves(&mut conn)?;
         self.read_exceptions(&mut conn)?;
+        self.read_browsers(&mut conn)?;
         let mut running = self.read_commands(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -1029,6 +1039,9 @@ impl Link {
                 }
                 if stale.exceptions {
                     self.read_exceptions(&mut conn)?;
+                }
+                if stale.browsers {
+                    self.read_browsers(&mut conn)?;
                 }
                 let due = running && Instant::now() >= next_commands;
                 if stale.commands || due {
@@ -1075,6 +1088,11 @@ impl Link {
             // following says the session waits for (#1305).
             if request_of_a_followed(name, data, &followed) {
                 stale.subscriptions = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            // A browser of the session's agents opened, changed or closed: it names their roots.
+            if self.browser_of_its_tree(name, data) {
+                stale.browsers = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
             // The tree's exceptions are listed, and each goes with the end of its session.
@@ -1154,6 +1172,7 @@ impl Link {
     ) -> Result<(), String> {
         let mut stale = None;
         let mut requests = false;
+        let mut browsers = false;
         loop {
             if self.stopped() {
                 return Ok(());
@@ -1165,6 +1184,9 @@ impl Link {
                 }
                 if std::mem::take(&mut requests) {
                     self.read_requests(conn, &tree)?;
+                }
+                if std::mem::take(&mut browsers) {
+                    self.read_browsers(conn)?;
                 }
                 continue;
             };
@@ -1181,7 +1203,9 @@ impl Link {
                         "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
                     ));
             requests |= approval;
-            if TREE_EVENTS.contains(&name) || approval {
+            let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
+            browsers |= browser;
+            if TREE_EVENTS.contains(&name) || approval || browser {
                 stale.get_or_insert_with(Instant::now);
             }
             if agent == self.shown
@@ -1373,6 +1397,31 @@ impl Link {
             .map(ExceptionRow::of)
             .collect();
         self.send(SessionUpdate::Exceptions(rows));
+        Ok(())
+    }
+
+    /// Whether the event `name` is a browser of the session's agents that opened, changed or
+    /// closed: it names their roots.
+    fn browser_of_its_tree(&self, name: &str, data: &Value) -> bool {
+        name == "connection.browser"
+            && data["roots"]
+                .as_array()
+                .is_some_and(|roots| roots.iter().any(|root| root == self.root.as_str()))
+    }
+
+    /// The browsers the session's agents drive, sent. A daemon whose Connections are off answers
+    /// none, which is no error of the connection.
+    fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {
+        let cards = match conn.ask("connection.browsers", json!({"tree": self.root}))? {
+            Ok(answer) => answer["browsers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(BrowserCard::of)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        self.send(SessionUpdate::Browsers(cards));
         Ok(())
     }
 

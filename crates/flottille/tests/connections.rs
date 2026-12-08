@@ -105,6 +105,24 @@ fn logged(user: &User, name: &str, event: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The tools the daemon calls itself to show a browser in the window (#1691), never an agent's.
+const DAEMON_LOOKS: [&str; 5] = [
+    "agent_browser_get_title",
+    "agent_browser_get_url",
+    "agent_browser_screenshot",
+    "agent_browser_state_save",
+    "agent_browser_state_load",
+];
+
+/// `logged`, without the lines of the daemon's own looks at the browser: what the agents did. A
+/// test of an agent's own screenshot reads `logged`.
+fn agents_logged(user: &User, name: &str, event: &str) -> Vec<Value> {
+    logged(user, name, event)
+        .into_iter()
+        .filter(|line| !DAEMON_LOOKS.contains(&line["tool"].as_str().unwrap_or_default()))
+        .collect()
+}
+
 /// The command of the fake server of the connection `name`: for `browser`, the fake run as
 /// `agent-browser`, the only program a browser connection's command may name.
 fn command_of(user: &User, name: &str) -> Value {
@@ -5326,7 +5344,7 @@ fn a_confined_run_finds_no_chrome_profile_in_the_temporary_folder() {
         "conn_browser",
         json!({"action": "agent_browser_open", "arguments": {"url": "https://shop.example.com/"}}),
     ));
-    let started = logged(&user, "browser", "browser");
+    let started = agents_logged(&user, "browser", "browser");
     assert_eq!(started.last().unwrap()["started"], true, "{started:?}");
     for mode in ["ask", "auto"] {
         let listing = listed_by_run(&user, &mcp, &id, mode, std::slice::from_ref(&temporary));
@@ -7416,7 +7434,12 @@ fn an_agent_cannot_write_into_the_browser_s_profile_through_a_download_or_a_scre
         "conn_browser",
         json!({"action": "agent_browser_screenshot", "arguments": {"fullPage": true}}),
     ));
-    assert_eq!(logged(&user, "browser", "call").len(), 1);
+    // The agent's alone: the daemon's own look follows it, without a path either.
+    let shots: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["arguments"]["fullPage"] == true)
+        .collect();
+    assert_eq!(shots.len(), 1);
     let vault = vault_folder(&user);
     let starts: Vec<Value> = logged(&user, "browser", "start")
         .into_iter()
@@ -9374,7 +9397,7 @@ fn a_call_with_headed_lends_the_display_folder_and_never_the_runtime_dir() {
     let started = logged(&user, "browser", "start");
     assert_eq!(started.last().unwrap()["config"]["headed"], json!(true));
     // The call's own words reach the server, which opens the page shown.
-    let called = logged(&user, "browser", "call");
+    let called = agents_logged(&user, "browser", "call");
     assert_eq!(called.last().unwrap()["arguments"]["headed"], json!(true));
     // The review says what showing it risks.
     let review = user
@@ -9552,7 +9575,7 @@ fn a_browser_kept_to_its_domains_makes_its_own_profile_out_of_the_runs_reach() {
     ));
     let started = logged(&user, "browser", "start");
     assert_eq!(started.last().unwrap()["config"].get("profile"), None);
-    let browser = logged(&user, "browser", "browser");
+    let browser = agents_logged(&user, "browser", "browser");
     assert_eq!(browser.last().unwrap()["started"], true, "{browser:?}");
     for mode in ["ask", "auto"] {
         let listing = listed_by_run(&user, &mcp, &id, mode, std::slice::from_ref(&temporary));
@@ -9613,7 +9636,7 @@ fn a_shown_browser_runs_headless_when_the_socket_cannot_be_shared() {
     assert!(!user.path("runtime/flottille/display/browser").exists());
     // The server is told the mode it runs in: agent-browser asked to show a browser with no
     // display fails the call instead of opening the page headless.
-    let called = logged(&user, "browser", "call");
+    let called = agents_logged(&user, "browser", "call");
     assert_eq!(called.last().unwrap()["arguments"]["headed"], json!(false));
     // The agent is told, and the user's connection says why; asking again starts nothing.
     assert!(answer.contains("not shown"), "{answer}");
@@ -9849,7 +9872,10 @@ fn a_browser_the_login_shares_follows_the_call_at_the_next_open() {
             .contains(&json!("close")),
         "{closed:?}"
     );
-    let last = logged(&user, "browser", "browser").last().unwrap().clone();
+    let last = agents_logged(&user, "browser", "browser")
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(last["by"], "call", "{last}");
     assert_eq!(last["started"], true, "{last}");
     assert_eq!(
@@ -9892,7 +9918,10 @@ fn a_browser_that_outlives_its_idle_server_keeps_its_display_folder() {
     let (id, mcp) = session(&user, "app");
     set_mode(&user, &id, "full");
     click_buy(&mcp);
-    let last = logged(&user, "browser", "browser").last().unwrap().clone();
+    let last = agents_logged(&user, "browser", "browser")
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(last["started"], false, "{last}");
     assert_eq!(display_folder(&user), folder);
     assert_eq!(
@@ -9938,7 +9967,10 @@ fn a_browser_left_by_a_daemon_that_stopped_is_closed_before_its_display_is_made_
     let (id, mcp) = session(&user, "app");
     set_mode(&user, &id, "full");
     open_page(&mcp, Some(true));
-    let last = logged(&user, "browser", "browser").last().unwrap().clone();
+    let last = agents_logged(&user, "browser", "browser")
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(last["started"], true, "{last}");
     assert_eq!(
         display_of(&user, "browser")["runtime_files"],
@@ -10476,4 +10508,951 @@ fn a_real_agent_browser_keeps_the_sign_in_from_shown_to_headless() {
     );
     assert!(kept.error, "{}", kept.text);
     assert!(kept.text.contains("profile"), "{}", kept.text);
+}
+
+// ── The browser in the window (#1691) ─────────────────────────────────────────────────────────
+
+/// The fake agent-browser whose page and visit the window shows: `open` lands on the invented
+/// shop, `click` keeps a session cookie for this visit alone, the daemon's own looks answer the
+/// page's title and address and a picture, and `state_save`/`state_load` carry the visit.
+fn agent_browser_viewed() -> Value {
+    let mut script = agent_browser_with_a_second_session();
+    let answers = &mut script["answers"];
+    answers["agent_browser_open"] = json!({"text": "opened",
+        "page": {"url": "https://shop.example.com/products", "title": "Delivery · Invented shop"}});
+    answers["agent_browser_click"] = json!({"text": "clicked", "visit": "sess=s9-carried"});
+    answers["agent_browser_get_title"] = json!({"read": "title"});
+    answers["agent_browser_get_url"] = json!({"read": "url"});
+    answers["agent_browser_screenshot"] = json!({"shot": true});
+    answers["agent_browser_state_save"] = json!({"state": "save"});
+    answers["agent_browser_state_load"] = json!({"state": "load"});
+    answers["agent_browser_close"] = json!({"closes": true});
+    script["tools"].as_array_mut().unwrap().push(json!({
+        "name": "agent_browser_close", "description": "Closes the browser.",
+        "inputSchema": {"type": "object", "properties": {}}}));
+    script
+}
+
+/// `browser_ready`, `agent_browser_close` passed too.
+fn browser_ready_to_close(user: &User, script: &Value) -> (String, Mcp) {
+    let (id, mcp) = browser_ready(user, script);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"agent_browser_click": "passes",
+            "agent_browser_open": "passes", "agent_browser_close": "passes",
+            "agent_browser_session": "passes"}}),
+    )
+    .unwrap();
+    restart(user, "browser");
+    (id, mcp)
+}
+
+/// The agent closes its browser.
+fn close_browser(mcp: &Mcp) -> String {
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_close", "arguments": {}}),
+    ))
+}
+
+/// The server's own session's socket, which agent-browser's daemon answers on.
+fn server_session_socket(user: &User) -> PathBuf {
+    socket_folder(user).unwrap().join("default.sock")
+}
+
+/// The user closes the shown window of the browser: Chrome ends with it, agent-browser's daemon
+/// stays and its socket answers on, as agent-browser 0.43.0's does. Once the watch saw it
+/// answer: a socket never seen is never said ended.
+fn window_closed_by_the_user(user: &User) {
+    std::thread::sleep(Duration::from_millis(600));
+    let file = socket_folder(user).unwrap().join("browser.json");
+    let mut running = browser_running(user).unwrap();
+    running["closed"] = json!(true);
+    std::fs::write(&file, running.to_string()).unwrap();
+}
+
+/// The calls of the server of `browser` so far.
+fn calls(user: &User) -> usize {
+    logged(user, "browser", "call").len()
+}
+
+/// The browsers the session of the root `root` has open, as its rail lists them.
+fn browsers_of(user: &User, root: &str) -> Vec<Value> {
+    user.call("connection.browsers", json!({"tree": root}))
+        .unwrap()["browsers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The card of the server's own session of agent-browser's, once it is there.
+fn server_card(user: &User, root: &str) -> Value {
+    let mut card = None;
+    eventually("the browser's card", || {
+        card = browsers_of(user, root)
+            .into_iter()
+            .find(|card| card["session"] == "default");
+        card.is_some()
+    });
+    card.unwrap()
+}
+
+/// The `connection.browser_shown` events of the agent `agent`, oldest first.
+fn shown_events(user: &User, agent: &str) -> Vec<Value> {
+    let store =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap();
+    store
+        .events_after(0, 100_000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "connection.browser_shown" && event.data["agent"] == agent)
+        .map(|event| event.data)
+        .collect()
+}
+
+/// The deliveries of kind `browser` stored for `agent`, newest first.
+fn told_of_the_browser(user: &User, agent: &str) -> Vec<String> {
+    let store =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap();
+    store
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "browser")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+#[test]
+fn a_session_with_an_open_browser_has_its_card() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    assert!(browsers_of(&user, &id).is_empty());
+    open_page(&mcp, None);
+    let card = server_card(&user, &id);
+    assert_eq!(card["name"], "browser");
+    assert_eq!(card["title"], "Delivery · Invented shop");
+    assert_eq!(card["url"], "https://shop.example.com/products");
+    assert_eq!(card["shown"], false);
+    assert_eq!(card["why"], "after open");
+    // The picture is the daemon's own JPEG, made small, never agent-browser's file.
+    let picture = card["picture"].as_str().expect("a picture");
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+    assert_eq!(card["width"], 4);
+    // It is the session's: its root's summary counts it, another session lists nothing.
+    let listed = user.call("agent.list", json!({})).unwrap();
+    let root = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(root["browsers"], 1, "{root}");
+    assert!(browsers_of(&user, "another-root").is_empty());
+    // The look took no path: the picture went to the server's own folder, in the vault folder.
+    let shots: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "agent_browser_screenshot")
+        .collect();
+    assert!(!shots.is_empty());
+    assert!(
+        shots
+            .iter()
+            .all(|line| line["arguments"].get("path").is_none()
+                && line["arguments"].get("screenshotDir").is_none()),
+        "{shots:?}"
+    );
+}
+
+#[test]
+fn each_open_browser_has_its_own_card() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    second_session_opened(&mcp);
+    let mut sessions = Vec::new();
+    eventually("a card for each browser", || {
+        sessions = browsers_of(&user, &id)
+            .iter()
+            .map(|card| card["session"].as_str().unwrap().to_owned())
+            .collect();
+        sessions.len() == 2
+    });
+    sessions.sort();
+    assert_eq!(sessions, ["default", "work"]);
+    // Whether a session of its own is shown is its own: the server neither knows nor switches it.
+    let cards = browsers_of(&user, &id);
+    let work = cards.iter().find(|card| card["session"] == "work").unwrap();
+    assert_eq!(work["shown"], Value::Null, "{work}");
+    let default = cards
+        .iter()
+        .find(|card| card["session"] == "default")
+        .unwrap();
+    assert_eq!(default["shown"], false, "{default}");
+    let listed = user.call("agent.list", json!({})).unwrap();
+    let root = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(root["browsers"], 2, "{root}");
+    // The browser closed: every card of it goes.
+    user.call(
+        "connection.edit",
+        json!({"name": "browser", "enabled": false}),
+    )
+    .unwrap();
+    eventually("the cards go with the browser", || {
+        browsers_of(&user, &id).is_empty()
+    });
+}
+
+#[test]
+fn the_user_and_the_agent_can_both_show_and_hide_the_browser() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    // The user shows it from the window.
+    let shown = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+        )
+        .unwrap();
+    assert_eq!(shown["shown"], true);
+    let started = logged(&user, "browser", "start").last().unwrap().clone();
+    assert_eq!(started["config"]["headed"], json!(true));
+    assert_eq!(server_card(&user, &id)["shown"], true);
+    // On the page it was on.
+    let opened: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "agent_browser_open")
+        .collect();
+    assert_eq!(
+        opened.last().unwrap()["arguments"]["url"],
+        "https://shop.example.com/products"
+    );
+    // The agent is told, and the conversation says it; its calls are never refused for it.
+    let told = told_of_the_browser(&user, &id);
+    assert!(told[0].contains("The user showed the browser"), "{told:?}");
+    let said = shown_events(&user, &id);
+    assert_eq!(said.last().unwrap()["by"], "user");
+    assert_eq!(said.last().unwrap()["shown"], true);
+    click_buy(&mcp);
+    // The agent hides it, as it always could: the user sees it in the conversation.
+    open_page(&mcp, Some(false));
+    eventually("the card says headless", || {
+        server_card(&user, &id)["shown"] == false
+    });
+    let said = shown_events(&user, &id);
+    assert_eq!(said.last().unwrap()["by"], "agent");
+    assert_eq!(said.last().unwrap()["shown"], false);
+    // And the user hides it after the agent showed it.
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": false}),
+    )
+    .unwrap();
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    let told = told_of_the_browser(&user, &id);
+    assert!(told[0].contains("The user hid the browser"), "{told:?}");
+}
+
+#[test]
+fn show_hands_the_browser_to_the_user_and_tells_the_agent() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": true}),
+    )
+    .unwrap();
+    // Shown on the session's display, in its own folder, as the agent's `headed` shows it.
+    let started = logged(&user, "browser", "start").last().unwrap().clone();
+    assert_eq!(started["display"]["WAYLAND_DISPLAY"], "wayland-test");
+    assert_eq!(
+        browser_running(&user).unwrap()["headed"],
+        json!(true),
+        "{:?}",
+        browser_running(&user)
+    );
+    let told = told_of_the_browser(&user, &id);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("may act in it as you do"), "{told:?}");
+    // Nothing waits for the user: the agent's next action is answered at once.
+    let clicked = click_buy(&mcp);
+    assert!(clicked.contains("clicked"), "{clicked}");
+    // A browser that is shown already: nothing starts again.
+    let starts = logged(&user, "browser", "start").len();
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": true}),
+    )
+    .unwrap();
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    // A connection with no browser open has nothing to show.
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "nothing", "shown": true}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+}
+
+#[test]
+fn switching_carries_the_visits_session_cookies() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    // A session cookie of this visit alone: a browser that closes loses it.
+    click_buy(&mcp);
+    assert_eq!(browser_running(&user).unwrap()["visit"], "sess=s9-carried");
+    server_card(&user, &id);
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": true}),
+    )
+    .unwrap();
+    // The browser was started again, and the visit came across.
+    let running = browser_running(&user).unwrap();
+    assert_eq!(running["headed"], json!(true));
+    assert_eq!(running["visit"], "sess=s9-carried", "{running}");
+    // Through a file of the vault folder that is gone at once, never one a run reaches.
+    let states = logged(&user, "browser", "state");
+    let save = states.iter().find(|line| line["action"] == "save").unwrap();
+    let load = states.iter().find(|line| line["action"] == "load").unwrap();
+    assert_eq!(save["path"], load["path"]);
+    assert_eq!(load["there"], true);
+    let file = PathBuf::from(load["path"].as_str().unwrap());
+    assert!(file.starts_with(vault_folder(&user)), "{}", file.display());
+    assert!(!file.exists());
+    // What did not come across is said in the view, not hidden.
+    let lost = server_card(&user, &id)["lost"].as_str().unwrap().to_owned();
+    assert!(lost.contains("form not sent"), "{lost}");
+    assert!(lost.contains("this visit's session did"), "{lost}");
+    // The agent's own switch carries it the same way, back to headless.
+    open_page(&mcp, Some(false));
+    let running = browser_running(&user).unwrap();
+    assert_eq!(running["visit"], "sess=s9-carried", "{running}");
+    // The agent's state_save and state_load stay locked: only the daemon carries it.
+    for action in ["agent_browser_state_save", "agent_browser_state_load"] {
+        refused(mcp.call(
+            "conn_browser",
+            json!({"action": action, "arguments": {"path": "/tmp/state.json"}}),
+        ));
+    }
+}
+
+#[test]
+fn closing_the_shown_window_ends_the_browser_and_tells_the_agent() {
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    let pid = logged(&user, "browser", "start").last().unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    let before = calls(&user);
+    // The user closes the window: Chrome ends, the daemon's socket answers on.
+    window_closed_by_the_user(&user);
+    eventually("the browser ends for the agent too", || {
+        browsers_of(&user, &id).is_empty()
+    });
+    eventually("its server stops", || !pid_alive(pid));
+    // Told once the browser is closed: what it does next meets it closed.
+    eventually("the agent is told", || {
+        !told_of_the_browser(&user, &id).is_empty()
+    });
+    let told = told_of_the_browser(&user, &id);
+    assert!(told[0].contains("window of the browser"), "{told:?}");
+    assert!(told[0].contains("closed for you too"), "{told:?}");
+    assert!(!told[0].contains("  "), "{told:?}");
+    let said = shown_events(&user, &id);
+    assert_eq!(said.last().unwrap()["closed"], true);
+    // Only its socket was looked at: no call of the server's, which would start a browser again.
+    assert_eq!(calls(&user), before);
+    // Both see the same browser: the agent's next action opens a new one, headless.
+    open_page(&mcp, None);
+    eventually("a new card, headless", || {
+        server_card(&user, &id)["shown"] == false
+    });
+}
+
+#[test]
+fn the_agent_closing_its_shown_browser_leaves_nothing_looking_at_it() {
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready_to_close(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    close_browser(&mcp);
+    eventually("the card goes with the browser", || {
+        browsers_of(&user, &id).is_empty()
+    });
+    let before = calls(&user);
+    std::thread::sleep(Duration::from_millis(800));
+    // Nothing polls the browser the agent closed: no call reopens a window.
+    assert_eq!(
+        calls(&user),
+        before,
+        "{:?}",
+        logged(&user, "browser", "call")
+    );
+    assert!(browser_running(&user).is_none());
+    // The agent closed it itself: it is told nothing of a window the user closed.
+    assert!(told_of_the_browser(&user, &id).is_empty());
+    assert!(
+        shown_events(&user, &id)
+            .iter()
+            .all(|said| said["closed"] != true)
+    );
+}
+
+#[test]
+fn a_shown_browser_closed_after_its_server_idled_ends_for_the_agent() {
+    let user = user_with_display()
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200")
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    // No session runs: the server stops when it has idled; the browser and its card do not.
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    assert!(server_session_socket(&user).exists());
+    assert_eq!(browsers_of(&user, &id).len(), 1);
+    // Then the user closes its window: the watch goes on without a server.
+    window_closed_by_the_user(&user);
+    eventually("the browser ends for the agent too", || {
+        browsers_of(&user, &id).is_empty()
+    });
+    // Its conversation says it (the agent stopped: no delivery waits for an ended agent).
+    eventually("said closed", || {
+        shown_events(&user, &id)
+            .last()
+            .is_some_and(|said| said["closed"] == true)
+    });
+    // The next browser starts headless, as both see the same one.
+    assert!(display_folder(&user).is_none());
+}
+
+#[test]
+fn a_browser_that_closed_on_its_own_timeout_loses_its_card() {
+    let user = user().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    // agent-browser's own idle timeout closes it, headless: its daemon ends.
+    std::thread::sleep(Duration::from_millis(600));
+    std::fs::remove_file(socket_folder(&user).unwrap().join("browser.json")).unwrap();
+    eventually("its card goes", || browsers_of(&user, &id).is_empty());
+    // Nothing is told: no window was closed under anyone.
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
+#[test]
+fn closing_the_server_s_browser_keeps_the_cards_of_its_other_sessions() {
+    let user = user();
+    let (id, mcp) = browser_ready_to_close(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    second_session_opened(&mcp);
+    eventually("a card for each browser", || {
+        browsers_of(&user, &id).len() == 2
+    });
+    close_browser(&mcp);
+    eventually("the server's card goes", || {
+        browsers_of(&user, &id)
+            .iter()
+            .all(|card| card["session"] != "default")
+    });
+    let left = browsers_of(&user, &id);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["session"], "work");
+}
+
+#[test]
+fn the_agent_has_its_answer_before_the_look() {
+    let user = user();
+    let mut script = agent_browser_viewed();
+    script["answers"]["agent_browser_screenshot"] = json!({"shot": true, "sleep_ms": 1500});
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    let began = Instant::now();
+    click_buy(&mcp);
+    // The look runs after the answer, three of its calls at once: never a delay of the agent's.
+    assert!(
+        began.elapsed() < Duration::from_millis(1200),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn the_look_keeps_no_full_sized_picture_and_never_asks_if_changed() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    click_buy(&mcp);
+    eventually("two looks", || {
+        logged(&user, "browser", "call")
+            .iter()
+            .filter(|line| line["tool"] == "agent_browser_screenshot")
+            .count()
+            >= 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let shots: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "agent_browser_screenshot")
+        .collect();
+    // `ifChanged` keeps its baseline in agent-browser: the agent's own would answer otherwise.
+    assert!(
+        shots
+            .iter()
+            .all(|line| line["arguments"].get("ifChanged").is_none()),
+        "{shots:?}"
+    );
+    // The full-sized pictures agent-browser wrote for the looks are gone: only the small one is kept.
+    let folder = vault_folder(&user).join("screenshots");
+    let left: Vec<_> = std::fs::read_dir(&folder)
+        .map(|listed| listed.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn window_refreshes_never_pile_up_behind_a_long_call() {
+    let user = user();
+    let mut script = agent_browser_viewed();
+    script["answers"]["agent_browser_click"] = json!({"text": "clicked", "sleep_ms": 1500});
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    std::thread::sleep(Duration::from_millis(300));
+    let titles = |user: &User| {
+        logged(user, "browser", "call")
+            .iter()
+            .filter(|line| line["tool"] == "agent_browser_get_title")
+            .count()
+    };
+    let before = titles(&user);
+    std::thread::scope(|scope| {
+        scope.spawn(|| click_buy(&mcp));
+        std::thread::sleep(Duration::from_millis(300));
+        // The window asks every 2 s while the view is open: here, many times during the call.
+        for _ in 0..10 {
+            user.call("connection.refresh_browser", json!({"name": "browser"}))
+                .unwrap();
+        }
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    // The click's own look alone: none of the refreshes waited for the turn to run later.
+    assert_eq!(titles(&user), before + 1);
+}
+
+#[test]
+fn show_with_no_display_says_why_and_restarts_nothing() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+    assert!(refused.1.contains("cannot be shown"), "{}", refused.1);
+    // The browser runs on as it was, and nobody is told it was hidden.
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    assert!(told_of_the_browser(&user, &id).is_empty());
+    assert!(shown_events(&user, &id).is_empty());
+}
+
+#[test]
+fn the_agent_asking_to_show_with_no_display_is_said_as_asked() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    open_page(&mcp, Some(true));
+    let said = shown_events(&user, &id);
+    let last = said.last().expect("said");
+    assert_eq!(last["by"], "agent");
+    assert_eq!(last["asked"], true, "{last}");
+    assert_eq!(last["shown"], false, "{last}");
+    assert!(
+        last["why"].as_str().is_some_and(|why| !why.is_empty()),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_switch_that_fails_says_the_browser_closed() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    // The next start of the server fails: it lists no tool.
+    let file = user.path("browser-script.json");
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    script["list_error"] = json!("broken");
+    std::fs::write(&file, script.to_string()).unwrap();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+        )
+        .unwrap_err();
+    assert!(refused.1.contains("could not start"), "{}", refused.1);
+    // The browser closed is said closed: no card, the agent told, the conversation says it.
+    assert!(browsers_of(&user, &id).is_empty());
+    let told = told_of_the_browser(&user, &id);
+    assert!(told[0].contains("could not start again"), "{told:?}");
+    let said = shown_events(&user, &id);
+    assert_eq!(said.last().unwrap()["closed"], true);
+    assert_eq!(said.last().unwrap()["failed"], true);
+}
+
+#[test]
+fn show_after_the_agent_asked_to_show_with_no_display_says_why() {
+    // The agent asked to show it where no window can be: it runs headless, and Show says why
+    // rather than answering that it is shown already.
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+    assert!(refused.1.contains("cannot be shown"), "{}", refused.1);
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
+fn a_closed_window_is_never_looked_at_again() {
+    // agent-browser starts a browser again at its daemon's next command: the window's refresh
+    // of a browser whose window the user closed sends none.
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    for _ in 0..3 {
+        user.call("connection.refresh_browser", json!({"name": "browser"}))
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        calls(&user),
+        before,
+        "{:?}",
+        logged(&user, "browser", "call")
+    );
+    assert_eq!(browser_running(&user).unwrap()["closed"], true);
+}
+
+/// The commands that started a browser again after its window was closed.
+fn relaunches(user: &User) -> usize {
+    logged(user, "browser", "browser")
+        .iter()
+        .filter(|line| line["relaunched"] == true)
+        .count()
+}
+
+#[test]
+fn hiding_a_browser_whose_window_was_closed_starts_nothing() {
+    // The card says shown until the watch has looked twice: Hide clicked meanwhile asks the
+    // closed browser nothing, which would start it again.
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.0, "refused");
+    assert!(
+        refused.1.contains("its browser was closed"),
+        "{}",
+        refused.1
+    );
+    assert_eq!(
+        calls(&user),
+        before,
+        "{:?}",
+        logged(&user, "browser", "call")
+    );
+    assert!(logged(&user, "browser", "state").is_empty());
+    assert_eq!(relaunches(&user), 0);
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    // It ends as the watch would end it: no card, no browser, the agent told it was closed.
+    assert!(browsers_of(&user, &id).is_empty());
+    assert!(browser_running(&user).is_none());
+    assert!(display_folder(&user).is_none());
+    let told = told_of_the_browser(&user, &id);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("closed for you too"), "{told:?}");
+    assert_eq!(shown_events(&user, &id).last().unwrap()["closed"], true);
+}
+
+#[test]
+fn hiding_a_closed_window_after_its_server_idled_starts_no_server() {
+    let user = user_with_display()
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000")
+        .with_env("FLOTTILLE_CONNECTION_LINGER_MS", "600");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the idle server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(200));
+    let before = calls(&user);
+    let starts = logged(&user, "browser", "start").len();
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    assert!(
+        refused.1.contains("its browser was closed"),
+        "{}",
+        refused.1
+    );
+    assert_eq!(logged(&user, "browser", "start").len(), starts);
+    assert_eq!(calls(&user), before);
+    assert_eq!(relaunches(&user), 0);
+    assert!(browsers_of(&user, &id).is_empty());
+}
+
+#[test]
+fn hiding_a_browser_whose_socket_cannot_be_told_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let socket = server_session_socket(&user);
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let before = calls(&user);
+    let refused = user
+        .call(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": false}),
+        )
+        .unwrap_err();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused.1.contains("cannot be told"), "{}", refused.1);
+    assert_eq!(calls(&user), before);
+    assert_eq!(server_card(&user, &id)["shown"], true);
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
+#[test]
+fn a_socket_that_cannot_be_told_ends_no_browser() {
+    // A socket the watch cannot connect to for a reason other than nobody listening (its mode
+    // refuses, it does not accept at once) is not a browser that ended.
+    use std::os::unix::fs::PermissionsExt;
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "100");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, Some(true));
+    eventually("the card says shown", || {
+        server_card(&user, &id)["shown"] == true
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let socket = server_session_socket(&user);
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(browsers_of(&user, &id).len(), 1);
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
+#[test]
+fn an_agent_s_switch_that_fails_tells_the_other_agents_of_the_browser() {
+    let user = user_with_display();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    let (other, other_mcp) = session(&user, "app");
+    set_mode(&user, &other, "full");
+    open_page(&mcp, None);
+    click_buy(&other_mcp);
+    eventually("both agents on the card", || {
+        server_card(&user, &id)["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.contains(&json!(other)))
+    });
+    // The next start of the server fails: it lists no tool.
+    let file = user.path("browser-script.json");
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    script["list_error"] = json!("broken");
+    std::fs::write(&file, script.to_string()).unwrap();
+    let _ = mcp.call(
+        "conn_browser",
+        json!({"action": "agent_browser_open",
+            "arguments": {"url": "https://shop.example.com/", "headed": true}}),
+    );
+    eventually("the card goes", || browsers_of(&user, &id).is_empty());
+    // The other agent is told; the one that switched has its answer.
+    let told = told_of_the_browser(&user, &other);
+    assert!(
+        told.first()
+            .is_some_and(|said| said.contains("could not start again")),
+        "{told:?}"
+    );
+    assert!(told_of_the_browser(&user, &id).is_empty());
+}
+
+#[test]
+fn a_visit_s_state_left_behind_is_swept() {
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    // A switch interrupted between its save and its load left this visit's cookies.
+    let left = vault_folder(&user).join("state-0123456789abcdef.json");
+    std::fs::write(&left, "{\"cookies\": []}").unwrap();
+    // A browser that closes takes it with it.
+    user.call(
+        "connection.edit",
+        json!({"name": "browser", "enabled": false}),
+    )
+    .unwrap();
+    eventually("the left state is gone", || !left.exists());
+    // And a daemon that starts removes one a daemon that died left.
+    std::fs::write(&left, "{\"cookies\": []}").unwrap();
+    user.run(&["daemon", "stop"]);
+    user.status();
+    assert!(!left.exists());
+}
+
+#[test]
+fn no_port_of_agent_browser_is_opened() {
+    let user = user_with_display().with_env("FLOTTILLE_BROWSER_SHOWN_MS", "200");
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": true}),
+    )
+    .unwrap();
+    user.call("connection.refresh_browser", json!({"name": "browser"}))
+        .unwrap();
+    click_buy(&mcp);
+    std::thread::sleep(Duration::from_millis(600));
+    // Every look of the daemon's own is one of these, through the server's stdio: never the
+    // dashboard, the stream or DevTools, which drive the browser from a port no token guards.
+    let own = [
+        "agent_browser_open",
+        "agent_browser_click",
+        "agent_browser_get_title",
+        "agent_browser_get_url",
+        "agent_browser_screenshot",
+        "agent_browser_state_save",
+        "agent_browser_state_load",
+    ];
+    for line in logged(&user, "browser", "call") {
+        let tool = line["tool"].as_str().unwrap();
+        assert!(own.contains(&tool), "{tool}");
+    }
+    // Nor did the server start with one: no argument, configuration or variable of its opens
+    // the stream, the dashboard or DevTools.
+    for start in logged(&user, "browser", "start") {
+        let said = json!([start["args"], start["config"]])
+            .to_string()
+            .to_lowercase();
+        for port in ["stream", "dashboard", "cdp", "remote-debugging", "port"] {
+            assert!(!said.contains(port), "{port}: {said}");
+        }
+        for name in start["browser_env"].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            for port in ["STREAM", "DASHBOARD", "CDP", "PORT"] {
+                assert!(!name.contains(port), "{name}");
+            }
+        }
+    }
+    // And they stay locked for the agent.
+    for action in [
+        "agent_browser_dashboard_start",
+        "agent_browser_stream_enable",
+        "agent_browser_get_cdp_url",
+        "agent_browser_inspect",
+    ] {
+        refused(mcp.call("conn_browser", json!({"action": action, "arguments": {}})));
+    }
 }

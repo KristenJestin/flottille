@@ -46,6 +46,11 @@ pub fn subscribed_on_create(daemon: &Daemon, project: &str) -> Vec<String> {
     automatic::events(daemon, project, automatic::CREATED_PULL)
 }
 
+/// How many browsers are open for the session of the root `root` (#1691).
+pub fn browsers_of(daemon: &Daemon, root: &str) -> usize {
+    daemon.extensions.connections.views.count_of(root)
+}
+
 /// The agents' `connections` family (`docs/tools.md`, "Connections"): whether a call writes a
 /// connection, held for the user in every mode.
 pub fn held_for_the_user(tool: &str, args: &Value) -> bool {

@@ -856,6 +856,8 @@ fn matters(event: &Event) -> bool {
         Some("session") => name.starts_with("session.following_"),
         // A command starting or ending shows in the tree; its output is no event.
         Some("run") => true,
+        // A browser of a session's agents that opened or closed: the globe on its row.
+        Some("connection") => name == "connection.browser" && event.data["listed"] == true,
         Some("agent") => matches!(
             name,
             "agent.created"

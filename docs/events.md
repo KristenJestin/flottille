@@ -278,6 +278,38 @@ or failed to start (`docs/extensions.md`, "Connections"): `connection.list` says
 | `running` | Whether its server runs. |
 | `why` | Why it failed to start, or what changed when it was cut off; `null` otherwise. |
 
+### `connection.browser`
+
+A browser an agent drives opened, changed (its page, its picture, shown or headless) or closed
+(#1691): `connection.browsers` says what it is now.
+
+| Field | |
+|---|---|
+| `name` | The connection's. |
+| `agent` | One of the agents that used it, as every event of a session names one. |
+| `session` | The session of agent-browser's it is (`default` for the server's own). |
+| `open` | `false` once it closed. |
+| `listed` | It opened or closed: how many a session's row counts changed. |
+| `shown` | Whether its window is on the screen; `null` for a session of its own, whose mode the server does not know. |
+| `agents`, `roots` | The agents that used it, and their roots: the sessions it belongs to. |
+
+### `connection.browser_shown`
+
+The browser of a connection was shown or hidden, or its shown window was closed, in the
+conversation of each agent that used it (#1691): the agent is told by a delivery of kind `browser`
+when the user did it.
+
+| Field | |
+|---|---|
+| `agent` | The agent whose conversation says it. |
+| `name` | The connection's. |
+| `by` | `user` or `agent`. |
+| `asked` | Whether it was asked to be shown (a switch). |
+| `shown` | Whether it is shown now. |
+| `why` | Why it runs headless though it was asked to be shown, else `null`. |
+| `closed` | `true` when its shown window was closed (by the user, or idle past its timeout), which ended it for the agent too, or when a switch could not start it again. |
+| `failed` | `true` when a switch closed it and could not start it again. |
+
 ### `connection.cut_off`
 
 The connection's server is no longer what the user accepted (anything agents read changed; a new
