@@ -1846,7 +1846,7 @@ pub async fn perform(
 /// The sessions of agent-browser's open in the browser of the vault folder `vault`, sorted: the
 /// name of each socket of its socket folder that answers, as agent-browser names its daemon's
 /// socket after its session.
-async fn sessions(vault: &Path) -> Vec<String> {
+pub(super) async fn sessions(vault: &Path) -> Vec<String> {
     let Some(sockets) = sockets_in(vault) else {
         return Vec::new();
     };
@@ -1893,7 +1893,7 @@ fn at_turn(pin: Option<&Listing>) -> Result<(), String> {
 
 /// `text` as a web address (`http` or `https`, with a host), written as the URL parser writes
 /// it: never a word agent-browser reads as an option, nor a scheme the page runs.
-fn web_address(text: &str) -> Option<String> {
+pub(super) fn web_address(text: &str) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then(|| url.to_string())
 }

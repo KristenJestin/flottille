@@ -1914,6 +1914,58 @@ way in:
   page's form: never to an agent, an event, a log, an error or the store, and what agent-browser
   prints is masked and framed as a third party's.
 
+**The browser in the window** (#1691). The user sees the browsers the agents drive without any port
+of agent-browser's: the dashboard, the stream and DevTools stay locked (above), and nothing of the
+window reaches the page.
+
+- **A card per browser open.** The daemon keeps, in memory, one card per session of agent-browser's
+  open in a connection's browser: the server's own (`default`) once an agent acted in it, and each
+  session an agent opened beside it (a socket of the socket folder, as `login` finds them). A card
+  belongs to the sessions whose agents used the browser; it goes when the browser closes (the
+  agent's `close`, the server stopped, the connection turned off or removed), with a
+  `connection.browser` event each time it opens, changes or closes (`docs/protocol.md`,
+  `connection.browsers`). Each root's line of `agent.list` counts those of its session
+  (`browsers`), which another machine's ghost carries as it carries the rest of the line.
+- **The daemon looks itself**, after each of the agent's actions of the server (the agent's answer
+  comes first, under the same turn), through the server it already drives: `get_title`, `get_url`
+  and `screenshot` with no path (`ifChanged` once a picture is there, so an unchanged page costs
+  no picture), the picture going to the vault folder's `screenshots/` as an agent's does. It makes
+  the picture a JPEG 480 pixels wide at most (about 19 KB for a real page) and keeps it with the
+  card; the title and the address are masked as every output of the connection is (a picture's
+  pixels are not). These calls are the daemon's, never the agent's: not judged, not counted, never
+  an action that writes where the agent reads. A session of its own has a card with its name and
+  no picture: the daemon drives the server's session alone.
+- **Shown or headless, the user as the agent.** `connection.show_browser {name, shown}` (the
+  card's and the view's Show and Hide) does what the agent's `headed` does: the browser is
+  started again in that mode, on the session's display alone (above), and the agent's calls are
+  never refused for it, before, during or after. **Switching carries this visit**: before the
+  browser closes, the daemon has the server save its state (`state_save`, the daemon's alone: the
+  agent's stays locked) to a file of the connection's vault folder (0700, out of every run's reach,
+  never logged, never returned), loads it into the browser started again (`state_load`) and removes
+  it at once, then opens the address it was on; the session's cookies and `sessionStorage` come
+  across, a form not sent and the page's history do not, and the card says so (`lost`). The
+  agent's own switch carries the visit the same way. Each agent of the browser is told when the
+  user shows or hides it (a delivery of kind `browser`, read with what wakes it next), and each
+  conversation says it, and says it when the agent did (`connection.browser_shown`).
+- **Closing the shown window ends the browser for the agent too.** While a browser is shown, the
+  daemon looks at it every 2 seconds; one whose window was closed (agent-browser answers that the
+  browser closed) is closed as a stop closes it, its server stopped, its cards gone, and its
+  agents told: the user and the agent always see the same browser. The agent's next action opens
+  a new one, headless unless it asks.
+- **In the window**: the rail's **Browser** section, under the Agents, holds one card per browser
+  of the session (its title, `headless` or `shown`, its own Show/Hide, the picture, the address,
+  `after click · 14:03:41`); a card unfolds when its browser opens and folds away when it closes,
+  a new picture cross-fades over the old, the words fade from one to the next. The picture opens
+  the larger view, the kit's large dialog, read only: the address with a lock, the state, Show or
+  Hide, the picture letterboxed, and a footer line that says it is read only and when it was last
+  refreshed (and what the last switch did not carry). While the view of a shown browser is open,
+  the window asks `connection.refresh_browser` every 2 seconds, the user may be using it. The
+  session's sidebar row has a globe on its second line while one is open, with the count when
+  there are more, unfolding in width so the row's height never changes. **Machines are one**: a
+  session of another machine shows the same section, read from that machine as the rest of its
+  page is, the pictures coming over the link; Show opens the window on the screen of the machine
+  the browser runs on.
+
 **Examples.** The first two are invented; the others are public programs, the first cases of
 0.3.
 

@@ -222,6 +222,39 @@ pub fn thumbnail(mime: &str, bytes: &[u8], fit: (u32, u32)) -> Result<Vec<u8>, R
     Ok(out.into_inner())
 }
 
+/// A picture (png or jpeg) made a small JPEG `width` pixels wide at most, never enlarged, its
+/// proportions kept, and its size: a browser's picture in the window (#1691). Its size is read
+/// from its header first, and what is decoded is bounded as `fit_under` bounds it; `None` for
+/// what is no such picture or is too large to decode.
+pub fn small_jpeg(bytes: &[u8], width: u32, quality: u8) -> Option<(Vec<u8>, (u32, u32))> {
+    let format = match () {
+        _ if is_picture("image/png", bytes) => ImageFormat::Png,
+        _ if is_picture("image/jpeg", bytes) => ImageFormat::Jpeg,
+        _ => return None,
+    };
+    let reader = || ImageReader::with_format(Cursor::new(bytes), format);
+    let (wide, high) = reader().into_dimensions().ok()?;
+    if wide.max(high) > MAX_DECODE_SIDE || u64::from(wide) * u64::from(high) > MAX_DECODE_PIXELS {
+        return None;
+    }
+    let mut reader = reader();
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_FIT_DECODE_BYTES);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let picture = match picture.width() > width {
+        true => picture.resize(width, u32::MAX, imageops::FilterType::Triangle),
+        false => picture,
+    };
+    let rgb = picture.to_rgb8();
+    let size = (rgb.width(), rgb.height());
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(rgb)
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality))
+        .ok()?;
+    Some((out.into_inner(), size))
+}
+
 /// Whether these bytes begin as a picture of that type (png, jpeg, gif or webp): the signature
 /// alone, since a file is named by an extension its writer chose.
 pub fn is_picture(mime: &str, bytes: &[u8]) -> bool {

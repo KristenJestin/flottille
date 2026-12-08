@@ -1330,7 +1330,15 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
         }
         session["line"] = only(
             line,
-            &["id", "workspace", "runs_on", "subject", "blocked", "run"],
+            &[
+                "id",
+                "workspace",
+                "runs_on",
+                "subject",
+                "blocked",
+                "run",
+                "browsers",
+            ],
         );
         session["sub_agents"] = sub_agents
             .into_iter()

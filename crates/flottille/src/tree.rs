@@ -3165,6 +3165,11 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         // The last run its tree followed that ended, a session's root alone keeping one
         // (`forge::followed`): `null` while none ended.
         "run": held["run"],
+        // The browsers open for its session, a root's alone (#1691): its sidebar row's mark.
+        "browsers": match agent.parent_here() {
+            None => crate::extensions::browsers_of(daemon, &agent.id),
+            Some(_) => 0,
+        },
     })
 }
 

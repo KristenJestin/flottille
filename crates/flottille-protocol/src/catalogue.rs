@@ -94,6 +94,11 @@ pub const METHODS: &[(&str, Class)] = &[
     ("connection.share_entry", Drive),
     ("connection.bind_entry", Drive),
     ("connection.share", Drive),
+    // The browsers the agents drive, as the window shows them (#1691).
+    ("connection.browsers", Read),
+    ("connection.show_browser", Drive),
+    // It looks at a browser through its server, which changes nothing.
+    ("connection.refresh_browser", Read),
     ("spec.new", Drive),
     ("spec.from_ticket", Drive),
     ("spec.answer", Drive),

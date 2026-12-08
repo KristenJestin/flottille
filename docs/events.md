@@ -278,6 +278,35 @@ or failed to start (`docs/extensions.md`, "Connections"): `connection.list` says
 | `running` | Whether its server runs. |
 | `why` | Why it failed to start, or what changed when it was cut off; `null` otherwise. |
 
+### `connection.browser`
+
+A browser an agent drives opened, changed (its page, its picture, shown or headless) or closed
+(#1691): `connection.browsers` says what it is now.
+
+| Field | |
+|---|---|
+| `name` | The connection's. |
+| `agent` | One of the agents that used it, as every event of a session names one. |
+| `session` | The session of agent-browser's it is (`default` for the server's own). |
+| `open` | `false` once it closed. |
+| `listed` | It opened or closed: how many a session's row counts changed. |
+| `shown` | Whether its window is on the screen. |
+| `agents`, `roots` | The agents that used it, and their roots: the sessions it belongs to. |
+
+### `connection.browser_shown`
+
+The browser of a connection was shown or hidden, or its shown window was closed, in the
+conversation of each agent that used it (#1691): the agent is told by a delivery of kind `browser`
+when the user did it.
+
+| Field | |
+|---|---|
+| `agent` | The agent whose conversation says it. |
+| `name` | The connection's. |
+| `by` | `user` or `agent`. |
+| `shown` | Whether it is shown now. |
+| `closed` | `true` when the user closed its window, which ended it for the agent too. |
+
 ### `connection.cut_off`
 
 The connection's server is no longer what the user accepted (anything agents read changed; a new

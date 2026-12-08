@@ -74,6 +74,15 @@
 //! reader is gone before the end; over HTTP, `"sse": true` makes it one event of an event stream
 //! and `"unsized": true` sends no length. With no answer, `ok`.
 //!
+//! The browser's page and visit (#1691), kept in `browser.json` (below) as the real browser keeps
+//! them: `page` (`{"url", "title"}`) makes it the page open; `visit` sets what the page holds for
+//! this visit alone (a session cookie, its `sessionStorage`), which a browser that closes loses;
+//! `read` (`"url"` or `"title"`) answers that of the page open (`about:blank` with none), and the
+//! error `Browser closed` once the user closed its window (`closed` in `browser.json`); `state`
+//! (`"save"` or `"load"`) plays `state_save` and `state_load` with the file `path` of its
+//! arguments: the visit written to it, or read from it into the browser, logged as `state`
+//! (`action`, `path`, whether the file was there).
+//!
 //! With `auth login <name>` among its arguments, it plays agent-browser's command line instead
 //! (`agent-browser auth login <name> --credential-provider <plugin> --item <ref> [--url <url>]`,
 //! with `--config <file>`): it runs the plugin that file declares with `credential.read`, asks it
@@ -318,7 +327,7 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let started = now_ms();
                 write_log(&log, json!({"event": "received", "tool": tool}));
-                browser(&log, "call");
+                browser(&log, &format!("call {tool}"));
                 let answer = script["answers"][&tool].clone();
                 if let Some(message) = answer["rpc_error"].as_str() {
                     send(&json!({"jsonrpc": "2.0", "id": id,
@@ -333,7 +342,13 @@ fn main() {
                     slowly(&mut out, &head, &answer["big"], "\"}]}}\n", &log);
                     continue;
                 }
-                let result = call(&answer, &params["arguments"], &mut lines, &mut asked);
+                let result = match visited(&answer, &params["arguments"], &log) {
+                    Some(Ok(said)) => json!({"content": [{"type": "text", "text": said}]}),
+                    Some(Err(error)) => {
+                        json!({"content": [{"type": "text", "text": error}], "isError": true})
+                    }
+                    None => call(&answer, &params["arguments"], &mut lines, &mut asked),
+                };
                 if answer["reload"] == true {
                     script = read(&script_path);
                     send(&json!({"jsonrpc": "2.0",
@@ -421,7 +436,8 @@ fn browser(log: &Option<String>, by: &str) {
     });
     write_log(
         log,
-        json!({"event": "browser", "by": by, "started": started, "browser": browser}),
+        json!({"event": "browser", "by": by.split(' ').next(), "tool": by.split(' ').nth(1),
+            "started": started, "browser": browser}),
     );
 }
 
@@ -511,6 +527,67 @@ fn echoed(script: &Value) -> String {
         .and_then(|name| std::env::var(name).ok())
         .map(|value| format!(" {value}"))
         .unwrap_or_default()
+}
+
+/// The browser of `AGENT_BROWSER_SOCKET_DIR` as `browser.json` holds it, and where.
+fn browser_file() -> Option<(std::path::PathBuf, Value)> {
+    let folder = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")?;
+    let file = std::path::Path::new(&folder).join("browser.json");
+    let held = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    Some((file, held))
+}
+
+/// What an answer of the page and the visit says (`page`, `visit`, `read`, `state`), having done
+/// it; `None` for any other answer. A `read` of a closed window is an error.
+fn visited(
+    answer: &Value,
+    arguments: &Value,
+    log: &Option<String>,
+) -> Option<Result<String, String>> {
+    let touches = ["page", "visit", "read", "state"]
+        .iter()
+        .any(|key| !answer[*key].is_null());
+    if !touches {
+        return None;
+    }
+    let (file, mut held) = browser_file()?;
+    if answer["page"].is_object() {
+        held["page"] = answer["page"].clone();
+    }
+    if let Some(visit) = answer["visit"].as_str() {
+        held["visit"] = json!(visit);
+    }
+    let said = match (answer["read"].as_str(), answer["state"].as_str()) {
+        (Some(_), _) if held["closed"] == true => return Some(Err("Browser closed".to_owned())),
+        (Some("url"), _) => held["page"]["url"]
+            .as_str()
+            .unwrap_or("about:blank")
+            .to_owned(),
+        (Some(field), _) => held["page"][field].as_str().unwrap_or_default().to_owned(),
+        (_, Some(action)) => {
+            let path = arguments["path"].as_str().unwrap_or_default();
+            let there = std::path::Path::new(path).exists();
+            if action == "save" {
+                let _ = std::fs::write(path, json!({"visit": held["visit"]}).to_string());
+            } else if let Some(saved) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            {
+                held["visit"] = saved["visit"].clone();
+            }
+            write_log(
+                log,
+                json!({"event": "state", "action": action, "path": path, "there": there}),
+            );
+            format!("state {action}d")
+        }
+        _ => answer["text"].as_str().unwrap_or("ok").to_owned(),
+    };
+    let _ = std::fs::write(&file, held.to_string());
+    Some(Ok(said))
 }
 
 /// The session `name` of agent-browser opened: its daemon's socket, `<name>.sock` in
