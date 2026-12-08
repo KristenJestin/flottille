@@ -6,7 +6,10 @@
 //! from after the last event it holds of it; the runner answers on the same stream what each one
 //! missed (only that: its last events when it missed more than a ghost keeps), then each event of
 //! its listed root sessions as it is stored, their tree and waits again when they move, and the end
-//! of a session that leaves its list. Every part is what that machine's own handlers show
+//! of a session that leaves its list. The children that machine's agents launched here are served
+//! beside them, though no list names them (#1716): that machine shows them in their parent's
+//! tree, and its root's row counts their browsers from their ghost's line, as it counts those of a
+//! child of its own. Every part is what that machine's own handlers show
 //! (`agent.show`'s events, `agent.tree`, `approval.list`, `vault.asks`), its secrets masked there
 //! as they are for its own window: a ghost never holds more than that machine would show.
 //!
@@ -25,6 +28,8 @@ use flottille_protocol::Event;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use flottille_core::store::{Launch, LaunchFilter};
+
 use crate::daemon::Daemon;
 use crate::link::Remote;
 use crate::projects::Failure;
@@ -40,8 +45,15 @@ const STREAMED: [&str; 2] = ["agent.message", "agent.thought"];
 
 // The session's machine.
 
-/// Serves the ghosts `ask` asks for, of the machine `name`, for as long as the stream lasts.
-pub(crate) async fn serve(remote: Arc<Remote>, name: String, received: Received, ask: GhostAsk) {
+/// Serves the ghosts `ask` asks for, of the machine `name` of key `key`, for as long as the stream
+/// lasts.
+pub(crate) async fn serve(
+    remote: Arc<Remote>,
+    name: String,
+    key: PublicKey,
+    received: Received,
+    ask: GhostAsk,
+) {
     if let Err(why) = ask.check() {
         received.answer(Err(why));
         return;
@@ -64,7 +76,9 @@ pub(crate) async fn serve(remote: Arc<Remote>, name: String, received: Received,
     let mut serving = Serving {
         daemon,
         name,
+        machine: crate::link::hex_of(&key),
         known: ask.after,
+        listed: HashSet::new(),
         sent: HashMap::new(),
         roots: HashMap::new(),
         stale: HashSet::new(),
@@ -78,10 +92,14 @@ struct Serving {
     daemon: Arc<Daemon>,
     /// The machine it is for, as the log names it.
     name: String,
+    /// Its key, as the launches name it.
+    machine: String,
     /// Where that machine's ghosts stopped when it asked: a session that joins the list later
     /// catches up from there.
     known: BTreeMap<String, u64>,
-    /// Each listed session, and the last of its events sent.
+    /// The sessions of the last list.
+    listed: HashSet<String>,
+    /// Each session served, and the last of its events sent.
     sent: HashMap<String, u64>,
     /// The root of each agent met, by its id.
     roots: HashMap<String, String>,
@@ -106,7 +124,7 @@ impl Serving {
                 changed = lists.changed() => if changed.is_err() { return },
             }
         }
-        let listed = ids_of(&lists.borrow_and_update());
+        let listed = self.served(ids_of(&lists.borrow_and_update()));
         // A ghost of a session that left the list while that machine was away goes now.
         let left: Vec<String> = self
             .known
@@ -142,7 +160,7 @@ impl Serving {
                     if lists.borrow_and_update().is_none() {
                         continue;
                     }
-                    let listed = ids_of(&lists.borrow_and_update());
+                    let listed = self.served(ids_of(&lists.borrow_and_update()));
                     if !self.list(stream, listed).await {
                         return;
                     }
@@ -151,11 +169,12 @@ impl Serving {
                     // The sessions whose conversation moved: what each has after its last sent
                     // is read as `agent.show` reads it.
                     let mut touched: HashSet<String> = HashSet::new();
+                    let mut joined: HashSet<String> = HashSet::new();
                     let mut next = Some(event);
                     let mut taken = 0;
                     while let Some(event) = next.take() {
                         match event {
-                            Ok(event) => self.take(event, &mut touched),
+                            Ok(event) => self.take(event, &mut touched, &mut joined),
                             // Too many at once: each listed session reads what it missed.
                             Err(RecvError::Lagged(_)) => {
                                 touched.extend(self.sent.keys().cloned());
@@ -172,6 +191,16 @@ impl Serving {
                                 }
                                 other => other.ok().map(Ok),
                             };
+                        }
+                    }
+                    // A child that machine launched here, met for the first time, catches up.
+                    for id in joined {
+                        if self.sent.contains_key(&id) {
+                            continue;
+                        }
+                        let from = self.known.get(&id).copied().unwrap_or(0);
+                        if !self.catch_up(stream, &id, from).await {
+                            return;
                         }
                     }
                     for id in touched {
@@ -195,7 +224,20 @@ impl Serving {
                     stale_since = None;
                     let stale: Vec<String> = self.stale.drain().collect();
                     for id in stale {
-                        if self.sent.contains_key(&id) && !self.view(stream, &id).await {
+                        if !self.sent.contains_key(&id) {
+                            continue;
+                        }
+                        // A child that ended, which no list names, goes with its end.
+                        let ended = !self.listed.contains(&id)
+                            && !live_child(&self.daemon, &self.machine, &id);
+                        let sent = match ended {
+                            true => {
+                                self.sent.remove(&id);
+                                self.gone(stream, &id).await
+                            }
+                            false => self.view(stream, &id).await,
+                        };
+                        if !sent {
                             return;
                         }
                     }
@@ -204,9 +246,22 @@ impl Serving {
         }
     }
 
-    /// An event stored: its session's conversation is read again when it is one of a listed
-    /// session's; its tree marked to be sent again when it moves it.
-    fn take(&mut self, event: Event, touched: &mut HashSet<String>) {
+    /// The sessions served: those `listed`, and the live children that machine's agents launched
+    /// here.
+    fn served(&mut self, mut listed: Vec<String>) -> Vec<String> {
+        self.listed = listed.iter().cloned().collect();
+        for child in children_of(&self.daemon, &self.machine) {
+            if !listed.contains(&child) {
+                listed.push(child);
+            }
+        }
+        listed
+    }
+
+    /// An event stored: its session's conversation is read again when it is one of a served
+    /// session's; its tree marked to be sent again when it moves it. A live child that machine
+    /// launched here, not served yet, `joined`.
+    fn take(&mut self, event: Event, touched: &mut HashSet<String>, joined: &mut HashSet<String>) {
         let Some(agent) = event.data["agent"].as_str().map(str::to_owned) else {
             return;
         };
@@ -226,6 +281,8 @@ impl Serving {
         };
         if self.sent.contains_key(&root) {
             self.stale.insert(root);
+        } else if live_child(&self.daemon, &self.machine, &root) {
+            joined.insert(root);
         }
     }
 
@@ -371,6 +428,40 @@ impl Serving {
         )
         .await
     }
+}
+
+/// The live children the agents of the machine of key `machine` launched here: no list names them.
+fn children_of(daemon: &Daemon, machine: &str) -> Vec<String> {
+    let launches = daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::All))
+        .unwrap_or_default();
+    launches
+        .into_iter()
+        .filter(|launch| launch.kind == "child" && launch.state != "refused")
+        .filter_map(|launch| launch.agent)
+        .filter(|agent| {
+            daemon
+                .read(|store| store.agent(agent))
+                .ok()
+                .flatten()
+                .is_some_and(|agent| !agent.state.is_final())
+        })
+        .collect()
+}
+
+/// Whether `id` is a live child an agent of the machine of key `machine` launched here.
+fn live_child(daemon: &Daemon, machine: &str, id: &str) -> bool {
+    let launched = daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Agent(id)))
+        .unwrap_or_default()
+        .iter()
+        .any(|launch| launch.kind == "child" && launch.state != "refused");
+    launched
+        && daemon
+            .read(|store| store.agent(id))
+            .ok()
+            .flatten()
+            .is_some_and(|agent| !agent.state.is_final())
 }
 
 fn ids_of(list: &Option<flottille_link::SessionList>) -> Vec<String> {
@@ -520,6 +611,13 @@ fn keep(
         );
         return true;
     }
+    // A child an agent of this machine launched there: its root's row here counts its browsers.
+    let child = (news.view.is_some() || news.gone)
+        .then(|| launched_child(daemon, machine, &news.session))
+        .flatten();
+    let before = child
+        .as_ref()
+        .map(|_| browsers_in(daemon, machine, &news.session));
     let part = flottille_core::store::GhostPart {
         session: &news.session,
         events: &news.events,
@@ -545,7 +643,73 @@ fn keep(
             news.session
         ),
     }
+    if let (Some(launch), Some(before)) = (child, before) {
+        let after = browsers_in(daemon, machine, &news.session);
+        if after != before {
+            // As a browser of its own tree that opened or closed: the window counts it again.
+            let root = crate::tree::root_of(daemon, &launch.caller);
+            let data = json!({"agent": launch.caller, "open": after > before, "listed": true,
+                "roots": [root], "agents": [news.session]});
+            if let Err(error) = daemon.emit("connection.browser", data) {
+                eprintln!(
+                    "flottille daemon: the browsers of {}: {error}",
+                    news.session
+                );
+            }
+        }
+    }
     true
+}
+
+/// The launch of a child that an agent of this machine started as `session` on the machine of key
+/// `machine`.
+fn launched_child(daemon: &Daemon, machine: &str, session: &str) -> Option<Launch> {
+    daemon
+        .read(|store| store.launches("out", Some(machine), LaunchFilter::Agent(session)))
+        .ok()?
+        .into_iter()
+        .find(|launch| launch.kind == "child" && launch.state != "refused")
+}
+
+/// How many browsers the ghost of `session` of the machine of key `machine` says its session has
+/// open: its line's `browsers`, which counts its own tree's there.
+fn browsers_in(daemon: &Daemon, machine: &str, session: &str) -> usize {
+    let Some(view) = daemon
+        .read(|store| store.ghost_view(machine, session))
+        .ok()
+        .flatten()
+    else {
+        return 0;
+    };
+    view["tree"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| &entry["agent"])
+        .find(|agent| agent["id"] == session)
+        .and_then(|agent| agent["browsers"].as_u64())
+        .unwrap_or(0) as usize
+}
+
+/// How many browsers the children the tree of the root `root` launched on other machines have
+/// open there, as their ghosts say (#1716): its row counts them beside its own.
+pub(crate) fn browsers_elsewhere(daemon: &Daemon, root: &str) -> usize {
+    let launches = daemon
+        .read(|store| store.launches_shown())
+        .unwrap_or_default();
+    launches
+        .iter()
+        .map(|(launch, _)| launch)
+        .filter(|launch| launch.kind == "child")
+        .filter(|launch| crate::tree::root_of(daemon, &launch.caller) == root)
+        .filter_map(|launch| {
+            Some(browsers_in(
+                daemon,
+                &launch.machine,
+                launch.agent.as_deref()?,
+            ))
+        })
+        .sum()
 }
 
 fn now() -> u64 {

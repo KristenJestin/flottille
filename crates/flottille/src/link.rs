@@ -1718,6 +1718,7 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 tokio::spawn(crate::ghost::serve(
                     remote.clone(),
                     name.clone(),
+                    link.peer(),
                     received,
                     ask,
                 ));

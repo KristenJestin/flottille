@@ -4220,6 +4220,23 @@ impl Store {
         }))
     }
 
+    /// The view of the ghost of the session `session` of the machine of key `machine`, read
+    /// without its events: none while it has none.
+    pub fn ghost_view(&self, machine: &str, session: &str) -> Result<Option<Value>> {
+        let view: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT view FROM ghosts WHERE machine = ?1 AND session = ?2",
+                params![machine, session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(view
+            .flatten()
+            .map(|view| serde_json::from_str(&view))
+            .transpose()?)
+    }
+
     /// The view of each ghost of the machine of key `machine` that has one, by its session: what
     /// that machine's window shows of its tree, read without its events.
     pub fn ghost_views(&self, machine: &str) -> Result<Vec<(String, Value)>> {
