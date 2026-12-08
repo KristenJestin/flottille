@@ -376,7 +376,6 @@ No parameters. The result:
     "landlock_abi": 6,
     "private_mounts": true,
     "ssh_lent": true,
-    "browser_network": true,
     "warnings": []
   }
 }
@@ -391,9 +390,7 @@ that failed (`docs/agents.md`).
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
-reads could be written by a confined command, the reason then among the warnings), whether a
-connection's browser can run in a network of its own (`browser_network`, `docs/vault.md`, "The
-browser's network"), and a sentence
+reads could be written by a confined command, the reason then among the warnings), and a sentence
 for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
@@ -1140,9 +1137,9 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
   when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
-  changed_at, why, lost, agents, roots}]}`, one per session of agent-browser's open in a
-  connection's browser (`session` `default` for the server's own). `picture` is a small JPEG in
-  base64 the daemon took through the server (`null` until one is, and for a session of its own),
+  changed_at, why, lost, agents, roots}]}`, one per connection whose browser is open (`session`
+  is always `default`, its one browser). `picture` is a small JPEG in base64 the daemon took
+  through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. Each root's line of `agent.list` says how many are open for its session
   (`browsers`), those its children drive on other machines included, as their ghosts' lines say

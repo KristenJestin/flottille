@@ -1326,10 +1326,10 @@ agent never talks to the server.
   `for: "@instructions"` the server's own instructions, cut the same. Answered from what the user
   accepted, never by a call to the server, and harmless. Each text is framed as the server's, in
   a `<connection_text>` block with every `<` and `&` escaped. For a server Flottille has an
-  adapter for, `help` also says Flottille's own words beside the server's: agent-browser's
-  browser is headless, and `agent_browser_open` takes `headed` to show it on the user's screen,
-  only when the user must act in the page (sign in, a captcha) or see it, never to read a page
-  (`extensions.md`, "Adapters", "The browser can be shown").
+  adapter for, `help` also says Flottille's own words beside the server's: the browser is
+  headless, and `browser_navigate` takes Flottille's own `headed` to show it on the user's
+  screen, only when the user must act in the page (sign in, a captcha) or see it, never to read a
+  page (`extensions.md`, "Adapters", "Show the browser").
 - **`arguments`** is the action's own object, checked against the accepted schema (types,
   properties, the required ones, the values taken, items, bounds) and the user's limits before the
   server sees anything: an unknown action, one turned off, arguments that do not fit or a value
