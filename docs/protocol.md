@@ -1149,11 +1149,14 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.show_browser {name, shown}` shows the browser of the connection on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
-  alone and the page it was on opened again; its agents are told. `refused` when the connection
-  has no browser open. Answers `{name, shown}`.
+  alone and the page it was on opened again; its agents are told. The server's own browser alone:
+  a session of its own is not switched. `refused` when the connection has no browser open, when it
+  cannot be shown there (no display: the browser runs on as it was), or when the switch closed it
+  and could not start it again (said closed). Answers `{name, shown}`.
 - `connection.refresh_browser {name}` has the daemon look at the connection's browser again (its
-  title, its address, its picture) while its server runs, as the window does every 2 seconds while
-  a browser's view is open; it answers at once, and the card's change comes as `connection.browser`.
+  title, its address, its picture) while its server runs and no call holds it, as the window does
+  every 2 seconds while a browser's view is open; it answers at once, and the card's change comes
+  as `connection.browser`.
 - `connection.share {name, machine, entries?}` sends the `https://` connection `name` to the user's
   machine `machine`, a runner, with the vault entries `entries` it names (`docs/remote.md`,
   "Connections"): served only as a request the user's device signed for this machine, as

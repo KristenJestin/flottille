@@ -1921,37 +1921,53 @@ window reaches the page.
 - **A card per browser open.** The daemon keeps, in memory, one card per session of agent-browser's
   open in a connection's browser: the server's own (`default`) once an agent acted in it, and each
   session an agent opened beside it (a socket of the socket folder, as `login` finds them). A card
-  belongs to the sessions whose agents used the browser; it goes when the browser closes (the
-  agent's `close`, the server stopped, the connection turned off or removed), with a
+  belongs to the sessions whose agents used the browser; it goes when its browser closes (the
+  agent's `close` takes the server's own card and leaves the sessions of their own, the
+  connection turned off or removed takes all, and a session whose socket no longer answers
+  goes, as one agent-browser closed on its own idle timeout), with a
   `connection.browser` event each time it opens, changes or closes (`docs/protocol.md`,
   `connection.browsers`). Each root's line of `agent.list` counts those of its session
   (`browsers`), which another machine's ghost carries as it carries the rest of the line.
-- **The daemon looks itself**, after each of the agent's actions of the server (the agent's answer
-  comes first, under the same turn), through the server it already drives: `get_title`, `get_url`
-  and `screenshot` with no path (`ifChanged` once a picture is there, so an unchanged page costs
-  no picture), the picture going to the vault folder's `screenshots/` as an agent's does. It makes
-  the picture a JPEG 480 pixels wide at most (about 19 KB for a real page) and keeps it with the
-  card; the title and the address are masked as every output of the connection is (a picture's
+- **The daemon looks itself**, after each of the agent's actions of the server, once the agent
+  has its answer and under the same turn (no other call meets it), through the server it already
+  drives: `get_title`, `get_url` and `screenshot` with no path, at once. Never `ifChanged`: its
+  baseline is agent-browser's, and the agent's own `ifChanged` would answer otherwise; a picture
+  the same as the last is no change, the daemon compares them itself. The full-sized picture
+  agent-browser writes to the vault folder's `screenshots/` for the look is removed once the small
+  one is made. It makes the picture a JPEG 480 pixels wide at most (about 19 KB for a real page)
+  and keeps it with the card; the title and the address are masked as every output of the connection is (a picture's
   pixels are not). These calls are the daemon's, never the agent's: not judged, not counted, never
   an action that writes where the agent reads. A session of its own has a card with its name and
-  no picture: the daemon drives the server's session alone.
+  no picture, no state and no Show/Hide: it is another browser, which the server neither knows
+  the mode of nor switches. `connection.refresh_browser` never waits for the turn: a call that
+  holds it is followed by a look of its own, so the window's looks never pile up behind it.
 - **Shown or headless, the user as the agent.** `connection.show_browser {name, shown}` (the
   card's and the view's Show and Hide) does what the agent's `headed` does: the browser is
   started again in that mode, on the session's display alone (above), and the agent's calls are
-  never refused for it, before, during or after. **Switching carries this visit**: before the
+  never refused for it, before, during or after. Shown where no window can be (no display),
+  it is refused with why, and the browser runs on as it was. **Switching carries this visit**: before the
   browser closes, the daemon has the server save its state (`state_save`, the daemon's alone: the
   agent's stays locked) to a file of the connection's vault folder (0700, out of every run's reach,
   never logged, never returned), loads it into the browser started again (`state_load`) and removes
-  it at once, then opens the address it was on; the session's cookies and `sessionStorage` come
+  it at once (the file named before it is asked for, removed whatever the server answered, and
+  any such file swept from the vault folder at the daemon's start and at the browser's close),
+  then opens the address it was on; the session's cookies and `sessionStorage` come
   across, a form not sent and the page's history do not, and the card says so (`lost`). The
   agent's own switch carries the visit the same way. Each agent of the browser is told when the
   user shows or hides it (a delivery of kind `browser`, read with what wakes it next), and each
-  conversation says it, and says it when the agent did (`connection.browser_shown`).
-- **Closing the shown window ends the browser for the agent too.** While a browser is shown, the
-  daemon looks at it every 2 seconds; one whose window was closed (agent-browser answers that the
-  browser closed) is closed as a stop closes it, its server stopped, its cards gone, and its
-  agents told: the user and the agent always see the same browser. The agent's next action opens
-  a new one, headless unless it asks.
+  conversation says it, and says it when the agent did (`connection.browser_shown`), with what
+  was asked and what came of it. A switch that closed the browser and could not start it again
+  says it closed: its card goes, its agents are told.
+- **Closing the shown window ends the browser for the agent too.** While a browser has a card,
+  the daemon looks every 2 seconds at the sockets of its socket folder, agent-browser's own
+  listing of its sessions, and never calls the server for it (a call to a browser that closed
+  would start one again). The server's own session that answered and no longer does ended: shown,
+  its window was closed (by the user, or idle past its timeout), and it ends for the agents too,
+  told, its server stopped so that the next browser starts headless: the user and the agent always
+  see the same browser. The watch is the connection's: it goes on while the browser outlives a
+  server stopped for idling, and stops with the last card. This is conservative: a browser whose
+  socket was never seen answering is never said ended, and whether agent-browser 0.43 ends its
+  daemon when its window is closed is not yet measured on the real tool.
 - **In the window**: the rail's **Browser** section, under the Agents, holds one card per browser
   of the session (its title, `headless` or `shown`, its own Show/Hide, the picture, the address,
   `after click · 14:03:41`); a card unfolds when its browser opens and folds away when it closes,
@@ -1964,7 +1980,10 @@ window reaches the page.
   there are more, unfolding in width so the row's height never changes. **Machines are one**: a
   session of another machine shows the same section, read from that machine as the rest of its
   page is, the pictures coming over the link; Show opens the window on the screen of the machine
-  the browser runs on.
+  the browser runs on. A child of the session on another machine has its cards in its root's rail,
+  read there through the page's link to that launch (as its requests are, #1696), its Show and
+  Hide asked there. Its root's sidebar globe does not count it yet: no live line of a child of
+  another machine reaches its root's machine.
 
 **Examples.** The first two are invented; the others are public programs, the first cases of
 0.3.

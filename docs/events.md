@@ -290,7 +290,7 @@ A browser an agent drives opened, changed (its page, its picture, shown or headl
 | `session` | The session of agent-browser's it is (`default` for the server's own). |
 | `open` | `false` once it closed. |
 | `listed` | It opened or closed: how many a session's row counts changed. |
-| `shown` | Whether its window is on the screen. |
+| `shown` | Whether its window is on the screen; `null` for a session of its own, whose mode the server does not know. |
 | `agents`, `roots` | The agents that used it, and their roots: the sessions it belongs to. |
 
 ### `connection.browser_shown`
@@ -304,8 +304,11 @@ when the user did it.
 | `agent` | The agent whose conversation says it. |
 | `name` | The connection's. |
 | `by` | `user` or `agent`. |
+| `asked` | Whether it was asked to be shown (a switch). |
 | `shown` | Whether it is shown now. |
-| `closed` | `true` when the user closed its window, which ended it for the agent too. |
+| `why` | Why it runs headless though it was asked to be shown, else `null`. |
+| `closed` | `true` when its shown window was closed (by the user, or idle past its timeout), which ended it for the agent too, or when a switch could not start it again. |
+| `failed` | `true` when a switch closed it and could not start it again. |
 
 ### `connection.cut_off`
 
