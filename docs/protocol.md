@@ -1145,7 +1145,11 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   base64 the daemon took through the server (`null` until one is, and for a session of its own),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. Each root's line of `agent.list` says how many are open for its session
-  (`browsers`).
+  (`browsers`), those its children drive on other machines included, as their ghosts' lines say
+  them there (#1716, `docs/remote.md`, "What a machine may send", `ghost`); when one of those
+  changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
+  the root, as for a browser of its own. A machine of before serves no ghost of a child: its
+  browsers are not counted on the root's row.
 - `connection.show_browser {name, shown}` shows the browser of the connection on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
