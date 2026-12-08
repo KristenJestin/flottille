@@ -1349,6 +1349,11 @@ const BROWSERS_FILES: [(&str, &str); 2] = [
     ("AGENT_BROWSER_DOWNLOAD_PATH", "downloads"),
 ];
 
+/// The folder agent-browser writes the screenshots of the browser of the vault folder `vault` to.
+pub(super) fn screenshots(vault: &Path) -> PathBuf {
+    vault.join(BROWSERS_FILES[0].1)
+}
+
 /// The folder `name` of the vault folder, made the user's alone: the temporary folder of
 /// agent-browser and its Chrome, where agent-browser makes Chrome's profile
 /// (`agent-browser-chrome-…`: cookies, Local Storage, History, and the `Preferences` that name a
@@ -1418,6 +1423,8 @@ pub fn swept_at_start(paths: &flottille_core::paths::Paths) {
         for name in [TOKEN_FILE, WHY_FILE, PLUGIN_SOCKET] {
             let _ = std::fs::remove_file(vault.join(name));
         }
+        // A visit's state a switch saved, left by a daemon that died before it loaded it.
+        super::client::states_swept(&vault);
         // No browser left to close (`left`), whose `close` would empty it: what is there is a
         // profile no browser uses, a Chrome that crashed left it.
         let no_browser = sockets_in(&vault)

@@ -71,8 +71,9 @@ pub struct Live {
 
 #[derive(Default)]
 struct Server {
-    /// Held for each call: one at a time.
-    turn: tokio::sync::Mutex<Option<Running>>,
+    /// Held for each call: one at a time. Shared, so that the look at the browser after an
+    /// agent's action keeps it once the agent has its answer (#1691).
+    turn: Arc<tokio::sync::Mutex<Option<Running>>>,
     /// The leader of its processes, while one runs: what the daemon's stop ends.
     leader: Mutex<Option<u32>>,
     /// Why it failed to start, until it starts.
@@ -88,6 +89,8 @@ struct Server {
     /// Its vault's runtime folder, made once and kept while the daemon runs: every browser of the
     /// connection is confined with it, held by its inode, and may outlive any server or login.
     vault: Mutex<Option<crate::display::Folder>>,
+    /// What watches the sessions of its browser while the window has a card of it (#1691).
+    watching: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 #[derive(Default)]
@@ -1066,7 +1069,10 @@ pub async fn vault_removed(daemon: &Arc<Daemon>, name: &str) {
 /// Its cards go with it (`views`).
 async fn closed(daemon: &Daemon, name: &str, server: &Server) {
     browser_closed(daemon, server).await;
+    unwatched(server);
     super::views::all_closed(daemon, name);
+    // A visit's state a switch left, were there one: it held the session's cookies.
+    states_swept(&daemon.paths.runtime.join("vault").join(name));
 }
 
 /// `closed`, its cards left: the daemon stops, and they with it.
@@ -1130,6 +1136,7 @@ pub async fn stop_all(daemon: &Arc<Daemon>) {
         {
             stop_running(running).await;
         }
+        unwatched(server);
         browser_closed(daemon, server).await;
     }))
     .await;
@@ -1190,7 +1197,7 @@ pub async fn call(
     mut arguments: Map<String, Value>,
 ) -> Outcome {
     let server = server_of(daemon, name);
-    let mut turn = server.turn.lock().await;
+    let mut turn = server.turn.clone().lock_owned().await;
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Outcome::Refused(format!("refused: there is no connection {name}"));
     };
@@ -1236,9 +1243,15 @@ pub async fn call(
             Ok(running) => running,
             Err(why) if super::row(daemon, name).signed_out.is_some() => {
                 drop(turn);
+                if switched {
+                    switch_failed(daemon, name, "agent", &[]);
+                }
                 return Outcome::Failed(crate::mcp::masked(&why, &grant.place));
             }
             Err(why) => {
+                if switched {
+                    switch_failed(daemon, name, "agent", &[]);
+                }
                 let why = not_started(&why, |why| crate::mcp::masked(why, &grant.place));
                 *server.failing.lock().unwrap() = Some(why.clone());
                 drop(turn);
@@ -1264,6 +1277,9 @@ pub async fn call(
         } else if !changed.is_empty() {
             stop_running(running).await;
             drop(turn);
+            if switched {
+                switch_failed(daemon, name, "agent", &[]);
+            }
             super::cut_off(daemon, name, &changed);
             return Outcome::Failed(format!(
                 "the connection {name} was cut off as its server started: {}. It is not what the \
@@ -1361,25 +1377,43 @@ pub async fn call(
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
     }
-    // What the window shows of the browser, looked at after each of the agent's actions.
-    if adapter.is_some()
-        && let Some(running) = turn.as_ref()
-    {
+    // What the window shows of the browser, looked at after each of the agent's actions (#1691):
+    // once the agent has its answer, the turn kept for the look so that no other call meets it.
+    if adapter.is_some() && turn.is_some() {
+        let views = &daemon.extensions.connections.views;
         if action == CLOSE {
-            super::views::all_closed(daemon, name);
+            // The server's own browser closed: the sessions of their own stay open.
+            if let Some(card) = views.removed(name, super::views::SERVER_SESSION) {
+                super::views::changed(daemon, name, &card, false);
+            }
+            if views.of(name).is_empty() {
+                unwatched(&server);
+            }
         } else {
-            let why = format!("after {}", action.trim_start_matches("agent_browser_"));
-            refreshed(daemon, name, running, Some(grant), &why).await;
-            if switched {
+            if switched && let Some(running) = turn.as_ref() {
+                let why = running
+                    .headless
+                    .as_deref()
+                    .map(|why| crate::mcp::masked(why, &grant.place));
                 shown_said(
                     daemon,
                     name,
                     std::slice::from_ref(&grant.agent),
                     "agent",
+                    wanted == Some(true),
                     running.display.is_some(),
+                    why.as_deref(),
                 );
-                watched(daemon, name, &server, running);
             }
+            let why = format!("after {}", action.trim_start_matches("agent_browser_"));
+            let (daemon, name, grant) = (daemon.clone(), name.to_owned(), grant.clone());
+            tokio::spawn(async move {
+                if let Some(running) = turn.as_ref() {
+                    refreshed(&daemon, &name, running, Some(&grant), &why).await;
+                }
+                drop(turn);
+                watching(&daemon, &name, &server);
+            });
         }
     }
     outcome
@@ -1388,10 +1422,13 @@ pub async fn call(
 /// The user shows the browser of the connection `name`, or hides it (`shown`), from the window
 /// (#1691): as the agent's `headed` does, the browser is started again in that mode, this visit's
 /// session cookies and storage carried across, on the page it was on; its agents are told. The
-/// agent's calls are never refused for it: the user and the agent are on an equal footing.
+/// agent's calls are never refused for it: the user and the agent are on an equal footing. Only
+/// the server's own session is switched: a session of its own is another browser, which the
+/// server does not start.
 pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value, String> {
+    use super::views::SERVER_SESSION;
     let server = server_of(daemon, name);
-    let mut turn = server.turn.lock().await;
+    let mut turn = server.turn.clone().lock_owned().await;
     let Some((declaration, row, state)) = super::now_of(daemon, name) else {
         return Err(format!("there is no connection {name}"));
     };
@@ -1404,8 +1441,8 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
             "the connection {name} has no browser Flottille knows"
         ));
     }
-    let cards = daemon.extensions.connections.views.of(name);
-    if cards.is_empty() {
+    let views = &daemon.extensions.connections.views;
+    if views.card(name, SERVER_SESSION).is_none() {
         return Err(format!("the connection {name} has no browser open"));
     }
     let current = turn.as_ref().map_or_else(
@@ -1415,6 +1452,17 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
     if current == shown {
         return Ok(json!({"name": name, "shown": shown}));
     }
+    // Shown where no window can be: said as it is, the browser left running as it was.
+    if shown
+        && browser_display(daemon, name).is_none()
+        && let Err(why) = crate::display::share(&daemon.paths, name)
+    {
+        return Err(format!(
+            "the browser of the connection {name} cannot be shown on the screen of its machine: \
+             {why}. It runs on headless, as it was"
+        ));
+    }
+    let agents = agents_of(&views.of(name));
     // A browser whose server stopped while it idled: its server started again to save its visit.
     if turn.is_none() {
         let running = start(daemon, &declaration, current).await?;
@@ -1429,16 +1477,29 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
         stop_running(running).await;
     }
     browser_closed(daemon, &server).await;
-    let running = start(daemon, &declaration, shown).await?;
-    if !super::changes(&pin, &running.listing).is_empty() {
-        stop_running(running).await;
-        drop(turn);
-        super::changed_event(daemon, name, None);
-        return Err(format!(
-            "the server of the connection {name} changed as it started again: its next call \
-             says what, and asks for a review"
-        ));
-    }
+    let started =
+        match start(daemon, &declaration, shown).await {
+            Ok(running) if super::changes(&pin, &running.listing).is_empty() => Ok(running),
+            Ok(running) => {
+                stop_running(running).await;
+                Err("its server changed as it started again: the next call says what, and asks for \
+                 a review"
+                .to_owned())
+            }
+            Err(why) => Err(why),
+        };
+    let running = match started {
+        Ok(running) => running,
+        Err(why) => {
+            drop(turn);
+            switch_failed(daemon, name, "user", &agents);
+            super::changed_event(daemon, name, None);
+            return Err(format!(
+                "the browser of the connection {name} was closed to be started again, and could \
+                 not start: {why}"
+            ));
+        }
+    };
     keep(daemon, name, &server, &mut turn, running);
     super::changed_event(daemon, name, None);
     let running = turn.as_ref().expect("kept");
@@ -1451,26 +1512,29 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
     if let Some(url) = url.filter(|url| super::adapters::web_address(url).is_some()) {
         own_call(running, OPEN, json!({"url": url, "headed": headed})).await;
     }
-    let views = &daemon.extensions.connections.views;
-    views.change(name, super::views::SERVER_SESSION, |card| {
+    views.change(name, SERVER_SESSION, |card| {
         card.lost = Some(super::views::lost(loaded));
     });
-    refreshed(daemon, name, running, None, "after you showed it").await;
-    watched(daemon, name, &server, running);
-    let agents: Vec<String> = cards
-        .into_iter()
-        .flat_map(|card| card.agents)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let said = match headed {
-        true => format!(
+    let why = match headed {
+        true => "after you showed it",
+        false => "after you hid it",
+    };
+    refreshed(daemon, name, running, None, why).await;
+    let not_shown = running.headless.clone().filter(|_| shown);
+    let said = match (headed, &not_shown) {
+        (true, _) => format!(
             "The user showed the browser of the connection {name} on their screen: it was \
              started again shown, on the page it was on, with its sign-ins and this visit's \
              session. A form not sent and the page's history did not come across. The user may \
              act in it as you do; your browser actions go on as before."
         ),
-        false => format!(
+        (false, Some(_)) => format!(
+            "The user asked to show the browser of the connection {name}, which could not be \
+             shown: it was started again headless, on the page it was on, with its sign-ins and \
+             this visit's session. A form not sent and the page's history did not come across; \
+             your browser actions go on as before."
+        ),
+        (false, None) => format!(
             "The user hid the browser of the connection {name}: it was started again headless, on \
              the page it was on, with its sign-ins and this visit's session. A form not sent and \
              the page's history did not come across; your browser actions go on as before."
@@ -1479,19 +1543,40 @@ pub async fn show(daemon: &Arc<Daemon>, name: &str, shown: bool) -> Result<Value
     for agent in &agents {
         crate::deliveries::queue(daemon, agent, "browser", None, &said);
     }
-    shown_said(daemon, name, &agents, "user", headed);
-    Ok(json!({"name": name, "shown": headed}))
+    shown_said(
+        daemon,
+        name,
+        &agents,
+        "user",
+        shown,
+        headed,
+        not_shown.as_deref(),
+    );
+    drop(turn);
+    watching(daemon, name, &server);
+    match not_shown {
+        Some(why) => Err(format!(
+            "the browser of the connection {name} could not be shown, and was started again \
+             headless: {why}"
+        )),
+        None => Ok(json!({"name": name, "shown": headed})),
+    }
 }
 
 /// The window looks at the browser of the connection `name` while its view is open: its card
-/// brought up to date, if its server runs (a look never starts one).
+/// brought up to date, if its server runs (a look never starts one). It never waits for the
+/// turn: a call that holds it is followed by a look of its own, and the window asks again soon,
+/// so looks never pile up behind a long call.
 pub async fn refresh(daemon: &Arc<Daemon>, name: &str) {
     let Some(server) = existing(daemon, name) else {
         return;
     };
-    let turn = server.turn.lock().await;
+    let Ok(turn) = server.turn.try_lock() else {
+        return;
+    };
+    let views = &daemon.extensions.connections.views;
     if let Some(running) = turn.as_ref()
-        && !daemon.extensions.connections.views.of(name).is_empty()
+        && views.card(name, super::views::SERVER_SESSION).is_some()
     {
         refreshed(daemon, name, running, None, "refreshed").await;
     }
@@ -1504,8 +1589,8 @@ const OPEN: &str = "agent_browser_open";
 const CLOSE: &str = "agent_browser_close";
 /// How long each of the daemon's own looks at a browser may take.
 const LOOK_LIMIT: Duration = Duration::from_secs(10);
-/// How often a shown browser is looked at, to see whether its window was closed.
-fn shown_every() -> Duration {
+/// How often the sessions of a browser the window shows are looked at, to see which ended.
+fn watch_every() -> Duration {
     std::env::var("FLOTTILLE_BROWSER_SHOWN_MS")
         .ok()
         .filter(|_| cfg!(debug_assertions))
@@ -1552,10 +1637,29 @@ fn picture_of(result: &Value) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(data).ok()
 }
 
+/// The agents that used the browsers of `cards`, once each.
+fn agents_of(cards: &[super::views::Card]) -> Vec<String> {
+    cards
+        .iter()
+        .flat_map(|card| card.agents.iter().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The entries of the folder `folder`.
+fn entries(folder: &std::path::Path) -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir(folder)
+        .map(|listed| listed.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default()
+}
+
 /// The card of the server's browser brought up to date: its title, its address and its picture,
-/// taken through the server itself (`ifChanged` once it has one, so an unchanged page costs no
-/// picture), `by` the agent whose action it follows, if any; the cards of the sessions of their own
-/// open in it listed, those that closed gone. Each change said (`connection.browser`).
+/// asked at once through the server itself, `by` the agent whose action it follows, if any; the
+/// cards of the sessions of their own open in it listed, those that closed gone. Each change said
+/// (`connection.browser`). The full-sized picture agent-browser wrote for it is removed once the
+/// small one is made, and a picture the same as the last is no change: the daemon never asks for
+/// `ifChanged`, whose baseline is the agent's.
 async fn refreshed(
     daemon: &Arc<Daemon>,
     name: &str,
@@ -1565,16 +1669,22 @@ async fn refreshed(
 ) {
     use super::views::{SERVER_SESSION, thumbnail};
     let views = &daemon.extensions.connections.views;
-    let had = views
-        .card(name, SERVER_SESSION)
-        .is_some_and(|card| card.picture.is_some());
-    let title = own_call(running, "agent_browser_get_title", json!({})).await;
-    let url = own_call(running, "agent_browser_get_url", json!({})).await;
-    let shot = match had {
-        true => json!({"ifChanged": true}),
-        false => json!({}),
-    };
-    let shot = own_call(running, "agent_browser_screenshot", shot).await;
+    let vault = vault_of(daemon, name).ok();
+    let shots = vault
+        .as_ref()
+        .map(|vault| super::adapters::screenshots(vault.path()));
+    let before = shots.as_deref().map(entries).unwrap_or_default();
+    let (title, url, shot) = tokio::join!(
+        own_call(running, "agent_browser_get_title", json!({})),
+        own_call(running, "agent_browser_get_url", json!({})),
+        own_call(running, "agent_browser_screenshot", json!({})),
+    );
+    // Under the turn: no screenshot of the agent's was taken meanwhile.
+    if let Some(shots) = &shots {
+        for made in entries(shots).difference(&before) {
+            let _ = std::fs::remove_file(shots.join(made));
+        }
+    }
     let picture = shot.as_ref().and_then(picture_of);
     // Decoded and made small off the daemon's threads: 20 to 35 ms for a real page.
     let picture = match picture {
@@ -1593,7 +1703,7 @@ async fn refreshed(
             card.roots.insert(root.clone());
             card.place = Some(grant.place.clone());
         }
-        card.shown = shown;
+        card.shown = Some(shown);
         let place = card.place.clone();
         let masked = |text: String| match &place {
             Some(place) => crate::mcp::masked(&text, place),
@@ -1619,20 +1729,20 @@ async fn refreshed(
         super::views::changed(daemon, name, &server, true);
     }
     // The sessions of agent-browser's the agents opened beside the server's: a card each, of the
-    // sessions the server's card belongs to.
-    let open: Vec<String> = match vault_of(daemon, name) {
-        Ok(vault) => super::adapters::sessions(vault.path())
+    // sessions the server's card belongs to. Whether one is shown is its own, which the server
+    // does not know: none is said.
+    let open: Vec<String> = match &vault {
+        Some(vault) => super::adapters::sessions(vault.path())
             .await
             .into_iter()
             .filter(|session| session != SERVER_SESSION)
             .collect(),
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     for session in &open {
         let changed = views.change(name, session, |card| {
             card.agents.clone_from(&server.agents);
             card.roots.clone_from(&server.roots);
-            card.shown = shown;
             card.title = session.clone();
         });
         if changed && let Some(card) = views.card(name, session) {
@@ -1644,8 +1754,8 @@ async fn refreshed(
     }
 }
 
-/// The file a switch saved this visit's state to, removed when it is dropped: it holds the
-/// session's cookies, a credential, so it never outlives the switch.
+/// The file a switch saved this visit's state to, removed when it is dropped, whatever was said
+/// of it: it holds the session's cookies, a credential, so it never outlives the switch.
 struct Saved {
     file: Option<std::path::PathBuf>,
     /// The address the browser was on.
@@ -1660,27 +1770,30 @@ impl Drop for Saved {
     }
 }
 
+/// The prefix of the files `Saved` writes in a vault folder.
+const STATE_FILE: &str = "state-";
+
 /// This visit's session cookies and storage saved by the server that runs (`state_save`, the
 /// daemon's alone: the agent's is locked), to a file of the connection's vault folder, out of
 /// every run's reach (0700), before the browser is started again in the other mode; and the
-/// address it was on. No file when it could not be saved.
+/// address it was on. The file is known before it is asked for, so that it goes whatever the
+/// server answered.
 async fn saved_state(daemon: &Daemon, name: &str, running: &Running) -> Saved {
     let url = own_call(running, "agent_browser_get_url", json!({}))
         .await
         .as_ref()
         .and_then(said_by);
     let file = match (vault_of(daemon, name), super::oauth::random(16)) {
-        (Ok(vault), Ok(random)) => vault.path().join(format!("state-{random}.json")),
+        (Ok(vault), Ok(random)) => vault.path().join(format!("{STATE_FILE}{random}.json")),
         _ => return Saved { file: None, url },
     };
-    let path = file.to_string_lossy().into_owned();
-    let said = own_call(running, "agent_browser_state_save", json!({"path": path})).await;
-    let saved = said.is_some_and(|said| said["isError"] != true);
-    // Whatever it said, a file it may have written is removed with the switch.
-    Saved {
-        file: Some(file).filter(|file| saved || file.exists()),
+    let saved = Saved {
+        file: Some(file.clone()),
         url,
-    }
+    };
+    let path = file.to_string_lossy().into_owned();
+    own_call(running, "agent_browser_state_save", json!({"path": path})).await;
+    saved
 }
 
 /// `saved` loaded into the browser started again (`state_load`), and its file removed at once:
@@ -1695,83 +1808,181 @@ async fn loaded_state(running: &Running, saved: Saved) -> bool {
         .is_some_and(|said| said["isError"] != true)
 }
 
+/// Every file a switch saved a visit's state to in the vault folder `vault`, removed: one a
+/// daemon that died between the save and the load left (at the start), or a browser that closed
+/// with one (at its close).
+pub(super) fn states_swept(vault: &std::path::Path) {
+    let Ok(listed) = std::fs::read_dir(vault) else {
+        return;
+    };
+    for entry in listed.flatten() {
+        let named = entry.file_name().to_string_lossy().into_owned();
+        // Files alone, never through a link.
+        if named.starts_with(STATE_FILE)
+            && named.ends_with(".json")
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// `connection.browser_shown`, in the conversation of each of `agents`: the browser of the
-/// connection `name` is now `shown` or headless, `by` the user or the agent.
-fn shown_said(daemon: &Daemon, name: &str, agents: &[String], by: &str, shown: bool) {
+/// connection `name` was switched `by` the user or the agent, who `asked` to show it or to hide
+/// it; it is now `shown` or headless, and `why` it could not be shown when it was asked to.
+fn shown_said(
+    daemon: &Daemon,
+    name: &str,
+    agents: &[String],
+    by: &str,
+    asked: bool,
+    shown: bool,
+    why: Option<&str>,
+) {
     for agent in agents {
-        let data = json!({"agent": agent, "name": name, "by": by, "shown": shown,
-            "closed": false});
+        let data = json!({"agent": agent, "name": name, "by": by, "asked": asked,
+            "shown": shown, "why": why, "closed": false});
         if let Err(error) = daemon.emit("connection.browser_shown", data) {
             eprintln!("flottille daemon: connection {name}: {error}");
         }
     }
 }
 
-/// While the server of start `running.start` shows its browser, it is looked at every
-/// [`shown_every`]: a window the user closed ends the browser for the agents too, who are told
-/// (#1691). Both always see the same browser.
-fn watched(daemon: &Arc<Daemon>, name: &str, server: &Arc<Server>, running: &Running) {
-    if running.display.is_none() {
+/// A switch between shown and headless, `by` the user or the agent, closed the server's browser
+/// and could not start it again: its card goes, said closed in the conversation of each agent of
+/// it, and those of `told` are told (the agent that switched has its answer).
+fn switch_failed(daemon: &Daemon, name: &str, by: &str, told: &[String]) {
+    let views = &daemon.extensions.connections.views;
+    let Some(card) = views.removed(name, super::views::SERVER_SESSION) else {
+        return;
+    };
+    super::views::changed(daemon, name, &card, false);
+    for agent in &card.agents {
+        if told.contains(agent) {
+            let said = format!(
+                "The browser of the connection {name} was closed to be switched between shown \
+                 and headless, and could not start again: what its pages held is gone but for \
+                 the sign-ins. Your next browser action opens a new one."
+            );
+            crate::deliveries::queue(daemon, agent, "browser", None, &said);
+        }
+        let data = json!({"agent": agent, "name": name, "by": by, "shown": false,
+            "closed": true, "failed": true});
+        if let Err(error) = daemon.emit("connection.browser_shown", data) {
+            eprintln!("flottille daemon: connection {name}: {error}");
+        }
+    }
+}
+
+/// The sessions of the browser of the connection `name` are watched while the window has a card
+/// of it: a session that no longer answers on its socket (agent-browser's own listing) ended, and
+/// its card goes. Only sockets are looked at, never the server: a call of agent-browser's to a
+/// browser that closed would start one again. The watch is the connection's, not its server's:
+/// it goes on while the browser outlives a server stopped for idling.
+fn watching(daemon: &Arc<Daemon>, name: &str, server: &Arc<Server>) {
+    if daemon.extensions.connections.views.of(name).is_empty() {
         return;
     }
-    let start = running.start;
-    let (daemon, name, server) = (Arc::downgrade(daemon), name.to_owned(), server.clone());
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(shown_every()).await;
-            let Some(daemon) = daemon.upgrade() else {
-                return;
-            };
-            let mut turn = server.turn.lock().await;
-            let Some(running) = turn.as_ref().filter(|running| running.start == start) else {
-                return;
-            };
-            if running.display.is_none() {
-                return;
-            }
-            let looked = own_call(running, "agent_browser_get_url", json!({})).await;
-            let gone = looked.is_some_and(|looked| {
-                looked["isError"] == true && looked.to_string().to_lowercase().contains("closed")
-            });
-            if !gone {
-                continue;
-            }
-            let agents: Vec<String> = daemon
-                .extensions
-                .connections
-                .views
-                .of(&name)
-                .into_iter()
-                .flat_map(|card| card.agents)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            if let Some(running) = turn.take() {
-                *server.leader.lock().unwrap() = None;
-                stop_running(running).await;
-            }
-            closed(&daemon, &name, &server).await;
-            drop(turn);
-            for agent in &agents {
-                crate::deliveries::queue(
-                    &daemon,
-                    agent,
-                    "browser",
-                    None,
-                    &format!(
-                        "The user closed the window of the browser of the connection {name}:                          that browser is closed for you too, and what its pages held is gone                          but for the sign-ins. Your next browser action opens a new one,                          headless unless you ask to show it."
-                    ),
-                );
-                let data = json!({"agent": agent, "name": name, "by": "user", "shown": false,
-                    "closed": true});
-                if let Err(error) = daemon.emit("connection.browser_shown", data) {
-                    eprintln!("flottille daemon: connection {name}: {error}");
-                }
-            }
-            super::changed_event(&daemon, &name, None);
+    let mut watching = server.watching.lock().unwrap();
+    if watching.as_ref().is_some_and(|task| !task.is_finished()) {
+        return;
+    }
+    let (weak, name, server) = (Arc::downgrade(daemon), name.to_owned(), server.clone());
+    let task = tokio::spawn(async move { watch(weak, name, server).await });
+    *watching = Some(task.abort_handle());
+}
+
+/// The watch of the connection's browser stopped: its cards are gone.
+fn unwatched(server: &Server) {
+    if let Some(task) = server.watching.lock().unwrap().take() {
+        task.abort();
+    }
+}
+
+/// `watching`'s loop: every [`watch_every`], the sessions that answer; the server's own ended
+/// once it answered and no longer does.
+async fn watch(daemon: Weak<Daemon>, name: String, server: Arc<Server>) {
+    use super::views::SERVER_SESSION;
+    // The server's own session was seen answering since its card was made: a browser whose socket
+    // is not seen (another tool, a socket that cannot be told) is never said ended.
+    let mut seen = false;
+    loop {
+        tokio::time::sleep(watch_every()).await;
+        let Some(daemon) = daemon.upgrade() else {
+            return;
+        };
+        let views = &daemon.extensions.connections.views;
+        if views.of(&name).is_empty() {
             return;
         }
-    });
+        // A call, a switch or a look holds the turn: the browser may be starting again.
+        let Ok(mut turn) = server.turn.try_lock() else {
+            continue;
+        };
+        let Some(vault) = server.vault.lock().unwrap().clone() else {
+            continue;
+        };
+        let open = super::adapters::sessions(vault.path()).await;
+        let named: Vec<String> = open
+            .iter()
+            .filter(|session| *session != SERVER_SESSION)
+            .cloned()
+            .collect();
+        for card in views.keep_sessions(&name, &named) {
+            super::views::changed(&daemon, &name, &card, false);
+        }
+        let answers = open.iter().any(|session| session == SERVER_SESSION);
+        match views.card(&name, SERVER_SESSION) {
+            None => seen = false,
+            Some(_) if answers => seen = true,
+            Some(card) if seen => {
+                seen = false;
+                ended(&daemon, &name, &server, &mut turn, card).await;
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// The server's own browser ended without a call of the agent's: its window closed while it was
+/// shown (the user closed it, or it sat idle past its timeout), or it closed headless on its own
+/// timeout. Its card goes. One that was shown ends for its agents too, who are told, and the next
+/// browser starts headless unless asked otherwise: both always see the same browser.
+async fn ended(
+    daemon: &Arc<Daemon>,
+    name: &str,
+    server: &Server,
+    turn: &mut Option<Running>,
+    card: super::views::Card,
+) {
+    let views = &daemon.extensions.connections.views;
+    if let Some(card) = views.removed(name, super::views::SERVER_SESSION) {
+        super::views::changed(daemon, name, &card, false);
+    }
+    if card.shown != Some(true) {
+        return;
+    }
+    let said = format!(
+        "The window of the browser of the connection {name} was closed, by the user or as it sat \
+         idle past its timeout: that browser is closed for you too, and what its pages held is \
+         gone but for the sign-ins. Your next browser action opens a new one, headless unless you \
+         ask to show it."
+    );
+    for agent in &card.agents {
+        crate::deliveries::queue(daemon, agent, "browser", None, &said);
+        let data = json!({"agent": agent, "name": name, "by": "user", "shown": false,
+            "closed": true});
+        if let Err(error) = daemon.emit("connection.browser_shown", data) {
+            eprintln!("flottille daemon: connection {name}: {error}");
+        }
+    }
+    // Its server stopped and the browser forgotten, so that the next one starts headless.
+    if let Some(running) = turn.take() {
+        *server.leader.lock().unwrap() = None;
+        stop_running(running).await;
+    }
+    browser_closed(daemon, server).await;
+    super::changed_event(daemon, name, None);
 }
 
 /// The line the text says of an image block: that it is attached, or why it is left out.

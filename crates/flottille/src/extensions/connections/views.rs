@@ -33,8 +33,9 @@ pub struct Card {
     pub session: String,
     pub title: String,
     pub url: String,
-    /// Whether its window is on the screen (`headed`), else headless.
-    pub shown: bool,
+    /// Whether its window is on the screen (`headed`), else headless; `None` for a session of
+    /// its own, whose mode the server does not know and which it cannot switch.
+    pub shown: Option<bool>,
     /// Its picture, a JPEG, base64; none until the first is taken (a session of its own has
     /// none: the daemon drives the server's alone).
     pub picture: Option<String>,
@@ -142,6 +143,17 @@ impl Views {
         gone.iter()
             .filter_map(|session| of.remove(session))
             .collect()
+    }
+
+    /// The card of `session` of the connection `name`, removed: that browser closed.
+    pub fn removed(&self, name: &str, session: &str) -> Option<Card> {
+        let mut cards = self.cards.lock().unwrap();
+        let of = cards.get_mut(name)?;
+        let card = of.remove(session);
+        if of.is_empty() {
+            cards.remove(name);
+        }
+        card
     }
 
     /// Every card of the connection `name`, removed: its browser closed.
