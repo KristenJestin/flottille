@@ -5914,14 +5914,15 @@ fn the_secret_is_gone_once_the_login_is_done() {
         left.iter().all(|name| !name.starts_with("secrets-")),
         "{left:?}"
     );
-    // The agent typing its name types the name: the server holds no such secret.
-    done(mcp.call(
+    // The agent typing its name is refused before the server is asked: only the login types it.
+    let typed = logged(&user, "browser", "type").len();
+    let said = refused(mcp.call(
         "conn_browser",
         json!({"action": "browser_type", "arguments": {"element": "Search",
             "target": "e5", "text": "FLOTTILLE_LOGIN_SECRET"}}),
     ));
-    let typed = logged(&user, "browser", "type");
-    assert_eq!(typed.last().unwrap()["named"], false, "{typed:?}");
+    assert!(said.contains("FLOTTILLE_LOGIN_SECRET"), "{said}");
+    assert_eq!(logged(&user, "browser", "type").len(), typed);
     // The visit came across both restarts, and the browser is on the page the login ended on.
     let running = browser_running(&user).unwrap();
     assert_eq!(running["visit"], "sess=s9-carried", "{running}");
