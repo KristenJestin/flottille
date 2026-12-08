@@ -2119,9 +2119,14 @@ fn picture_line(pictures: &mut Pictures, block: &Value) -> String {
             bytes,
             size,
         }) => {
+            let what = match (before.first_frame, size == before.size) {
+                (false, _) => "an image scaled from",
+                (true, false) => "the first frame of an image, scaled from",
+                (true, true) => "the first frame of an image, from",
+            };
             let (width, height) = size.unwrap_or_default();
             format!(
-                "[an image scaled from {} {} to {} {}, {width}×{height}, is attached]",
+                "[{what} {} {} to {} {}, {width}×{height}, is attached]",
                 size_said(before.bytes),
                 kind_said(&before.mime),
                 size_said(bytes),

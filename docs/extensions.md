@@ -1114,8 +1114,10 @@ Its cost in the agent's context is about one tool line:
   refuses such an image, and it stays in the history), is left out with one line saying what it
   was, how big and why. One larger than 2000 px on its long side is scaled down, as a message's
   picture is, before the 2 MiB is looked at; one still over it is scaled again, its long side
-  halved down to 500 px, a PNG being tried as a JPEG at each size before the next (a GIF and a
-  WebP are never scaled: past the cap, they are left out). The line says when an image was
+  halved down to 500 px, a PNG being tried as a JPEG at each size before the next. A GIF and a
+  WebP are decoded and scaled the same way, into a PNG or a JPEG, and an animated one is sent as
+  its first frame whatever its size, which the line says (`the first frame of an image`). The line
+  says when an image was
   scaled, from what to what (`[an image scaled from 6.8 MB PNG to 1.4 MB JPEG, 2000×1400, is
   attached]`), so the agent knows it does not see the full resolution. The image is kept as a message's picture is: a file in the agent's folder of images in
   the data folder (`images/<agent>/`, gone with the agent's session as the pictures of its
