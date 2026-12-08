@@ -1,0 +1,482 @@
+//! The fake as Playwright MCP 0.0.86 runs for Flottille (`--user-data-dir` among its arguments):
+//! its browser is a child process of the server (`--chrome`, its command line holding
+//! `--user-data-dir=<profile>` as Chrome's does), started at the first call that needs it and
+//! ended with the server; the server binds a Unix socket for it under
+//! `$XDG_RUNTIME_DIR/playwright/browser/`, else under `$TMPDIR/pw-<hash>/browser/`, as
+//! Playwright does; it reads the secrets of `PLAYWRIGHT_MCP_SECRETS_FILE` at its start (a FIFO,
+//! read as a file); and after an action it writes the page's snapshot to a `.yml` in its output
+//! folder (`--output-dir`) and only links it.
+//!
+//! What the browser holds is in `browser.json` beside its socket, which the log line `browser`
+//! names (`state_file`): the page (`url`, `title`), this visit's session cookie (`visit`), and
+//! `closed`, which a test writes to close its window as the user does: Chrome ends, the server
+//! stays, and its next call starts a new browser, on `about:blank` (logged `relaunched`).
+//!
+//! Its tools, as the script's `tools` list them, behave as Playwright's when the script gives them
+//! no answer of their own (`answers`, which still apply, `error` among them):
+//! - `browser_navigate` opens `url` (`pages` of the script: `{url: {"title", "lands_on"}}`, a page
+//!   that redirects to `lands_on`);
+//! - `browser_tabs` with `list` says the current tab;
+//! - `browser_take_screenshot` answers a picture of its own per address, written to the output
+//!   folder and linked;
+//! - `browser_run_code_unsafe` plays the daemon's two scripts: reading the session cookies
+//!   (`cookies()`) and adding them (`addCookies(…)`), each logged `state`;
+//! - `browser_evaluate` of Flottille's look at a form answers the fields of `login.fields` (a
+//!   standard sign-in form without it; `login.eval_fail` fails it);
+//! - `browser_type` fills the field of its `target` in the form file `login.form`, a secret's name
+//!   typed as the secret's value, as Playwright does (`login.type_fail` fails it; `login.moves_to`
+//!   moves the page there once the username is typed);
+//! - `browser_click` sends the form (`sent`), and the profile keeps the sign-in;
+//! - `browser_close` closes the browser.
+//!
+//! An answer may also say `visit` (this visit's session cookie, which a browser that closes
+//! loses), `page` (`{"url", "title"}`, the page the action leads to) and `snapshot: true` (the
+//! snapshot's file written and linked).
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{now_ms, write_log};
+
+/// The pictures a screenshot answers, one per page: a page that changes changes its picture.
+const PAGE_PICTURES: [&str; 4] = [
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4IScHRwzEcQCxYxBBO0tjggAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOQW2ADRwzEcQCUow+hIao+JAAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGPQcDsBRwzEcQDuAxNhCgfYUQAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGO4s0UEjhiI4wAAt1IaQae+LuwAAAAASUVORK5CYII=",
+];
+
+/// The server's browser, while one runs.
+struct Running {
+    chrome: std::process::Child,
+    socket: PathBuf,
+    state: PathBuf,
+}
+
+pub struct Playwright {
+    profile: PathBuf,
+    output: Option<PathBuf>,
+    headless: bool,
+    secrets: Vec<(String, String)>,
+    running: Option<Running>,
+    log: Option<String>,
+}
+
+fn option(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|at| args.get(at + 1))
+        .cloned()
+}
+
+impl Playwright {
+    /// The fake as Playwright, when Flottille started it so: its profile given.
+    pub fn of(args: &[String], log: &Option<String>) -> Option<Self> {
+        let profile = PathBuf::from(option(args, "--user-data-dir")?);
+        Some(Self {
+            profile,
+            output: option(args, "--output-dir").map(PathBuf::from),
+            headless: args.iter().any(|arg| arg == "--headless"),
+            secrets: secrets(),
+            running: None,
+            log: log.clone(),
+        })
+    }
+
+    /// The names of its secrets, never their values.
+    pub fn secret_names(&self) -> Vec<String> {
+        self.secrets.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// What `tool` answers with `arguments`, `answer` the script's own for it: `None` to let the
+    /// script answer alone.
+    pub fn call(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        answer: &Value,
+        script: &Value,
+    ) -> Option<Value> {
+        if tool == "browser_close" {
+            let was = self.running.is_some();
+            self.closed();
+            write_log(&self.log, json!({"event": "close", "was": was}));
+            return Some(text(answer["text"].as_str().unwrap_or("Browser closed")));
+        }
+        self.launched();
+        let mut held = self.held();
+        if let Some(visit) = answer["visit"].as_str() {
+            held["visit"] = json!(visit);
+        }
+        // The page an action leads to, as the script says it.
+        if answer["page"].is_object() {
+            held["page"] = answer["page"].clone();
+        }
+        if answer["error"].is_string() || answer["sleep_ms"].is_u64() || answer["big"].is_object() {
+            self.keep(&held);
+            return None;
+        }
+        let login = &script["login"];
+        let result = match tool {
+            "browser_navigate" => {
+                let url = arguments["url"]
+                    .as_str()
+                    .unwrap_or("about:blank")
+                    .to_owned();
+                let page = &script["pages"][&url];
+                let landed = page["lands_on"].as_str().unwrap_or(&url).to_owned();
+                let title = page["title"].as_str().unwrap_or("Page").to_owned();
+                held["page"] = json!({"url": landed, "title": title});
+                // A page loaded afresh empties the form.
+                if let Some(form) = login["form"].as_str()
+                    && let Some(mut filled) = read_json(form)
+                {
+                    filled["typed"] = json!({});
+                    let _ = std::fs::write(form, filled.to_string());
+                }
+                Some(self.acted(&held, &format!("await page.goto('{url}');"), answer))
+            }
+            "browser_tabs" if arguments["action"] == "list" => Some(text(&format!(
+                "### Result\n- 0: (current) [{}]({})",
+                held["page"]["title"].as_str().unwrap_or(""),
+                held["page"]["url"].as_str().unwrap_or("about:blank")
+            ))),
+            "browser_take_screenshot" => Some(self.shot(&held)),
+            "browser_run_code_unsafe" => {
+                let code = arguments["code"].as_str().unwrap_or_default();
+                if let Some(at) = code.find("addCookies(") {
+                    let rest = &code[at + "addCookies(".len()..];
+                    let cookies: Value = rest
+                        .rfind(')')
+                        .and_then(|end| serde_json::from_str(&rest[..end]).ok())
+                        .unwrap_or(Value::Null);
+                    if let Some(visit) = cookies
+                        .as_array()
+                        .and_then(|all| all.iter().find(|c| c["name"] == "visit"))
+                    {
+                        held["visit"] = visit["value"].clone();
+                    }
+                    write_log(&self.log, json!({"event": "state", "action": "load"}));
+                    Some(text("### Result\n\"loaded\""))
+                } else if code.contains("cookies()") {
+                    let cookies = match held["visit"].as_str() {
+                        Some(visit) => {
+                            json!([{"name": "visit", "value": visit, "expires": -1}])
+                        }
+                        None => json!([]),
+                    };
+                    write_log(&self.log, json!({"event": "state", "action": "save"}));
+                    Some(text(&format!("### Result\n{}", json!(cookies.to_string()))))
+                } else {
+                    None
+                }
+            }
+            "browser_evaluate"
+                if arguments["function"]
+                    .as_str()
+                    .is_some_and(|f| f.contains("querySelectorAll('input, button')")) =>
+            {
+                write_log(&self.log, json!({"event": "eval"}));
+                match login["eval_fail"].as_str() {
+                    Some(why) => Some(error(why)),
+                    None => {
+                        let fields = match &login["fields"] {
+                            Value::Null => standard_form(),
+                            fields => fields.clone(),
+                        };
+                        Some(text(&format!(
+                            "### Result\n```json\n{fields}\n```\n{}",
+                            page_section(&held)
+                        )))
+                    }
+                }
+            }
+            "browser_type" if arguments["target"].is_string() => {
+                let target = arguments["target"].as_str().unwrap_or_default();
+                let typed = arguments["text"].as_str().unwrap_or_default();
+                let secret = self.secrets.iter().find(|(name, _)| name == typed);
+                let field =
+                    match target.contains("[type=\"password\"]") && !target.contains(":not(") {
+                        true => "password",
+                        false => "username",
+                    };
+                write_log(
+                    &self.log,
+                    json!({"event": "type", "field": field, "named": secret.is_some(),
+                        "target": target, "page": held["page"]["url"]}),
+                );
+                if let Some(why) = login["type_fail"].as_str().filter(|_| field == "password") {
+                    Some(error(why))
+                } else {
+                    let value = secret.map_or(typed.to_owned(), |(_, value)| value.clone());
+                    if let Some(form) = login["form"].as_str() {
+                        let mut filled = read_json(form).unwrap_or_else(|| json!({}));
+                        filled["typed"][field] = json!(value);
+                        filled[field] = json!(value);
+                        filled["page"] = held["page"]["url"].clone();
+                        let _ = std::fs::write(form, filled.to_string());
+                    }
+                    if field == "username"
+                        && let Some(moved) = login["moves_to"].as_str()
+                    {
+                        held["page"]["url"] = json!(moved);
+                    }
+                    let code = match secret {
+                        Some((name, _)) => {
+                            format!("await page.locator('{target}').fill(process.env['{name}']);")
+                        }
+                        None => format!("await page.locator('{target}').fill('{typed}');"),
+                    };
+                    // As 0.0.86 answers a typing: the code it ran, and no page.
+                    Some(text(&format!(
+                        "### Ran Playwright code\n```js\n{code}\n```"
+                    )))
+                }
+            }
+            "browser_click" if arguments["target"].is_string() => {
+                let target = arguments["target"].as_str().unwrap_or_default();
+                if let Some(form) = login["form"].as_str()
+                    && let Some(mut filled) = read_json(form)
+                    && filled["typed"]["password"].is_string()
+                {
+                    filled["sent"] = json!(true);
+                    let _ = std::fs::write(form, filled.to_string());
+                    let _ = std::fs::write(self.profile.join("signed_in"), "yes");
+                    if let Some(after) = login["after"].as_str() {
+                        held["page"] = json!({"url": after, "title": "Signed in"});
+                    }
+                }
+                Some(self.acted(
+                    &held,
+                    &format!("await page.locator('{target}').click();"),
+                    answer,
+                ))
+            }
+            _ if answer["snapshot"] == true => Some(self.acted(&held, "", answer)),
+            _ => None,
+        };
+        self.keep(&held);
+        result
+    }
+
+    /// The answer of an action: the code it ran, the page, and its snapshot written to a file
+    /// and linked, as Playwright 0.0.86 answers.
+    fn acted(&self, held: &Value, code: &str, answer: &Value) -> Value {
+        let mut said = String::new();
+        if let Some(own) = answer["text"].as_str() {
+            said.push_str(own);
+            said.push('\n');
+        }
+        if !code.is_empty() {
+            said.push_str(&format!("### Ran Playwright code\n```js\n{code}\n```\n"));
+        }
+        said.push_str(&page_section(held));
+        if let Some(output) = &self.output {
+            let _ = std::fs::create_dir_all(output);
+            let file = output.join(format!("page-{}.yml", now_ms()));
+            let snapshot = format!(
+                "- generic [active] [ref=e1]:\n  - heading \"{}\" [level=1] [ref=e2]\n",
+                held["page"]["title"].as_str().unwrap_or("")
+            );
+            if std::fs::write(&file, snapshot).is_ok() {
+                said.push_str(&format!("\n### Snapshot\n- [Snapshot]({})", file.display()));
+            }
+        }
+        text(&said)
+    }
+
+    /// A screenshot of the page open: a picture of its own for each address, written to the
+    /// output folder as Playwright writes it, linked, and sent.
+    fn shot(&self, held: &Value) -> Value {
+        use base64::Engine as _;
+        let url = held["page"]["url"].as_str().unwrap_or("about:blank");
+        let picture =
+            PAGE_PICTURES[url.bytes().map(usize::from).sum::<usize>() % PAGE_PICTURES.len()];
+        let mut said = "### Result\n".to_owned();
+        if let Some(output) = &self.output {
+            let _ = std::fs::create_dir_all(output);
+            let file = output.join(format!("page-{}.png", now_ms()));
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(picture)
+                .unwrap();
+            if std::fs::write(&file, bytes).is_ok() {
+                said.push_str(&format!("- [Screenshot of viewport]({})", file.display()));
+            }
+        }
+        json!({"content": [{"type": "text", "text": said},
+            {"type": "image", "mimeType": "image/png", "data": picture}]})
+    }
+
+    /// The browser, started when none runs or its window was closed.
+    fn launched(&mut self) {
+        let closed = self.running.as_ref().is_some_and(|running| {
+            read_json(&running.state).is_none_or(|held| held["closed"] == true)
+        });
+        if closed {
+            self.closed();
+        }
+        if self.running.is_some() {
+            return;
+        }
+        let folder = sockets_folder();
+        let _ = std::fs::create_dir_all(&folder);
+        let socket = folder.join(format!("browser-{:x}.sock", now_ms() & 0xffffff));
+        if let Ok(listener) = std::os::unix::net::UnixListener::bind(&socket) {
+            std::thread::spawn(move || for _ in listener.incoming() {});
+        }
+        let state = folder.join("browser.json");
+        let shown = !self.headless
+            && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+                || std::env::var_os("DISPLAY").is_some());
+        let held = json!({"headed": shown.then_some(true), "closed": false,
+            "page": {"url": "about:blank", "title": ""}});
+        let _ = std::fs::write(&state, held.to_string());
+        let _ = std::fs::create_dir_all(&self.profile);
+        let _ = std::fs::write(self.profile.join("Cookies"), "");
+        // Chrome's own, in the temporary folder.
+        let singleton =
+            std::env::temp_dir().join(format!("org.chromium.Chromium.{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&singleton);
+        let chrome = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--chrome")
+            .arg(&state)
+            .arg(format!("--user-data-dir={}", self.profile.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the fake Chrome");
+        write_log(
+            &self.log,
+            json!({"event": "browser", "started": true, "relaunched": closed, "headed": shown,
+                "state_file": state, "socket": socket, "chrome": chrome.id(),
+                "signed_in": self.profile.join("signed_in").exists()}),
+        );
+        self.running = Some(Running {
+            chrome,
+            socket,
+            state,
+        });
+    }
+
+    fn held(&self) -> Value {
+        self.running
+            .as_ref()
+            .and_then(|running| read_json(&running.state))
+            .unwrap_or_else(|| json!({}))
+    }
+
+    fn keep(&self, held: &Value) {
+        if let Some(running) = &self.running {
+            // At once, never half written: a test may read it meanwhile.
+            let written = running.state.with_extension("json.new");
+            if std::fs::write(&written, held.to_string()).is_ok() {
+                let _ = std::fs::rename(&written, &running.state);
+            }
+        }
+    }
+
+    /// The browser closed: Chrome ends, its socket and state go.
+    pub fn closed(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            let _ = running.chrome.kill();
+            let _ = running.chrome.wait();
+            let _ = std::fs::remove_file(&running.socket);
+            let _ = std::fs::remove_file(&running.state);
+        }
+    }
+}
+
+impl Drop for Playwright {
+    fn drop(&mut self) {
+        self.closed();
+    }
+}
+
+/// Where Playwright binds the browser's socket: `$XDG_RUNTIME_DIR/playwright/browser`, else
+/// `$TMPDIR/pw-<hash>/browser`.
+fn sockets_folder() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| Path::new(dir).is_absolute()) {
+        Some(runtime) => Path::new(&runtime).join("playwright").join("browser"),
+        None => std::env::temp_dir().join("pw-fake").join("browser"),
+    }
+}
+
+/// The secrets of `PLAYWRIGHT_MCP_SECRETS_FILE`, read whole at the start as Playwright reads
+/// them (a FIFO blocks until its writer wrote and closed it), in its dotenv form: `NAME='value'`,
+/// `NAME=\`value\``, `NAME="value"`.
+fn secrets() -> Vec<(String, String)> {
+    let Some(file) = std::env::var_os("PLAYWRIGHT_MCP_SECRETS_FILE") else {
+        return Vec::new();
+    };
+    let mut said = String::new();
+    if let Ok(mut opened) = std::fs::File::open(&file) {
+        let _ = opened.read_to_string(&mut said);
+    }
+    said.lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            let value = ['\'', '`', '"']
+                .iter()
+                .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+                .unwrap_or(value);
+            Some((name.trim().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn read_json(path: impl AsRef<Path>) -> Option<Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+fn text(said: &str) -> Value {
+    json!({"content": [{"type": "text", "text": said}]})
+}
+
+fn error(said: &str) -> Value {
+    json!({"content": [{"type": "text", "text": format!("### Error\n{said}")}], "isError": true})
+}
+
+fn page_section(held: &Value) -> String {
+    format!(
+        "### Page\n- Page URL: {}\n- Page Title: {}",
+        held["page"]["url"].as_str().unwrap_or("about:blank"),
+        held["page"]["title"].as_str().unwrap_or("")
+    )
+}
+
+/// The fields of a standard sign-in form, as Flottille's look describes them.
+fn standard_form() -> Value {
+    let at = |n: u8| format!("html > body:nth-child(2) > form:nth-child(1) > input:nth-child({n})");
+    json!([
+        {"tag": "input", "type": "email", "name": "email", "id": "email",
+            "autocomplete": "username", "label": "Email", "form": 0, "shown": true,
+            "selector": at(1)},
+        {"tag": "input", "type": "password", "name": "password", "id": "password",
+            "autocomplete": "current-password", "label": "Password", "form": 0, "shown": true,
+            "selector": at(2)},
+        {"tag": "input", "type": "submit", "name": "", "id": "go", "autocomplete": "",
+            "label": "", "form": 0, "shown": true, "selector": at(3)},
+    ])
+}
+
+/// `--chrome <browser.json> --user-data-dir=<profile>`: plays Chrome, the server's child, while
+/// its window is open and its server runs. Ten minutes at most: a test that failed leaves
+/// nothing running.
+pub fn chrome(file: &str) {
+    // SAFETY: getppid has no precondition.
+    let parent = unsafe { libc::getppid() };
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_secs(600)
+        // SAFETY: as above.
+        && unsafe { libc::getppid() } == parent
+        && read_json(file).is_some_and(|held| held["closed"] != true)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
