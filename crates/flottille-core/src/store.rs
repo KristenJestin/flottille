@@ -1162,6 +1162,11 @@ const MIGRATIONS: &[&str] = &[
     -- index finds a period's events without reading each of that name ever stored.
     CREATE INDEX IF NOT EXISTS events_by_name_at ON events (name, at);
 ",
+    "
+    -- The live agents, few beside those that ended: the children another machine's agents
+    -- launched here are found among them, not in every launch that machine ever made (#1716).
+    CREATE INDEX agents_live ON agents (id) WHERE state NOT IN ('ended', 'failed');
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -3909,6 +3914,20 @@ impl Store {
         .collect()
     }
 
+    /// The live children the agents of the machine of key `machine` launched here (`agent` alone,
+    /// when given): read from the live agents, never from every launch that machine made.
+    pub fn live_children_in(&self, machine: &str, agent: Option<&str>) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT a.id FROM agents a CROSS JOIN launches l INDEXED BY launches_by_agent \
+             ON l.agent = a.id \
+             WHERE a.state NOT IN ('ended', 'failed') AND (?2 IS NULL OR a.id = ?2) \
+             AND l.way = 'in' AND l.machine = ?1 AND l.kind = 'child' AND l.state != 'refused' \
+             ORDER BY l.at, l.launch",
+        )?;
+        let rows = statement.query_map(params![machine, agent], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// The launches `out` the tree of this machine shows under their pilot, oldest first, each with
     /// the kind and the time of the last delivery it sent its caller here (stored under
     /// `<launch>-…`): those that started a session there, not refused, not handed to the user,
@@ -4220,21 +4239,40 @@ impl Store {
         }))
     }
 
-    /// The view of the ghost of the session `session` of the machine of key `machine`, read
-    /// without its events: none while it has none.
-    pub fn ghost_view(&self, machine: &str, session: &str) -> Result<Option<Value>> {
-        let view: Option<Option<String>> = self
+    /// How many browsers the line of the session `session` says it has open, in the view of its
+    /// ghost of the machine of key `machine`: none while it has none. Only that count is read.
+    pub fn ghost_browsers(&self, machine: &str, session: &str) -> Result<usize> {
+        let browsers: Option<Option<i64>> = self
             .connection
             .query_row(
-                "SELECT view FROM ghosts WHERE machine = ?1 AND session = ?2",
+                "SELECT (SELECT json_extract(e.value, '$.agent.browsers') \
+                 FROM json_each(g.view, '$.tree') e \
+                 WHERE json_extract(e.value, '$.agent.id') = g.session) \
+                 FROM ghosts g WHERE g.machine = ?1 AND g.session = ?2 AND g.view IS NOT NULL",
                 params![machine, session],
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(view
-            .flatten()
-            .map(|view| serde_json::from_str(&view))
-            .transpose()?)
+        Ok(browsers.flatten().unwrap_or(0).max(0) as usize)
+    }
+
+    /// The browsers the children this machine's agents launched on other machines have open
+    /// there, as their ghosts' lines say: each one's caller here and its count, those with none
+    /// left out. Read from the ghosts held, never from every launch made.
+    pub fn browsers_launched_out(&self) -> Result<Vec<(String, usize)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT l.caller, json_extract(e.value, '$.agent.browsers') FROM ghosts g \
+             CROSS JOIN launches l ON l.agent = g.session AND l.machine = g.machine \
+             CROSS JOIN json_each(g.view, '$.tree') e \
+             WHERE g.view IS NOT NULL AND l.way = 'out' AND l.kind = 'child' \
+             AND l.state NOT IN ('refused', 'ended') \
+             AND json_extract(e.value, '$.agent.id') = g.session \
+             AND json_extract(e.value, '$.agent.browsers') > 0",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// The view of each ghost of the machine of key `machine` that has one, by its session: what

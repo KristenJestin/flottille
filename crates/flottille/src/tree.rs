@@ -5,7 +5,7 @@
 //! parent is told everything that matters as deliveries (`deliveries`). Stopping an agent stops
 //! its tree, deepest first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
@@ -3100,6 +3100,16 @@ pub fn resume_refusal(daemon: &Daemon, agent: &Agent) -> Option<&'static str> {
 
 /// An agent as a list shows it: without its instructions and its brief.
 pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
+    let elsewhere = match agent.parent_here() {
+        None => crate::ghost::browsers_elsewhere(daemon),
+        Some(_) => HashMap::new(),
+    };
+    summary_with(daemon, agent, &elsewhere)
+}
+
+/// `summary`, the browsers the children of each root drive on other machines read already
+/// (`ghost::browsers_elsewhere`): a list reads them once for all its rows.
+pub fn summary_with(daemon: &Daemon, agent: &Agent, elsewhere: &HashMap<String, usize>) -> Value {
     let runs = providers::agent_named(daemon, agent);
     // What it holds and the subject last said of it, read once for both.
     let (held, said) = daemon
@@ -3170,7 +3180,7 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
         "browsers": match agent.parent_here() {
             None => {
                 crate::extensions::browsers_of(daemon, &agent.id)
-                    + crate::ghost::browsers_elsewhere(daemon, &agent.id)
+                    + elsewhere.get(&agent.id).copied().unwrap_or(0)
             }
             Some(_) => 0,
         },
