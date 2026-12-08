@@ -1991,3 +1991,32 @@ fn a_note_too_long_for_the_answer_leaves_the_run_call_waiting() {
     let prompt = prompted(&user, &["[flottille:command-ended]", &loud]);
     assert!(prompt.contains("exited with code 0"), "{prompt}");
 }
+
+#[test]
+fn no_address_error_line_holds_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    // A failing command's last line keeps 300 characters, a printed non-address 200: each token
+    // starts 14 before.
+    let line = |kept: usize| {
+        format!(
+            "{} ghp_fakefakefakefakefakefakefake0008 tail",
+            "a".repeat(kept - 15)
+        )
+    };
+    let fails = format!("#!/bin/sh\necho '{}' >&2\nexit 3\n", line(300));
+    let odd = format!("#!/bin/sh\necho '{}'\n", line(200));
+    with_tasks(
+        &user,
+        &workspace,
+        "\n[tasks.web]\nline = \"./booting.sh\"\nserve = true\nurl = { command = \"./where.sh\" }\n\
+         [tasks.odd]\nline = \"./booting.sh\"\nserve = true\nurl = { command = \"./odd.sh\" }\n",
+        &[BOOTING, ("where.sh", &fails), ("odd.sh", &odd)],
+    );
+
+    for task in ["web", "odd"] {
+        let answer = ok(mcp.call("run", json!({"task": task})));
+        assert!(answer.contains("a [masked]"), "{answer}");
+        assert!(!answer.contains("ghp_"), "{answer}");
+    }
+}

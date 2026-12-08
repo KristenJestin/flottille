@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::ending::{Ending, Rerun};
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
-    blocks, commit_hash, gh_time, masked, method_refused, run, run_within,
+    blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
 };
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
@@ -88,10 +88,7 @@ pub(super) async fn text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "bkt {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("bkt {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err(missing()),
         Err(Gh::Failed(why)) => Err(format!("bkt {shown}: {why}")),

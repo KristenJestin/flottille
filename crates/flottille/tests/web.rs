@@ -87,6 +87,12 @@ fn answer(addr: SocketAddr, path: &str) -> Vec<u8> {
                 "word ".repeat(7_000)
             ),
         ),
+        // A page's text keeps 30,000 characters: the token starts 14 before.
+        "/long-token.txt" => (
+            "200 OK",
+            "text/plain",
+            format!("{} {TOKEN} tail {}\n", "a".repeat(29_985), "b ".repeat(100)),
+        ),
         "/token.txt" => ("200 OK", "text/plain", format!("the key is {TOKEN}\n")),
         "/letters.html" => html(&format!(
             "<!doctype html><html><head><title>Letters</title></head><body><article><h1>The \
@@ -888,4 +894,19 @@ fn the_reader_can_write_no_file_connect_nowhere_and_run_no_program() {
     }
     assert!(!written.exists());
     assert_eq!(std::fs::read_to_string(&held).unwrap(), "secret");
+}
+
+#[test]
+fn a_page_s_text_never_holds_part_of_a_secret() {
+    let web = Web::start();
+    let user = user_of(&web, says("ask"));
+    let (_, mcp) = session(
+        &user,
+        &format!("what does {} say", web.url("/long-token.txt")),
+    );
+
+    let text = done(mcp.call("web", read(&web.url("/long-token.txt"))));
+
+    assert!(text.contains("(cut: the text has"), "{text}");
+    assert!(!text.contains("ghp_"), "{}", &text[29_900..]);
 }

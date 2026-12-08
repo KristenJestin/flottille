@@ -286,7 +286,7 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
         Ok((true, stdout, _)) => parsed(&stdout),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(forge::masked(&said.chars().take(300).collect::<String>()))
+            Err(forge::masked_cut(said, 300))
         }
         Err(_) => Err("gh could not be run".into()),
     }

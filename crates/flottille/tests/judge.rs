@@ -1709,3 +1709,44 @@ fn a_turn_of_the_auto_judge_is_counted_as_judge() {
     assert_eq!(row.provider, "opencode");
     assert_eq!(row.effort.as_deref(), Some(""));
 }
+
+/// `secret` placed so that a cut keeping `kept` characters would keep all but its end.
+fn across(kept: usize, secret: &str) -> String {
+    format!("{} {secret} tail {}", "a".repeat(kept - 15), "b".repeat(60))
+}
+
+#[test]
+fn a_judge_s_prompt_never_holds_part_of_a_secret() {
+    // The judge's reason keeps 500 characters; a message and a `why`, 1,984 of theirs.
+    let token = "ghp_fakefakefakefakefakefakefake0006";
+    let lines = "fake-first-line-of-a-key\nfake-second-line-of-a-key";
+    let user = User::with_fake_agent()
+        .with_judge(says("ask", &across(500, token)))
+        .with_env("DEPLOY_SECRET", lines);
+    let (agent, mcp, _) = session(&user, false);
+    // The place's `.env` value, which only the judge's own masking knows.
+    user.call(
+        "agent.send",
+        json!({"agent": agent, "message": across(1_984, PASSWORD)}),
+    )
+    .unwrap();
+    // A file's content keeps its first 10 lines: the value of two lines lies across the 10th.
+    let content = format!("{}{lines}\n", "line\n".repeat(9));
+
+    let card = held(
+        &user,
+        mcp.call(
+            "fs_write",
+            json!({"path": user.path("elsewhere/a.txt"), "content": content,
+                "why": across(1_984, token)}),
+        ),
+    );
+
+    let prompt = &judge_prompts(&user)[0];
+    assert!(prompt.contains("[masked] tail"), "{prompt}");
+    assert!(!prompt.contains("ghp_"), "{prompt}");
+    assert!(!prompt.contains(&PASSWORD[..8]), "{prompt}");
+    assert!(!prompt.contains("fake-first-line"), "{prompt}");
+    // The reason the card says.
+    assert!(!card.to_string().contains("ghp_"), "{card}");
+}

@@ -244,9 +244,31 @@ impl Output {
                 && newline < OUTPUT_MARGIN
             {
                 drop += newline + 1;
+            } else {
+                // Inside a long line: never inside a word a token could be, whose end alone no
+                // mask would know.
+                let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+                if word(self.kept[drop - 1]) {
+                    drop += self.kept[drop..]
+                        .iter()
+                        .take(OUTPUT_MARGIN)
+                        .take_while(|b| word(**b))
+                        .count();
+                }
             }
             self.kept.drain(..drop);
             self.cut += drop as u64;
+        }
+    }
+
+    /// What is kept, masked of the secrets of `env` and of `values`: once its start was cut, of
+    /// the end of one the cut split too.
+    pub(crate) fn masked(&self, env: &BTreeMap<OsString, OsString>, values: &[String]) -> String {
+        let secrets = secrets::Secrets::new(env, values);
+        let kept = String::from_utf8_lossy(&self.kept);
+        match self.cut {
+            0 => secrets.mask(&kept),
+            _ => secrets.mask(&secrets.mask_cut_start(&kept)),
         }
     }
 }
@@ -362,7 +384,7 @@ async fn readied(
 ) -> Result<(Option<String>, Option<String>, Option<Probe>), String> {
     let (url, url_error) = match url {
         None => (None, None),
-        Some(url) => match ready::address(daemon, url, names, env, folder).await {
+        Some(url) => match ready::address(daemon, url, names, env, secret_values, folder).await {
             Ok(address) => (Some(secrets::mask_also(&address, env, secret_values)), None),
             Err(why) => (None, Some(secrets::mask_also(&why, env, secret_values))),
         },
@@ -1816,11 +1838,7 @@ fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bo
 
 fn masked_output(going: &Going) -> String {
     let output = going.output.lock().unwrap();
-    secrets::mask_also(
-        &String::from_utf8_lossy(&output.kept),
-        &going.env,
-        &going.secrets,
-    )
+    output.masked(&going.env, &going.secrets)
 }
 
 /// Asks the run to stop, as `by` does, and waits for its end.
@@ -3671,6 +3689,23 @@ mod tests {
                 .map(|n| format!("line {n}\n").len() as u64)
                 .sum::<u64>()
         );
+    }
+
+    #[test]
+    fn the_start_of_a_long_line_s_output_never_holds_part_of_a_secret() {
+        // One line longer than the margin: the 64 KiB kept start 20 bytes into the secret.
+        let token = "ghp_fakefakefakefakefakefakefake0009";
+        let value = "s3cr3t value with several words in it";
+        for secret in [token, value] {
+            let env = BTreeMap::from([("DEPLOY_SECRET".into(), value.into())]);
+            let after = "a".repeat(OUTPUT_KEPT - (secret.len() - 20) - 1);
+            let mut output = Output::default();
+            output.push(format!("{} {secret} {after}", "b".repeat(OUTPUT_MARGIN)).as_bytes());
+
+            let said = output.masked(&env, &[]);
+
+            assert!(!said.contains(&secret[20..]), "{}", &said[..60]);
+        }
     }
 
     #[test]

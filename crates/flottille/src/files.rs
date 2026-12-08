@@ -15,6 +15,7 @@ use std::sync::{Condvar, Mutex};
 
 use flottille_core::glob;
 use flottille_core::paths::Paths;
+use flottille_core::secrets::Secrets;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1151,6 +1152,7 @@ fn search_in(place: &Place, own: &[PathBuf], base: &Resolved, args: &SearchArgum
         Err(error) => return failed(base, error),
     }
 
+    let secrets = Secrets::new(&std::env::vars_os().collect(), &place.secret_values());
     let needle = args.pattern.to_lowercase();
     let mut hits = Vec::new();
     let mut hits_size = 0;
@@ -1213,7 +1215,10 @@ fn search_in(place: &Place, own: &[PathBuf], base: &Resolved, args: &SearchArgum
             scanned += line.len();
             let text = String::from_utf8_lossy(&line);
             if text.to_lowercase().contains(&needle) {
-                let hit = format!("{shown}:{number}: {}", cut_chars(text.trim(), HIT_CHARS));
+                let hit = format!(
+                    "{shown}:{number}: {}",
+                    cut_hit(text.trim(), HIT_CHARS, &secrets)
+                );
                 hits_size += hit.len() + 1;
                 hits.push(hit);
             }
@@ -1267,6 +1272,16 @@ fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.split('/').cmp(b.split('/'))
 }
 
+/// A hit's line cut at `limit`, masked whole first. One that fits is left as it is, for the mask
+/// of the whole result.
+fn cut_hit(line: &str, limit: usize, secrets: &Secrets) -> String {
+    match line.chars().nth(limit) {
+        Some(_) => cut_chars(&secrets.mask(line), limit),
+        None => line.to_owned(),
+    }
+}
+
+/// Never given a text still to be masked: a cut inside a secret leaves a part no mask knows.
 fn cut_chars(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -1559,7 +1574,7 @@ fn fresh_against(
                 .and_then(|_| std::io::read_to_string(&mut file));
             let what = match (kept, after) {
                 (Some(before), Ok(after)) if sha256(before.as_bytes()) == known => {
-                    crate::mcp::masked(&diff(&before, &after), place)
+                    diff(&before, &after, |lines| crate::mcp::masked(lines, place))
                 }
                 _ => "the version it read is no longer kept, so what changed cannot be shown"
                     .to_owned(),
@@ -1575,7 +1590,7 @@ fn fresh_against(
 
 /// The lines that differ between two texts, at most `DIFF_LINES`: what is between their common
 /// start and their common end.
-fn diff(before: &str, after: &str) -> String {
+fn diff(before: &str, after: &str, mask: impl Fn(&str) -> String) -> String {
     let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
     let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let end = old[start..]
@@ -1586,12 +1601,17 @@ fn diff(before: &str, after: &str) -> String {
         .count();
     let lines: Vec<String> = old[start..old.len() - end]
         .iter()
-        .map(|line| format!("-{}", cut_chars(line, DIFF_LINE_CHARS)))
+        .map(|line| format!("-{line}"))
         .chain(
             new[start..new.len() - end]
                 .iter()
-                .map(|line| format!("+{}", cut_chars(line, DIFF_LINE_CHARS))),
+                .map(|line| format!("+{line}")),
         )
+        .collect();
+    // Masked together, as a private key block spans lines, and before a line is cut.
+    let lines: Vec<String> = mask(&lines.join("\n"))
+        .lines()
+        .map(|line| cut_chars(line, 1 + DIFF_LINE_CHARS))
         .collect();
     let mut shown = lines[..lines.len().min(DIFF_LINES)].join("\n");
     if lines.len() > DIFF_LINES {
@@ -2130,11 +2150,11 @@ mod tests {
     #[test]
     fn a_diff_shows_only_what_changed() {
         assert_eq!(
-            diff("one\ntwo\nthree\n", "one\nTWO\nthree\n"),
+            diff("one\ntwo\nthree\n", "one\nTWO\nthree\n", str::to_owned),
             "@@ line 2 @@\n-two\n+TWO"
         );
         let long: String = (0..30).map(|n| format!("{n}\n")).collect();
-        let shown = diff("", &long);
+        let shown = diff("", &long, str::to_owned);
         assert!(shown.ends_with("… and 10 more lines"), "{shown}");
     }
 

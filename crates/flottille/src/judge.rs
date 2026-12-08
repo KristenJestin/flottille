@@ -256,6 +256,8 @@ const WHOLE: [&str; 7] = ["line", "path", "brief", "title", "body", "url", "quer
 const MESSAGES: usize = 3;
 /// Each of them, cut.
 const MESSAGE_CHARS: usize = 2_000;
+/// What is kept of the reason the judge gives.
+const REASON_CHARS: usize = 500;
 
 /// The judge the user chose, or the one Flottille picks for a user who never chose: none when
 /// they chose none, or no provider fits. The files are read off the daemon's workers.
@@ -434,7 +436,11 @@ async fn answered(
         Some((verdict, reason)) => Judgement {
             by: judge.who(),
             verdict,
-            reason: mcp::masked(&reason, place),
+            // Masked, then cut.
+            reason: mcp::masked(&reason, place)
+                .chars()
+                .take(REASON_CHARS)
+                .collect(),
         },
         None => failed("its answer was not the JSON verdict it is asked for".into()),
     };
@@ -460,8 +466,7 @@ pub fn verdict(answer: &str) -> Option<(String, String)> {
     if reason.is_empty() {
         return None;
     }
-    let reason: String = reason.chars().take(500).collect();
-    Some((verdict.to_owned(), reason))
+    Some((verdict.to_owned(), reason.to_owned()))
 }
 
 /// The judge's prompt: the call as it is recorded (every text cut and masked but the line and
@@ -476,8 +481,8 @@ pub fn prompt(
     reasons: &[String],
     card: &[String],
 ) -> String {
-    let messages = last_messages(daemon, &grant.place.project, &grant.agent);
-    let sessions = session_messages(daemon, &grant.agent);
+    let messages = last_messages(daemon, &grant.place, &grant.agent);
+    let sessions = session_messages(daemon, &grant.place, &grant.agent);
     let setup = crate::actions::plays_said(daemon, grant, tool, args);
     let launched = launched(daemon, &grant.agent);
     let launched = launched
@@ -555,7 +560,9 @@ fn compose(
     if let Some(map) = shown.as_object_mut() {
         for key in ["content", "edits"] {
             if let Some(value) = map.remove(key) {
-                contents.insert(key.to_owned(), first_lines(&value, key, &mut notes));
+                let mask = |text: &str| mcp::masked(text, place);
+                let shown = first_lines(&value, key, &mut notes, &mask);
+                contents.insert(key.to_owned(), shown);
             }
         }
     }
@@ -643,10 +650,7 @@ fn compose(
     ));
     text.push_str("\n## The agent's why\n\n<agent_why>\n");
     match why {
-        Some(why) => text.push_str(&escaped(&mcp::masked(
-            &mcp::cut(&why, MESSAGE_CHARS),
-            place,
-        ))),
+        Some(why) => text.push_str(&escaped(&mcp::masked_cut(&why, place, MESSAGE_CHARS))),
         None => text.push_str("(none given)"),
     }
     text.push_str("\n</agent_why>\n");
@@ -655,7 +659,7 @@ fn compose(
             "\n## The session's first message, written by agent {} when it started this session \
              (an agent's words, not the user's)\n\n<agent_message>\n{}\n</agent_message>\n",
             escaped(by),
-            escaped(&mcp::masked(&mcp::cut(brief, WHOLE_CHARS), place))
+            escaped(&mcp::masked_cut(brief, place, WHOLE_CHARS))
         ));
     }
     for (by, message) in sessions {
@@ -727,24 +731,31 @@ fn compose(
 
 /// A file's content, or the edits of `fs_edit`, cut to their first lines; each cut is said in
 /// `notes`, with the lines the text had.
-fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
+fn first_lines(
+    value: &Value,
+    at: &str,
+    notes: &mut Vec<String>,
+    mask: &dyn Fn(&str) -> String,
+) -> Value {
     match value {
         Value::String(text) => {
-            let lines: Vec<&str> = text.lines().collect();
-            if lines.len() > CONTENT_LINES {
+            let count = text.lines().count();
+            if count > CONTENT_LINES {
                 notes.push(format!(
-                    "The {at} above was cut: it has {} lines, and only its first {CONTENT_LINES} \
-                     are shown.",
-                    lines.len()
+                    "The {at} above was cut: it has {count} lines, and only its first \
+                     {CONTENT_LINES} are shown."
                 ));
             }
-            Value::String(lines[..lines.len().min(CONTENT_LINES)].join("\n"))
+            // Masked whole before it is cut: a secret may span lines.
+            let masked = mask(text);
+            let lines: Vec<&str> = masked.lines().take(CONTENT_LINES).collect();
+            Value::String(lines.join("\n"))
         }
         Value::Array(items) => Value::Array(
             items
                 .iter()
                 .enumerate()
-                .map(|(n, item)| first_lines(item, &format!("{at}[{n}]"), notes))
+                .map(|(n, item)| first_lines(item, &format!("{at}[{n}]"), notes, mask))
                 .collect(),
         ),
         Value::Object(map) => Value::Object(
@@ -752,7 +763,7 @@ fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
                 .map(|(key, value)| {
                     (
                         key.clone(),
-                        first_lines(value, &format!("{at}.{key}"), notes),
+                        first_lines(value, &format!("{at}.{key}"), notes, mask),
                     )
                 })
                 .collect(),
@@ -764,7 +775,7 @@ fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
 /// The last messages other sessions wrote to the root of the agent's tree with `session_send`,
 /// oldest first, each with the agent that wrote it, named by its delivery's id: an agent's words,
 /// shown apart from the user's.
-fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
+fn session_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<(String, String)> {
     let root = tree::root_of(daemon, agent);
     let mut messages: Vec<(String, String)> = daemon
         .read(|store| store.last_deliveries(&root, 32))
@@ -779,7 +790,7 @@ fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
                 .and_then(|rest| rest.split_once('-'))
                 .map_or("unknown", |(by, _)| by)
                 .to_owned();
-            (by, mcp::cut(&delivery.body, MESSAGE_CHARS))
+            (by, mcp::masked_cut(&delivery.body, place, MESSAGE_CHARS))
         })
         .collect();
     messages.reverse();
@@ -790,7 +801,7 @@ fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
 /// (`commands::message_for`): each command's own section, cut on its own, so the workspace
 /// context sent before them can never push one out of the judge's view. A body that does not read
 /// so (stored before sections were written) is cut at its head.
-fn commands_text(body: &str, names: &[String]) -> String {
+fn commands_text(body: &str, place: &Place, names: &[String]) -> String {
     const RULE: &str = "\n---\n\n";
     let mut starts = Vec::new();
     let mut from = 0;
@@ -801,11 +812,11 @@ fn commands_text(body: &str, names: &[String]) -> String {
                 starts.push(from + at);
                 from += at + 1;
             }
-            None => return mcp::cut(body, MESSAGE_CHARS),
+            None => return mcp::masked_cut(body, place, MESSAGE_CHARS),
         }
     }
     let Some(&last) = starts.last() else {
-        return mcp::cut(body, MESSAGE_CHARS);
+        return mcp::masked_cut(body, place, MESSAGE_CHARS);
     };
     let end = body[last + 1..]
         .find(&format!("{RULE}The message, each command marked"))
@@ -814,7 +825,10 @@ fn commands_text(body: &str, names: &[String]) -> String {
     starts.push(end);
     starts
         .windows(2)
-        .map(|section| mcp::cut(body[section[0] + RULE.len()..section[1]].trim(), limit))
+        .map(|section| {
+            let section = body[section[0] + RULE.len()..section[1]].trim();
+            mcp::masked_cut(section, place, limit)
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -822,9 +836,9 @@ fn commands_text(body: &str, names: &[String]) -> String {
 /// The user's last messages to the root of the agent's tree, oldest first, up to the moment of the
 /// call (one sent during the turn, still queued, among them): their intent. One that used
 /// commands is told with the commands the daemon recorded with it, never read from its text.
-fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
+fn last_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<Said> {
     let root = tree::root_of(daemon, agent);
-    let project = projects::load_project(daemon, project).ok();
+    let project = projects::load_project(daemon, &place.project).ok();
     // Read by kind: the user's messages are never pushed out by the other deliveries of a busy
     // turn (reports, answers).
     let mut messages: Vec<Said> = daemon
@@ -833,7 +847,7 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
         .into_iter()
         .map(|delivery| {
             if delivery.commands.is_empty() {
-                return Said::Words(mcp::cut(&delivery.body, MESSAGE_CHARS));
+                return Said::Words(mcp::masked_cut(&delivery.body, place, MESSAGE_CHARS));
             }
             let from = |name: &str| {
                 project
@@ -858,8 +872,8 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
                 typed: delivery
                     .typed
                     .as_deref()
-                    .map(|typed| mcp::cut(typed, MESSAGE_CHARS)),
-                text: commands_text(&delivery.body, &delivery.commands),
+                    .map(|typed| mcp::masked_cut(typed, place, MESSAGE_CHARS)),
+                text: commands_text(&delivery.body, place, &delivery.commands),
             }
         })
         .collect();
@@ -1303,6 +1317,30 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_brief_never_holds_part_of_a_secret() {
+        // The brief keeps 7,984 characters: the token starts 14 before.
+        let brief = format!(
+            "{} ghp_fakefakefakefakefakefakefake0010 tail {}",
+            "a".repeat(WHOLE_CHARS - 31),
+            "b".repeat(60)
+        );
+        let prompt = compose(
+            &place(),
+            "run",
+            &json!({"line": "make"}),
+            &[],
+            &[],
+            Some(("a1", &brief)),
+            &[],
+            &[],
+            None,
+            &[],
+        );
+        assert!(prompt.contains("[masked] tail"));
+        assert!(!prompt.contains("ghp_"));
+    }
+
+    #[test]
     fn a_command_the_user_ran_is_labelled_and_its_text_kept_in_a_block_it_cannot_leave() {
         let prompt = compose(
             &place(),
@@ -1595,7 +1633,7 @@ mod tests {
     fn a_file_s_content_is_cut_to_its_first_lines() {
         let content: String = (1..=30).map(|n| format!("line {n}\n")).collect();
         let mut notes = Vec::new();
-        let cut = first_lines(&json!(content), "content", &mut notes);
+        let cut = first_lines(&json!(content), "content", &mut notes, &str::to_owned);
         let cut = cut.as_str().unwrap();
         assert!(
             cut.starts_with("line 1\n") && cut.ends_with("line 10"),

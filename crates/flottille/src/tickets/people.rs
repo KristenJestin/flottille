@@ -11,7 +11,7 @@ use super::{TicketsCall, acli, issues_of, jira_site, said, searched};
 use crate::daemon::Daemon;
 use crate::forge;
 use crate::forge::Gh;
-use crate::forge::masked;
+use crate::forge::masked_cut;
 use crate::mcp::Outcome;
 use crate::people::{People, Person};
 use flottille_core::declared::ProjectTracker;
@@ -124,7 +124,7 @@ async fn jira_people(site: &str, projects: &[String]) -> Result<Vec<Person>, Str
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem search failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let found: Value = serde_json::from_str(&stdout)
