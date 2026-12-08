@@ -259,6 +259,12 @@ pub fn browser_key(name: &str, session: &str) -> String {
     }
 }
 
+/// The name of the display folder of the browser `key` (`browser_key`): `browser-<key>`, never a
+/// run's `run-<id>` (`runs::display_owner`), even for a connection named `run`.
+pub fn display_owner(key: &str) -> String {
+    format!("browser-{key}")
+}
+
 /// The keys of the browsers of the connection `name` in `folder`, a folder that holds a folder
 /// per browser: its first and every session's.
 pub fn browser_keys(folder: &Path, name: &str) -> Vec<String> {
@@ -2466,6 +2472,18 @@ mod tests {
             found.username.ends_with(":not([type=\"password\"])"),
             "{}",
             found.username
+        );
+    }
+
+    #[test]
+    fn a_connection_named_run_and_a_run_of_the_same_id_do_not_share_a_display_folder() {
+        let id = "0123456789ab";
+        for key in [browser_key("run", id), browser_key("run", FIRST_SESSION)] {
+            assert_ne!(display_owner(&key), crate::runs::display_owner(id), "{key}");
+        }
+        assert_ne!(
+            display_owner(&browser_key("run", id)),
+            display_owner(&browser_key("run", FIRST_SESSION))
         );
     }
 

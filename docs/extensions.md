@@ -1567,7 +1567,9 @@ the browser itself.
   must act in the page (sign in, a captcha) or see it; never to read a page. Shown, the server
   gets the session's display, **never the user's real `XDG_RUNTIME_DIR`** (it holds the session
   bus, hence the keyring, and the user's other sockets): the daemon makes a runtime folder of the
-  connection's own, `$XDG_RUNTIME_DIR/flottille/display/<connection>` (0700, removed when the
+  connection's own, `$XDG_RUNTIME_DIR/flottille/display/browser-<connection>`, and
+  `browser-<connection>-<session>` for another session (the prefix keeps it apart from a run's
+  `run-<id>`, whatever the connection is named; 0700, removed when the
   server started with it stops), holding a hard link of the session's Wayland socket alone; the
   server's `XDG_RUNTIME_DIR` is that folder, with `WAYLAND_DISPLAY`; `DISPLAY` is given only when
   the session has no Wayland, and `DBUS_SESSION_BUS_ADDRESS` never, shown or not. That folder is
@@ -1636,7 +1638,7 @@ the browser itself.
   command and checks as the first, on its own folders, named `<connection>-<session>` (a
   connection's name has no `-`): its profile (`browsers/<connection>-<session>/profile`), its
   vault folder (its socket, its runtime and temporary folders, its output, a login's pipe) and its
-  display folder. It has its own turn (its calls run one at a time, beside the other browsers'),
+  display folder (`display/browser-<connection>-<session>`). It has its own turn (its calls run one at a time, beside the other browsers'),
   its own card and its own Show and Hide (`connection.show_browser {session}`), its own idle stop,
   and its own login: `login {entry, session}` restarts that session's server with the secret and
   signs in that browser alone, its profile keeping the sign-in. The connection's stop, its edit,

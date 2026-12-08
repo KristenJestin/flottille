@@ -400,7 +400,7 @@ push the gate let through, and its checks' dry run, are the exception (below):
   links aside, which lead to where their target is ruled). It gets `no_new_privs` with it, so a
   setuid program it starts gains nothing. A connection's server that shows its browser, and its
   login (and its reload of the page), are also granted their display folder,
-  `$XDG_RUNTIME_DIR/flottille/display/<connection>`, which holds a hard link of the Wayland socket
+  `$XDG_RUNTIME_DIR/flottille/display/browser-<browser>` (never a run's `run-<id>`), which holds a hard link of the Wayland socket
   alone (`docs/extensions.md`, "Adapters"), without the right to link or move a file out of it.
   A browser connection's server is granted its vault folder,
   `$XDG_RUNTIME_DIR/flottille/vault/<connection>`, the same way: Playwright's configuration, its

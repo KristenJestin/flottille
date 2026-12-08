@@ -747,7 +747,12 @@ async fn start_with(
                     let key = super::adapters::browser_key(&declaration.name, session);
                     let given = crate::browsers::folder(&daemon.paths, &key)?;
                     let own = vault.insert(vault_of(daemon, &key)?);
-                    (display, headless) = super::adapters::shown(daemon, declaration, &key, headed);
+                    (display, headless) = super::adapters::shown(
+                        daemon,
+                        declaration,
+                        &super::adapters::display_owner(&key),
+                        headed,
+                    );
                     if let Some(browser) = super::adapters::browser(daemon, &key, display.as_ref())
                     {
                         browser_started(daemon, &key, browser);
@@ -1942,7 +1947,10 @@ pub async fn show(
         return Ok(json!({"name": name, "session": session, "shown": shown}));
     }
     // Shown where no window can be: said as it is, the browser left running as it was.
-    if shown && let Err(why) = crate::display::share(&daemon.paths, &key) {
+    if shown
+        && let Err(why) =
+            crate::display::share(&daemon.paths, &super::adapters::display_owner(&key))
+    {
         return Err(format!(
             "the browser of the connection {name} cannot be shown on the screen of its machine: \
              {why}. It runs on headless, as it was"

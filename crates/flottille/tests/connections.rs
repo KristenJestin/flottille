@@ -4901,7 +4901,7 @@ fn display_of(user: &User, name: &str) -> Value {
 /// The inode of the browser's display folder, while it is there.
 fn display_folder(user: &User) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(user.path("runtime/flottille/display/browser"))
+    std::fs::metadata(user.path("runtime/flottille/display/browser-browser"))
         .ok()
         .map(|folder| folder.ino())
 }
@@ -6297,7 +6297,7 @@ fn a_call_with_headed_lends_the_display_folder_and_never_the_runtime_dir() {
     let _wayland = wayland_socket(&user);
     let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
     open_page(&mcp, Some(true));
-    let folder = user.path("runtime/flottille/display/browser");
+    let folder = user.path("runtime/flottille/display/browser-browser");
     let display = display_of(&user, "browser");
     assert_eq!(display["WAYLAND_DISPLAY"], "wayland-test");
     assert_eq!(display["DISPLAY"], Value::Null);
