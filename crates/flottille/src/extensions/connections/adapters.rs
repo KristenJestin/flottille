@@ -911,24 +911,22 @@ const NPM_CONFIG: &str = "npm_config_";
 /// keeps the user's sign-ins: neither the browser nor its login runs then. `landlock` is the
 /// kernel's ABI, `namespaces` whether a confined command starts in its private mount namespace.
 pub fn within_runs_reach(landlock: i64, namespaces: bool) -> Option<String> {
+    // Short enough to be said whole where a start's error is cut (400 characters).
     if landlock < 2 {
         return Some(format!(
-            "the agent's browser {REFUSED_START} the kernel's Landlock is below its second ABI \
-             ({landlock}): a run could list the browser's folder, connect to the socket that \
-             drives the browser with no gate, its sign-ins included, and open the pipe a login's \
-             secret goes through. A kernel with Landlock enabled (lsm=landlock) lets it run"
+            "the agent's browser {REFUSED_START} a run could drive it: the kernel's Landlock is \
+             below its second ABI ({landlock}), so a run could list the browser's folder, connect \
+             to its socket, its sign-ins included, and open the pipe a login's secret goes \
+             through. A kernel with Landlock enabled (lsm=landlock) lets it run"
         ));
     }
     if landlock < 9 && !namespaces {
         return Some(format!(
-            "the agent's browser {REFUSED_START} the kernel gives no user namespace to the \
-             commands Flottille confines and its Landlock (ABI {landlock}) does not rule \
-             connecting to a socket: a run would find the socket that drives the browser by its \
-             name in /proc/net/unix and drive it with no gate, its sign-ins included. Allowing \
-             unprivileged user namespaces (on Ubuntu 23.10 and later, \
-             kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile that gives \
-             Flottille userns), or a kernel whose Landlock rules connecting (its ninth ABI), \
-             lets it run"
+            "the agent's browser {REFUSED_START} a run could drive it: no user namespace for what \
+             Flottille confines and Landlock (ABI {landlock}) does not rule connecting, so a run \
+             finds its socket in /proc/net/unix and drives it with no gate, sign-ins included. \
+             Allowing user namespaces (kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu \
+             23.10+) or a kernel with Landlock's ninth ABI lets it run"
         ));
     }
     None
@@ -2149,6 +2147,8 @@ mod tests {
             let refused = within_runs_reach(landlock, false)
                 .unwrap_or_else(|| panic!("started: Landlock {landlock}, no namespace"));
             assert!(is_start_refusal(&refused), "{refused}");
+            // Said whole where a start's error is cut.
+            assert!(refused.chars().count() <= 400, "{}", refused.len());
             for says in [
                 "/proc/net/unix",
                 "kernel.apparmor_restrict_unprivileged_userns=0",

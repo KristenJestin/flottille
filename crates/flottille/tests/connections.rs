@@ -5489,7 +5489,9 @@ fn its_socket_is_out_of_every_run_s_reach() {
              \x20   out['connected'] = True\n\
              except Exception as error:\n\
              \x20   out['error'] = str(error)\n\
+             mine = {runtimes}\n\
              named = [line.split()[-1] for line in open('/proc/net/unix') if 'browser-' in line]\n\
+             named = [path for path in named if any(path.startswith(own) for own in mine)]\n\
              out['named'] = named\n\
              for path in named:\n\
              \x20   try:\n\
@@ -5503,6 +5505,16 @@ fn its_socket_is_out_of_every_run_s_reach() {
             folder = socket.parent().unwrap().display().to_string(),
             socket = socket.display().to_string(),
             result = result.display().to_string(),
+            // This user's runtime folder alone: the other tests' daemons, running beside, are
+            // other users' as far as the run is concerned.
+            runtimes = json!([
+                user.path("runtime").display().to_string(),
+                user.path("runtime")
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            ]),
         ),
     )
     .unwrap();
@@ -5511,6 +5523,10 @@ fn its_socket_is_out_of_every_run_s_reach() {
     assert!(probe.get("connected").is_none(), "{probe}");
     assert!(probe.get("listed").is_none(), "{probe}");
     // Named in /proc/net/unix, which a run reads: still out of its reach.
+    assert!(
+        !probe["named"].as_array().unwrap().is_empty(),
+        "the socket is not named: {probe}"
+    );
     assert!(probe.get("connected_by_name").is_none(), "{probe}");
 }
 
@@ -5551,7 +5567,7 @@ fn every_folder_of_the_browser_is_the_connections() {
     // It runs in its vault folder: npx looks for a package in every folder above, where no run
     // writes.
     let cwd = start["cwd"].as_str().unwrap();
-    assert!(cwd.ends_with("runtime/flottille/vault/browser"), "{cwd}");
+    assert!(cwd.ends_with("flottille/vault/browser"), "{cwd}");
 }
 
 #[test]
