@@ -519,9 +519,11 @@ fn profile_files(folder: &std::ffi::OsStr) -> [std::path::PathBuf; 2] {
 /// `agent-browser close`: the browser on `AGENT_BROWSER_SOCKET_DIR` ends.
 fn close(args: &[String], log: &Option<String>) {
     if let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") {
-        let _ = std::fs::remove_file(std::path::Path::new(&folder).join("browser.json"));
-        let _ = std::fs::remove_file(std::path::Path::new(&folder).join("default.sock"));
-        let [profile, file] = profile_files(&folder);
+        let folder = std::path::Path::new(&folder);
+        if std::fs::remove_file(folder.join("browser.json")).is_ok() {
+            released(folder);
+        }
+        let [profile, file] = profile_files(folder.as_os_str());
         let _ = std::fs::remove_dir_all(profile);
         let _ = std::fs::remove_file(file);
     }
@@ -588,7 +590,7 @@ fn visited(
         // The server's own browser closes, as `agent_browser_close` closes it.
         let _ = std::fs::remove_file(&file);
         if let Some(folder) = file.parent() {
-            let _ = std::fs::remove_file(folder.join("default.sock"));
+            released(folder);
         }
         return Some(Ok(answer["text"].as_str().unwrap_or("closed").to_owned()));
     }
@@ -710,6 +712,19 @@ fn held_socket() {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// Waits, a second at most, for the holder of the server's `default.sock` in `folder` to let it
+/// go once its browser's file is gone. Never removes it itself: a socket another process listens
+/// on (a browser outside the network) is not this browser's, and stays for Flottille to find.
+fn released(folder: &std::path::Path) {
+    let socket = folder.join("default.sock");
+    for _ in 0..50 {
+        if !socket.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
