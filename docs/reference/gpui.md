@@ -406,6 +406,15 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
+- A reply's ` ```mermaid ` fence is drawn as a diagram (#1731) by a `MarkdownPlugin`
+  (`drawn_blocks.rs`), which the background parser runs: `diagram.rs` alone knows the renderer
+  (`mermaid-rs-renderer`, no default features) and writes an SVG in the window's colours (the
+  target palette, so a theme's cross-fade draws it once), at twice its size since GPUI rasterises
+  an SVG at its own; `img()` draws it through the resvg GPUI already has. The colours and whether
+  the piece is still arriving are the extensions' `parser_revision`: a theme change or the end of
+  a reply parses the piece again, nothing else does. The block is the kit's `DrawnBlock`
+  (Diagram | Source, copy, open larger in the picture viewer, the source while the fence is open,
+  the reason when it cannot be drawn); a chart is another `Kind` of the same plugin.
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.

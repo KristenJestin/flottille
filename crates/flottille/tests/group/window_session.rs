@@ -27,6 +27,8 @@ mod window_commit_checks;
 mod window_conversation;
 #[path = "../window_conversation_loading.rs"]
 mod window_conversation_loading;
+#[path = "../window_diagrams.rs"]
+mod window_diagrams;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
 #[path = "../window_header_title.rs"]

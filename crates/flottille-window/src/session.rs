@@ -685,6 +685,11 @@ pub fn older_tools(root: Option<&TreeAgent>) -> Option<&'static str> {
 }
 
 impl SessionPage {
+    /// The viewer of the pictures of the conversation, which a diagram also opens in.
+    pub fn picture_viewer(&self) -> &Entity<PictureViewer> {
+        &self.viewer
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         shell: WeakEntity<Shell>,
@@ -6452,15 +6457,20 @@ impl Row {
         let pieces = markdown_pieces(text);
         for (at, &piece) in pieces.iter().enumerate() {
             // Only the end of a reply still arriving is not what it will be.
-            let piece = match self.arriving && at + 1 == pieces.len() {
+            let arriving = self.arriving && at + 1 == pieces.len();
+            let piece = match arriving {
                 true => crate::stream_markdown::arriving(piece),
                 false => piece.into(),
             };
             let piece: &str = &piece;
             match self.markdown.get(at) {
                 Some(markdown) => {
-                    let (state, grew) = markdown.update(cx, |markdown, _| {
+                    let (state, grew) = markdown.update(cx, |markdown, cx| {
                         markdown.chips = chips;
+                        if markdown.arriving != arriving {
+                            markdown.arriving = arriving;
+                            cx.notify();
+                        }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
                         (markdown.state.clone(), grew)
@@ -6472,11 +6482,14 @@ impl Row {
                     let state = cx.new(|cx| TextViewState::markdown(piece, cx));
                     let scope = self.scope;
                     self.parsed += piece.len();
+                    let page = Some(self.page.clone());
                     self.markdown.push(cx.new(|_| MarkdownPiece {
                         state,
                         muted,
                         chips,
                         scope,
+                        arriving,
+                        page,
                         bytes: piece.len(),
                         renders: 0,
                     }));
@@ -6837,6 +6850,8 @@ impl MarkdownText {
                     muted,
                     chips: false,
                     scope,
+                    arriving: false,
+                    page: None,
                     bytes: piece.len(),
                     renders: 0,
                 })
@@ -6884,6 +6899,10 @@ pub struct MarkdownPiece {
     /// Its inline code is the commands of a message the user typed: the accent's chip.
     chips: bool,
     scope: TextSelectionScopeId,
+    /// It is the end of a reply still arriving: a block it draws whose fence is open waits.
+    arriving: bool,
+    /// The page whose picture viewer opens a block it draws larger: none outside a conversation.
+    page: Option<WeakEntity<SessionPage>>,
     /// The length of the text it was last given, to tell a piece that grew from one that did not.
     bytes: usize,
     /// How many times it was drawn.
@@ -6913,6 +6932,11 @@ impl Render for MarkdownPiece {
             .child(
                 TextView::new(&self.state)
                     .style(style)
+                    .markdown_extensions(crate::drawn_blocks::DrawnBlocks::extensions(
+                        self.arriving,
+                        self.page.clone(),
+                        cx,
+                    ))
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
                     .code_block_actions(move |block, _, _| code_actions(block, &p)),
