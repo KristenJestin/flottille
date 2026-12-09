@@ -1004,7 +1004,7 @@ impl Link {
         self.read_leaves(&mut conn)?;
         self.read_exceptions(&mut conn)?;
         self.read_browsers(&mut conn)?;
-        let mut running = self.read_commands(&mut conn)?;
+        let mut rows = self.read_commands(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
         // The command whose output was last read.
@@ -1016,6 +1016,7 @@ impl Link {
             }
             // While a command runs the link wakes each second, events or not: what a program
             // writes is no event. Otherwise it wakes as often to see a panel opened.
+            let running = rows.iter().any(CommandRow::running);
             let wait = match quiet_wait(stale.since) {
                 Some(wait) => Some(wait),
                 None if running => Some(next_commands.saturating_duration_since(Instant::now())),
@@ -1044,8 +1045,14 @@ impl Link {
                     self.read_browsers(&mut conn)?;
                 }
                 let due = running && Instant::now() >= next_commands;
+                // The list is read again when a run says it changed; in between, the running
+                // ones' last lines are read from the daemon's memory, never its store (#1743).
+                if stale.commands {
+                    rows = self.read_commands(&mut conn)?;
+                } else if due {
+                    self.read_going(&mut conn, &mut rows)?;
+                }
                 if stale.commands || due {
-                    running = self.read_commands(&mut conn)?;
                     next_commands = Instant::now() + COMMANDS_EVERY;
                 }
                 // An output is read when its panel opens, then as long as the command runs.
@@ -1331,8 +1338,8 @@ impl Link {
         Ok(())
     }
 
-    /// The commands of the session's tree, sent; whether one runs.
-    fn read_commands(&self, conn: &mut Conn) -> Result<bool, String> {
+    /// The commands of the session's tree, sent.
+    fn read_commands(&self, conn: &mut Conn) -> Result<Vec<CommandRow>, String> {
         let answer = conn.request("run.list", json!({"tree": self.root, "ended": true}))?;
         let rows: Vec<CommandRow> = answer["commands"]
             .as_array()
@@ -1340,9 +1347,25 @@ impl Link {
             .flatten()
             .map(CommandRow::of)
             .collect();
-        let running = rows.iter().any(CommandRow::running);
-        self.send(SessionUpdate::Commands(rows));
-        Ok(running)
+        self.send(SessionUpdate::Commands(rows.clone()));
+        Ok(rows)
+    }
+
+    /// The last lines of the running commands of `rows`, as they go on: sent when one moved.
+    fn read_going(&self, conn: &mut Conn, rows: &mut [CommandRow]) -> Result<(), String> {
+        let mut moved = false;
+        for row in rows.iter_mut().filter(|row| row.running()) {
+            if let Ok(output) = conn.ask(
+                "run.output",
+                json!({"run": row.run, "tail": crate::runs::TAIL_LINES}),
+            )? {
+                moved |= row.follow(output["output"].as_str().unwrap_or_default());
+            }
+        }
+        if moved {
+            self.send(SessionUpdate::Commands(rows.to_vec()));
+        }
+        Ok(())
     }
 
     /// The subscriptions of the session's tree, sent; the sessions its followings follow, and
