@@ -199,9 +199,10 @@ pub struct Extension {
     /// handlers ran, so a handler stays short. A handler wakes no agent but through a delivery
     /// (`tell`).
     pub heard: &'static [(&'static str, Handler)],
-    /// What it adds to what the core says of an agent (`agent.tree`'s `extensions.<name>`), or
-    /// nothing.
-    pub fact: fn(&Daemon, &str) -> Option<Value>,
+    /// What it adds to what the core says of each of these agents (`agent.tree`'s
+    /// `extensions.<name>`), by agent: those it says nothing of are left out. Read for all of
+    /// them at once, as a tree lists them.
+    pub fact: fn(&Daemon, &[String]) -> std::collections::HashMap<String, Value>,
     /// Which of its agents the agent is, when it launched it (`launch`): the kind its tools are
     /// given to (`To::Launched`).
     pub launched: fn(&Daemon, &str) -> Option<&'static str>,
@@ -1247,15 +1248,21 @@ pub fn heard(daemon: &Arc<Daemon>, events: &[(&'static str, Value)]) {
     }
 }
 
-/// What the extensions add to what the core says of an agent, each under its name.
-pub fn facts(daemon: &Daemon, agent: &str) -> Value {
-    Value::Object(
-        ALL.iter()
-            .filter_map(|extension| {
-                Some((extension.name.to_owned(), (extension.fact)(daemon, agent)?))
-            })
-            .collect(),
-    )
+/// What the extensions add to what the core says of each of these agents, each under its name:
+/// an object by agent, every agent given one.
+pub fn facts(daemon: &Daemon, agents: &[String]) -> std::collections::HashMap<String, Value> {
+    let mut facts: std::collections::HashMap<String, Value> = agents
+        .iter()
+        .map(|agent| (agent.clone(), json!({})))
+        .collect();
+    for extension in ALL {
+        for (agent, fact) in (extension.fact)(daemon, agents) {
+            if let Some(Value::Object(said)) = facts.get_mut(&agent) {
+                said.insert(extension.name.to_owned(), fact);
+            }
+        }
+    }
+    facts
 }
 
 /// Tells an agent what happened, as a delivery of the extension's kind (`[flottille:<name>]`):

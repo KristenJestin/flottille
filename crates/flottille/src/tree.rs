@@ -1350,7 +1350,12 @@ pub fn line(daemon: &Daemon, agent: &Agent) -> String {
 /// How much of its context the agent used at its last report, in percent; `None` before one,
 /// and while the window's size is not known.
 pub fn context_used(daemon: &Daemon, agent: &Agent) -> Option<u64> {
-    let (used, size) = context_tokens(daemon, agent)?;
+    percent_used(context_tokens(daemon, agent))
+}
+
+/// The share of its context window an agent used, of its tokens and its window's size.
+fn percent_used(tokens: Option<(u64, Option<u64>)>) -> Option<u64> {
+    let (used, size) = tokens?;
     let size = size.filter(|s| *s > 0)?;
     Some(used * 100 / size)
 }
@@ -1361,7 +1366,13 @@ pub fn context_tokens(daemon: &Daemon, agent: &Agent) -> Option<(u64, Option<u64
         .read(|store| store.last_agent_events(&agent.id, "agent.usage", 1))
         .ok()?
         .into_iter()
-        .next()?;
+        .next();
+    context_of(usage.as_ref())
+}
+
+/// `context_tokens`, of the agent's last `agent.usage` read already.
+fn context_of(usage: Option<&flottille_core::protocol::Event>) -> Option<(u64, Option<u64>)> {
+    let usage = usage?;
     Some((usage.data["used"].as_u64()?, usage.data["size"].as_u64()))
 }
 
@@ -3110,10 +3121,130 @@ pub fn summary(daemon: &Daemon, agent: &Agent) -> Value {
 /// `summary`, the browsers the children of each root drive on other machines read already
 /// (`ghost::browsers_elsewhere`): a list reads them once for all its rows.
 pub fn summary_with(daemon: &Daemon, agent: &Agent, elsewhere: &HashMap<String, usize>) -> Value {
-    let runs = providers::agent_named(daemon, agent);
-    // What it holds and the subject last said of it, read once for both.
-    let (held, said) = daemon
-        .read(|store| store.agent_subject(&agent.id))
+    let known = Known::of_summaries(daemon, std::slice::from_ref(agent)).unwrap_or_default();
+    summary_known(daemon, agent, elsewhere, &known)
+}
+
+/// What a listing of agents says of each, read for all of them in a few queries rather than
+/// several for each (#1744): a tree that holds a thousand ended agents is read in as many as one
+/// of two.
+#[derive(Default)]
+pub(crate) struct Known {
+    /// The agents read, by id: an agent's mode is its root's, found among them.
+    agents: HashMap<String, Agent>,
+    /// What each holds and the subject last said of it (`Store::agent_subject`).
+    subjects: HashMap<String, (Value, Value)>,
+    /// The first launch that started each here for an agent of another machine.
+    launches: HashMap<String, flottille_core::store::Launch>,
+    /// The sessions that wait for their quota's reset.
+    quota: HashMap<String, flottille_core::store::QuotaWait>,
+    /// The models each provider of the agents listed last.
+    models: HashMap<String, Vec<Value>>,
+    /// For a tree: the requests of each that wait, its last usage, the extensions' facts.
+    requests: HashMap<String, Vec<Request>>,
+    usage: HashMap<String, flottille_core::protocol::Event>,
+    facts: HashMap<String, Value>,
+}
+
+impl Known {
+    /// What [`summary_known`] reads of each of `agents`.
+    pub(crate) fn of_summaries(daemon: &Daemon, agents: &[Agent]) -> Result<Known, Failure> {
+        let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
+        let (subjects, launches, waits) = daemon.read(|store| {
+            Ok((
+                store.agent_subjects(&ids)?,
+                store.launches(
+                    "in",
+                    None,
+                    flottille_core::store::LaunchFilter::Agents(&ids),
+                )?,
+                store.quota_waits()?,
+            ))
+        })?;
+        let mut first = HashMap::new();
+        for launch in launches {
+            if let Some(agent) = launch.agent.clone() {
+                first.entry(agent).or_insert(launch);
+            }
+        }
+        let mut models = HashMap::new();
+        for agent in agents {
+            if !models.contains_key(&agent.provider) {
+                let listed = providers::models_of(daemon, &agent.provider);
+                models.insert(agent.provider.clone(), listed);
+            }
+        }
+        Ok(Known {
+            models,
+            agents: agents
+                .iter()
+                .map(|agent| (agent.id.clone(), agent.clone()))
+                .collect(),
+            subjects,
+            launches: first,
+            quota: waits
+                .into_iter()
+                .map(|wait| (wait.agent.clone(), wait))
+                .collect(),
+            ..Known::default()
+        })
+    }
+
+    /// What [`tree`] reads of each of its agents.
+    fn of_tree(daemon: &Daemon, agents: &[Agent]) -> Result<Known, Failure> {
+        let mut known = Known::of_summaries(daemon, agents)?;
+        let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
+        let (requests, usage) = daemon.read(|store| {
+            Ok((
+                store.pending_requests_of_agents(&ids)?,
+                store.last_agent_event_of_each(&ids, "agent.usage")?,
+            ))
+        })?;
+        for request in requests {
+            known
+                .requests
+                .entry(request.agent.clone())
+                .or_default()
+                .push(request);
+        }
+        known.usage = usage;
+        known.facts = crate::extensions::facts(daemon, &ids);
+        Ok(known)
+    }
+
+    /// The agent's mode, its root's (`judge::mode`), the root found among the agents read; read
+    /// from the store when it is not.
+    fn mode(&self, daemon: &Daemon, agent: &Agent) -> GateMode {
+        let mut at = agent;
+        for _ in 0..=DEPTH_LIMIT + 8 {
+            let Some(parent) = at.parent_here() else {
+                return self.agents.get(&at.id).unwrap_or(at).gate_mode;
+            };
+            match self.agents.get(parent) {
+                Some(up) => at = up,
+                None => break,
+            }
+        }
+        crate::judge::mode(daemon, &agent.id)
+    }
+}
+
+/// `summary_with`, of what `known` read of the agent.
+pub(crate) fn summary_known(
+    daemon: &Daemon,
+    agent: &Agent,
+    elsewhere: &HashMap<String, usize>,
+    known: &Known,
+) -> Value {
+    let runs = match known.models.get(&agent.provider) {
+        Some(models) => providers::agent_named_among(agent, models),
+        None => providers::agent_named(daemon, agent),
+    };
+    // What it holds and the subject last said of it.
+    let (held, said) = known
+        .subjects
+        .get(&agent.id)
+        .cloned()
         .unwrap_or((Value::Null, Value::Null));
     json!({
         "id": agent.id,
@@ -3143,7 +3274,7 @@ pub fn summary_with(daemon: &Daemon, agent: &Agent, elsewhere: &HashMap<String, 
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
         // The agent of another machine that started it here (`launches::launched_from_shown`).
-        "launched_from": crate::launches::launched_from_shown(daemon, &agent.id),
+        "launched_from": crate::launches::launched_from_of(known.launches.get(&agent.id)),
         "depth": agent.depth,
         "epoch": agent.epoch,
         "state": agent.state,
@@ -3156,7 +3287,7 @@ pub fn summary_with(daemon: &Daemon, agent: &Agent, elsewhere: &HashMap<String, 
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),
-        "gate_mode": crate::judge::mode(daemon, &agent.id),
+        "gate_mode": known.mode(daemon, agent),
         "resumable": agent.state.is_final() && resume_refusal(daemon, agent).is_none(),
         "stopping": agent.state.is_final() && agents::stopping(daemon, &agent.id),
         "images": agent.images,
@@ -3168,7 +3299,7 @@ pub fn summary_with(daemon: &Daemon, agent: &Agent, elsewhere: &HashMap<String, 
         // agent writing its handoff.
         "compacting": crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
-        "quota": crate::quota::shown(daemon, agent),
+        "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said
         // (`subject::said`): `null` while it held nothing.
         "subject": crate::subject::said(daemon, agent, said),
@@ -3222,7 +3353,16 @@ pub const TREES_PAGE: usize = 20;
 /// page before. `more` says whether roots follow, `hidden` how many ended roots a live-only
 /// listing leaves out.
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
-    let all = daemon.read(Store::agents)?;
+    // The live trees alone, unless the ended ones are asked for: not every agent that ever ran
+    // (#1744).
+    let all = match asked.ended {
+        true => daemon.read(Store::agents)?,
+        false => {
+            let mut live = daemon.read(Store::live_tree_agents)?;
+            live.retain(|agent| !agent.id.contains('@'));
+            live
+        }
+    };
     let by_id: std::collections::HashMap<&str, &Agent> =
         all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
     fn root_in<'a>(
@@ -3258,23 +3398,49 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
         .collect();
     // The store gives them oldest first.
     roots.reverse();
-    if let Some(before) = &asked.before {
-        // Found among all of them, not the listed ones: a root that ended since the page before
-        // still marks the place.
-        let at = roots
-            .iter()
-            .position(|root| &root.id == before)
-            .ok_or_else(|| {
-                Failure::refused(format!("there is no agent {before} among the root agents"))
-            })?;
-        roots.drain(..=at);
-    }
+    // Where the page before ended: any root, one that ended since included, marks the place.
+    let before = match &asked.before {
+        None => None,
+        Some(before) => {
+            let refused =
+                || Failure::refused(format!("there is no agent {before} among the root agents"));
+            let at = match by_id.get(before.as_str()) {
+                Some(agent) => (*agent).clone(),
+                None => daemon
+                    .read(|store| store.agent(before))?
+                    .ok_or_else(refused)?,
+            };
+            if at.parent_here().is_some() || held(&at) {
+                return Err(refused());
+            }
+            roots.retain(|root| (root.created_at, &root.id) < (at.created_at, &at.id));
+            Some(at)
+        }
+    };
     let hidden = if asked.ended {
         0
     } else {
-        let all = roots.len();
+        // The ended roots left out, counted by the store; those held in a listed tree are no
+        // roots of their own.
+        let ended = daemon.read(|store| {
+            store.count_ended_roots(
+                asked.project.as_deref(),
+                before.as_ref().map(|at| (at.created_at, at.id.as_str())),
+            )
+        })?;
+        let held_away = all
+            .iter()
+            .filter(|agent| agent.parent_here().is_none() && agent.state.is_final())
+            .filter(|agent| asked.project.as_ref().is_none_or(|p| &agent.project == p))
+            .filter(|agent| held(agent))
+            .filter(|agent| {
+                before
+                    .as_ref()
+                    .is_none_or(|at| (agent.created_at, &agent.id) < (at.created_at, &at.id))
+            })
+            .count();
         roots.retain(|root| !root.state.is_final());
-        all - roots.len()
+        ended.saturating_sub(held_away)
     };
     let more = roots.len() > TREES_PAGE;
     roots.truncate(TREES_PAGE);
@@ -3462,39 +3628,61 @@ const ASKS_CHARS: usize = 120;
 /// it asks its launcher while it waits on it (`asks`).
 pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     let root = root_of(daemon, &agent.id);
-    let user_requests = daemon.read(|store| store.pending_requests(approval::USER))?;
-    let all = daemon.read(Store::agents)?;
+    // The whole tree in one query, not two for each of its agents (#1744).
+    let (user_requests, all) = daemon.read(|store| {
+        Ok((
+            store.pending_requests(approval::USER)?,
+            store.tree_agents(&root)?,
+        ))
+    })?;
+    let by_id: HashMap<&str, &Agent> = all.iter().map(|a| (a.id.as_str(), a)).collect();
+    // Below each agent, oldest first: its children, then the sessions it leads.
+    let mut below: HashMap<&str, Vec<&str>> = HashMap::new();
+    for child in &all {
+        if let Some(parent) = child.parent.as_deref() {
+            below.entry(parent).or_default().push(&child.id);
+        }
+    }
+    for lasting in all.iter().filter(|a| !a.id.contains('@')) {
+        if let Some(launcher) = lasting.launched_by.as_deref()
+            && launched_lasting(lasting, launcher)
+        {
+            below.entry(launcher).or_default().push(&lasting.id);
+        }
+    }
     // The agents in tree order, each with the node it sits under.
     let mut nodes: Vec<(Agent, Option<String>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<(String, Option<String>)> = vec![(root, None)];
+    let mut stack: Vec<(&str, Option<String>)> = vec![(root.as_str(), None)];
     while let Some((id, under)) = stack.pop() {
-        if !seen.insert(id.clone()) {
+        if !seen.insert(id) {
             continue;
         }
-        let Some(agent) = daemon.read(|store| store.agent(&id))? else {
+        let Some(agent) = by_id.get(id) else {
             continue;
         };
-        let children = daemon.read(|store| store.children(&agent.id))?;
-        let lasting = all.iter().filter(|a| launched_lasting(a, &agent.id));
-        let below: Vec<String> = children
-            .into_iter()
-            .map(|child| child.id)
-            .chain(lasting.map(|a| a.id.clone()))
-            .collect();
-        stack.extend(
-            below
-                .into_iter()
-                .rev()
-                .map(|child| (child, Some(agent.id.clone()))),
-        );
-        nodes.push((agent, under));
+        if let Some(below) = below.get(id) {
+            stack.extend(
+                below
+                    .iter()
+                    .rev()
+                    .map(|child| (*child, Some(agent.id.clone()))),
+            );
+        }
+        nodes.push(((*agent).clone(), under));
     }
+    let agents: Vec<Agent> = nodes.iter().map(|(agent, _)| agent.clone()).collect();
+    let known = Known::of_tree(daemon, &agents)?;
+    let elsewhere = match nodes.iter().any(|(agent, _)| agent.parent_here().is_none()) {
+        true => crate::ghost::browsers_elsewhere(daemon),
+        false => HashMap::new(),
+    };
     let mut out = Vec::new();
     for (agent, under) in nodes {
-        let asking = !daemon
-            .read(|store| store.pending_requests_of(&agent.id))?
-            .is_empty();
+        let asking = known
+            .requests
+            .get(&agent.id)
+            .is_some_and(|requests| !requests.is_empty());
         let waiting_on = match (agent.parent_here(), asking || agent.waiting_on_answer) {
             // Between turns with a subscription open: it waits for what happens outside.
             (_, false)
@@ -3562,16 +3750,22 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             Some(to @ ("parent" | "pilot")) => unanswered_to(daemon, &agent.id, to)?,
             _ => Vec::new(),
         };
+        let tokens = context_of(known.usage.get(&agent.id));
+        // A child's row counts no browser: what a root's children drive is said on the root's.
+        let browsers = match agent.parent_here() {
+            None => &elsewhere,
+            Some(_) => &HashMap::new(),
+        };
         out.push(json!({
-            "agent": summary(daemon, &agent),
+            "agent": summary_known(daemon, &agent, browsers, &known),
             "doing": doing(daemon, &agent),
             "waiting_on": waiting_on,
             "needs_user": needs_user,
             "questions": open_questions(daemon, &agent)?,
-            "context": context_used(daemon, &agent),
-            "context_tokens": context_tokens(daemon, &agent).map(|(used, _)| used),
+            "context": percent_used(tokens),
+            "context_tokens": tokens.map(|(used, _)| used),
             "queued": queued,
-            "extensions": crate::extensions::facts(daemon, &agent.id),
+            "extensions": known.facts.get(&agent.id).cloned().unwrap_or_else(|| json!({})),
             "attention": own.map(|(state, why)| json!({"state": state, "agent": agent.id, "why": why})),
             "asks": asks,
             "launcher_questions": launcher_questions,
@@ -3782,5 +3976,61 @@ pub(crate) mod tests {
         assert!(
             conversation_line("agent.tool_call", &json!({"update": true, "title": "x"})).is_none()
         );
+    }
+
+    /// The store accesses `serve` makes, measured as a request's are.
+    pub(crate) fn store_accesses<T>(daemon: &Daemon, serve: impl FnOnce() -> T) -> (T, u64) {
+        daemon.timings.set(true);
+        let request = crate::timings::Request::begin("test", "test", None);
+        let served = crate::timings::Request::sync_scope(Some(&request), serve);
+        (served, request.store_accesses())
+    }
+
+    /// `agent.trees` (#1744): a live root whose tree holds 1,000 ended agents is listed in a
+    /// bounded number of store accesses, not one or more per agent it holds.
+    #[test]
+    fn agent_trees_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Agent {
+            state: AgentState::Idle,
+            ..crate::daemon::tests::an_agent("r1")
+        };
+        let daemon = a_daemon_with(dir.path(), &root);
+        daemon
+            .write(|store| {
+                for n in 0..1_000 {
+                    let ended = Agent {
+                        state: AgentState::Ended,
+                        role: "worker".into(),
+                        parent: Some("r1".into()),
+                        depth: 1,
+                        created_at: root.created_at + 1 + n,
+                        ..crate::daemon::tests::an_agent(&format!("c{n:04}"))
+                    };
+                    store.create_agent(&ended, ("agent.created", json!({})))?;
+                }
+                // An ended session beside it, which a live-only listing leaves out.
+                let gone = Agent {
+                    state: AgentState::Ended,
+                    created_at: root.created_at - 1,
+                    ..crate::daemon::tests::an_agent("r0")
+                };
+                store
+                    .create_agent(&gone, ("agent.created", json!({})))
+                    .map(|event| ((), event))
+            })
+            .unwrap();
+
+        let (listed, accesses) = store_accesses(&daemon, || {
+            trees(&daemon, &AgentTrees::default()).ok().unwrap()
+        });
+        println!("agent.trees: {accesses} store accesses");
+        assert_eq!(listed["trees"].as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(
+            listed["trees"][0]["agents"].as_array().unwrap().len(),
+            1_001
+        );
+        assert_eq!(listed["hidden"], 1);
+        assert!(accesses <= 40, "{accesses} store accesses");
     }
 }

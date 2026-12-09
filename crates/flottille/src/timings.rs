@@ -197,6 +197,12 @@ impl Request {
         }
     }
 
+    /// The store accesses counted so far.
+    #[cfg(test)]
+    pub fn store_accesses(&self) -> u64 {
+        self.measure.store_accesses.load(Ordering::Relaxed)
+    }
+
     /// `serve`, what it spends added to this request.
     pub fn sync_scope<T>(request: Option<&Request>, serve: impl FnOnce() -> T) -> T {
         match request {

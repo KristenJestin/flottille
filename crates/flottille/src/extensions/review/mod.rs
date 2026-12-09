@@ -535,9 +535,27 @@ pub(super) fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
 
 // What the tree says of a review's agents.
 
+/// The fact `agent.tree` gives of each of these agents that is a review's: which they are is read
+/// in one query, so that a tree of agents of no review reads no more.
+fn fact(daemon: &Daemon, agents: &[String]) -> std::collections::HashMap<String, Value> {
+    let ours: Vec<String> = read(daemon, |tables| {
+        let mut statement = tables.prepare(
+            "SELECT agent FROM ext_review_agents WHERE agent IN (SELECT value FROM json_each(?1))",
+        )?;
+        let found = statement
+            .query_map([serde_json::to_string(agents)?], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(found)
+    })
+    .unwrap_or_default();
+    ours.into_iter()
+        .filter_map(|agent| Some((agent.clone(), fact_of(daemon, &agent)?)))
+        .collect()
+}
+
 /// The fact `agent.tree` gives of a review's agent: its review, its state, its passes run of
 /// those it may run, and the findings it delivered; for a pass, which one.
-fn fact(daemon: &Daemon, agent: &str) -> Option<Value> {
+fn fact_of(daemon: &Daemon, agent: &str) -> Option<Value> {
     let (review, kind, pass) = review_of_agent(daemon, agent)?;
     let (done, findings) = progress(daemon, &review);
     // The pilot's carries the review's findings, `info` included, for its line to show them.

@@ -129,6 +129,8 @@ pub enum LaunchFilter<'a> {
     All,
     Named(&'a str),
     Agent(&'a str),
+    /// The launches of any of these agents, in one query.
+    Agents(&'a [String]),
     Request(u64),
 }
 
@@ -1908,6 +1910,82 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The agents of the tree of `root` (`root` included), the oldest first, in one query: its
+    /// descendants, and the sessions an agent of it launched and leads (no parent here), theirs
+    /// with them.
+    pub fn tree_agents(&self, root: &str) -> Result<Vec<Agent>> {
+        self.agents_below("SELECT ?1", Some(root))
+    }
+
+    /// Every agent of a tree that holds an agent not in a final state, as [`Store::tree_agents`]
+    /// reads a tree: the live agents, and what is below them, ended or not, the stand-ins of
+    /// other machines' agents among them. One query, however many agents ended in trees that are
+    /// over.
+    pub fn live_tree_agents(&self) -> Result<Vec<Agent>> {
+        self.agents_below(
+            "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%'",
+            None,
+        )
+    }
+
+    /// The agents `seeds` (a query of ids, of `?1` when `seed` is given) name and those below
+    /// them, as a tree holds them.
+    fn agents_below(&self, seeds: &str, seed: Option<&str>) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "WITH RECURSIVE tree(id) AS ({seeds} UNION \
+             SELECT a.id FROM agents a JOIN tree t ON a.parent = t.id \
+             OR (a.led = 1 AND a.launched_by = t.id AND a.id NOT LIKE '%@%' \
+             AND (a.parent IS NULL OR a.parent LIKE '%@%'))) \
+             SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT id FROM tree) \
+             ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(rusqlite::params_from_iter(seed), agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The `limit` roots of this machine (or of `project`) that ended or failed most recently,
+    /// the latest end first: one query, however many ended.
+    pub fn ended_roots(&self, project: Option<&str>, limit: usize) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
+             AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
+             AND (?1 IS NULL OR project = ?1) \
+             ORDER BY ended_at DESC, created_at DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![project, limit as u64], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The roots of this machine (or of `project`) that ended or failed and were created before
+    /// `before` (`(created_at, id)`, all of them when `None`).
+    pub fn count_ended_roots(
+        &self,
+        project: Option<&str>,
+        before: Option<(u64, &str)>,
+    ) -> Result<usize> {
+        let (at, id) = before.map_or((None, None), |(at, id)| (Some(at), Some(id)));
+        let count: u64 = self.connection.query_row(
+            "SELECT count(*) FROM agents WHERE state IN ('ended', 'failed') \
+             AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
+             AND (?1 IS NULL OR project = ?1) \
+             AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id < ?3))",
+            params![project, at, id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// The roots of this machine (or of `project`) not in a final state, the oldest first.
+    pub fn live_roots(&self, project: Option<&str>) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
+             AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
+             AND (?1 IS NULL OR project = ?1) ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(params![project], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The ended or failed sessions marked as kept to be resumed: those the sweep looks at. A root
     /// is kept for `tree::KEPT_MS`. A child of another machine's agent that a release of before
     /// kept as a root is among them too, to be forgotten at once: since a child's end clears
@@ -2195,6 +2273,43 @@ impl Store {
         )?;
         let rows = statement.query_map(params![agent, name, limit as u64], event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// The last event named `name` of each of `agents` that has one: [`Store::last_agent_events`]
+    /// of one event, for many agents in one query.
+    pub fn last_agent_event_of_each(
+        &self,
+        agents: &[String],
+        name: &str,
+    ) -> Result<HashMap<String, Event>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT a.agent, e.seq, e.at, e.name, e.data FROM events e JOIN \
+             (SELECT agent, max(seq) AS seq FROM agent_events \
+             WHERE agent IN (SELECT value FROM json_each(?1)) AND name = ?2 GROUP BY agent) a \
+             ON e.seq = a.seq",
+        )?;
+        let rows = statement.query_map(params![serde_json::to_string(agents)?, name], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, u64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (agent, seq, at, name, data) = row?;
+            Ok((
+                agent,
+                Event {
+                    seq,
+                    at,
+                    name,
+                    data: serde_json::from_str(&data)?,
+                },
+            ))
+        })
+        .collect()
     }
 
     /// The `seq` of the agent's last event of that name about the request `number`, `held_by`
@@ -2752,6 +2867,17 @@ impl Store {
              WHERE agent = ?1 AND state = 'pending' ORDER BY number"
         ))?;
         let rows = statement.query_map(params![agent], request_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The requests of `agents` that wait, by number: [`Store::pending_requests_of`] for many
+    /// agents in one query.
+    pub fn pending_requests_of_agents(&self, agents: &[String]) -> Result<Vec<Request>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {REQUEST_COLUMNS} FROM approval_requests \
+             WHERE agent IN (SELECT value FROM json_each(?1)) AND state = 'pending' ORDER BY number"
+        ))?;
+        let rows = statement.query_map(params![serde_json::to_string(agents)?], request_row)?;
         rows.map(|row| row?).collect()
     }
 
@@ -3925,38 +4051,45 @@ impl Store {
         machine: Option<&str>,
         filter: LaunchFilter<'_>,
     ) -> Result<Vec<Launch>> {
-        let (launch, agent, request) = match filter {
-            LaunchFilter::All => (None, None, None),
-            LaunchFilter::Named(launch) => (Some(launch), None, None),
-            LaunchFilter::Agent(agent) => (None, Some(agent), None),
-            LaunchFilter::Request(request) => (None, None, Some(request as i64)),
+        let (launch, agent, request, agents) = match filter {
+            LaunchFilter::All => (None, None, None, None),
+            LaunchFilter::Named(launch) => (Some(launch), None, None, None),
+            LaunchFilter::Agent(agent) => (None, Some(agent), None, None),
+            LaunchFilter::Agents(agents) => {
+                (None, None, None, Some(serde_json::to_string(agents)?))
+            }
+            LaunchFilter::Request(request) => (None, None, Some(request as i64), None),
         };
         let mut statement = self.connection.prepare_cached(
             "SELECT way, machine, launch, caller, kind, project, state, request, agent, \
              workspace, workspace_id, asked, at FROM launches \
              WHERE way = ?1 AND (?2 IS NULL OR machine = ?2) AND (?3 IS NULL OR launch = ?3) \
-             AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) ORDER BY at, launch",
+             AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) \
+             AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) ORDER BY at, launch",
         )?;
-        let rows = statement.query_map(params![way, machine, launch, agent, request], |row| {
-            Ok((
-                Launch {
-                    way: row.get(0)?,
-                    machine: row.get(1)?,
-                    launch: row.get(2)?,
-                    caller: row.get(3)?,
-                    kind: row.get(4)?,
-                    project: row.get(5)?,
-                    state: row.get(6)?,
-                    request: row.get::<_, Option<i64>>(7)?.map(|n| n as u64),
-                    agent: row.get(8)?,
-                    workspace: row.get(9)?,
-                    workspace_id: row.get(10)?,
-                    asked: Value::Null,
-                    at: row.get::<_, i64>(12)? as u64,
-                },
-                row.get::<_, String>(11)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![way, machine, launch, agent, request, agents],
+            |row| {
+                Ok((
+                    Launch {
+                        way: row.get(0)?,
+                        machine: row.get(1)?,
+                        launch: row.get(2)?,
+                        caller: row.get(3)?,
+                        kind: row.get(4)?,
+                        project: row.get(5)?,
+                        state: row.get(6)?,
+                        request: row.get::<_, Option<i64>>(7)?.map(|n| n as u64),
+                        agent: row.get(8)?,
+                        workspace: row.get(9)?,
+                        workspace_id: row.get(10)?,
+                        asked: Value::Null,
+                        at: row.get::<_, i64>(12)? as u64,
+                    },
+                    row.get::<_, String>(11)?,
+                ))
+            },
+        )?;
         rows.map(|row| {
             let (mut launch, asked) = row?;
             launch.asked = serde_json::from_str(&asked)?;
@@ -4685,6 +4818,30 @@ impl Store {
             Some((held, shown)) => (parse(Some(held)), parse(shown)),
             None => (Value::Null, Value::Null),
         })
+    }
+
+    /// [`Store::agent_subject`] of each of `agents` that has one, in one query.
+    pub fn agent_subjects(&self, agents: &[String]) -> Result<HashMap<String, (Value, Value)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT agent, held, shown FROM agent_subjects \
+             WHERE agent IN (SELECT value FROM json_each(?1))",
+        )?;
+        let parse = |text: Option<String>| {
+            text.and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null)
+        };
+        let rows = statement.query_map(params![serde_json::to_string(agents)?], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (agent, held, shown) = row?;
+            Ok((agent, (parse(Some(held)), parse(shown))))
+        })
+        .collect()
     }
 
     /// Keeps what the session holds now.

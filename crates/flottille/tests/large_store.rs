@@ -334,3 +334,101 @@ fn run_list_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
         );
     }
 }
+
+/// The requests of `method` the daemon recorded, in order: each line of its timings file.
+fn requests_of(user: &common::User, method: &str) -> Vec<Value> {
+    std::fs::read_to_string(user.path("state/flottille/timings.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["kind"] == "request" && line["method"] == method)
+        .collect()
+}
+
+/// A daemon on a store of 1,000 ended agents, timings recorded.
+fn with_1000_ended_agents() -> common::User {
+    let user = common::User::new();
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    generated::write(
+        &state.join("flottille.db"),
+        &Sizes {
+            events: 2_000,
+            agents: 1_000,
+            runs: 200,
+            deliveries: 0,
+            workspaces: 20,
+            idle: 0,
+            ..SMALL
+        },
+    );
+    user.status();
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    user
+}
+
+/// The store accesses of each of the `count` requests of `method` the daemon served, printed
+/// with what was asked.
+fn store_accesses(
+    user: &common::User,
+    method: &str,
+    asked: &[Value],
+    took: &[Duration],
+) -> Vec<u64> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while requests_of(user, method).len() < asked.len() {
+        assert!(Instant::now() < deadline, "the timings of {method}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let lines = requests_of(user, method);
+    for ((params, took), line) in asked.iter().zip(took).zip(&lines) {
+        println!(
+            "{method} {params}: {} store accesses, {} ms in the store, {:.0} ms",
+            line["store_accesses"],
+            line["store_ms"],
+            took.as_secs_f64() * 1000.0
+        );
+    }
+    lines
+        .iter()
+        .map(|line| line["store_accesses"].as_u64().unwrap())
+        .collect()
+}
+
+/// `agent.list` on a store of 1,000 ended agents (#1744): the live trees, as the window asks for
+/// them, are listed in a bounded number of store accesses, the ended sessions that ended last
+/// with them when asked for; never one or more per agent the store holds.
+#[test]
+fn agent_list_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
+    let user = with_1000_ended_agents();
+    let asked = [
+        json!({"live": true}),
+        json!({"live": true, "project": "app"}),
+        json!({"live": true, "ended": 30}),
+        json!({}),
+    ];
+    let mut listed = Vec::new();
+    let mut took = Vec::new();
+    for params in &asked {
+        let (answer, spent) = timed(&user, "agent.list", params.clone());
+        listed.push(answer["agents"].as_array().unwrap().len());
+        took.push(spent);
+    }
+    // No tree is live: the ended sessions alone, the 30 that ended last when asked, every agent
+    // when nothing is asked, as before.
+    assert_eq!(listed, [0, 0, 30, 1_000]);
+    for (params, accesses) in asked
+        .iter()
+        .zip(store_accesses(&user, "agent.list", &asked, &took))
+    {
+        assert!(
+            accesses <= 6,
+            "agent.list {params}: {accesses} store accesses"
+        );
+    }
+}

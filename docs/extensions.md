@@ -253,8 +253,9 @@ migration lower, runs the core's migrations it is missing, and moves the count t
 
 An extension may also add facts to what the core says of an agent, under its own name
 (`agent.tree`'s `extensions.<name>`): the spec a session writes or develops, the compaction's
-cache state, a review's progress. As built, the declaration's `fact` gives it for an agent, or
-nothing; the window's session page shows Specs' as a "Spec" line of its rail, which opens the
+cache state, a review's progress. As built, the declaration's `fact` gives it for the agents of a
+tree at once, by agent (those it says nothing of left out), so that a tree of many agents is read
+in a few queries; the window's session page shows Specs' as a "Spec" line of its rail, which opens the
 spec's page.
 
 **The core names no extension**: a scan of the daemon's core modules refuses an extension's name
