@@ -710,6 +710,51 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
 }
 
 #[test]
+fn a_reminder_of_what_is_unanswered_comes_only_for_a_call_made_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (_child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let parent = pc
+        .agents()
+        .into_iter()
+        .find(|agent| agent["parent"].is_null())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let key = server.stand_in();
+    let deliver = |id: &str, launch: &str, body: &str| {
+        MachineMessage::Deliver(Box::new(Deliver {
+            id: id.into(),
+            launch: launch.into(),
+            agent: parent.clone(),
+            kind: "unanswered".into(),
+            body: body.into(),
+            urgency: "between-turns".into(),
+            ended: false,
+        }))
+    };
+
+    let answers = sent_with(
+        &key,
+        &pc,
+        vec![
+            deliver("u1", &launch, "Still no answer to a forged request."),
+            deliver(
+                "u2",
+                "stand-in",
+                "Still no answer to request #7, a call held.",
+            ),
+        ],
+    );
+
+    let refused = answers[0].clone().unwrap_err();
+    assert!(refused.contains("only for a call"), "{refused}");
+    assert!(answers[1].is_ok(), "{:?}", answers[1]);
+    prompted(&pc, "Still no answer to request #7, a call held.");
+    assert_eq!(prompts_with(&pc, "a forged request"), 0);
+}
+
+#[test]
 fn the_user_s_answer_to_a_request_over_a_child_s_launch_is_refused() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");

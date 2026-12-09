@@ -162,6 +162,11 @@ pub struct CommandRow {
     pub stopped_by: Option<String>,
 }
 
+/// The lines of a running command's output its row keeps, as `run.list` gives them.
+pub const TAIL_LINES: usize = 20;
+/// What a line of them keeps, in characters.
+const LINE_CHARS: usize = 300;
+
 /// What the drawer follows: a command, or a step of a workspace's setup.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Watch {
@@ -255,6 +260,23 @@ impl CommandRow {
 
     pub fn running(&self) -> bool {
         self.state == "running"
+    }
+
+    /// Its last line and tail from the last lines of its output, as `run.list` gives them: whether
+    /// they moved.
+    pub fn follow(&mut self, output: &str) -> bool {
+        let lines: Vec<&str> = output.trim_end().lines().collect();
+        let from = lines.len().saturating_sub(TAIL_LINES);
+        let cut = |line: &str| line.chars().take(LINE_CHARS).collect::<String>();
+        let tail: Vec<String> = lines[from..].iter().map(|line| cut(line)).collect();
+        let last_line = lines
+            .iter()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map_or_else(String::new, |line| cut(line.trim_end()));
+        let moved = tail != self.tail || last_line != self.last_line;
+        (self.tail, self.last_line) = (tail, last_line);
+        moved
     }
 
     /// A run of one of the project's tasks, not of a one-off line (`run {"line": …}`): the daemon

@@ -366,6 +366,17 @@ pub const NOTIFICATIONS_HINT: &str = "What rings is a notification of this deskt
     window is not focused, a toast in the window when it is, with a short sound. Choose below \
     what rings, and when.";
 
+/// The minutes the reminder's select offers. The daemon takes any number from 1 to 30
+/// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
+pub const REMIND_MINUTES: [u64; 7] = [1, 2, 3, 5, 10, 15, 30];
+
+/// The minutes a first switch on chooses: the daemon's default.
+const FIRST_REMIND: u64 = 3;
+
+/// What the switch that reminds agents of what is unanswered does, under its label.
+pub const REMIND_HINT: &str = "An agent whose question or held call is still unanswered after \
+     the minutes below is told once to go on with what does not need the answer.";
+
 /// What the developer mode's switch logs, under its label.
 pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, one JSON line each, \
      secrets masked. For working on Flottille.";
@@ -476,6 +487,11 @@ pub struct SettingsPage {
     sessions_pending: Option<Option<u64>>,
     /// Whether a session is resumed at its quota's reset, once the daemon said it.
     resume: Option<bool>,
+    /// After how many minutes an agent is reminded of what is unanswered (`Some(None)` is off),
+    /// once the daemon said it.
+    remind: Option<Option<u64>>,
+    /// A choice made, until the daemon answers: what it was asked to become.
+    remind_pending: Option<Option<u64>>,
     /// The switch flipped, until the daemon answers: what it was asked to become.
     resume_pending: Option<bool>,
     /// The window's appearance, once the daemon said it.
@@ -621,6 +637,8 @@ impl SettingsPage {
             sessions_pending: None,
             resume: None,
             resume_pending: None,
+            remind: None,
+            remind_pending: None,
             appearance: None,
             appearance_unread: None,
             tab: 0,
@@ -2278,19 +2296,21 @@ impl SettingsPage {
     /// why.
     pub fn sessions_answered(
         &mut self,
-        shown: Result<(Option<u64>, bool), String>,
+        shown: Result<(Option<u64>, bool, Option<u64>), String>,
         written: Option<SessionsSetting>,
         cx: &mut Context<Self>,
     ) {
         match written {
             Some(SessionsSetting::Days) => self.sessions_pending = None,
             Some(SessionsSetting::Resume) => self.resume_pending = None,
+            Some(SessionsSetting::Remind) => self.remind_pending = None,
             None => {}
         }
         match shown {
-            Ok((days, resume)) => {
+            Ok((days, resume, remind)) => {
                 self.sessions = Some(days);
                 self.resume = Some(resume);
+                self.remind = Some(remind);
             }
             Err(why) => match written {
                 Some(SessionsSetting::Days) => toast(
@@ -2299,6 +2319,11 @@ impl SettingsPage {
                 ),
                 Some(SessionsSetting::Resume) => toast(
                     Toast::failure("Resuming at the quota's reset was not changed").detail(why),
+                    cx,
+                ),
+                Some(SessionsSetting::Remind) => toast(
+                    Toast::failure("Reminding agents of what is unanswered was not changed")
+                        .detail(why),
                     cx,
                 ),
                 None => {}
@@ -2323,6 +2348,96 @@ impl SettingsPage {
         self.shell
             .perform(Command::ResumeSet { resume: !resume }, cx);
         cx.notify();
+    }
+
+    /// After how many minutes an agent is reminded of what is unanswered, as the daemon last said
+    /// it (`Some(None)` is off), whatever was asked since.
+    pub fn remind_said(&self) -> Option<Option<u64>> {
+        self.remind
+    }
+
+    /// The minutes the page shows (`None` is off): what it was asked to become while the daemon
+    /// has not answered.
+    pub fn remind_minutes(&self) -> Option<u64> {
+        self.remind_pending.or(self.remind).flatten()
+    }
+
+    fn choose_remind(&mut self, minutes: Option<u64>, cx: &mut Context<Self>) {
+        if self.remind_pending.is_some() || self.remind.is_none() {
+            return;
+        }
+        self.remind_pending = Some(minutes);
+        self.shell.perform(Command::RemindSet { minutes }, cx);
+        cx.notify();
+    }
+
+    /// The card of the reminder of what is unanswered: its switch, and the minutes under it while
+    /// it is on.
+    fn remind_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let shown = self.remind_minutes();
+        let waiting = self.remind.is_none() || self.remind_pending.is_some();
+        let switch = Switch::new(
+            "sessions-remind-switch",
+            shown.is_some(),
+            "Remind agents of what is unanswered",
+        )
+        .hint(REMIND_HINT)
+        .disabled(waiting)
+        .on_click(cx.listener(|this, _, _, cx| {
+            let minutes = match this.remind_minutes() {
+                Some(_) => None,
+                None => Some(FIRST_REMIND),
+            };
+            this.choose_remind(minutes, cx)
+        }));
+        let mut minutes: Vec<u64> = REMIND_MINUTES.to_vec();
+        if let Some(own) = shown
+            && !REMIND_MINUTES.contains(&own)
+        {
+            minutes.push(own);
+            minutes.sort();
+        }
+        let options = minutes.iter().map(|minutes| {
+            SelectOption::new(
+                SharedString::from(minutes.to_string()),
+                SharedString::from(match minutes {
+                    1 => "1 minute".to_owned(),
+                    minutes => format!("{minutes} minutes"),
+                }),
+            )
+        });
+        let chosen = minutes
+            .iter()
+            .position(|minutes| Some(*minutes) == shown)
+            .unwrap_or(0);
+        let this = cx.entity().downgrade();
+        let picked = minutes.clone();
+        let select = Select::new("sessions-remind-minutes", options, chosen)
+            .disabled(waiting)
+            .on_choose(move |index, _, cx| {
+                let minutes = picked[index];
+                this.update(cx, |this, cx| this.choose_remind(Some(minutes), cx))
+                    .ok();
+            });
+        div()
+            .id("sessions-remind")
+            .p(space::LG)
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .child(switch)
+            .child(presence(
+                "sessions-remind-block",
+                shown.is_some(),
+                div()
+                    .pt(space::MD)
+                    .child(Field::new("sessions-remind-field", "After", select)),
+            ))
+            .test_support()
     }
 
     fn sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2409,7 +2524,8 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(card)
-                    .child(resume_card),
+                    .child(resume_card)
+                    .child(self.remind_card(cx)),
             )
     }
 

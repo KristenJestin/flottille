@@ -545,9 +545,11 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if found.state.is_final() {
         return None;
     }
-    let mut queued = daemon
+    let queued = daemon
         .read(|store| store.deliveries(agent, "queued"))
         .ok()?;
+    // A reminder whose request was answered meanwhile is not read.
+    let mut queued = crate::unanswered::drop_overtaken(daemon, agent, queued);
     if queued.is_empty() {
         return None;
     }

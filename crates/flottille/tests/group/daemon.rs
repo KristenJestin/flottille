@@ -21,6 +21,8 @@ mod commit_message;
 mod daemon;
 #[path = "../daemon_at_rest.rs"]
 mod daemon_at_rest;
+#[path = "../daemon_start_wait.rs"]
+mod daemon_start_wait;
 #[path = "../desktop_entry.rs"]
 mod desktop_entry;
 #[path = "../desktop_notifications.rs"]

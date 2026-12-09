@@ -402,6 +402,8 @@ pub struct Daemon {
     /// one deadline of every routine, read by the sweep; 0 to read the store again, `u64::MAX`
     /// when none is due.
     pub routine_due: AtomicU64,
+    /// What the reminders of what is unanswered keep between two sweeps.
+    pub unanswered: crate::unanswered::State,
     /// What the user's phones were told through the hub (`phone`).
     pub phone: crate::phone::Phone,
     /// Where the vault's secrets are (`docs/vault.md`).
@@ -573,6 +575,7 @@ impl Daemon {
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
+            unanswered: Default::default(),
             phone: crate::phone::Phone::default(),
             vault: crate::vault::Keyring::open(paths),
             extensions: extensions::Live::default(),
@@ -956,6 +959,7 @@ async fn serve(
     crate::inactive::check(&daemon);
     crate::quota::check(&daemon);
     crate::routines::check(&daemon);
+    crate::unanswered::check(&daemon);
 
     let mut connections = JoinSet::new();
     let reason = loop {

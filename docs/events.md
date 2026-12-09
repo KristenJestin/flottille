@@ -555,6 +555,25 @@ A link to another machine of the user's was made, or ended (`docs/remote.md`, "T
 `name` and `fingerprint` of the machine, and, when it ended, `reason` (`it was removed from the
 member list`, for a machine whose member was removed: its link is cut at once).
 
+### `remote.machine_changed`
+
+What this machine knows of another of the user's changed with no link made or ended
+(`docs/remote.md`, "The transport"): a try to link failed another way than the last (`name`,
+`state`, as `remote.machines` says it, `offline` or `needs an update`, and `reason`), or what a
+machine linked offers changed (`name` alone). A try that fails as the last did says nothing.
+
+### `remote.configured`
+
+Remote was turned on or off, or how the phones are told changed (`remote.configure`, `flottille
+remote on | off`): `on` and `notify`, as `remote.settings` answers them. A change that changes
+nothing says nothing.
+
+### `remote.sessions`
+
+The sessions of another machine, as this machine keeps them, changed (`docs/remote.md`, "One list of
+every machine"): `name`, the machine's, and `session` when only what this machine's ghost of that
+session says of it changed (its line, what its tree follows), or it went.
+
 ### `remote.hub`
 
 The state of this machine's session to the hub, or the reason it gives, changed (`docs/remote.md`,

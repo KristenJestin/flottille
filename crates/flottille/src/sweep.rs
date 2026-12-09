@@ -2,7 +2,8 @@
 //! A note not taken in time goes as a prompt; a child stuck in a turn is replaced; a lead whose
 //! children run while nothing happens is told how they are; a child that reported and stays in
 //! its turn is stopped; a led session's integration check that had to wait, or found its work
-//! not integrated yet, runs again; an ended
+//! not integrated yet, runs again; an agent whose request is still unanswered past the delay is
+//! reminded once (`unanswered`); an ended
 //! root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
 //!
 //! Every time is read from the store's clock, which a test moves ahead (`test.advance`).
@@ -54,6 +55,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::inactive::check(daemon);
     crate::quota::check(daemon);
     crate::routines::check(daemon);
+    crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);
     let agents = daemon.read(Store::live_agents).unwrap_or_default();

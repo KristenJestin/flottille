@@ -2140,6 +2140,7 @@ impl Shell {
         let was = std::mem::replace(&mut self.front, machine);
         self.sides.insert(was, left);
         cx.set_global(crate::machines::Shown(self.front.clone()));
+        self.remote.front(self.front.is_some());
         if cx.has_global::<crate::shown_files::ShownFiles>() {
             let connect = self.follow.connect.clone();
             cx.global_mut::<crate::shown_files::ShownFiles>()

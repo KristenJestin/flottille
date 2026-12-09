@@ -118,7 +118,11 @@ fn names_of(section: &str) -> &'static [&'static str] {
             "review.security_model",
             "review.verifier_model",
         ],
-        "all-sessions" => &["sessions.end_inactive_days", "sessions.resume_at_reset"],
+        "all-sessions" => &[
+            "sessions.end_inactive_days",
+            "sessions.resume_at_reset",
+            "sessions.remind_unanswered_minutes",
+        ],
         "all-workspaces" => &["workspaces_folder"],
         "all-updates" => &["update.check"],
         "all-connections" => &["connections"],
@@ -168,7 +172,11 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
     match part {
         "new-sessions" => &["new_session"],
         "judge" => &["judge"],
-        "sessions" => &["sessions.end_inactive_days", "sessions.resume_at_reset"],
+        "sessions" => &[
+            "sessions.end_inactive_days",
+            "sessions.resume_at_reset",
+            "sessions.remind_unanswered_minutes",
+        ],
         "workspaces" => &["workspaces_folder"],
         "version" => &["update.check"],
         "compaction" => &["compactor", "compaction.guidance"],
@@ -485,6 +493,7 @@ struct Edits {
 #[derive(Clone)]
 struct Fields {
     days: Entity<InputState>,
+    remind: Entity<InputState>,
     folder: Entity<InputState>,
     limit: Entity<InputState>,
     language: Entity<InputState>,
@@ -493,9 +502,10 @@ struct Fields {
 
 impl Fields {
     /// The fields of one line, and the value each holds.
-    fn lines(&self) -> [(&Entity<InputState>, &'static str); 4] {
+    fn lines(&self) -> [(&Entity<InputState>, &'static str); 5] {
         [
             (&self.days, "sessions.end_inactive_days"),
+            (&self.remind, "sessions.remind_unanswered_minutes"),
             (&self.folder, "workspaces_folder"),
             (&self.limit, "tool_results.limit"),
             (&self.language, "specs.language"),
@@ -560,6 +570,10 @@ impl AllSettings {
 
     pub fn days_field(&self) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|fields| &fields.days)
+    }
+
+    pub fn remind_field(&self) -> Option<&Entity<InputState>> {
+        self.fields.as_ref().map(|fields| &fields.remind)
     }
 
     pub fn folder_field(&self) -> Option<&Entity<InputState>> {
@@ -672,6 +686,10 @@ impl AllSettings {
                     .fields
                     .as_ref()
                     .map(|fields| fields.days.read(cx).value().trim().to_owned()),
+                "sessions.remind_unanswered_minutes" => self
+                    .fields
+                    .as_ref()
+                    .map(|fields| fields.remind.read(cx).value().trim().to_owned()),
                 "workspaces_folder" => self
                     .fields
                     .as_ref()
@@ -811,6 +829,7 @@ impl AllSettings {
             return fields.clone();
         }
         let days = line_field("30, or off", window, cx);
+        let remind = line_field("3, or off", window, cx);
         let folder = line_field("~/work/<project>-ws", window, cx);
         let limit = line_field("8000, or off", window, cx);
         let language = line_field("en, fr-FR", window, cx);
@@ -827,6 +846,7 @@ impl AllSettings {
             .collect();
         let fields = Fields {
             days,
+            remind,
             folder,
             limit,
             language,
@@ -1160,6 +1180,15 @@ impl AllSettings {
                             .hint("1 to 90, or off. Empty: each machine's own."),
                         )
                         .child(resume)
+                        .child(
+                            Field::new(
+                                "all-remind",
+                                "Remind agents of what is unanswered after (minutes)",
+                                boxed_short("all-remind-box", Input::new(&fields.remind), cx),
+                            )
+                            .optional()
+                            .hint("1 to 30, or off. Empty: each machine's own."),
+                        )
                         .into_any_element(),
                 )
             }

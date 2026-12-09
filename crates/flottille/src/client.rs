@@ -131,14 +131,19 @@ impl Client {
                 // A migration takes as long as the store is large: the wait for the daemon to
                 // listen starts once it is done.
                 deadline = Instant::now() + START_TIMEOUT;
+            } else if lock_held(paths) {
+                // A daemon is starting, or stopping, and holds its lock before it listens: another
+                // one would only refuse to run. Its socket is waited for, until the deadline.
             } else if match daemon.as_mut() {
                 None => true,
-                // Another command may have started a daemon at the same moment: ours then refuses
-                // to run, and the other one is about to listen. One that is stopping holds the
-                // lock for a moment too: try again until the deadline.
+                // The one this command started may have ended without the lock (it failed): try
+                // again until the deadline.
                 Some(daemon) => daemon.try_wait()?.is_some(),
             } {
-                daemon = Some(start_daemon(paths)?);
+                // `None`: another command is starting one, which is waited for as any other.
+                if let Some(started) = start_daemon_once(paths)? {
+                    daemon = Some(started);
+                }
             }
             if Instant::now() > deadline && updated {
                 return Err(format!(
@@ -226,6 +231,42 @@ fn store_updating(paths: &Paths) -> bool {
 fn lock_held(paths: &Paths) -> bool {
     File::open(paths.lock())
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
+/// [`start_daemon`], by one client at a time: the one that holds `Paths::starting` starts it and
+/// keeps the hold until it holds its lock (or ended without), so that clients that start at once
+/// start one daemon. `None` when another client is starting one, or one listens or holds its lock
+/// already.
+fn start_daemon_once(paths: &Paths) -> Result<Option<Child>> {
+    let gate = (|| -> Result<File> {
+        ensure_private_dir(&paths.runtime)?;
+        Ok(OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(paths.starting())?)
+    })()
+    .ok();
+    if let Some(gate) = &gate {
+        match gate.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            // A gate that cannot be taken is no reason not to start the daemon.
+            Err(TryLockError::Error(_)) => {}
+        }
+    }
+    // What the client that held the gate before started may hold its lock by now.
+    if lock_held(paths) || UnixStream::connect(paths.socket()).is_ok() {
+        return Ok(None);
+    }
+    let mut daemon = start_daemon(paths)?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while !lock_held(paths) && daemon.try_wait()?.is_none() && Instant::now() < deadline {
+        std::thread::sleep(POLL);
+    }
+    Ok(Some(daemon))
 }
 
 /// Starts `flottille daemon` in its own session, detached from this terminal, its output in the

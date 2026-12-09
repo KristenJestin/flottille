@@ -246,6 +246,54 @@ fn stopping_a_session_it_did_not_start_is_held_for_the_user_as_on_one_machine() 
     prompted(&pc, "was approved by the user");
 }
 
+#[test]
+fn an_agent_on_another_machine_is_reminded_the_same_way() {
+    // The server holds the call: its clock is the test's, and its sweep reminds pc's agent
+    // through its stand-in there, as a delivery to a stand-in goes (#1605).
+    let (_hub, pc, server, night) = night_lead_of(
+        "runner",
+        server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1"),
+    );
+    let (_root, mcp) = pc.root("full");
+    let number = held(&mcp.call("agent_stop", json!({"agent_id": NIGHT})));
+    assert_eq!(server.agent(&night)["state"], "idle");
+    let reminders = || {
+        pc.prompts()
+            .into_iter()
+            .filter(|prompt| prompt.contains("[flottille:unanswered]"))
+            .collect::<Vec<_>>()
+    };
+    let advance = |ms: u64| {
+        server.user.call("test.advance", json!({"ms": ms})).unwrap();
+    };
+
+    advance(2 * 60_000);
+    a_while();
+    assert!(reminders().is_empty(), "{:#?}", reminders());
+    advance(60_000 + 1_000);
+
+    eventually("pc's agent reminded", || reminders().len() == 1);
+    // The same words as on one machine: the request, what it holds, how long it waited.
+    let reminder = &reminders()[0];
+    assert!(
+        reminder.contains(&format!(
+            "Still no answer to request #{number}, a call held for approval: agent_stop"
+        )),
+        "{reminder}"
+    );
+    assert!(
+        reminder.contains("(3 min). Go on with what does not need it"),
+        "{reminder}"
+    );
+    advance(30 * 60_000);
+    a_while();
+    assert_eq!(reminders().len(), 1, "once");
+    // The answer comes as on one machine.
+    approve(&server, number);
+    prompted(&pc, "was approved by the user");
+    assert_eq!(reminders().len(), 1);
+}
+
 /// A held call of pc's caller, `agent_stop` of the night lead, on the server, which the user has
 /// not answered yet: the request's number. The next keeping of a message for pc is played as
 /// `waiting` messages already waiting for it (empty: the most, 100).

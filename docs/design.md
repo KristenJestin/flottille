@@ -360,6 +360,28 @@ with it, its run detached, `docs/tools.md`), given back when a turn fails, escap
 data can never forge a marker. No timers wake an agent: waking is always a delivery. The clock
 starts a session only for a routine (§5.10), as a click would: a new session, never a wake.
 
+One timer the daemon keeps sends a delivery, for the reason the rule exists: nothing an agent asks
+waits for a human (a call held for the user or its parent, a connection's or the vault's write, a
+`services stop`, an upload, a question to its parent or the user, a vault entry asked for), it is
+answered at once that it is held; but an agent often ends its turn "waiting for your answer", and
+nothing would wake it until the answer comes, though it could go on with what does not need it.
+So when a request of an agent is still unanswered **3 minutes** after it was held (the delay the
+user set in Settings, Agents, Sessions, 1 to 30 minutes, or reminders off; on by default;
+`remind_unanswered_minutes` of `sessions.toml`), the agent is sent **one** `unanswered` delivery,
+`between-turns` (a running turn gets it as a note): `Still no answer to <the request, in its words>
+(<n> min). Go on with what does not need it; if nothing can go on without it, say what blocks you
+and end your turn.` The requests are read from the store whatever their kind, each held time
+stored with it; the delivery's id names the request, so it is sent once, never again, a restart
+included. A request answered before the delay sends nothing, a reminder still queued when its
+request is answered is withdrawn unread, and the answer, before or after, is delivered as always.
+Only what was asked since this version first started is reminded, and at a start only what came
+due a few minutes before it (the delay and 2 minutes): a daemon that was off long does not wake
+every idle session at once. It is checked by the sweep, on the store's clock: no timer of its own.
+Machines are one: the machine that holds the request reminds whoever asked, a stand-in of another
+machine's agent as its own agent, the delivery going to that agent as every delivery to a
+stand-in does (`docs/remote.md`), in the same words; the delay is a value of all machines a
+machine may override (`crates/flottille/src/unanswered.rs`).
+
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
 running, or ran past the call's wait) delivers `command-ended` to the agent that started it when it
 ends: the line, the exit code, the duration and the last lines of the output, masked
