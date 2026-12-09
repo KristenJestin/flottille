@@ -261,28 +261,157 @@ fn a_question_unanswered_after_the_delay_reminds_its_agent_once() {
     );
 }
 
+/// The time `ms` ago, on the real clock a restarted daemon's starts from.
+fn ago(ms: u64) -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        - ms as i64
+}
+
+/// With the daemon stopped: the request `number` held at `held`, and the reminders begun at
+/// `since` (the first start of this version).
+fn moved_while_stopped(user: &User, number: u64, held: i64, since: i64) {
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute(
+        "UPDATE approval_requests SET created_at = ?1 WHERE number = ?2",
+        rusqlite::params![held, number as i64],
+    )
+    .unwrap();
+    db.execute("UPDATE unanswered_since SET at = ?1", [since])
+        .unwrap();
+}
+
 #[test]
 fn an_overdue_reminder_is_sent_once_when_the_daemon_starts() {
     let user = user();
     let (_id, mcp, _) = session(&user);
     let number = held_read(&mcp);
     assert!(user.run(&["daemon", "stop"]).status.success());
-    // The request was held 5 minutes ago, while the daemon was off.
-    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    let past = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-        - 5 * MINUTE as i64;
-    db.execute(
-        "UPDATE approval_requests SET created_at = ?1 WHERE number = ?2",
-        rusqlite::params![past, number as i64],
-    )
-    .unwrap();
-    drop(db);
+    // Held 4 minutes ago, while the daemon was off a few minutes: due one minute before the start.
+    moved_while_stopped(&user, number, ago(4 * MINUTE), 0);
 
     user.status();
 
     eventually("the reminder at start", || reminders(&user).len() == 1);
     assert!(reminders(&user)[0].contains(&format!("request #{number}")));
+}
+
+#[test]
+fn a_request_due_long_before_the_daemon_started_is_not_reminded() {
+    let user = user();
+    let (_id, mcp, _) = session(&user);
+    let number = held_read(&mcp);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    // Held an hour ago: the daemon was off long, and the session is left at rest.
+    moved_while_stopped(&user, number, ago(60 * MINUTE), 0);
+
+    user.status();
+    advance(&user, 10 * MINUTE);
+
+    none_sent(&user);
+}
+
+#[test]
+fn a_request_held_before_this_version_first_started_is_never_reminded() {
+    let user = user();
+    let (_id, mcp, _) = session(&user);
+    let number = held_read(&mcp);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    // The upgrade: the reminders begin after the request was held.
+    moved_while_stopped(&user, number, ago(MINUTE), ago(0) + 1_000);
+
+    user.status();
+    advance(&user, 10 * MINUTE);
+
+    none_sent(&user);
+}
+
+#[test]
+fn a_reminder_queued_while_its_request_is_answered_is_not_read() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "busy", "do": [{"hold": "release"}]}
+    ]}));
+    let (id, mcp, _) = session(&user);
+    user.call("agent.send", json!({"agent": id, "message": "busy"}))
+        .unwrap();
+    eventually("the busy turn", || state(&user, &id) == "working");
+    let number = held_read(&mcp);
+    advance(&user, 4 * MINUTE);
+    let reminder = format!("unanswered-request-{number}");
+    let stored = || {
+        let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+        db.query_row(
+            "SELECT state FROM deliveries WHERE id = ?1",
+            [&reminder],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    };
+    eventually("the reminder queued", || {
+        stored().as_deref() == Some("queued")
+    });
+
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    std::fs::write(user.path("fake/release"), "").unwrap();
+
+    eventually("the answer", || {
+        prompts(&user).iter().any(|prompt| {
+            prompt.contains("[flottille:approval]") && prompt.contains("was refused by the user")
+        })
+    });
+    eventually("the turn of the answer", || state(&user, &id) == "idle");
+    assert!(reminders(&user).is_empty(), "{:#?}", reminders(&user));
+    assert_eq!(stored().as_deref(), Some("withdrawn"));
+}
+
+#[test]
+fn a_vault_entry_asked_unanswered_after_the_delay_reminds_its_agent_once() {
+    let user = user();
+    let (_id, mcp, _) = session(&user);
+    // An agent has the vault while its project sees an entry.
+    user.call(
+        "vault.set",
+        json!({"name": "registry-token", "secret": "inv3nted-registry-t0ken", "project": "app"}),
+    )
+    .unwrap();
+    let ask = || {
+        mcp.call(
+            "vault",
+            json!({"action": "ask", "name": "staging-login", "why": "to sign in to staging",
+                "url": "https://staging.example.com/login"}),
+        )
+    };
+    eventually("the vault given", || !ask().error);
+
+    advance(&user, 4 * MINUTE);
+
+    eventually("the reminder", || reminders(&user).len() == 1);
+    let reminder = &reminders(&user)[0];
+    assert!(
+        reminder.contains("a vault entry asked: staging-login: to sign in to staging"),
+        "{reminder}"
+    );
+    advance(&user, 30 * MINUTE);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(reminders(&user).len(), 1);
+}
+
+#[test]
+fn an_ended_agent_is_not_woken() {
+    let user = user();
+    let (id, mcp, _) = session(&user);
+    held_read(&mcp);
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("the end", || state(&user, &id) == "ended");
+    let before = prompts(&user).len();
+
+    advance(&user, 10 * MINUTE);
+
+    none_sent(&user);
+    assert_eq!(prompts(&user).len(), before);
+    assert_eq!(state(&user, &id), "ended");
 }

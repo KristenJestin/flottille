@@ -371,11 +371,15 @@ user set in Settings, Agents, Sessions, 1 to 30 minutes, or reminders off; on by
 (<n> min). Go on with what does not need it; if nothing can go on without it, say what blocks you
 and end your turn.` The requests are read from the store whatever their kind, each held time
 stored with it; the delivery's id names the request, so it is sent once, never again, a restart
-included (one past due while the daemon was off goes at its start). A request answered before the
-delay sends nothing, and the answer, before or after, is delivered as always. It is checked by the
-sweep, on the store's clock: no timer of its own. Machines are one: a call held on another machine
-reminds its agent from the machine the agent runs on, as one held here (`crates/flottille/src/
-unanswered.rs`).
+included. A request answered before the delay sends nothing, a reminder still queued when its
+request is answered is withdrawn unread, and the answer, before or after, is delivered as always.
+Only what was asked since this version first started is reminded, and at a start only what came
+due a few minutes before it (the delay and 2 minutes): a daemon that was off long does not wake
+every idle session at once. It is checked by the sweep, on the store's clock: no timer of its own.
+Machines are one: the machine that holds the request reminds whoever asked, a stand-in of another
+machine's agent as its own agent, the delivery going to that agent as every delivery to a
+stand-in does (`docs/remote.md`), in the same words; the delay is a value of all machines a
+machine may override (`crates/flottille/src/unanswered.rs`).
 
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
 running, or ran past the call's wait) delivers `command-ended` to the agent that started it when it

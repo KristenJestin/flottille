@@ -1468,6 +1468,15 @@ fn delivered(
         )
         .into());
     }
+    // A reminder of what is unanswered comes from the machine that holds the request, to the
+    // agent that asked there through its stand-in (#1739): by no launch.
+    if deliver.kind == crate::unanswered::KIND && deliver.launch != STOOD_IN {
+        return Err(format!(
+            "a delivery of kind {} comes only for a call this machine's agent made there",
+            deliver.kind
+        )
+        .into());
+    }
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
     }
@@ -2351,14 +2360,9 @@ pub(crate) fn launched(daemon: &Daemon) -> Result<Value, String> {
 }
 
 fn machine_name(daemon: &Daemon, launch: &Launch) -> String {
-    machine_named(daemon, &launch.machine)
-}
-
-/// The name of the machine of key `machine` (hex), while this one trusts it.
-pub(crate) fn machine_named(daemon: &Daemon, machine: &str) -> String {
     crate::link::remote_of(daemon)
         .ok()
-        .zip(key_of(machine))
+        .zip(key_of(&launch.machine))
         .and_then(|(remote, key)| remote.name_of(&key))
         .unwrap_or_else(|| "another machine".to_owned())
 }
@@ -3617,6 +3621,7 @@ pub(crate) fn to_caller(daemon: &Arc<Daemon>, stand_in: &str) {
             d.kind != "approval" && !deliveries::OWN_DAEMON_KINDS.contains(&d.kind.as_str())
         })
         .collect();
+    let queued = crate::unanswered::drop_overtaken(daemon, stand_in, queued);
     if queued.is_empty() {
         return;
     }

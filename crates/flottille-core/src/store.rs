@@ -1167,6 +1167,13 @@ const MIGRATIONS: &[&str] = &[
     -- launched here are found among them, not in every launch that machine ever made (#1716).
     CREATE INDEX agents_live ON agents (id) WHERE state NOT IN ('ended', 'failed');
 ",
+    "
+    -- When this version first started (#1739): an agent is reminded only of what it asked from
+    -- then on, so that the first start after the upgrade wakes no session idle on an old request.
+    CREATE TABLE unanswered_since (at INTEGER NOT NULL) STRICT;
+    INSERT INTO unanswered_since (at)
+        VALUES (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
+",
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -1882,6 +1889,16 @@ impl Store {
 
     /// The agents not in a final state: what the daemon's sweep looks after, every few seconds,
     /// without reading the whole history (each agent holds its instructions).
+    /// The agents that have not ended, the stand-ins of other machines' agents among them.
+    pub fn live_agents_and_stand_ins(&self) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
+             ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map([], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
@@ -3051,11 +3068,21 @@ impl Store {
     /// `withdrawn`, with a `delivery.withdrawn` event. Checked and written in one transaction, so
     /// a delivery a prompt took first is left as it is and `None` comes back.
     pub fn withdraw(&mut self, agent: &str, id: &str) -> Result<(Option<Delivery>, Option<Event>)> {
+        self.withdraw_of(agent, id, "user")
+    }
+
+    /// The same, of a queued delivery of `kind`: a reminder whose request was answered meanwhile.
+    pub fn withdraw_of(
+        &mut self,
+        agent: &str,
+        id: &str,
+        kind: &str,
+    ) -> Result<(Option<Delivery>, Option<Event>)> {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "UPDATE deliveries SET state = 'withdrawn' \
-             WHERE id = ?1 AND agent = ?2 AND kind = 'user' AND state = 'queued'",
-            params![id, agent],
+             WHERE id = ?1 AND agent = ?2 AND kind = ?3 AND state = 'queued'",
+            params![id, agent, kind],
         )?;
         if changed == 0 {
             return Ok((None, None));
@@ -3284,23 +3311,6 @@ impl Store {
             params![machine, request as i64, agent, now_ms() as i64],
         )?;
         Ok(())
-    }
-
-    /// Every answer an agent of this machine waits for from another machine: (the machine's key,
-    /// the request's number there, the agent, since when), oldest first.
-    pub fn awaited_answers(&self) -> Result<Vec<(String, u64, String, u64)>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT machine, request, agent, at FROM awaited_answers ORDER BY at, request",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? as u64,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)? as u64,
-            ))
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Whether `agent` waited for the answer of request `request` of the machine of key
@@ -5474,6 +5484,32 @@ impl Store {
         );
         let rows = statement.query_map(rusqlite::params_from_iter(values), event_row)?;
         rows.map(|row| row?).collect()
+    }
+
+    /// When the reminders of what is unanswered began (`unanswered_since`): what was asked before
+    /// is never reminded.
+    pub fn unanswered_since(&self) -> Result<u64> {
+        Ok(self
+            .connection
+            .query_row("SELECT at FROM unanswered_since", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .unwrap_or(0) as u64)
+    }
+
+    /// The seq and time of the newest event of one of `names`, `None` when there is none.
+    pub fn newest_event_of(&self, names: &[&str]) -> Result<Option<(u64, u64)>> {
+        let marks = vec!["?"; names.len()].join(", ");
+        let found = self.connection.query_row(
+            &format!("SELECT max(seq), max(at) FROM events WHERE name IN ({marks})"),
+            rusqlite::params_from_iter(names.iter()),
+            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )?;
+        Ok(found
+            .0
+            .zip(found.1)
+            .map(|(seq, at)| (seq as u64, at as u64)))
     }
 
     /// The last event of that name, read from the end.

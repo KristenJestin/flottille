@@ -398,6 +398,8 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// What the reminders of what is unanswered keep between two sweeps.
+    pub unanswered: crate::unanswered::State,
     /// What the user's phones were told through the hub (`phone`).
     pub phone: crate::phone::Phone,
     /// Where the vault's secrets are (`docs/vault.md`).
@@ -564,6 +566,7 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            unanswered: Default::default(),
             phone: crate::phone::Phone::default(),
             vault: crate::vault::Keyring::open(paths),
             extensions: extensions::Live::default(),

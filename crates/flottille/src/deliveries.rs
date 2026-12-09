@@ -32,7 +32,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 12] = [
     "instructions",
     "brief",
     "launched",
@@ -45,7 +45,6 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
     crate::quota::KIND,
     "workspace-base",
     "unfollowed",
-    crate::unanswered::KIND,
 ];
 
 const MARK: &str = "[flottille:";
@@ -546,9 +545,11 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if found.state.is_final() {
         return None;
     }
-    let mut queued = daemon
+    let queued = daemon
         .read(|store| store.deliveries(agent, "queued"))
         .ok()?;
+    // A reminder whose request was answered meanwhile is not read.
+    let mut queued = crate::unanswered::drop_overtaken(daemon, agent, queued);
     if queued.is_empty() {
         return None;
     }

@@ -248,54 +248,50 @@ fn stopping_a_session_it_did_not_start_is_held_for_the_user_as_on_one_machine() 
 
 #[test]
 fn an_agent_on_another_machine_is_reminded_the_same_way() {
-    // pc's clock is the test's: its sweep finds the call held on the server past the delay.
-    let pc_user = crate::remote_launch::runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
-    crate::remote_launch::sign_in(&pc_user);
-    let (_hub, pc, server) = crate::remote_launch::pc_and_server_with(
+    // The server holds the call: its clock is the test's, and its sweep reminds pc's agent
+    // through its stand-in there, as a delivery to a stand-in goes (#1605).
+    let (_hub, pc, server, night) = night_lead_of(
         "runner",
-        pc_user,
-        server_user(allowing()),
-        Some(""),
+        server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1"),
     );
-    let folder = server.folder();
-    server.user.git_init(&folder);
-    std::fs::write(folder.join("README.md"), "app\n").unwrap();
-    server.git(&folder, &["add", "."]);
-    server.git(&folder, &["commit", "--quiet", "-m", "start"]);
-    let night = user_session(&server, NIGHT);
-    listed_on(&pc, &night);
     let (_root, mcp) = pc.root("full");
     let number = held(&mcp.call("agent_stop", json!({"agent_id": NIGHT})));
+    assert_eq!(server.agent(&night)["state"], "idle");
     let reminders = || {
         pc.prompts()
             .into_iter()
             .filter(|prompt| prompt.contains("[flottille:unanswered]"))
             .collect::<Vec<_>>()
     };
+    let advance = |ms: u64| {
+        server.user.call("test.advance", json!({"ms": ms})).unwrap();
+    };
 
-    pc.user
-        .call("test.advance", json!({"ms": 2 * 60_000}))
-        .unwrap();
+    advance(2 * 60_000);
     a_while();
     assert!(reminders().is_empty(), "{:#?}", reminders());
-    pc.user
-        .call("test.advance", json!({"ms": 60_000 + 1_000}))
-        .unwrap();
+    advance(60_000 + 1_000);
 
     eventually("pc's agent reminded", || reminders().len() == 1);
+    // The same words as on one machine: the request, what it holds, how long it waited.
     let reminder = &reminders()[0];
     assert!(
-        reminder.contains(&format!("Still no answer to request #{number} on server")),
+        reminder.contains(&format!(
+            "Still no answer to request #{number}, a call held for approval: agent_stop"
+        )),
         "{reminder}"
     );
-    pc.user
-        .call("test.advance", json!({"ms": 30 * 60_000}))
-        .unwrap();
+    assert!(
+        reminder.contains("(3 min). Go on with what does not need it"),
+        "{reminder}"
+    );
+    advance(30 * 60_000);
     a_while();
     assert_eq!(reminders().len(), 1, "once");
     // The answer comes as on one machine.
     approve(&server, number);
     prompted(&pc, "was approved by the user");
+    assert_eq!(reminders().len(), 1);
 }
 
 /// A held call of pc's caller, `agent_stop` of the night lead, on the server, which the user has
