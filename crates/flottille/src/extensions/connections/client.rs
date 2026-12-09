@@ -1686,7 +1686,13 @@ pub async fn call(
     running.cut.take();
     let answered = tokio::time::timeout(
         CALL_LIMIT,
-        called_past_a_chooser(&running.service, adapter, action, arguments),
+        called_past_a_chooser(
+            &running.service,
+            adapter,
+            action,
+            arguments,
+            output.as_deref(),
+        ),
     )
     .await;
     // The copies stay: the browser reads a file when the page sends it, maybe at a later action.
@@ -1830,12 +1836,14 @@ pub async fn call(
 }
 
 /// The call of `action`, for the adapter's: a file chooser the agent left open, which refuses
-/// every other action (Playwright's modal state), is cancelled and the call made again, once.
+/// every other action (Playwright's modal state), is cancelled and the call made again, once;
+/// the cancel's snapshots swept from `output`, the output folder.
 async fn called_past_a_chooser(
     service: &RunningService<RoleClient, Handler>,
     adapter: Option<&super::adapters::Adapter>,
     action: &str,
     arguments: Map<String, Value>,
+    output: Option<&std::path::Path>,
 ) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
     let params = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments.clone());
     let result = service.call_tool(params).await?;
@@ -1853,6 +1861,11 @@ async fn called_past_a_chooser(
     match service.call_tool(cancel).await? {
         cancelled if cancelled.is_error == Some(true) => Ok(result),
         _ => {
+            // The snapshots of the daemon's own cancel are not the agent's answer: only the
+            // call's own tell whether the adapter reads them.
+            if let Some(output) = output {
+                super::adapters::left_snapshots(output);
+            }
             let again = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
             service.call_tool(again).await
         }
