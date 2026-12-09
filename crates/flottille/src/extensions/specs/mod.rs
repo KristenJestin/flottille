@@ -279,22 +279,24 @@ pub(super) fn writes_a_spec(daemon: &Daemon, agent: &str) -> bool {
 /// The fact `agent.tree` gives of a session Specs started, while Specs is active in its project:
 /// the spec it writes or develops.
 fn spec_of_session(daemon: &Daemon, agents: &[String]) -> std::collections::HashMap<String, Value> {
-    let ours: Vec<String> = daemon
+    // Its sessions, read in one query (a space reads its own tables alone), then those asked.
+    let sessions: std::collections::HashSet<String> = daemon
         .write(|store| {
             let space = store.space(EXTENSION.name)?;
             let mut statement = space.tables().prepare(
-                "SELECT writer FROM ext_specs_specs WHERE writer IN (SELECT value FROM json_each(?1)) \
-                 UNION SELECT agent FROM ext_specs_developments \
-                 WHERE agent IN (SELECT value FROM json_each(?1))",
+                "SELECT writer FROM ext_specs_specs WHERE writer IS NOT NULL \
+                 UNION SELECT agent FROM ext_specs_developments",
             )?;
             let found = statement
-                .query_map(params![serde_json::to_string(agents)?], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             Ok((found, None::<Event>))
         })
         .unwrap_or_default();
-    ours.into_iter()
-        .filter_map(|agent| Some((agent.clone(), spec_of_one(daemon, &agent)?)))
+    agents
+        .iter()
+        .filter(|agent| sessions.contains(*agent))
+        .filter_map(|agent| Some((agent.clone(), spec_of_one(daemon, agent)?)))
         .collect()
 }
 

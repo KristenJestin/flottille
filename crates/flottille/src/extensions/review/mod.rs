@@ -538,18 +538,19 @@ pub(super) fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
 /// The fact `agent.tree` gives of each of these agents that is a review's: which they are is read
 /// in one query, so that a tree of agents of no review reads no more.
 fn fact(daemon: &Daemon, agents: &[String]) -> std::collections::HashMap<String, Value> {
-    let ours: Vec<String> = read(daemon, |tables| {
-        let mut statement = tables.prepare(
-            "SELECT agent FROM ext_review_agents WHERE agent IN (SELECT value FROM json_each(?1))",
-        )?;
+    // Its agents, read in one query (a space reads its own tables alone), then those asked.
+    let ours: std::collections::HashSet<String> = read(daemon, |tables| {
+        let mut statement = tables.prepare("SELECT agent FROM ext_review_agents")?;
         let found = statement
-            .query_map([serde_json::to_string(agents)?], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(found)
     })
     .unwrap_or_default();
-    ours.into_iter()
-        .filter_map(|agent| Some((agent.clone(), fact_of(daemon, &agent)?)))
+    agents
+        .iter()
+        .filter(|agent| ours.contains(*agent))
+        .filter_map(|agent| Some((agent.clone(), fact_of(daemon, agent)?)))
         .collect()
 }
 
