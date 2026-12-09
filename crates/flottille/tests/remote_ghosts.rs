@@ -202,6 +202,19 @@ fn the_ghost_follows_the_session_as_it_runs() {
     eventually("the ghost's tree is the server's", || {
         ghost(&pc, &agent).is_ok_and(|kept| still(&kept["view"]["tree"]) == still(&there["agents"]))
     });
+    // What its row shows changed: the clients that watch pc's machines learn it (#1740).
+    let said: Vec<Value> = pc
+        .user
+        .watch(&["--after", "0"])
+        .within(std::time::Duration::from_secs(2))
+        .into_iter()
+        .filter(|event| event["name"] == "remote.sessions")
+        .map(|event| event["data"].clone())
+        .collect();
+    assert!(
+        said.contains(&json!({"name": "server", "session": agent})),
+        "{said:?}"
+    );
 }
 
 #[test]

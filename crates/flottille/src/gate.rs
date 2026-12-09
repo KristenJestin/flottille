@@ -78,6 +78,16 @@ pub struct Ask {
     pub class: Class,
     /// What the card shows: a call, or an action said in words.
     pub kind: Kind,
+    /// What the call would act on, read when it was asked, which what it does must still be: the
+    /// files an upload sends (`connections`), stored with the request (its `digest`) and compared
+    /// exactly, never through the words the user read.
+    pub pin: Option<String>,
+}
+
+/// The entries of a pin (`Ask::pin`, stored as a request's digest): none when it is no pin.
+pub fn pinned(pin: Option<&str>) -> Vec<String> {
+    pin.and_then(|pin| serde_json::from_str(pin).ok())
+        .unwrap_or_default()
 }
 
 impl Verdict {
@@ -268,6 +278,7 @@ impl Found {
                 base,
                 class: Class::Base,
                 kind,
+                pin: None,
             });
         }
         if !self.judge.is_empty() {
@@ -276,6 +287,7 @@ impl Found {
                 base: 0,
                 class: Class::Judge,
                 kind,
+                pin: None,
             });
         }
         Verdict::Allow

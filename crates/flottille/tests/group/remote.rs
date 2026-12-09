@@ -23,6 +23,8 @@ mod connections;
 mod mcp;
 #[path = "../remote_asks.rs"]
 mod remote_asks;
+#[path = "../remote_browser_upload.rs"]
+mod remote_browser_upload;
 #[path = "../remote_child.rs"]
 mod remote_child;
 #[path = "../remote_close.rs"]

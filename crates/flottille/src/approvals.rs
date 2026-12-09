@@ -610,6 +610,7 @@ async fn performed(
         request.arguments.clone(),
         number,
         class,
+        &gate::pinned(request.digest.as_deref()),
         &first,
         discarding,
     ))

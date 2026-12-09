@@ -307,6 +307,42 @@ fn a_vault_answer_to_a_stand_in_reaches_its_caller() {
     assert!(!prompt.contains(secret), "{prompt}");
 }
 
+#[test]
+fn a_vault_ask_made_through_a_stand_in_reminds_its_caller() {
+    // The server holds the ask: its clock is the test's, and it reminds pc's agent through its
+    // stand-in, as it would one of its own (#1739).
+    let (_hub, pc, server, _root, _answer) = called_from_pc(
+        server_user(None).with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        "vault",
+        json!({"action": "ask", "name": "staging-login", "why": "to sign in to staging",
+            "url": "https://staging.example.com/login"}),
+    );
+
+    server
+        .user
+        .call("test.advance", json!({"ms": 4 * 60_000}))
+        .unwrap();
+    eventually("the reminder kept for pc", || {
+        kept_with(&server, &kind("unanswered")) == 1
+    });
+    back_on(&pc);
+
+    prompted_with(
+        &pc,
+        &[
+            "[flottille:unanswered]",
+            "Still no answer to request #",
+            "a vault entry asked: staging-login: to sign in to staging",
+        ],
+    );
+    server
+        .user
+        .call("test.advance", json!({"ms": 30 * 60_000}))
+        .unwrap();
+    a_while();
+    assert_eq!(prompts_with(&pc, "[flottille:unanswered]"), 1);
+}
+
 /// What a machine sends for a caller of the receiver's, by the route of what its daemon delivered
 /// to that caller's stand-in there: a delivery `id` of `kind` for `agent`.
 fn stood_in(id: &str, agent: &str, kind: &str, body: &str) -> MachineMessage {

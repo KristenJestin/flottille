@@ -38,6 +38,32 @@ fn turning_remote_on_starts_the_link_without_a_restart() {
     assert!(toml_of(&user).contains("on = true"), "{}", toml_of(&user));
 }
 
+/// The `remote.configured` events the daemon stored, their data.
+fn configured(user: &User) -> Vec<Value> {
+    user.watch(&["--after", "0"])
+        .within(std::time::Duration::from_secs(2))
+        .into_iter()
+        .filter(|event| event["name"] == "remote.configured")
+        .map(|event| event["data"].clone())
+        .collect()
+}
+
+#[test]
+fn turning_remote_on_and_choosing_how_phones_are_told_are_said_as_events() {
+    let user = User::new();
+    configure(&user, json!({"on": true}));
+    configure(&user, json!({"notify": "always"}));
+    // Asked again, the same: nothing changed, nothing is said.
+    configure(&user, json!({"notify": "always"}));
+    assert_eq!(
+        configured(&user),
+        vec![
+            json!({"on": true, "notify": "away"}),
+            json!({"on": true, "notify": "always"})
+        ]
+    );
+}
+
 #[test]
 fn the_daemon_toml_keeps_the_users_other_keys_and_comments() {
     let user = User::new();

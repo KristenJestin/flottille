@@ -1319,6 +1319,8 @@ pub(crate) struct OpenAsk {
     pub number: u64,
     /// The event of that agent's ask or join.
     pub seq: u64,
+    /// When that event was written.
+    pub at: u64,
     pub name: String,
     pub why: String,
 }
@@ -1340,6 +1342,7 @@ pub(crate) fn open_asks(store: &Store) -> flottille_core::Result<Vec<OpenAsk>> {
                 agent: text("agent"),
                 number,
                 seq: event.seq,
+                at: event.at,
                 name: text("name"),
                 why: text("why"),
             });
