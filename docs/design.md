@@ -1901,7 +1901,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   place in the sidebar for the "Ended" group, folded, pinned at the bottom of the sidebar
   whatever the tree's length and unfolding upward over it (its rows say their project). Unfolded
   it takes at most eight rows, or 35% of the window's height when that is less, and its rows
-  scroll inside it, the most recently ended first. **Blocked by others**: a session at rest (not
+  scroll inside it, the most recently ended first: the last 50 that ended, as another machine's
+  (#1744). **Blocked by others**: a session at rest (not
   in a turn, asking nothing of the user) whose open subscription waits on a person, a review asked
   of someone else than the user and not given yet or a ticket assigned to someone else, is blocked
   by them (`blocked` on its line of the tree, derived by the daemon from the items it keeps, never
