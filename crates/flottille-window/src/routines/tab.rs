@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Group, Icon, LINE_GAP, LabelledLine, ListCard, ListRow, Listing,
-    Menu, PageHeader, Section, Skeleton, Toast, Type as _, awaiting, enter, fade, hoverable, icon,
+    Button, EmptyLine, Group, Icon, LINE_GAP, LabelledLine, ListCard, ListRow, Listing, Menu,
+    PageHeader, Section, Skeleton, Toast, Type as _, awaiting, enter, fade, hoverable, icon,
     palette, presence, presence_of, sliding, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1272,13 +1272,14 @@ impl Render for RoutinesTab {
             .as_ref()
             .and_then(|id| self.routine(id))
             .map_or_else(String::new, |r| r.name.clone());
-        let confirm = Confirm::new(
+        let confirm = crate::dialogs::confirm(
             "routine-remove-confirm",
             format!("Remove the routine {removing}?"),
+            self.removing.is_some(),
+            cx,
         )
         .sentence("It stops running and its history goes with it. The sessions of its runs stay.")
         .action("Remove routine")
-        .open(self.removing.is_some())
         .on_confirm(move |_, cx| {
             this.update(cx, |this, cx| this.remove(cx)).ok();
         })
