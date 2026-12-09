@@ -212,11 +212,14 @@ const UPLOADS: &str = "paths are files of this machine, absolute or from your pl
     file, its size, the page and why, and you are answered at once that it waits; once allowed it \
     is sent and you get its answer as a delivery, denied you are told. Until then the file \
     chooser stays open: any other action of the browser cancels it, and you click to open it \
-    again. A link, a file that is executable or larger than 20 MiB is refused. Without paths \
+    again. A link, a file that is executable, more than 10 files or more than 20 MiB in all in \
+    one call are refused. Without paths \
     the file chooser is cancelled; a file chooser you leave open is cancelled at your next \
     action, which is then made.";
-/// The largest file an upload sends.
+/// The most an upload sends in one call, its files together.
 const UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
+/// The most files an upload sends in one call.
+const UPLOAD_FILES: usize = 10;
 /// What Flottille says of `headed` beside the server's own words.
 const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows the browser on the \
     user's screen, and only when the user must act in the page (sign in, a captcha) or see it; \
@@ -2079,13 +2082,47 @@ pub fn upload_paths(arguments: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// The files `paths` names, each read and checked, or why one is refused.
+/// The files `paths` names, each checked and read, or why one is refused: each is looked at
+/// first, without being opened to be read (a fifo or a device never is), and the call's count
+/// and total size are checked before any is read.
 pub fn uploads(place: &crate::place::Place, paths: &[String]) -> Result<Vec<Upload>, String> {
-    paths.iter().map(|path| upload(place, path)).collect()
+    if paths.len() > UPLOAD_FILES {
+        return Err(format!(
+            "{UPLOAD} takes {UPLOAD_FILES} files at most in one call, and {} were given",
+            paths.len()
+        ));
+    }
+    let looked = paths
+        .iter()
+        .map(|path| looked(place, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let total: u64 = looked.iter().map(|looked| looked.size).sum();
+    if total > UPLOAD_BYTES {
+        return Err(format!(
+            "{UPLOAD} sends {} MiB in all at most in one call, and these files make {total} \
+             bytes",
+            UPLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    looked
+        .into_iter()
+        .map(|looked| looked.read(place))
+        .collect()
 }
 
-fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
-    use std::io::Read as _;
+/// A file an upload names, looked at and not yet read.
+struct Looked {
+    given: String,
+    shown: String,
+    /// Opened with `O_PATH`: what it is, never its content.
+    file: std::fs::File,
+    real: Option<PathBuf>,
+    size: u64,
+    outside: Option<String>,
+    refused: String,
+}
+
+fn looked(place: &crate::place::Place, given: &str) -> Result<Looked, String> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let resolved = place.resolve(&place.root, given);
     let refused = |why: &str| {
@@ -2104,10 +2141,10 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
     {
         return Err(refused("it is a link, which an upload never follows"));
     }
-    // The real path resolved, opened with no link anywhere on it: a folder that became a link
-    // since it was resolved is refused, never followed.
-    let opened = crate::nofollow::open(&resolved.path, crate::nofollow::READ);
-    let mut file = match opened {
+    // The real path resolved, looked at with no link anywhere on it (a folder that became a link
+    // since it was resolved is refused, never followed), and not opened to be read: a fifo or a
+    // device is told by its type, never opened.
+    let file = match crate::nofollow::open(&resolved.path, crate::nofollow::LOOK) {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             return Err(refused(
@@ -2130,12 +2167,8 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
             meta.len()
         )));
     }
-    // Where the file opened is, read from the opened file itself, never from the path again.
-    let real = std::fs::read_link(format!("/proc/self/fd/{}", {
-        use std::os::fd::AsRawFd as _;
-        file.as_raw_fd()
-    }))
-    .ok();
+    // Where the file is, read from the file looked at itself, never from the path again.
+    let real = std::fs::read_link(fd_path(&file)).ok();
     let root = std::fs::canonicalize(&place.root).unwrap_or_else(|_| place.root.clone());
     let inside = resolved.inside
         && resolved.unfollowed.is_none()
@@ -2153,35 +2186,68 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
         ),
         (true, false) => None,
     };
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(UPLOAD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| refused("it could not be read"))?;
-    if bytes.len() as u64 > UPLOAD_BYTES {
-        return Err(refused(&format!(
-            "it is larger than {} MiB",
-            UPLOAD_BYTES / (1024 * 1024)
-        )));
-    }
-    // A heuristic on the text: what the masking knows of a secret, in the bytes read as UTF-8.
-    let text = String::from_utf8_lossy(&bytes);
-    let secret = crate::mcp::masked(&text, place) != text;
-    let name = real
-        .as_deref()
-        .and_then(Path::file_name)
-        .or_else(|| resolved.path.file_name())
-        .map(OsStr::to_owned)
-        .unwrap_or_else(|| OsString::from("file"));
-    Ok(Upload {
+    Ok(Looked {
         given: given.to_owned(),
-        shown: resolved.shown,
-        name,
-        real: real.clone().unwrap_or_default(),
-        bytes,
+        shown: resolved.shown.clone(),
+        file,
+        real,
+        size: meta.len(),
         outside,
-        secret,
+        refused: refused("it could not be read"),
     })
+}
+
+/// The path that names an open file of this process.
+fn fd_path(file: &std::fs::File) -> String {
+    use std::os::fd::AsRawFd as _;
+    format!("/proc/self/fd/{}", file.as_raw_fd())
+}
+
+impl Looked {
+    /// The file looked at, opened again to be read through its own descriptor (the very file, a
+    /// regular one), and read.
+    fn read(self, place: &crate::place::Place) -> Result<Upload, String> {
+        use std::io::Read as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let mut opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+            .open(fd_path(&self.file))
+            .map_err(|_| self.refused.clone())?;
+        let (before, after) = (
+            self.file.metadata().map_err(|_| self.refused.clone())?,
+            opened.metadata().map_err(|_| self.refused.clone())?,
+        );
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) || !after.is_file() {
+            return Err(self.refused.clone());
+        }
+        let mut bytes = Vec::new();
+        (&mut opened)
+            .take(UPLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| self.refused.clone())?;
+        if bytes.len() as u64 > UPLOAD_BYTES {
+            return Err(self.refused);
+        }
+        // A heuristic on the text: what the masking knows of a secret, in the bytes read as UTF-8.
+        let text = String::from_utf8_lossy(&bytes);
+        let secret = crate::mcp::masked(&text, place) != text;
+        let name = self
+            .real
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(OsStr::to_owned)
+            .unwrap_or_else(|| OsString::from("file"));
+        Ok(Upload {
+            given: self.given,
+            shown: self.shown,
+            name,
+            real: self.real.unwrap_or_default(),
+            bytes,
+            outside: self.outside,
+            secret,
+        })
+    }
 }
 
 /// The pin of `uploads`, stored with the request that asks for them (`gate::Ask::pin`): each
