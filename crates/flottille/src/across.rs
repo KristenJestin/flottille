@@ -2351,9 +2351,14 @@ pub(crate) fn launched(daemon: &Daemon) -> Result<Value, String> {
 }
 
 fn machine_name(daemon: &Daemon, launch: &Launch) -> String {
+    machine_named(daemon, &launch.machine)
+}
+
+/// The name of the machine of key `machine` (hex), while this one trusts it.
+pub(crate) fn machine_named(daemon: &Daemon, machine: &str) -> String {
     crate::link::remote_of(daemon)
         .ok()
-        .zip(key_of(&launch.machine))
+        .zip(key_of(machine))
         .and_then(|(remote, key)| remote.name_of(&key))
         .unwrap_or_else(|| "another machine".to_owned())
 }

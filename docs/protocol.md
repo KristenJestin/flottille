@@ -1431,20 +1431,27 @@ door alone reaches them: no tool of an agent does.
 `sessions.show` and `sessions.set` read and keep after how many days without activity the daemon
 ends a root session (`docs/design.md` §5.7): `end_inactive_days` in `sessions.toml` of Flottille's
 configuration folder; and whether a session waiting for its quota's reset is resumed at it
-(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, false when it is absent.
+(`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, false when it is absent; and after
+how many minutes an agent is reminded of what it asked that is still unanswered (`docs/design.md`
+§5.2): `remind_unanswered_minutes`, 3 when it is absent, this machine's own (no value of all
+machines).
 
-- `sessions.show` answers `{"days", "resume"}`: a number of days from 1 to 90, or `"off"` (no
-  file, no key, or the word), and a boolean. `invalid-config` when the file cannot be read, names
-  another key, or holds a value that is neither `"off"` nor a whole number from 1 to 90, or a
-  `resume_at_reset` that is not a boolean.
-- `sessions.set {days?, resume?}` takes a number of days or `"off"`, a boolean, or both, keeps
-  what it is not given as the file says, writes the file (`end_inactive_days = 7`, or
-  `end_inactive_days = "off"`, then `resume_at_reset = true` when it is on) and answers as
-  `sessions.show`; `invalid-params` for anything else, a number out of the range and neither field
+- `sessions.show` answers `{"days", "resume", "remind"}`: a number of days from 1 to 90, or
+  `"off"` (no file, no key, or the word), a boolean, and a number of minutes from 1 to 30, or
+  `"off"`. `invalid-config` when the file cannot be read, names another key, or holds a value
+  that is neither `"off"` nor a whole number from 1 to 90, a `resume_at_reset` that is not a
+  boolean, or a `remind_unanswered_minutes` that is neither `"off"` nor a whole number from 1 to
+  30.
+- `sessions.set {days?, resume?, remind?}` takes a number of days or `"off"`, a boolean, a number
+  of minutes or `"off"`, or several, keeps what it is not given as the file says, writes the file
+  (`end_inactive_days = 7`, or `end_inactive_days = "off"`, then `resume_at_reset = true` when it
+  is on, then `remind_unanswered_minutes = 10` or `"off"` once chosen) and answers as
+  `sessions.show`; `invalid-params` for anything else, a number out of the range and no field
   given included (a client leaves null fields out, so `"off"` is a word). The window sends 7 when
-  the user first turns the ending on.
+  the user first turns the ending on, and 3 when they turn reminders on again.
 
-The daemon reads the file when a check is due, at its start and about once an hour. `sessions.set`
+The daemon reads the file when a check is due, at its start and about once an hour (the reminders'
+delay at each sweep). `sessions.set`
 emits `sessions.changed` with what it answers. The user's door alone reaches them: no tool of an
 agent does.
 

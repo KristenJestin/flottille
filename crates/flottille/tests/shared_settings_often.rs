@@ -144,7 +144,7 @@ fn reads_every_value(machine: &Machine) -> bool {
         && setting(machine, "standards_model")["model"] == "fake-small"
         && setting(machine, "security_model")["model"] == "fake-large"
         && setting(machine, "verifier_model")["model"] == "fake-small"
-        && sessions == json!({"days": 30, "resume": true})
+        && sessions == json!({"days": 30, "resume": true, "remind": 3})
         && folder["place"] == "own"
         && folder["path"] == TEMPLATE
         && update["check"] == "never"
@@ -261,7 +261,7 @@ fn an_override_wins_on_its_machine_only() {
     assert_eq!(setting(&server, "bugs_model")["model"], "fake-large");
     assert_eq!(
         call(&server, "sessions.show", json!({})),
-        json!({"days": 30, "resume": false})
+        json!({"days": 30, "resume": false, "remind": 3})
     );
     assert_eq!(
         call(&server, "workspaces_folder.show", json!({}))["place"],
@@ -893,7 +893,7 @@ fn turning_remote_off_leaves_a_machine_its_own_settings() {
 
     assert_eq!(
         call(&server, "sessions.show", json!({})),
-        json!({"days": "off", "resume": false})
+        json!({"days": "off", "resume": false, "remind": 3})
     );
     assert!(shared(&server)["all"].is_null(), "{}", shared(&server));
 }

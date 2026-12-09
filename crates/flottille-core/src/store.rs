@@ -3286,6 +3286,23 @@ impl Store {
         Ok(())
     }
 
+    /// Every answer an agent of this machine waits for from another machine: (the machine's key,
+    /// the request's number there, the agent, since when), oldest first.
+    pub fn awaited_answers(&self) -> Result<Vec<(String, u64, String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT machine, request, agent, at FROM awaited_answers ORDER BY at, request",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? as u64,
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Whether `agent` waited for the answer of request `request` of the machine of key
     /// `machine`, which it waits for no more.
     pub fn take_awaited(&mut self, machine: &str, request: u64, agent: &str) -> Result<bool> {

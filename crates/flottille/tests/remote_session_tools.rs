@@ -246,6 +246,58 @@ fn stopping_a_session_it_did_not_start_is_held_for_the_user_as_on_one_machine() 
     prompted(&pc, "was approved by the user");
 }
 
+#[test]
+fn an_agent_on_another_machine_is_reminded_the_same_way() {
+    // pc's clock is the test's: its sweep finds the call held on the server past the delay.
+    let pc_user = crate::remote_launch::runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    crate::remote_launch::sign_in(&pc_user);
+    let (_hub, pc, server) = crate::remote_launch::pc_and_server_with(
+        "runner",
+        pc_user,
+        server_user(allowing()),
+        Some(""),
+    );
+    let folder = server.folder();
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    server.git(&folder, &["add", "."]);
+    server.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let night = user_session(&server, NIGHT);
+    listed_on(&pc, &night);
+    let (_root, mcp) = pc.root("full");
+    let number = held(&mcp.call("agent_stop", json!({"agent_id": NIGHT})));
+    let reminders = || {
+        pc.prompts()
+            .into_iter()
+            .filter(|prompt| prompt.contains("[flottille:unanswered]"))
+            .collect::<Vec<_>>()
+    };
+
+    pc.user
+        .call("test.advance", json!({"ms": 2 * 60_000}))
+        .unwrap();
+    a_while();
+    assert!(reminders().is_empty(), "{:#?}", reminders());
+    pc.user
+        .call("test.advance", json!({"ms": 60_000 + 1_000}))
+        .unwrap();
+
+    eventually("pc's agent reminded", || reminders().len() == 1);
+    let reminder = &reminders()[0];
+    assert!(
+        reminder.contains(&format!("Still no answer to request #{number} on server")),
+        "{reminder}"
+    );
+    pc.user
+        .call("test.advance", json!({"ms": 30 * 60_000}))
+        .unwrap();
+    a_while();
+    assert_eq!(reminders().len(), 1, "once");
+    // The answer comes as on one machine.
+    approve(&server, number);
+    prompted(&pc, "was approved by the user");
+}
+
 /// A held call of pc's caller, `agent_stop` of the night lead, on the server, which the user has
 /// not answered yet: the request's number. The next keeping of a message for pc is played as
 /// `waiting` messages already waiting for it (empty: the most, 100).

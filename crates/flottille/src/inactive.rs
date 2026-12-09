@@ -36,12 +36,34 @@ fn config(paths: &Paths) -> PathBuf {
 
 /// What `sessions.toml` says: the days after which an inactive session is ended, `None` while the
 /// ending is off, and whether a session is resumed when its quota resets (`docs/design.md` §5.9).
-/// Both are off when there is no file.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Both are off when there is no file. And the minutes after which an agent is reminded of what it
+/// asked that is still unanswered (`docs/design.md` §5.2), `None` while reminders are off: 3
+/// unless the user chose.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub days: Option<u64>,
     pub resume: bool,
+    pub remind: Option<u64>,
 }
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            days: None,
+            resume: false,
+            remind: Some(REMIND_MINUTES),
+        }
+    }
+}
+
+/// The minutes a request waits before its agent is reminded, unless the user chose, and the
+/// fewest and the most they can choose.
+pub const REMIND_MINUTES: u64 = 3;
+pub const MIN_REMIND: u64 = 1;
+pub const MAX_REMIND: u64 = 30;
+
+/// The key of the reminder's delay.
+const REMIND_KEY: &str = "remind_unanswered_minutes";
 
 /// The names of the values of all machines these settings are.
 pub const SHARED_DAYS: &str = "sessions.end_inactive_days";
@@ -52,6 +74,8 @@ pub const SHARED_RESUME: &str = "sessions.resume_at_reset";
 pub struct Own {
     pub days: Option<Option<u64>>,
     pub resume: Option<bool>,
+    /// This machine's own alone: not a value of all machines.
+    pub remind: Option<Option<u64>>,
 }
 
 /// All machines' days, as their value says them: a number from `MIN_DAYS` to `MAX_DAYS`, or
@@ -91,6 +115,7 @@ pub fn read(paths: &Paths) -> Result<Settings, String> {
         resume: own.resume.unwrap_or_else(|| {
             shared(SHARED_RESUME).and_then(|value| shared_resume(value).ok()) == Some(true)
         }),
+        remind: own.remind.unwrap_or(Some(REMIND_MINUTES)),
     })
 }
 
@@ -106,7 +131,7 @@ pub fn own(paths: &Paths) -> Result<Own, String> {
         .parse()
         .map_err(|e: toml_edit::TomlError| format!("sessions.toml: {}", e.message()))?;
     for (key, _) in document.iter() {
-        if key != "end_inactive_days" && key != RESUME_KEY {
+        if key != "end_inactive_days" && key != RESUME_KEY && key != REMIND_KEY {
             return Err(format!("sessions.toml: unknown key `{key}`"));
         }
     }
@@ -132,7 +157,26 @@ pub fn own(paths: &Paths) -> Result<Own, String> {
             }
         },
     };
-    Ok(Own { days, resume })
+    let remind = match document.get(REMIND_KEY) {
+        None => None,
+        Some(item) if item.as_str() == Some("off") => Some(None),
+        Some(item) => match item.as_integer() {
+            Some(minutes) if (MIN_REMIND as i64..=MAX_REMIND as i64).contains(&minutes) => {
+                Some(Some(minutes as u64))
+            }
+            _ => {
+                return Err(format!(
+                    "sessions.toml: {REMIND_KEY} is a number of minutes from {MIN_REMIND} to \
+                     {MAX_REMIND}, or \"off\""
+                ));
+            }
+        },
+    };
+    Ok(Own {
+        days,
+        resume,
+        remind,
+    })
 }
 
 /// Writes `sessions.toml`: the keys this machine chose, no other.
@@ -146,6 +190,11 @@ pub fn write(paths: &Paths, own: Own) -> Result<(), String> {
     };
     if let Some(resume) = own.resume {
         text.push_str(&format!("{RESUME_KEY} = {resume}\n"));
+    }
+    match own.remind {
+        Some(Some(minutes)) => text.push_str(&format!("{REMIND_KEY} = {minutes}\n")),
+        Some(None) => text.push_str(&format!("{REMIND_KEY} = \"off\"\n")),
+        None => {}
     }
     providers::write_in_place(&config(paths), &text).map_err(|e| format!("sessions.toml: {e}"))
 }
@@ -163,7 +212,8 @@ fn said(days: Option<u64>) -> Value {
 }
 
 fn shown(settings: Settings) -> Value {
-    json!({"days": said(settings.days), "resume": settings.resume})
+    json!({"days": said(settings.days), "resume": settings.resume,
+        "remind": said(settings.remind)})
 }
 
 /// Answers a `sessions.*` request of the user: `sessions.show`, `sessions.set`. No tool of an
@@ -202,12 +252,32 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     return Err(Failure::new("invalid-params", "resume is true or false"));
                 }
             };
-            if days.is_none() && resume.is_none() {
+            let remind = match params.get("remind") {
+                None => None,
+                Some(Value::String(word)) if word == "off" => Some(None),
+                Some(Value::Number(n))
+                    if n.as_u64()
+                        .is_some_and(|n| (MIN_REMIND..=MAX_REMIND).contains(&n)) =>
+                {
+                    Some(n.as_u64())
+                }
+                _ => {
+                    return Err(Failure::new(
+                        "invalid-params",
+                        format!(
+                            "remind is a number of minutes from {MIN_REMIND} to {MAX_REMIND}, or \
+                             \"off\" for no reminder"
+                        ),
+                    ));
+                }
+            };
+            if days.is_none() && resume.is_none() && remind.is_none() {
                 return Err(Failure::new(
                     "invalid-params",
                     format!(
                         "days is a number of days from {MIN_DAYS} to {MAX_DAYS}, or \"off\" for \
-                         no ending; resume is true or false"
+                         no ending; resume is true or false; remind is a number of minutes from \
+                         {MIN_REMIND} to {MAX_REMIND}, or \"off\""
                     ),
                 ));
             }
@@ -217,6 +287,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let wanted = Own {
                 days: days.or(before.days),
                 resume: resume.or(before.resume),
+                remind: remind.or(before.remind),
             };
             write(paths, wanted).map_err(|why| Failure::new("unavailable", why))?;
             let answer = shown(read(paths).map_err(|e| Failure::new("invalid-config", e))?);

@@ -661,6 +661,7 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
         "quota-reset",
         "workspace-base",
         "unfollowed",
+        "unanswered",
     ];
     // What the daemon there makes for this caller's stand-in, of a call the caller made on that
     // machine: it is the caller's to be told (#1605).

@@ -287,6 +287,11 @@ pub enum Command {
     ResumeSet {
         resume: bool,
     },
+    /// Chooses after how many minutes an agent is reminded of what it asked that is still
+    /// unanswered (`sessions.set`): `None` is off.
+    RemindSet {
+        minutes: Option<u64>,
+    },
     /// The window's appearance (`appearance.show`); `seq` numbers the request (see
     /// `Shell::ask_appearance`).
     AppearanceRead {
@@ -931,6 +936,7 @@ impl std::fmt::Debug for PastedCode {
 pub enum SessionsSetting {
     Days,
     Resume,
+    Remind,
 }
 
 /// A change to a project's commands, as the daemon takes it.
@@ -1327,11 +1333,12 @@ pub enum Outcome {
         shown: Result<(Option<usize>, bool, bool, bool), String>,
     },
     /// After how many days an inactive session is ended as the daemon says it (`None` is off),
-    /// and whether a session is resumed at its quota's reset, after a read (`written` none) or a
-    /// choice of one of them.
+    /// whether a session is resumed at its quota's reset, and after how many minutes an agent is
+    /// reminded of what is unanswered (`None` is off), after a read (`written` none) or a choice
+    /// of one of them.
     Sessions {
         written: Option<SessionsSetting>,
-        shown: Result<(Option<u64>, bool), String>,
+        shown: Result<(Option<u64>, bool, Option<u64>), String>,
     },
     /// What the daemon keeps of a composer's draft.
     Draft {
@@ -3223,7 +3230,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             });
             Outcome::ToolResults { written, shown }
         }
-        Command::SessionsRead | Command::SessionsSet { .. } | Command::ResumeSet { .. } => {
+        Command::SessionsRead
+        | Command::SessionsSet { .. }
+        | Command::ResumeSet { .. }
+        | Command::RemindSet { .. } => {
             let (method, params, written) = match command {
                 Command::SessionsSet { days } => (
                     "sessions.set",
@@ -3235,10 +3245,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     json!({"resume": resume}),
                     Some(SessionsSetting::Resume),
                 ),
+                Command::RemindSet { minutes } => (
+                    "sessions.set",
+                    json!({"remind": minutes.map_or(json!("off"), |m| json!(m))}),
+                    Some(SessionsSetting::Remind),
+                ),
                 _ => ("sessions.show", json!({}), None),
             };
-            let shown = answer(ask_alone(connect, method, params, bounds.quick))
-                .map(|shown| (shown["days"].as_u64(), shown["resume"] == true));
+            let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
+                (
+                    shown["days"].as_u64(),
+                    shown["resume"] == true,
+                    shown["remind"].as_u64(),
+                )
+            });
             Outcome::Sessions { written, shown }
         }
         Command::AppearanceRead { seq } | Command::AppearanceSet { seq, .. } => {
