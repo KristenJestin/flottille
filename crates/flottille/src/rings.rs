@@ -427,10 +427,10 @@ pub fn open_session(paths: &flottille_core::paths::Paths, session: &str) {
     if flottille_window::instance::open_session(paths, session).is_ok_and(|taken| taken) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    // The daemon's own build, even when an update replaced its file: the window talks to it.
+    let Ok(program) = crate::program::own(crate::program::Started::Here) else {
         return;
     };
-    let program = crate::client::program_to_start(exe);
     let mut command = std::process::Command::new(&program);
     command
         .args(["window", "--open", &format!("session:{session}")])
