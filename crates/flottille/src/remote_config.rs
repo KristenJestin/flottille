@@ -102,10 +102,10 @@ async fn configure(daemon: &Arc<Daemon>, params: &Value) -> Result<Value, Failur
     write(paths, &text).map_err(Failure::refused)?;
     // How the phones are told is read when they are: nothing to start or stop.
     if on.is_none() {
-        return Ok(shown(daemon));
+        return Ok(configured(daemon, text != before));
     }
     match apply(daemon).await {
-        Ok(()) => Ok(shown(daemon)),
+        Ok(()) => Ok(configured(daemon, text != before)),
         Err(why) => {
             // What was refused changes nothing: the file is as it was, the link too.
             let _ = write(paths, &before);
@@ -113,6 +113,16 @@ async fn configure(daemon: &Arc<Daemon>, params: &Value) -> Result<Value, Failur
             Err(Failure::refused(why))
         }
     }
+}
+
+/// What `remote.configure` answers, said to the clients that watch when it `changed`: no other
+/// event says remote turned on or off, or how the phones are told.
+fn configured(daemon: &Arc<Daemon>, changed: bool) -> Value {
+    let shown = shown(daemon);
+    if changed && let Err(error) = daemon.emit("remote.configured", shown.clone()) {
+        eprintln!("flottille daemon: remote.configured is not said: {error}");
+    }
+    shown
 }
 
 /// Takes what `daemon.toml` says now: the link starts when it is on and none runs, and stops when
