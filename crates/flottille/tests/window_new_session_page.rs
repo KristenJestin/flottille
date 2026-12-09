@@ -737,9 +737,12 @@ fn on_two_machines<'a>(
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
     cx.simulate_resize(size(px(1440.), px(800.)));
+    // The shell's read and the providers' are two reads that end in any order (#1744): the
+    // server's project is in the sidebar too.
     until(&shell, cx, "the server is known and online", |cx| {
         shell.read_with(cx, |s, cx| {
             s.providers().offered().next().is_some()
+                && !s.project_homes("site").is_empty()
                 && s.machines()
                     .read(cx)
                     .machines()
