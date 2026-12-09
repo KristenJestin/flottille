@@ -46,7 +46,8 @@ enum Kind {
 
 impl Kind {
     fn of(lang: &str) -> Option<Self> {
-        (lang == "mermaid").then_some(Self::Diagram)
+        lang.eq_ignore_ascii_case("mermaid")
+            .then_some(Self::Diagram)
     }
 }
 
@@ -61,7 +62,7 @@ pub fn may_draw(text: &str) -> bool {
 struct Noted {
     kind: Kind,
     source: String,
-    /// Its fence was closed by its marks.
+    /// Its fence ended: closed by its marks, or by the end of its list item or quote.
     ended: bool,
 }
 
@@ -118,10 +119,16 @@ impl MarkdownPlugin for DrawnBlocks {
         };
         let kind = Kind::of(code.lang.as_deref()?.trim())?;
         let written = cx.node_source(node).unwrap_or_default();
+        // Text after the block ended it, whatever ended it: its marks, or its list item or quote.
+        let followed = node.position().is_some_and(|at| {
+            cx.source()
+                .get(at.end.offset..)
+                .is_some_and(|rest| !rest.trim().is_empty())
+        });
         let noted = Noted {
             kind,
             source: code.value.clone(),
-            ended: closed(written),
+            ended: followed || closed(written),
         };
         Some(
             MarkdownNode::new(NAME, noted)
@@ -309,7 +316,7 @@ fn finish(
 
 #[cfg(test)]
 mod tests {
-    use super::closed;
+    use super::{Kind, closed, may_draw};
 
     #[test]
     fn a_fence_is_closed_by_a_run_of_its_mark_at_least_as_long() {
@@ -320,5 +327,14 @@ mod tests {
         assert!(!closed("````mermaid\nA\n```"));
         assert!(!closed("```mermaid"));
         assert!(!closed("~~~mermaid\nA\n```"));
+    }
+
+    #[test]
+    fn mermaid_is_known_whatever_its_case() {
+        assert_eq!(Kind::of("Mermaid"), Some(Kind::Diagram));
+        assert_eq!(Kind::of("MERMAID"), Some(Kind::Diagram));
+        assert_eq!(Kind::of("mermaidx"), None);
+        assert!(may_draw("Here:\n\n```Mermaid\nA\n```"));
+        assert!(!may_draw("```rust\nfn main() {}\n```"));
     }
 }

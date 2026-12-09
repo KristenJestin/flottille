@@ -431,6 +431,32 @@ fn a_session_on_another_machine_shows_the_same_diagram(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_fence_ended_by_its_list_item_is_drawn_while_the_reply_arrives(cx: &mut TestAppContext) {
+    let first =
+        "Steps:\n\n- Draw it:\n  ```mermaid\n  flowchart LR\n    Plan --> Ship\n- Then ship it.\n";
+    let asks = json!({"permission": {"tool": "Bash", "title": "ls"}});
+    let user = user(json!({"turns": [{"when": "stream it", "do": [
+        {"say": first}, asks, {"hold": "chunk-0"},
+        {"say": "\nDone."}
+    ]}]}));
+    project(&user);
+    let agent = run(&user, "stream it");
+    let (shell, cx) = window(&user, None, &agent, cx);
+
+    until(&shell, cx, "the list shows", |cx| shows(&shell, cx, first));
+    // The next item ended the fence: it is drawn though the reply is still arriving.
+    until(&shell, cx, "the diagram is drawn", |cx| {
+        present(cx, block(first, "drawing"))
+    });
+    settle(&shell, cx);
+    assert!(
+        !present(cx, block(first, "arriving")),
+        "the waiting line folded away"
+    );
+    std::fs::write(user.path("fake/chunk-0"), "").unwrap();
+}
+
+#[gpui_kit::test]
 fn a_diagram_drawn_once_is_read_again_not_drawn_again(cx: &mut TestAppContext) {
     let user = user(json!({"turns": [{"when": "", "do": [{"say": REPLY}]}]}));
     project(&user);
