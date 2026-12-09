@@ -2007,6 +2007,15 @@ pub fn stopped_by(daemon: &Daemon, run: &Run) -> Option<&'static str> {
     stored_end(daemon, run).by.map(StoppedBy::as_str)
 }
 
+/// `stopped_by`, of what the store holds of the run (`Store::run_stopped_by`): for a list that
+/// reads it with the rest of what it shows.
+pub(crate) fn stopped_by_stored(run: &Run, stored: Option<&str>) -> Option<&'static str> {
+    if run.state == RunState::Running {
+        return None;
+    }
+    stored.and_then(StoppedBy::parse).map(StoppedBy::as_str)
+}
+
 /// A run being restarted (`run.restart`), until the guard is dropped.
 struct Restarting<'a> {
     live: &'a Live,

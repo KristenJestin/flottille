@@ -2454,6 +2454,30 @@ impl Store {
         Ok(found)
     }
 
+    /// The `limit` runs of the agents of this machine, or of those of `project`, that ended most
+    /// recently and were not dismissed, as [`Store::ended_runs_of`] gives them: one query, however
+    /// many agents ever ran.
+    pub fn ended_agent_runs(
+        &self,
+        project: Option<&str>,
+        limit: usize,
+        tail: usize,
+    ) -> Result<Vec<Run>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT id, agent, name, line, folder, state, exit_code, signal, started_at, \
+             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace \
+             FROM runs \
+             WHERE id IN (SELECT id FROM runs \
+             WHERE agent IS NOT NULL AND agent NOT LIKE '%@%' AND (?1 IS NULL OR project = ?1) \
+             AND state != 'running' AND dismissed = 0 \
+             ORDER BY ended_at DESC, id DESC LIMIT ?2) \
+             ORDER BY started_at, id"
+        ))?;
+        // The outputs are cut for the runs listed only, not for every run sorted.
+        let rows = statement.query_map(params![project, limit as u64], run_row)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// The runs the user started in the project, of no agent: those running, then the `limit`
     /// that ended most recently and were not dismissed, each with the last `tail` characters of
     /// its output; the oldest started first.

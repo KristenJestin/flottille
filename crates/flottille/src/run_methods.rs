@@ -12,9 +12,10 @@ use flottille_core::store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agents::DEPTH_LIMIT;
 use crate::daemon::Daemon;
 use crate::projects::Failure;
-use crate::{runs, tree};
+use crate::runs;
 
 type Answer = Result<Value, Failure>;
 
@@ -82,11 +83,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     }
 }
 
+/// A run a list gives, with its last line and the lines its card shows.
+type Found = (Run, String, Vec<String>);
+
+/// A bounded number of store accesses, whatever the number of agents ever run (#1743): the tree's
+/// agents by their parent, the daemon's and a project's runs by the runs alone, and what the runs
+/// listed need of their agents in one read.
 fn list(daemon: &Daemon, asked: List) -> Answer {
-    let agents = daemon.read(Store::agents)?;
-    let by_id: HashMap<&str, &Agent> = agents.iter().map(|a| (a.id.as_str(), a)).collect();
     // The tasks the user ran in a project, as the project page lists them.
-    let users = |project: &str, ended: bool| -> Result<Vec<Value>, Failure> {
+    let users = |project: &str, ended: bool| -> Result<Vec<Found>, Failure> {
         let mut commands = Vec::new();
         for stored in daemon.read(|store| store.user_runs_of(project, ENDED_LISTED, TAIL_CHARS))? {
             if stored.state != RunState::Running && !ended {
@@ -97,83 +102,177 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
                 _ => (stored.output.clone(), stored),
             };
             let tail = tail_lines(end_of(&output, TAIL_CHARS));
-            commands.push(listed(daemon, &by_id, &run, last_line(&output), tail));
+            commands.push((run, last_line(&output), tail));
         }
         Ok(commands)
+    };
+    // A running run as it goes on: the card of its call follows it, as the rail does.
+    let going = |stored: Run| {
+        runs::view(daemon, &stored.id).map(|view| {
+            let tail = tail_lines(end_of(&view.output, TAIL_CHARS));
+            (view.run, last_line(&view.output), tail)
+        })
+    };
+    let ended_found = |stored: Vec<Run>| {
+        stored.into_iter().map(|run| {
+            let (last, tail) = (last_line(&run.output), tail_lines(&run.output));
+            (run, last, tail)
+        })
     };
     if asked.user {
         let Some(project) = &asked.project else {
             return Err(Failure::refused("user goes with project"));
         };
-        return Ok(json!({"commands": users(project, asked.ended)?}));
+        return Ok(json!({"commands": shown(daemon, users(project, asked.ended)?)?}));
     }
-    let mut commands: Vec<Value> = Vec::new();
-    let (ids, ended_listed) = match (&asked.tree, &asked.project) {
+    let mut commands: Vec<Found> = Vec::new();
+    match (&asked.tree, &asked.project) {
         (Some(agent), _) => {
-            if !by_id.contains_key(agent.as_str()) {
+            let Some((root, ids)) = daemon.read(|store| tree_of(store, agent))? else {
                 return Err(Failure::new(
                     "not-found",
                     format!("there is no agent {agent}"),
                 ));
-            }
-            let root = tree::root_of(daemon, agent);
+            };
             // The commands of a session that ended go with it.
-            let over = by_id.get(root.as_str()).is_some_and(|a| a.state.is_final());
+            let over = root.state.is_final();
             // The tasks the user ran in the session's place, from its rail or the project page.
-            if let Some(root) = by_id.get(root.as_str()) {
-                commands.extend(
-                    users(&root.project, asked.ended && !over)?
+            commands.extend(
+                users(&root.project, asked.ended && !over)?
+                    .into_iter()
+                    .filter(|(run, ..)| run.workspace == root.workspace),
+            );
+            let running = daemon.read(|store| store.running_runs_of(&ids))?;
+            commands.extend(running.into_iter().filter_map(going));
+            if asked.ended && !over {
+                let ended =
+                    daemon.read(|store| store.ended_runs_of(&ids, ENDED_LISTED, TAIL_CHARS))?;
+                commands.extend(ended_found(ended));
+            }
+        }
+        (None, project) => {
+            let running = daemon.read(Store::running_runs)?;
+            let (agents, others): (Vec<Run>, Vec<Run>) =
+                running.into_iter().partition(|run| run.agent.is_some());
+            match project {
+                // A project's list holds the tasks the user ran too, as the left tree marks them.
+                Some(project) => commands.extend(users(project, asked.ended)?),
+                // A service's run is no project's: the service methods show it.
+                None => commands.extend(
+                    others
                         .into_iter()
-                        .filter(|run| run["workspace"].as_str() == root.workspace.as_deref()),
-                );
+                        .filter(|run| !run.project.is_empty())
+                        .filter_map(going),
+                ),
             }
-            (tree::ids(daemon, &root)?, asked.ended && !over)
+            // A caller of another machine stood in for here is none of this machine's agents.
+            commands.extend(
+                agents
+                    .into_iter()
+                    .filter(|run| run.agent.as_deref().is_some_and(|a| !a.contains('@')))
+                    .filter(|run| project.as_ref().is_none_or(|p| &run.project == p))
+                    .filter_map(going),
+            );
+            if asked.ended {
+                let ended = daemon.read(|store| {
+                    store.ended_agent_runs(project.as_deref(), ENDED_LISTED, TAIL_CHARS)
+                })?;
+                commands.extend(ended_found(ended));
+            }
         }
-        (None, Some(project)) => (
-            agents
-                .iter()
-                .filter(|a| &a.project == project)
-                .map(|a| a.id.clone())
-                .collect(),
-            asked.ended,
-        ),
-        (None, None) => (agents.iter().map(|a| a.id.clone()).collect(), asked.ended),
+    }
+    Ok(json!({"commands": shown(daemon, commands)?}))
+}
+
+/// The root of `agent`'s tree and the ids of its agents, the root first, ended ones too, by the
+/// index on their parent; `None` when there is no such agent of this machine.
+fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, Vec<String>)>> {
+    // A caller of another machine stood in for here is no agent of this machine's.
+    if agent.contains('@') {
+        return Ok(None);
+    }
+    let Some(mut root) = store.agent(agent)? else {
+        return Ok(None);
     };
-    // A project's list, and the daemon's, hold the tasks the user ran too, as the left tree marks
-    // them.
-    match (&asked.tree, &asked.project) {
-        (Some(_), _) => {}
-        (None, Some(project)) => commands.extend(users(project, asked.ended)?),
-        (None, None) => {
-            // A service's run is no project's: the service methods show it.
-            for stored in daemon.read(Store::running_runs)? {
-                if stored.agent.is_none()
-                    && !stored.project.is_empty()
-                    && let Some(view) = runs::view(daemon, &stored.id)
-                {
-                    let tail = tail_lines(end_of(&view.output, TAIL_CHARS));
-                    let last = last_line(&view.output);
-                    commands.push(listed(daemon, &by_id, &view.run, last, tail));
+    for _ in 0..=DEPTH_LIMIT + 8 {
+        let Some(parent) = root.parent_here() else {
+            break;
+        };
+        match store.agent(parent)? {
+            Some(parent) => root = parent,
+            None => break,
+        }
+    }
+    let mut ids = vec![root.id.clone()];
+    let mut at = 0;
+    while let Some(parent) = ids.get(at).cloned() {
+        ids.extend(store.children(&parent)?.into_iter().map(|child| child.id));
+        at += 1;
+    }
+    Ok(Some((root, ids)))
+}
+
+/// The runs found as a list gives them: what they need of their agents and of the store, read at
+/// once.
+fn shown(daemon: &Daemon, found: Vec<Found>) -> Result<Vec<Value>, Failure> {
+    let (agents, stopped_by) = daemon.read(|store| {
+        let mut agents: HashMap<String, Option<Agent>> = HashMap::new();
+        let mut stopped_by = HashMap::new();
+        for (run, ..) in &found {
+            let mut id = run.agent.clone();
+            // The run's agent, and its ancestors up to its root, each read once.
+            for _ in 0..=DEPTH_LIMIT + 8 {
+                let Some(at) = id.take() else { break };
+                if !agents.contains_key(&at) {
+                    let agent = store.agent(&at)?;
+                    agents.insert(at.clone(), agent);
                 }
+                id = agents[&at]
+                    .as_ref()
+                    .and_then(|agent| agent.parent_here())
+                    .map(str::to_owned);
+            }
+            if run.state != RunState::Running {
+                stopped_by.insert(run.id.clone(), store.run_stopped_by(&run.id)?);
             }
         }
-    }
-    for stored in daemon.read(|store| store.running_runs_of(&ids))? {
-        if let Some(view) = runs::view(daemon, &stored.id) {
-            let last = last_line(&view.output);
-            // The card of its call follows it, as the rail does.
-            let tail = tail_lines(end_of(&view.output, TAIL_CHARS));
-            commands.push(listed(daemon, &by_id, &view.run, last, tail));
+        Ok((agents, stopped_by))
+    })?;
+    let root_of = |agent: &str| {
+        let mut id = agent;
+        for _ in 0..=DEPTH_LIMIT + 8 {
+            match agents
+                .get(id)
+                .and_then(Option::as_ref)
+                .and_then(Agent::parent_here)
+            {
+                Some(parent) => id = parent,
+                None => break,
+            }
         }
-    }
-    if ended_listed {
-        for stored in daemon.read(|store| store.ended_runs_of(&ids, ENDED_LISTED, TAIL_CHARS))? {
-            let last = last_line(&stored.output);
-            let tail = tail_lines(&stored.output);
-            commands.push(listed(daemon, &by_id, &stored, last, tail));
-        }
-    }
-    Ok(json!({"commands": commands}))
+        id.to_owned()
+    };
+    Ok(found
+        .into_iter()
+        .map(|(run, last_line, tail)| {
+            // A caller of another machine stood in for here has no place of this machine's.
+            let agent = run
+                .agent
+                .as_deref()
+                .filter(|id| !id.contains('@'))
+                .and_then(|id| agents.get(id)?.as_ref());
+            let stopped = stopped_by.get(&run.id).cloned().flatten();
+            let mut shown = run_json_by(&run, runs::stopped_by_stored(&run, stopped.as_deref()));
+            shown["root"] = run.agent.as_deref().map(root_of).into();
+            shown["project"] = run.project.clone().into();
+            shown["workspace"] = workspace_of(agent, &run).into();
+            shown["last_line"] = last_line.into();
+            shown["tail"] = tail.into();
+            // What it needs that stopped while it runs.
+            shown["needs_stopped"] = runs::needs_stopped(daemon, &run.id).into();
+            shown
+        })
+        .collect())
 }
 
 /// The workspace a run is in: its agent's, or the one the user ran it from; `None` for the
@@ -183,30 +282,6 @@ pub(crate) fn workspace_of(agent: Option<&Agent>, run: &Run) -> Option<String> {
         Some(agent) => agent.workspace.clone(),
         None => run.workspace.clone(),
     }
-}
-
-/// A run of a list: the run, where it is, its last line and the lines of its output a card shows.
-fn listed(
-    daemon: &Daemon,
-    agents: &HashMap<&str, &Agent>,
-    run: &Run,
-    last_line: String,
-    tail: Vec<String>,
-) -> Value {
-    let agent = run.agent.as_deref().and_then(|id| agents.get(id));
-    let mut shown = run_json(daemon, run);
-    shown["root"] = run
-        .agent
-        .as_deref()
-        .map(|agent| tree::root_of(daemon, agent))
-        .into();
-    shown["project"] = run.project.clone().into();
-    shown["workspace"] = workspace_of(agent.copied(), run).into();
-    shown["last_line"] = last_line.into();
-    shown["tail"] = tail.into();
-    // What it needs that stopped while it runs.
-    shown["needs_stopped"] = runs::needs_stopped(daemon, &run.id).into();
-    shown
 }
 
 fn output(daemon: &Daemon, asked: Output) -> Answer {
@@ -273,6 +348,11 @@ fn not_found(id: &str) -> Failure {
 
 /// A run as the clients read it, without its output.
 fn run_json(daemon: &Daemon, run: &Run) -> Value {
+    run_json_by(run, runs::stopped_by(daemon, run))
+}
+
+/// A run as the run methods give it, `stopped_by` read already.
+fn run_json_by(run: &Run, stopped_by: Option<&'static str>) -> Value {
     json!({
         "run": run.id,
         "agent": run.agent,
@@ -283,7 +363,7 @@ fn run_json(daemon: &Daemon, run: &Run) -> Value {
         "state": run.state.as_str(),
         "exit_code": run.exit_code,
         "signal": run.signal,
-        "stopped_by": runs::stopped_by(daemon, run),
+        "stopped_by": stopped_by,
         "started_at": run.started_at,
         "ended_at": run.ended_at,
         "ready": run.ready.map(|ready| ready.as_str()),
