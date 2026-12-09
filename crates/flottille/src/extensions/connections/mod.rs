@@ -1758,6 +1758,9 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
         Ok(None) => Verdict::Allow,
         Ok(Some(setting)) => {
             let action = &called.action;
+            if let Some(verdict) = upload_verdict(daemon, grant, name, pin, &called, setting) {
+                return verdict;
+            }
             match setting {
                 "passes" => Verdict::Allow,
                 "asked" => Verdict::Ask(Ask {
@@ -1781,6 +1784,53 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                 }),
             }
         }
+    }
+}
+
+/// The verdict on an upload of the adapter's, whose files the daemon reads itself (#1738): one it
+/// cannot send is refused; one of a file outside the place or holding a secret is the user's to
+/// allow, never the judge's, like any call the gate holds; one of files of the place with no
+/// secret goes at once, unless the user set the action to be asked. `None` for any other call.
+fn upload_verdict(
+    daemon: &Daemon,
+    grant: &Grant,
+    name: &str,
+    pin: &Listing,
+    called: &Called,
+    setting: &str,
+) -> Option<Verdict> {
+    adapters::applying(pin).filter(|adapter| adapter.uploads(&called.action))?;
+    let given = called.arguments.clone().unwrap_or_default();
+    let session = adapters::session_of(&given).ok()?;
+    let arguments = Value::Object(given);
+    // Without paths it cancels the file chooser: it sends nothing.
+    let Some(paths) = adapters::upload_paths(&arguments) else {
+        return Some(Verdict::Allow);
+    };
+    let uploads = match adapters::uploads(&grant.place, &paths) {
+        Ok(uploads) => uploads,
+        Err(why) => return Some(Verdict::Deny(format!("refused: {why}"))),
+    };
+    let page = daemon
+        .extensions
+        .connections
+        .views
+        .card(name, &session)
+        .map(|card| card.url)
+        .filter(|url| !url.is_empty());
+    let reasons: Vec<String> = uploads
+        .iter()
+        .filter_map(|upload| upload.asks(&grant.place, page.as_deref()))
+        .collect();
+    match reasons.is_empty() {
+        true if setting == "asked" => None,
+        true => Some(Verdict::Allow),
+        false => Some(Verdict::Ask(Ask {
+            reasons,
+            base: 1,
+            class: Class::Base,
+            kind: approval::Kind::Call,
+        })),
     }
 }
 
@@ -2055,9 +2105,8 @@ fn help(declaration: &Declaration, row: &Row, of: Option<&str>, entries: &[Strin
                 framed(&cut(&action.description, HELP_CHARS)),
                 framed(&action.schema.to_string()),
                 adapter
-                    .and_then(|adapter| adapter.shows)
-                    .filter(|(opens, _)| *opens == action.name)
-                    .map_or(String::new(), |(_, words)| format!(
+                    .and_then(|adapter| adapter.words(&action.name))
+                    .map_or(String::new(), |words| format!(
                         "\nFlottille's own words, not the server's: {words}"
                     ))
             )),

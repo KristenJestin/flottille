@@ -1502,16 +1502,65 @@ pub async fn call(
     }
     // Asked to show the browser that could not be: the agent is told, not left to wait for a window.
     let not_shown = running.headless.clone().filter(|_| wanted == Some(true));
-    let params = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
-    // A cut that ended no call (an event stream that went on after it) is not this call's.
-    running.cut.take();
-    let answered = tokio::time::timeout(CALL_LIMIT, running.service.call_tool(params)).await;
-    let now = super::now_of(daemon, name).map(|(_, _, state)| state);
-    let stopping = !matches!(now, Some(State::Ready));
     // The adapter's files, out of the agent's sight: its snapshots are given inline.
     let output = adapter
         .and_then(|_| vault_of(daemon, &key).ok())
         .map(|vault| super::adapters::output(vault.path()));
+    // An upload's files are read by the daemon, checked again as they are now, and the server is
+    // given copies in its own folder (#1738).
+    let mut copies = None;
+    if let Some(adapter) = adapter.filter(|adapter| adapter.uploads(action))
+        && let Some(paths) = super::adapters::upload_paths(&Value::Object(arguments.clone()))
+    {
+        let uploads = match super::adapters::uploads(&grant.place, &paths) {
+            Ok(uploads) => uploads,
+            Err(why) => return Outcome::Refused(format!("refused: {why}")),
+        };
+        let copied = output
+            .as_deref()
+            .ok_or_else(|| "no output folder".to_owned())
+            .and_then(|output| {
+                super::adapters::copied(output, &uploads)
+                    .map_err(|error| format!("its copy could not be written: {error}"))
+            });
+        let (folder, written) = match copied {
+            Ok(copied) => copied,
+            Err(why) => {
+                return Outcome::Failed(format!("{} was not sent: {why}", adapter.server));
+            }
+        };
+        arguments.insert(
+            "paths".to_owned(),
+            json!(
+                written
+                    .iter()
+                    .map(|copy| copy.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            ),
+        );
+        let said: Vec<(String, String)> = written
+            .iter()
+            .zip(&uploads)
+            .map(|(copy, upload)| (copy.to_string_lossy().into_owned(), upload.given.clone()))
+            .collect();
+        copies = Some((folder, said));
+    }
+    // A cut that ended no call (an event stream that went on after it) is not this call's.
+    running.cut.take();
+    let answered = tokio::time::timeout(
+        CALL_LIMIT,
+        called_past_a_chooser(&running.service, adapter, action, arguments),
+    )
+    .await;
+    let answered = match copies {
+        None => answered,
+        Some((folder, said)) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            answered.map(|answered| answered.map(|result| copies_said(result, &said)))
+        }
+    };
+    let now = super::now_of(daemon, name).map(|(_, _, state)| state);
+    let stopping = !matches!(now, Some(State::Ready));
     let mut outcome = match answered {
         Err(_) => {
             if let Some(running) = turn.take() {
@@ -1628,6 +1677,51 @@ pub async fn call(
         }
     }
     outcome
+}
+
+/// The call of `action`, for the adapter's: a file chooser the agent left open, which refuses
+/// every other action (Playwright's modal state), is cancelled and the call made again, once.
+async fn called_past_a_chooser(
+    service: &RunningService<RoleClient, Handler>,
+    adapter: Option<&super::adapters::Adapter>,
+    action: &str,
+    arguments: Map<String, Value>,
+) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
+    let params = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments.clone());
+    let result = service.call_tool(params).await?;
+    let Some((upload, _)) = adapter.and_then(|adapter| adapter.upload) else {
+        return Ok(result);
+    };
+    let held = result.is_error == Some(true)
+        && action != upload
+        && text_of(&serde_json::to_value(&result).unwrap_or_default())
+            .contains("does not handle the modal state");
+    if !held {
+        return Ok(result);
+    }
+    let cancel = CallToolRequestParams::new(upload.to_owned()).with_arguments(Map::new());
+    match service.call_tool(cancel).await? {
+        cancelled if cancelled.is_error == Some(true) => Ok(result),
+        _ => {
+            let again = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
+            service.call_tool(again).await
+        }
+    }
+}
+
+/// `result` with each copy an upload gave the server said as the path the agent gave.
+fn copies_said(
+    mut result: rmcp::model::CallToolResult,
+    said: &[(String, String)],
+) -> rmcp::model::CallToolResult {
+    for content in &mut result.content {
+        if let rmcp::model::ContentBlock::Text(text) = content {
+            for (copy, given) in said {
+                text.text = text.text.replace(copy, given);
+            }
+        }
+    }
+    result
 }
 
 /// A login of the adapter's (`adapters::perform`), the entry checked: under the connection's

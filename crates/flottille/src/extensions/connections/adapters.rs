@@ -57,6 +57,9 @@ pub struct Adapter {
     /// The action that opens a page, which takes Flottille's own `headed`, and what Flottille says
     /// of it beside the server's own description: the agent chooses per call whether to show it.
     pub shows: Option<(&'static str, &'static str)>,
+    /// The action that sets the files of a file chooser, whose files the daemon reads itself
+    /// (`Upload`), and what Flottille says of it beside the server's own description.
+    pub upload: Option<(&'static str, &'static str)>,
 }
 
 /// An action of Flottille's own in a connection's tool.
@@ -96,8 +99,8 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         "browser_network_requests",
         "browser_network_request",
         // They read or write a file by a path the agent gives, through the server, which reaches
-        // the profile.
-        "browser_file_upload",
+        // the profile. `browser_file_upload` is not among them: the daemon reads its files itself
+        // (`UPLOAD`).
         "browser_drop",
         "browser_pdf_save",
         // Traces, videos and recordings write the page's traffic, or what was typed in it, to a
@@ -111,6 +114,7 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         "browser_stop_recording",
     ],
     others: &[
+        UPLOAD,
         "browser_close",
         "browser_resize",
         "browser_console_messages",
@@ -141,7 +145,7 @@ pub static PLAYWRIGHT: Adapter = Adapter {
                  server, which no gate can judge and whose answers a secret is masked in only \
                  as it is written; browser_network_requests and browser_network_request give a \
                  request's headers and body, its Authorization and cookies among them; \
-                 browser_file_upload, browser_drop and browser_pdf_save read or write a file by \
+                 browser_drop and browser_pdf_save read or write a file by \
                  its path through the server, which reaches the browser's profile; tracing, \
                  videos and recordings write the page's traffic, or what was typed in it, to a \
                  file; and every action of its cookies or its storage gives the sign-ins the \
@@ -162,12 +166,14 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            the next browser_navigate without headed hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
-           browser_file_upload, browser_drop and browser_pdf_save are off, and no action takes \
-           a filename; a screenshot comes back as an image, and the snapshot after an action \
+           browser_drop and browser_pdf_save are off, and no action takes a filename; \
+           browser_file_upload attaches a file of yours to the file chooser a page opened (help \
+           with for: \"browser_file_upload\" says which files go at once); a screenshot comes back as an image, and the snapshot after an action \
            comes back in its answer. Every action takes session, Flottille's own argument: the name \
            of another browser of the connection, with its own profile and sign-ins, opened at \
            its first action (a second account, a second user); left out, the first browser.",
     shows: Some((OPEN, SHOWS)),
+    upload: Some((UPLOAD, UPLOADS)),
 };
 
 const ALL: &[&Adapter] = &[&PLAYWRIGHT];
@@ -195,6 +201,22 @@ pub(super) const LOGIN: &str = "login";
 pub(super) const OPEN: &str = "browser_navigate";
 /// Playwright's action that closes the browser.
 pub(super) const CLOSE: &str = "browser_close";
+/// Playwright's action that sets the files of a file chooser the page opened: the daemon reads
+/// each file itself, on the checks of `show_link`, and gives the server a copy of it.
+pub(super) const UPLOAD: &str = "browser_file_upload";
+/// What Flottille says of an upload beside the server's own words.
+const UPLOADS: &str = "paths are files of this machine, absolute or from your place; Flottille \
+    reads each itself and gives the page a copy, under its own name. A regular file of your place \
+    in which the masking finds no secret goes at once. Any other (outside your place, or one \
+    holding what looks like a secret) is not refused: the call asks the user, who sees which \
+    file, its size, the page and why, and you are answered at once that it waits; once allowed it \
+    is sent and you get its answer as a delivery, denied you are told. Until then the file \
+    chooser stays open: any other action of the browser cancels it, and you click to open it \
+    again. A link, a file that is executable or larger than 20 MiB is refused. Without paths \
+    the file chooser is cancelled; a file chooser you leave open is cancelled at your next \
+    action, which is then made.";
+/// The largest file an upload sends.
+const UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
 /// What Flottille says of `headed` beside the server's own words.
 const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows the browser on the \
     user's screen, and only when the user must act in the page (sign in, a captcha) or see it; \
@@ -375,6 +397,20 @@ impl Adapter {
     /// pin and at every one after it: off where it does not know the action, or keeps it off.
     pub fn first(&self, action: &str) -> Option<&'static str> {
         (!self.knows(action) || self.locks(action)).then_some("off")
+    }
+
+    /// Flottille's own words of `action`, said beside the server's description.
+    pub fn words(&self, action: &str) -> Option<&'static str> {
+        [self.shows, self.upload]
+            .into_iter()
+            .flatten()
+            .find(|(name, _)| *name == action)
+            .map(|(_, words)| words)
+    }
+
+    /// Whether `action` is the upload whose files the daemon reads itself.
+    pub fn uploads(&self, action: &str) -> bool {
+        self.upload.is_some_and(|(name, _)| name == action)
     }
 
     pub fn own(&self, action: &str) -> Option<&'static Own> {
@@ -1974,6 +2010,159 @@ fn path_end(selector: &str) -> Option<&str> {
         end = Some(tag);
     }
     end
+}
+
+// ── A file the agent uploads (#1738) ────────────────────────────────────────────────────────
+
+/// A file an upload names, read and checked by the daemon (`UPLOAD`): the checks of `show_link`
+/// (no link followed, a regular file, no execute bit) and a size limit, on the file opened.
+pub struct Upload {
+    /// The path as the agent gave it, which its answer says instead of the copy's.
+    pub given: String,
+    /// The file as the user reads it: from the place, or its whole path outside.
+    pub shown: String,
+    /// The file's own name, which the page receives.
+    pub name: OsString,
+    pub bytes: Vec<u8>,
+    /// Where it really leads is outside the agent's place.
+    pub outside: bool,
+    /// The masking finds what looks like a secret in its text.
+    pub secret: bool,
+}
+
+impl Upload {
+    /// Why the user is asked, or `None` when it goes at once.
+    pub fn asks(&self, place: &crate::place::Place, page: Option<&str>) -> Option<String> {
+        let why = match (self.outside, self.secret) {
+            (false, false) => return None,
+            (true, false) => format!("it is outside your place ({})", place.root.display()),
+            (false, true) => "the masking finds a secret in it".to_owned(),
+            (true, true) => format!(
+                "it is outside your place ({}), and the masking finds a secret in it",
+                place.root.display()
+            ),
+        };
+        let page = page.map_or("the page open in the browser".to_owned(), |url| {
+            format!("the page {url}")
+        });
+        Some(format!(
+            "it uploads {} ({} bytes) to {page}: {why}",
+            self.shown,
+            self.bytes.len()
+        ))
+    }
+}
+
+/// The paths of an upload's `arguments`: `None` when it gives none (a file chooser cancelled).
+pub fn upload_paths(arguments: &Value) -> Option<Vec<String>> {
+    let paths = arguments.get("paths")?.as_array()?;
+    Some(
+        paths
+            .iter()
+            .map(|path| path.as_str().unwrap_or_default().to_owned())
+            .collect(),
+    )
+}
+
+/// The files `paths` names, each read and checked, or why one is refused.
+pub fn uploads(place: &crate::place::Place, paths: &[String]) -> Result<Vec<Upload>, String> {
+    paths.iter().map(|path| upload(place, path)).collect()
+}
+
+fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let resolved = place.resolve(&place.root, given);
+    let refused = |why: &str| {
+        format!(
+            "{UPLOAD} takes no {}: {why}; give a regular file of this machine, not executable, \
+             {} MiB at most",
+            resolved.shown,
+            UPLOAD_BYTES / (1024 * 1024)
+        )
+    };
+    if given.is_empty() {
+        return Err(format!("{UPLOAD} takes paths of files, and one is empty"));
+    }
+    // The path as written: a link there is not followed, whatever it leads to.
+    if std::fs::symlink_metadata(&resolved.written).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(refused("it is a link, which an upload never follows"));
+    }
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&resolved.path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(refused("it is a link, which an upload never follows"));
+        }
+        Err(_) => return Err(refused("it is not a file")),
+    };
+    let meta = file.metadata().map_err(|_| refused("it is not a file"))?;
+    if !meta.file_type().is_file() {
+        return Err(refused("it is not a file"));
+    }
+    if meta.permissions().mode() & 0o111 != 0 {
+        return Err(refused("it is executable"));
+    }
+    if meta.len() > UPLOAD_BYTES {
+        return Err(refused(&format!(
+            "it is larger than {} MiB ({} bytes)",
+            UPLOAD_BYTES / (1024 * 1024),
+            meta.len()
+        )));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(UPLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| refused("it could not be read"))?;
+    if bytes.len() as u64 > UPLOAD_BYTES {
+        return Err(refused(&format!(
+            "it is larger than {} MiB",
+            UPLOAD_BYTES / (1024 * 1024)
+        )));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let secret = crate::mcp::masked(&text, place) != text;
+    let name = resolved
+        .path
+        .file_name()
+        .map(OsStr::to_owned)
+        .unwrap_or_else(|| OsString::from("file"));
+    Ok(Upload {
+        given: given.to_owned(),
+        shown: resolved.shown,
+        name,
+        bytes,
+        outside: !resolved.inside || resolved.unfollowed.is_some(),
+        secret,
+    })
+}
+
+/// The copies of `uploads` the server is given, in a folder of its output folder (Playwright
+/// reads no file outside it nor its working folder), each under the file's own name; the folder
+/// is removed once the call is answered.
+pub(super) fn copied(
+    output: &Path,
+    uploads: &[Upload],
+) -> std::io::Result<(PathBuf, Vec<PathBuf>)> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::create_dir_all(output)?;
+    let folder = output.join(format!("upload-{}", flottille_core::store::now_ms()));
+    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let mut copies = Vec::new();
+    for (at, upload) in uploads.iter().enumerate() {
+        // Two files of the same name go in folders of their own.
+        let into = folder.join(at.to_string());
+        std::fs::DirBuilder::new().mode(0o700).create(&into)?;
+        let copy = into.join(&upload.name);
+        written(&copy, &upload.bytes)?;
+        copies.push(copy);
+    }
+    Ok((folder, copies))
 }
 
 #[cfg(test)]
