@@ -2195,13 +2195,25 @@ pub fn unallowed(
     ))
 }
 
+/// The copies uploads left in the output folder `output` removed: the browser that could send
+/// them closed.
+pub(super) fn uploads_removed(output: &Path) {
+    let Ok(listed) = std::fs::read_dir(output) else {
+        return;
+    };
+    for entry in listed.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("upload-")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// The copies of `uploads` the server is given, in a folder of its output folder (Playwright
-/// reads no file outside it nor its working folder), each under the file's own name; the folder
-/// is removed once the call is answered.
-pub(super) fn copied(
-    output: &Path,
-    uploads: &[Upload],
-) -> std::io::Result<(PathBuf, Vec<PathBuf>)> {
+/// reads no file outside it nor its working folder), each under the file's own name. They stay
+/// while the browser is open (`uploads_removed`, and the output folder emptied at its close).
+pub(super) fn copied(output: &Path, uploads: &[Upload]) -> std::io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::DirBuilderExt as _;
     std::fs::create_dir_all(output)?;
     let folder = output.join(format!("upload-{}", flottille_core::store::now_ms()));
@@ -2215,7 +2227,7 @@ pub(super) fn copied(
         written(&copy, &upload.bytes)?;
         copies.push(copy);
     }
-    Ok((folder, copies))
+    Ok(copies)
 }
 
 #[cfg(test)]

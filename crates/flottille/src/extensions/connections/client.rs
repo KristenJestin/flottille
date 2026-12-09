@@ -1532,7 +1532,7 @@ pub async fn call(
                 super::adapters::copied(output, &uploads)
                     .map_err(|error| format!("its copy could not be written: {error}"))
             });
-        let (folder, written) = match copied {
+        let written = match copied {
             Ok(copied) => copied,
             Err(why) => {
                 return Outcome::Failed(format!("{} was not sent: {why}", adapter.server));
@@ -1552,7 +1552,7 @@ pub async fn call(
             .zip(&uploads)
             .map(|(copy, upload)| (copy.to_string_lossy().into_owned(), upload.given.clone()))
             .collect();
-        copies = Some((folder, said));
+        copies = Some(said);
     }
     // A cut that ended no call (an event stream that went on after it) is not this call's.
     running.cut.take();
@@ -1561,12 +1561,11 @@ pub async fn call(
         called_past_a_chooser(&running.service, adapter, action, arguments),
     )
     .await;
+    // The copies stay: the browser reads a file when the page sends it, maybe at a later action.
+    // They go with the output folder, when the browser closes and at the daemon's start.
     let answered = match copies {
         None => answered,
-        Some((folder, said)) => {
-            let _ = std::fs::remove_dir_all(&folder);
-            answered.map(|answered| answered.map(|result| copies_said(result, &said)))
-        }
+        Some(said) => answered.map(|answered| answered.map(|result| copies_said(result, &said))),
     };
     let now = super::now_of(daemon, name).map(|(_, _, state)| state);
     let stopping = !matches!(now, Some(State::Ready));
@@ -1639,6 +1638,9 @@ pub async fn call(
     if adapter.is_some() && turn.is_some() {
         let views = &daemon.extensions.connections.views;
         if action == super::adapters::CLOSE {
+            if let Some(output) = output.as_deref() {
+                super::adapters::uploads_removed(output);
+            }
             if let Some(card) = views.removed(name, session) {
                 super::views::changed(daemon, name, &card, false);
             }
