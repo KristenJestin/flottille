@@ -9,6 +9,7 @@ mod adapters;
 mod bounded;
 mod client;
 pub mod command;
+mod live;
 mod oauth;
 pub mod requests;
 mod schema;
@@ -2551,6 +2552,20 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                 tokio::spawn(async move { client::refresh(&daemon, &name, &session).await });
                 Ok(json!({}))
             }),
+            "connection.browser_frame" => match (named(&params), browser_session(&params)) {
+                (Ok(name), Ok(session)) => {
+                    live::frame(&daemon, &name, &session, params["after"].as_u64())
+                        .await
+                        .map_err(|why| Failure::refused(&why))
+                }
+                (Err(failure), _) | (_, Err(failure)) => Err(failure),
+            },
+            "connection.browser_input" => match (named(&params), browser_session(&params)) {
+                (Ok(name), Ok(session)) => live::input(&daemon, &name, &session, &params["input"])
+                    .await
+                    .map_err(|why| Failure::refused(&why)),
+                (Err(failure), _) | (_, Err(failure)) => Err(failure),
+            },
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
                 requests::widened(&daemon, &method, &params).await

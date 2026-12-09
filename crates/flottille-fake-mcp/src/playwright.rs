@@ -555,3 +555,119 @@ pub fn chrome(file: &str) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The frames the live view's helper sends, two real JPEGs of 16×9 pixels: a page that changes
+/// changes its picture.
+const FRAMES: [&str; 2] = [
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAJABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAwX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCABIT/2Q==",
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAJABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCeAGpH/9k=",
+];
+
+/// `live.js <socket> [<entry>]`: plays Flottille's live view helper (#1734), run by the program
+/// that runs the server, as the daemon runs it. It connects to the browser's socket (logged
+/// `live` with `connected`), sends a frame of the page at once, then one after each verb that
+/// changes the page, and nothing while nothing changes; each verb is logged (`live_verb`) and said
+/// `done`. `resize` sets the page's size (`viewport` in `browser.json`) without loading it again;
+/// `still` sends the still picture (`sharp`). The script's `live` says more: `burst` (that many
+/// frames at once, 60 a second), `dialog` (`{"type", "message"}`: the next `up` opens it, and is
+/// done only once it is answered, as a page's click waits for its alert), `chooser` (a `down`
+/// opens a file chooser). It ends when its input closes or the browser closes.
+pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
+    use std::io::{BufRead, Write};
+    let socket = PathBuf::from(args.first().cloned().unwrap_or_default());
+    let state = socket.with_file_name("browser.json");
+    let script = script.as_deref().and_then(read_json).unwrap_or(Value::Null);
+    let live = script["live"].clone();
+    let connected = std::os::unix::net::UnixStream::connect(&socket);
+    write_log(
+        &log,
+        json!({"event": "live", "pid": std::process::id(), "socket": socket,
+            "connected": connected.is_ok(), "entry": args.get(1),
+            "error": connected.as_ref().err().map(ToString::to_string)}),
+    );
+    let say = |message: Value| {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{message}");
+        let _ = out.flush();
+    };
+    if let Err(error) = connected {
+        say(json!({"error": error.to_string()}));
+        std::process::exit(1);
+    }
+    // The browser closed: the helper's connection ends, and so does it.
+    let watched = state.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if read_json(&watched).is_none_or(|held| held["closed"] == true) {
+                std::process::exit(0);
+            }
+        }
+    });
+    let size = |held: &Value| {
+        (
+            held["viewport"]["width"].as_u64().unwrap_or(1280),
+            held["viewport"]["height"].as_u64().unwrap_or(720),
+        )
+    };
+    let mut shown = 0usize;
+    let mut frame = |sharp: bool| {
+        let (width, height) = size(&read_json(&state).unwrap_or_default());
+        // A page that changes changes its picture; the still picture is the other one, so the
+        // next change differs from the frame before it.
+        if !sharp {
+            shown += 1;
+        }
+        let picture = FRAMES[(shown + usize::from(sharp)) % 2];
+        say(json!({"frame": picture, "width": width, "height": height, "sharp": sharp}));
+    };
+    say(json!({"ready": true}));
+    frame(false);
+    for _ in 0..live["burst"].as_u64().unwrap_or(0) {
+        std::thread::sleep(Duration::from_millis(16));
+        frame(false);
+    }
+    // The verb whose `done` waits for the dialog's answer.
+    let mut held_back: Option<Value> = None;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let verb = asked["verb"].as_str().unwrap_or_default().to_owned();
+        let mut logged = asked.clone();
+        logged["event"] = json!("live_verb");
+        write_log(&log, logged);
+        match verb.as_str() {
+            "still" => frame(true),
+            "resize" => {
+                let mut held = read_json(&state).unwrap_or_default();
+                held["viewport"] = json!({"width": asked["width"], "height": asked["height"]});
+                let written = state.with_extension("json.new");
+                if std::fs::write(&written, held.to_string()).is_ok() {
+                    let _ = std::fs::rename(&written, &state);
+                }
+                frame(false);
+            }
+            "dialog" => {
+                say(json!({"dialog": null}));
+                frame(false);
+                if let Some(waited) = held_back.take() {
+                    say(json!({"done": waited["id"]}));
+                }
+            }
+            "up" if live["dialog"].is_object() && held_back.is_none() => {
+                say(json!({"dialog": live["dialog"]}));
+                held_back = Some(asked.clone());
+                continue;
+            }
+            "down" if live["chooser"] == true => {
+                say(json!({"filechooser": true}));
+            }
+            "move" => {}
+            _ => frame(false),
+        }
+        say(json!({"done": asked["id"]}));
+    }
+    write_log(&log, json!({"event": "live_end"}));
+}

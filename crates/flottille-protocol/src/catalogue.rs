@@ -99,6 +99,9 @@ pub const METHODS: &[(&str, Class)] = &[
     ("connection.show_browser", Drive),
     // It looks at a browser through its server, which changes nothing.
     ("connection.refresh_browser", Read),
+    // The live view of a browser (#1734): its frames are read; the user's input acts in the page.
+    ("connection.browser_frame", Read),
+    ("connection.browser_input", Drive),
     ("spec.new", Drive),
     ("spec.from_ticket", Drive),
     ("spec.answer", Drive),

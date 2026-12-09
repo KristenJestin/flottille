@@ -229,6 +229,8 @@ const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows th
 /// The launch argument that names a shown browser's window.
 const BROWSER_CLASS_ARG: &str = "--class=flottille-browser";
 /// Chrome's disk cache at 32 MiB: its profile's cache would otherwise grow without end.
+/// The device scale a headless browser's pages are drawn at (#1734).
+pub const DEVICE_SCALE: u32 = 2;
 const CACHE_ARG: &str = "--disk-cache-size=33554432";
 /// The name the login's secret has in the server's secrets: what the daemon types, and what the
 /// server's answers say instead of its value.
@@ -1101,7 +1103,12 @@ pub fn start_options(
     if headed {
         args.insert(0, BROWSER_CLASS_ARG);
     }
-    let config = json!({"browser": {"launchOptions": {"args": args}}});
+    let mut config = json!({"browser": {"launchOptions": {"args": args}}});
+    // A headless page drawn at twice its size: the live view's still picture is sharp on any
+    // screen (#1734). The agent's screenshots stay in CSS pixels, Playwright MCP's default.
+    if !headed {
+        config["browser"]["contextOptions"] = json!({"deviceScaleFactor": DEVICE_SCALE});
+    }
     let file = config_file(vault.path());
     written(&file, config.to_string().as_bytes())
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -1394,7 +1401,7 @@ fn emptied_files(vault: &Path) {
 
 /// `bytes` in `file`, the user's alone, written whole or not at all. Each write has a temporary
 /// file of its own beside it (a new name, created exclusively).
-fn written(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn written(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let folder = file.parent().unwrap_or(Path::new("."));
@@ -1493,6 +1500,53 @@ fn descends(mut pid: u32, leader: u32) -> bool {
 /// Whether the process `pid` runs (a zombie does not).
 fn alive(pid: u32) -> bool {
     stat_of(pid).is_some_and(|(state, _)| state != 'Z')
+}
+
+/// What the live view's helper runs on (#1734): the program of the server's process that runs
+/// Playwright MCP (Node, found among the server led by `leader` and its descendants by an argument
+/// whose real path is in `node_modules/@playwright/mcp/`), and that path, from which the helper
+/// finds the user's own playwright-core. With no such process, the leader's own program and no
+/// path. `None` when the leader's program cannot be read.
+pub(super) fn runtime_of(leader: u32) -> Option<(PathBuf, Option<PathBuf>)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let program = |pid: u32| std::fs::canonicalize(format!("/proc/{pid}/exe")).ok();
+    let found = std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            if !descends(pid, leader) {
+                return None;
+            }
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+            line.split(|byte| *byte == 0).skip(1).find_map(|word| {
+                let word = Path::new(std::ffi::OsStr::from_bytes(word));
+                let path = std::fs::canonicalize(cwd.join(word)).ok()?;
+                if !path
+                    .to_string_lossy()
+                    .contains("/node_modules/@playwright/mcp/")
+                {
+                    return None;
+                }
+                Some((program(pid)?, Some(path)))
+            })
+        });
+    found.or_else(|| Some((program(leader)?, None)))
+}
+
+/// The socket Playwright MCP binds for its browser under the runtime folder `runtime` it was
+/// given (`$XDG_RUNTIME_DIR/playwright/browser/browser-<id>.sock`): the newest, as a browser
+/// started again binds a new one.
+pub(super) fn socket_in(runtime: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::read_dir(runtime.join("playwright").join("browser"))
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_socket()))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("browser-"))
+        .max_by_key(|entry| entry.metadata().and_then(|meta| meta.modified()).ok())
+        .map(|entry| entry.path())
 }
 
 // ── What the server answers ──────────────────────────────────────────────────────────────────

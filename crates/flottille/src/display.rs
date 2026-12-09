@@ -37,6 +37,22 @@ impl Folder {
     pub fn x11(&self) -> bool {
         self.0.1
     }
+
+    /// A handle that does not keep it: the folder still goes with the programs that used it.
+    pub fn downgrade(&self) -> WeakFolder {
+        WeakFolder(std::sync::Arc::downgrade(&self.0))
+    }
+}
+
+/// A [`Folder`] held without keeping it.
+#[derive(Clone, Debug)]
+pub struct WeakFolder(std::sync::Weak<Made>);
+
+impl WeakFolder {
+    /// The folder, while a program that uses it still keeps it.
+    pub fn upgrade(&self) -> Option<Folder> {
+        self.0.upgrade().map(Folder)
+    }
 }
 
 impl Drop for Made {
