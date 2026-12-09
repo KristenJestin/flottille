@@ -31,6 +31,8 @@ mod window_conversation_loading;
 mod window_ended_section;
 #[path = "../window_header_title.rs"]
 mod window_header_title;
+#[path = "../window_inline_pictures.rs"]
+mod window_inline_pictures;
 #[path = "../window_launched_requests.rs"]
 mod window_launched_requests;
 #[path = "../window_message_checks.rs"]

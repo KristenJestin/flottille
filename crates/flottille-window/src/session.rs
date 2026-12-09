@@ -63,6 +63,7 @@ use crate::conversation::{
 };
 use crate::end_led::{self, LedEnd};
 use crate::exceptions::ExceptionList;
+use crate::inline_pictures::Pictures;
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
@@ -4227,6 +4228,8 @@ pub struct ConversationView {
     writing: Option<usize>,
     /// What it shows until its first page has arrived, over the list.
     loading: Entity<ConversationLoading>,
+    /// The pictures written in its replies, read from the machine of the session.
+    pictures: Pictures,
     renders: usize,
 }
 
@@ -4357,6 +4360,7 @@ impl ConversationView {
             held: HashSet::new(),
             writing: None,
             loading,
+            pictures: Pictures::default(),
             renders: 0,
         };
         this.watch(cx);
@@ -5207,6 +5211,7 @@ impl ConversationView {
                 }
             }
         }
+        self.read_pictures(page, cx);
         cx.notify();
     }
 
@@ -5251,7 +5256,18 @@ impl ConversationView {
         }
         let me = self.model.me().to_owned();
         let root = self.id == page.id();
-        let row = Row::view(at, block, when, me, root, page, self.page.clone(), cx);
+        let pictures = Some(self.pictures.clone());
+        let row = Row::view(
+            at,
+            block,
+            when,
+            me,
+            root,
+            page,
+            self.page.clone(),
+            pictures,
+            cx,
+        );
         self.rows.push(row);
         self.more.push(0);
         self.touched += 1;
@@ -5363,9 +5379,57 @@ impl ConversationView {
             }
         }
         redraw |= self.follow_writing(cx);
+        self.read_pictures(page, cx);
         if redraw {
             cx.notify();
         }
+    }
+
+    /// The pictures the daemon said since the last look are drawn again where they are written,
+    /// and those of the place are read with `agent.file` from the machine of the session, this
+    /// one as any other (`crate::inline_pictures`).
+    fn read_pictures(&mut self, page: &SessionPage, cx: &mut Context<Self>) {
+        self.pictures.view_with(&page.viewer);
+        let (said, to_read) = self.pictures.said(self.model.pictures());
+        for src in &said {
+            self.picture_changed(src, cx);
+        }
+        let connect = crate::shown_files::connect(cx);
+        for crate::inline_pictures::ToRead { src, link, mime } in to_read {
+            let seq = link.seq;
+            let Some(connect) = connect.clone() else {
+                self.pictures.read(
+                    seq,
+                    Err("the machine of the session cannot be reached".into()),
+                );
+                self.picture_changed(&src, cx);
+                continue;
+            };
+            let reading = cx
+                .background_spawn(async move { crate::shown_files::still(&connect, &link, mime) });
+            cx.spawn(async move |this, cx| {
+                let read = reading.await;
+                this.update(cx, |this, cx| {
+                    this.pictures.read(seq, read);
+                    this.picture_changed(&src, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The rows whose reply writes the picture `src` are drawn again.
+    fn picture_changed(&mut self, src: &str, cx: &mut Context<Self>) {
+        for row in &self.rows {
+            row.update(cx, |row, cx| row.picture_changed(src, cx));
+        }
+        cx.notify();
+    }
+
+    /// How many pictures written in its replies are read.
+    pub fn pictures_drawn(&self) -> usize {
+        self.pictures.pictures_read()
     }
 
     /// The reply being written is another one, or none: the row that was is drawn as it is
@@ -6058,6 +6122,10 @@ pub struct Row {
     sent: Option<Sent>,
     /// The lines of a card of links, and the pictures among them.
     links: LinksCard,
+    /// The pictures of the conversation, which its reply draws where it wrote them.
+    pictures: Option<Pictures>,
+    /// It shows a reply of the agent: the pictures written in it are drawn.
+    pictured: bool,
     renders: usize,
 }
 
@@ -6093,6 +6161,7 @@ impl Row {
         root: bool,
         page: &SessionPage,
         weak: WeakEntity<SessionPage>,
+        pictures: Option<Pictures>,
         cx: &mut gpui_kit::App,
     ) -> Entity<Row> {
         let sub_agents = match block {
@@ -6133,6 +6202,8 @@ impl Row {
                 asking,
                 sent: None,
                 links: LinksCard::default(),
+                pictures,
+                pictured: false,
                 renders: 0,
             };
             row.set_block(block, cx);
@@ -6156,7 +6227,17 @@ impl Row {
                 .collect(),
             commands: None,
         };
-        let row = Row::view(0, block.clone(), None, String::new(), root, page, weak, cx);
+        let row = Row::view(
+            0,
+            block.clone(),
+            None,
+            String::new(),
+            root,
+            page,
+            weak,
+            None,
+            cx,
+        );
         row.update(cx, |row, cx| {
             row.sent = Some(Sent {
                 key: pending.key,
@@ -6457,10 +6538,19 @@ impl Row {
                 false => piece.into(),
             };
             let piece: &str = &piece;
+            let pictures = self.pictures.clone().filter(|_| self.pictured);
+            let arriving = self.arriving;
             match self.markdown.get(at) {
                 Some(markdown) => {
-                    let (state, grew) = markdown.update(cx, |markdown, _| {
+                    let (state, grew) = markdown.update(cx, |markdown, cx| {
                         markdown.chips = chips;
+                        if markdown.arriving != arriving
+                            || markdown.pictures.is_some() != pictures.is_some()
+                        {
+                            markdown.arriving = arriving;
+                            markdown.pictures = pictures;
+                            cx.notify();
+                        }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
                         (markdown.state.clone(), grew)
@@ -6478,6 +6568,8 @@ impl Row {
                         chips,
                         scope,
                         bytes: piece.len(),
+                        pictures,
+                        arriving,
                         renders: 0,
                     }));
                 }
@@ -6512,6 +6604,7 @@ impl Row {
     }
 
     fn set_block(&mut self, block: Block, cx: &mut Context<Self>) {
+        self.pictured = matches!(block, Block::Text { .. });
         if let Block::Links { links } = &block {
             self.links.show(links, cx, |row: &mut Row| &mut row.links);
         }
@@ -6642,6 +6735,17 @@ impl Row {
             self.thinking = None;
         }
         self.block = Rc::new(block);
+        cx.notify();
+    }
+
+    /// The picture `src` was said or read: the reply that writes it draws it again.
+    fn picture_changed(&mut self, src: &str, cx: &mut Context<Self>) {
+        if !matches!(&*self.block, Block::Text { text } if text.contains(src)) {
+            return;
+        }
+        for piece in &self.markdown {
+            piece.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -6838,6 +6942,8 @@ impl MarkdownText {
                     chips: false,
                     scope,
                     bytes: piece.len(),
+                    pictures: None,
+                    arriving: false,
                     renders: 0,
                 })
             })
@@ -6886,6 +6992,11 @@ pub struct MarkdownPiece {
     scope: TextSelectionScopeId,
     /// The length of the text it was last given, to tell a piece that grew from one that did not.
     bytes: usize,
+    /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
+    /// made of one picture is drawn as it (`crate::inline_pictures`).
+    pictures: Option<Pictures>,
+    /// Its reply is still being written: a picture the daemon has not said yet is awaited.
+    arriving: bool,
     /// How many times it was drawn.
     renders: usize,
 }
@@ -6910,13 +7021,27 @@ impl Render for MarkdownPiece {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 TextSelection::activate_scope(scope, window, cx)
             })
-            .child(
-                TextView::new(&self.state)
+            .child({
+                let view = TextView::new(&self.state)
                     .style(style)
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
-                    .code_block_actions(move |block, _, _| code_actions(block, &p)),
-            )
+                    .code_block_actions(move |block, _, _| code_actions(block, &p));
+                match self.pictures.clone() {
+                    Some(pictures) => {
+                        let arriving = self.arriving;
+                        let machine = crate::machines::shown_machine(cx);
+                        view.markdown_block_parser(crate::inline_pictures::figure_of)
+                            .markdown_block_renderer(
+                                crate::inline_pictures::FIGURE,
+                                move |node, _, cx| {
+                                    pictures.draw(node, arriving, machine.as_deref(), cx)
+                                },
+                            )
+                    }
+                    None => view,
+                }
+            })
             .text_selection_scope(scope)
     }
 }

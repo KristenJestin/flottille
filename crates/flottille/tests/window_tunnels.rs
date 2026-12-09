@@ -75,7 +75,8 @@ fn script(port: u16) -> Value {
         {"when": "SHOW PUBLIC", "do": [link("https://example.org/t/42")]},
         {"when": "SHOW FILE", "do": [file("shot.png")]},
         {"when": "SHOW CLIP", "do": [file("clip.mp4")]},
-        {"when": "SHOW NOTES", "do": [file("notes.md")]}
+        {"when": "SHOW NOTES", "do": [file("notes.md")]},
+        {"when": "SAY PICTURE", "do": [{"say": "Here:\n\n![A shot](shot.png)\n"}]}
     ]})
 }
 
@@ -742,6 +743,43 @@ fn a_picture_an_agent_showed_on_another_machine_is_displayed(cx: &mut TestAppCon
     assert_ne!(copy, path);
     assert!(copy.to_str().unwrap().ends_with("shot.png"), "{copy:?}");
     assert_eq!(std::fs::read(&copy).unwrap(), PNG);
+}
+
+#[gpui_kit::test]
+fn a_session_on_another_machine_shows_the_same_picture_read_with_agent_file(
+    cx: &mut TestAppContext,
+) {
+    let (_turn, machines) = machines();
+    std::fs::write(machines.server.user.path("work/app/shot.png"), PNG).unwrap();
+    let (shell, cx, _opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    open_session(&shell, &machines.agent, cx);
+    let page = session_page(&shell, cx);
+    tell(&machines.server, &machines.agent, "SAY PICTURE");
+
+    // The server's file is not on this machine: the picture drawn is the one the server sent
+    // with `agent.file`, through the code that reads a picture of this machine's session.
+    until(&shell, cx, "the picture is drawn", |cx| {
+        present(cx, "picture-shot.png-frame")
+    });
+    settle(&shell, cx);
+    assert!(
+        height(cx, "picture-shot.png-frame") > 0.,
+        "the picture takes its room"
+    );
+    assert_eq!(
+        label(cx, "picture-shot.png-line").as_deref(),
+        Some("server · shot.png · 70 B")
+    );
+    assert_eq!(
+        page.read_with(cx, |page, cx| page.conversation().read(cx).pictures_drawn()),
+        1
+    );
+    assert_eq!(pending_frames(cx), 0, "at rest once the picture is in");
+
+    // A click opens it in the viewer, as a picture of this machine.
+    click(&shell, cx, "picture-shot.png-frame");
+    assert!(present(cx, "picture-stage"));
 }
 
 #[gpui_kit::test]
