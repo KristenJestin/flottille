@@ -629,6 +629,16 @@ fn keep(
             .map(|kept| (kept, None))
     });
     match kept {
+        // What its row shows of it (its line, what its tree follows) is in that machine's list
+        // here: the clients that watch read it again, as for a list that machine sent.
+        Ok(true) if news.view.is_some() || news.gone => {
+            if let Some(name) = remote.name_of(key) {
+                remote.emit(
+                    "remote.sessions",
+                    json!({"name": name, "session": news.session}),
+                );
+            }
+        }
         Ok(true) => {}
         Ok(false) => eprintln!(
             "flottille daemon: the ghost of session {} was not kept: this machine holds \

@@ -841,7 +841,7 @@ fn note(seen: &Seen, event: &Event) {
 
 /// Whether an event changes what the shell shows. A conversation's pieces and tool calls do not:
 /// they are many, and the session page follows them itself.
-fn matters(event: &Event) -> bool {
+pub(crate) fn matters(event: &Event) -> bool {
     let name = event.name.as_str();
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
@@ -1344,7 +1344,7 @@ impl Conn {
     }
 
     /// The next event that came while a request waited for its answer, without reading.
-    fn queued(&mut self) -> Option<Event> {
+    pub(crate) fn queued(&mut self) -> Option<Event> {
         self.link.queued()
     }
 }

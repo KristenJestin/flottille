@@ -1624,6 +1624,10 @@ fn a_failed_read_of_the_machines_forgets_no_machine(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.holds_pages_of("server")));
 
     relay.refuse.lock().unwrap().push("remote.machines");
+    // Something of the machines changes: they are read again, and the read fails.
+    pc.user
+        .call("remote.configure", json!({"notify": "always"}))
+        .unwrap();
     until(&shell, cx, "the machines' read fails", |cx| {
         shell.read_with(cx, |s, cx| {
             s.machines()
