@@ -2,6 +2,9 @@
 //! knows the renderer (`mermaid-rs-renderer`): swapping it for another changes this file alone.
 //! It runs where the Markdown is parsed, on a background task, never on the main thread.
 
+use std::sync::mpsc;
+use std::time::Duration;
+
 use gpui_design_system::Palette;
 use gpui_kit::Hsla;
 use mermaid_rs_renderer::{
@@ -116,6 +119,40 @@ pub struct Diagram {
     pub kind: &'static str,
 }
 
+/// The longest source drawn, in bytes: a diagram longer is no picture to read in a reply.
+pub const MOST_BYTES: usize = 12 * 1024;
+/// The most lines a source drawn has: one node or one edge a line, which is what the layout's
+/// time grows with.
+pub const MOST_LINES: usize = 400;
+/// The longest a drawing may take: past it, the block stays its source. The renderer cannot be
+/// stopped, so its thread finishes alone and what it draws is dropped.
+pub const MOST_TIME: Duration = Duration::from_secs(3);
+
+/// [`draw`] within the limits: a source too long, or a drawing that takes longer than `time`,
+/// says why instead. It blocks the calling thread for `time` at most, never the main one.
+pub fn draw_within(source: &str, colours: &Colours, time: Duration) -> Result<Diagram, String> {
+    if source.len() > MOST_BYTES {
+        return Err(format!("it is longer than {} KB", MOST_BYTES / 1024));
+    }
+    if source.lines().count() > MOST_LINES {
+        return Err(format!("it has more than {MOST_LINES} lines"));
+    }
+    let (sender, receiver) = mpsc::channel();
+    let (source, colours) = (source.to_owned(), colours.clone());
+    std::thread::Builder::new()
+        .name("diagram".into())
+        .spawn(move || {
+            let _ = sender.send(draw(&source, &colours));
+        })
+        .map_err(|_| "no thread could draw it".to_owned())?;
+    receiver.recv_timeout(time).unwrap_or_else(|_| {
+        Err(format!(
+            "drawing it took longer than {} s",
+            time.as_secs_f32()
+        ))
+    })
+}
+
 /// Draws `source` in `colours`, or says why it cannot be drawn.
 pub fn draw(source: &str, colours: &Colours) -> Result<Diagram, String> {
     let theme = colours.theme();
@@ -217,6 +254,40 @@ mod tests {
         let light = draw(source, &Colours::of(&Palette::light())).unwrap();
         let dark = draw(source, &Colours::of(&Palette::base())).unwrap();
         assert_ne!(light.svg, dark.svg);
+    }
+
+    #[test]
+    fn a_huge_source_is_not_drawn_and_says_why() {
+        let long = format!("flowchart LR\n{}", "  A --> B\n".repeat(MOST_LINES));
+        let error = draw_within(&long, &colours(), MOST_TIME).unwrap_err();
+        assert_eq!(error, format!("it has more than {MOST_LINES} lines"));
+        let wide = format!("flowchart LR\n  A[{}] --> B\n", "x".repeat(MOST_BYTES));
+        let error = draw_within(&wide, &colours(), MOST_TIME).unwrap_err();
+        assert_eq!(error, "it is longer than 12 KB");
+    }
+
+    #[test]
+    fn a_pathological_source_is_stopped_by_the_time_limit() {
+        // Every node tied to every other: within the size limits, and a layout that takes the
+        // renderer about 13 s on a fast machine (12 nodes already take 2 s).
+        let nodes = 27;
+        let mut source = String::from("flowchart LR\n");
+        for a in 0..nodes {
+            for b in 0..nodes {
+                if a != b && source.lines().count() < MOST_LINES {
+                    source.push_str(&format!("  n{a} --> n{b}\n"));
+                }
+            }
+        }
+        assert!(source.len() <= MOST_BYTES);
+        let started = std::time::Instant::now();
+        let error = draw_within(&source, &colours(), MOST_TIME).unwrap_err();
+        assert_eq!(error, "drawing it took longer than 3 s");
+        let waited = started.elapsed();
+        assert!(
+            waited < MOST_TIME + Duration::from_secs(1),
+            "the caller waited the limit only: {waited:?}"
+        );
     }
 
     #[test]
