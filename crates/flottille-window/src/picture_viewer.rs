@@ -109,6 +109,11 @@ impl PictureViewer {
         self.open
     }
 
+    /// What it shows, or showed last.
+    pub fn pictures(&self) -> &[Arc<gpui_kit::Image>] {
+        &self.pictures
+    }
+
     /// The previous (`-1`) or the next (`1`) picture; the first has none before it, nor the last
     /// one after it.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {

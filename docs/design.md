@@ -1737,7 +1737,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   user, neutral ("Request #1 · Run pnpm test", which lights its card in the rail, then, once
   answered, the outcome), one quiet line, with no button, for each request of the agent for a vault
   entry (`asked for the vault entry hippocampe-key · waiting for you`, then `… · saved` or `… ·
-  dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, a
+  dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, an
+  agent's ` ```mermaid ` fence drawn as a diagram in the window's colours (redrawn when the theme
+  changes), in a card headed `Diagram · mermaid · <kind>` with Diagram | Source, copy the source
+  and open larger in the picture viewer (a click on the diagram too); still streaming it is its
+  growing source with `Drawn when complete`, which cross-fades into the drawing once the fence
+  closes, and a fence that cannot be drawn (or over 12 KB, 400 lines or 3 s to draw) stays its
+  source with one line saying why. Only the conversation draws it, not a text of a forge. The diagram
+  is text in the message: each machine draws it, nothing else crosses the link (#1731), a
   message another session sent with `session_send` marked with its sender ("from <session>") and
   folded to its first line until a click unfolds it (the card keeps one width while it folds and
   unfolds), and

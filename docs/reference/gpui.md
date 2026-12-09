@@ -406,6 +406,26 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
+- A reply's ` ```mermaid ` fence (any case) is drawn as a diagram (#1731), in the conversation
+  only. gpui-base parses a full replacement of 4 KiB or less on the main thread, plugins
+  included, so the `MarkdownPlugin` (`drawn_blocks.rs`) only notes the block: its source, and
+  whether its fence ended (its marks, or its list item or quote). The drawing is made where the
+  block is drawn, on a background task, and kept by source and colours (`Diagrams`, a global of
+  the last 64 sources): a parse, a frame or another session with the same diagram reads it, and a
+  theme that changes keeps the old drawing in sight until the new one comes. The plugin's parser
+  revision never changes, and only a piece whose text holds a mermaid fence is given the plugin,
+  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer, merman
+  (`svg`, `layout-dagre` and the flowchart, sequence, state, class, ER and pie kinds; no ELK, no
+  export, no system font): Mermaid's `base` theme with the window's colours as its variables (the
+  target palette), the `resvg_safe` pipeline (no `<foreignObject>`), the labels measured with the
+  window's Geist as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
+  size since GPUI rasterises an SVG at its own, drawn by `img()` through the resvg GPUI already
+  has. merman writes and reads no file. A source over 12 KB or 400 lines stays its source with the
+  reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
+  work) and a deadline of 3 s, which cancels the drawing, give theirs. The
+  block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn); a
+  chart is another `Kind` of the same plugin.
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.
