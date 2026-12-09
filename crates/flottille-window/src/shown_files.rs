@@ -153,6 +153,37 @@ pub fn picture(
     )))
 }
 
+/// The picture written in a message that `link` names, from the machine of its session (this
+/// one too: every window reads it so), whole and at its own size, the first frame of an
+/// animation; why not, otherwise.
+pub fn still(
+    connect: &Connect,
+    link: &ShownLink,
+    mime: &str,
+) -> Result<Arc<gpui_kit::Image>, String> {
+    let mut conn = Conn::new(connect().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    fetch(&mut conn, link, 0, |chunk, size| {
+        if size > MOST_PICTURE {
+            return Err("it is larger than 20 MiB".to_owned());
+        }
+        bytes.extend_from_slice(chunk);
+        Ok(true)
+    })?;
+    let still = flottille_core::images::still(mime, &bytes).map_err(|why| match why {
+        flottille_core::images::Refused::NotAPicture => "it is no picture".to_owned(),
+        flottille_core::images::Refused::TooLarge => {
+            "it is larger than 2000 px on a side".to_owned()
+        }
+        flottille_core::images::Refused::Unreadable => "it cannot be read".to_owned(),
+    })?;
+    Ok(Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        still,
+    )))
+}
+
 /// A copy of `link` being written on this machine: its first chunk is in.
 struct Begun {
     conn: Conn,

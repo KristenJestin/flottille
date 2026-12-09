@@ -213,6 +213,29 @@ const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 /// declare a picture of gigabytes); what is decoded is limited in memory too, and is the first
 /// frame of a GIF, never the thousands it may hold.
 pub fn thumbnail(mime: &str, bytes: &[u8], fit: (u32, u32)) -> Result<Vec<u8>, Refused> {
+    let picture = decoded(mime, bytes)?;
+    let small = picture.resize_to_fill(fit.0, fit.1, imageops::FilterType::Triangle);
+    let mut out = Cursor::new(Vec::new());
+    small
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|_| Refused::Unreadable)?;
+    Ok(out.into_inner())
+}
+
+/// A picture (png, jpeg, gif or webp) as PNG bytes of its own size, decoded as [`thumbnail`]
+/// decodes it: refused over `MAX_SIDE` on a side before a byte is decoded, and the first frame of
+/// an animation. A picture written in a message is drawn from it.
+pub fn still(mime: &str, bytes: &[u8]) -> Result<Vec<u8>, Refused> {
+    let picture = decoded(mime, bytes)?;
+    let mut out = Cursor::new(Vec::new());
+    picture
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|_| Refused::Unreadable)?;
+    Ok(out.into_inner())
+}
+
+/// The picture decoded, within the bounds of [`thumbnail`].
+fn decoded(mime: &str, bytes: &[u8]) -> Result<DynamicImage, Refused> {
     let format = format_of(mime).ok_or(Refused::NotAPicture)?;
     if !is_picture(mime, bytes) {
         return Err(Refused::NotAPicture);
@@ -230,13 +253,7 @@ pub fn thumbnail(mime: &str, bytes: &[u8], fit: (u32, u32)) -> Result<Vec<u8>, R
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
-    let picture = reader.decode().map_err(|_| Refused::Unreadable)?;
-    let small = picture.resize_to_fill(fit.0, fit.1, imageops::FilterType::Triangle);
-    let mut out = Cursor::new(Vec::new());
-    small
-        .write_to(&mut out, ImageFormat::Png)
-        .map_err(|_| Refused::Unreadable)?;
-    Ok(out.into_inner())
+    reader.decode().map_err(|_| Refused::Unreadable)
 }
 
 /// A picture (png or jpeg) made a small JPEG `width` pixels wide at most, never enlarged, its
@@ -477,6 +494,23 @@ mod tests {
         assert!(
             decoded.get_pixel(8, 6)[0] < 100,
             "the first frame, not the last"
+        );
+    }
+
+    #[test]
+    fn a_still_is_the_picture_at_its_own_size_and_the_first_frame_of_a_gif() {
+        let png = still("image/jpeg", &picture(300, 100, ImageFormat::Jpeg)).unwrap();
+        assert_eq!(size_of(&png), (300, 100, Some(ImageFormat::Png)));
+        let first = still("image/gif", &animated_gif(40, 30)).unwrap();
+        let decoded = image::load_from_memory(&first).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (40, 30));
+        assert!(
+            decoded.get_pixel(20, 15)[0] < 100,
+            "the first frame, not the last"
+        );
+        assert_eq!(
+            still("image/png", &png_declaring(MAX_SIDE + 1, 1)),
+            Err(Refused::TooLarge)
         );
     }
 

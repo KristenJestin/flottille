@@ -141,6 +141,9 @@ pub trait Events: Send + Sync + 'static {
     fn image(&self, name: &str) -> Option<(&'static str, String)>;
     /// `typed`: the prompt's `Prompt::typed`.
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]);
+    /// The message being said ends: the checks of the pictures of the turn's messages still
+    /// running, which end before the turn's end is told.
+    fn settle(&self) -> Vec<tokio::task::JoinHandle<()>>;
     /// The end of a turn, with what it used, one entry per model. A turn ended `failed` gives
     /// its deliveries back.
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>);
@@ -613,6 +616,9 @@ async fn drive(
                             ) {
                                 Some(said) => {
                                     turns.running = false;
+                                    for check in events.settle() {
+                                        let _ = check.await;
+                                    }
                                     events.turn_ended("failed", Value::Null, Vec::new());
                                     Ok(Exit::TurnFailed(said))
                                 }
@@ -622,6 +628,10 @@ async fn drive(
                     }
                 };
                 turns.running = false;
+                // What its messages showed is said before its end.
+                for check in events.settle() {
+                    let _ = check.await;
+                }
                 let answer = serde_json::to_value(&answer).unwrap_or_default();
                 let stop = answer["stopReason"].as_str().unwrap_or("end_turn");
                 events.turn_ended(

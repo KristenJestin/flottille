@@ -2549,6 +2549,7 @@ dependencies = [
  "image",
  "libc",
  "lyon_tessellation",
+ "markdown",
  "serde_json",
  "syn 2.0.119",
  "tempfile",

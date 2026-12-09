@@ -869,12 +869,14 @@ to update rather than refuse each other's frames without saying why.
 
 ### A file an agent showed
 
-A picture or a video an agent showed (`web` `show_link`, a file of its machine) is displayed on
-any device (#1150): the client asks the session's machine for it over the link, and the machine
-sends it in chunks.
+A picture or a video an agent showed (`web` `show_link`, a file of its machine), or a picture it
+wrote in its message (`docs/tools.md`, "A picture in the message"), is displayed on any device
+(#1150, #1733): the client asks the session's machine for it over the link, and the machine sends
+it in chunks. A picture written in a message is read so by every window, the session's own machine
+too.
 
 - **Only a file the session showed is served**, named by the session and the number of the
-  `agent.link_shown` event that showed it (`agent.file {agent, shown, offset?, length?}`,
+  `agent.link_shown` or `agent.picture_shown` event that showed it (`agent.file {agent, shown, offset?, length?}`,
   `protocol.md`), never by a path: the method takes none. The event must be that session's, say a
   file, and the file must be a picture or a video by its extension (`.png`, `.jpg`, `.jpeg`,
   `.gif`, `.webp`; `.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`). It is opened again at each

@@ -932,7 +932,25 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `title` | The few words the agent gave, masked; `null` when it gave none. |
 | `host` | The URL's host; `null` for a file. |
 | `shown` | Only for a file: its path as the place shows it, relative to the place. |
-| `dev`, `ino` | Only for a file: the device and inode it had when shown, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+| `dev`, `ino` | Only for a file: the device and inode of the file the checks were made on, opened without following a link, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+
+#### `agent.picture_shown`
+
+A picture the agent wrote in its message as `![alt](path)` (`docs/tools.md`, "A picture in the
+message"), checked once the message ended and said before the turn's end, one event per file (or
+per source refused; the sources past the 20th of a message share one). The
+window draws it at its place in the text, read with `agent.file`; nothing of the picture is in
+the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src`, `alt` | The first source that leads to it and its alt text, as the message wrote them. |
+| `sources` | Every source of the message that leads to it, `src` first. |
+| `kind` | `file` when it is shown. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown; `dev` and `ino` are read from the file opened for the checks. |
+| `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
+| `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
 
 #### `agent.tools_changed`
 
