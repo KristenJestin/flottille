@@ -232,7 +232,7 @@ fn fill(connection: &Connection, sizes: &Sizes) {
                 params![
                     format!("r{n:06}"),
                     agent,
-                    if n % 1000 == 0 { "running" } else { "ended" },
+                    if n % 1000 == 0 { "running" } else { "exited" },
                     at,
                     at + 500,
                     output

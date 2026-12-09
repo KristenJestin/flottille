@@ -319,6 +319,71 @@ fn the_rail_lists_a_running_command_with_its_line_who_started_it_and_its_last_li
     ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
 }
 
+/// How many `run.list` and `project.list` requests the daemon answered, once its timings file
+/// stopped growing: a line is written after its answer, by a thread of its own.
+fn lists_answered(user: &User) -> (usize, usize) {
+    let count = || {
+        let text =
+            std::fs::read_to_string(user.path("state/flottille/timings.jsonl")).unwrap_or_default();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let of = |method: &str| {
+            lines
+                .iter()
+                .filter(|line| line["kind"] == "request" && line["method"] == method)
+                .count()
+        };
+        (of("run.list"), of("project.list"))
+    };
+    let mut last = count();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = count();
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
+}
+
+#[gpui_kit::test]
+fn a_session_view_with_a_running_command_but_no_open_output_does_not_poll_run_list(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (lead, mcp, workspace) = lead(&user);
+    let run = start(&mcp, "listener");
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let (shell, cx) = open_session(&user, &lead, cx);
+    until(
+        &shell,
+        cx,
+        "the rail shows the command's first line",
+        |cx| {
+            label(cx, &format!("command-last-{run}"))
+                .is_some_and(|line| line == "listening on 8080")
+        },
+    );
+    settle(cx);
+    let (runs_before, projects_before) = lists_answered(&user);
+
+    // Its last line moves on for two seconds, no output panel open.
+    std::fs::write(workspace.join("release"), "").unwrap();
+    until(&shell, cx, "the last line moves on twice", |cx| {
+        label(cx, &format!("command-last-{run}")).is_some_and(|line| line == "tick 2")
+    });
+    let (runs_after, projects_after) = lists_answered(&user);
+    // The overview reads the projects with each of its lists: any other list is the session's.
+    assert!(
+        runs_after - runs_before <= projects_after - projects_before,
+        "run.list {runs_before} → {runs_after}, project.list {projects_before} → {projects_after}"
+    );
+    ok(mcp.call("run_status", json!({"run": run, "action": "stop"})));
+}
+
 #[gpui_kit::test]
 fn a_command_row_of_the_root_agent_does_not_say_the_conversation(cx: &mut TestAppContext) {
     let user = user();
