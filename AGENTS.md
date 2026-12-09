@@ -255,7 +255,7 @@ each test in a process of its own, which hides such a test: CI is not what finds
   `commit-msg` hook and CI run it).
 - Scopes: `core`, `store`, `git`, `workspace`, `acp`, `agents`, `mcp`, `tools`, `gate`,
   `sessions`, `daemon`, `cli`, `gui`, `repo`, `ci`, `protocol`, `link`, `hub`, `mobile`,
-  `android`, `site`.
+  `android`, `site`, `tickets`.
 - **Pull requests into `dev` are merged by squash only.** The title is a plain Angular subject.
   The description is written in the first person as the maintainer and ends with `Closes #<n>`.
 - **A pull request the user can see carries a `Note:` line** in its description, at the start of its
