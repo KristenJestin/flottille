@@ -827,6 +827,9 @@ struct ShellReads {
     one_at_a_time: ProviderReads,
     /// The message each root is titled by, kept from a read to the next.
     briefs: Arc<Mutex<Briefs>>,
+    /// The connection the reads are made on, with the generation of the machine it reaches: kept
+    /// from a read to the next (to another machine, each is a tunnel), made again once broken.
+    kept: Arc<Mutex<Option<(u64, Conn)>>>,
 }
 
 impl ShellReads {
@@ -877,14 +880,24 @@ impl ShellReads {
     /// machine was chosen meanwhile.
     fn read(&self, connect: &Connect, seen: &Seen) -> Result<Option<(Snapshot, u64)>> {
         let aimed = seen.aimed.load(Ordering::SeqCst);
-        let stream = connect().map_err(|error| format!("cannot reach Flottille: {error}"))?;
-        if seen.aimed.load(Ordering::SeqCst) != aimed {
-            return Ok(None);
-        }
-        let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
-        conn.asking = Some(seen.asking.clone());
+        let mut kept = self.kept.lock().unwrap();
+        let mut conn = match kept.take() {
+            Some((made_for, conn)) if made_for == aimed => conn,
+            _ => {
+                let stream =
+                    connect().map_err(|error| format!("cannot reach Flottille: {error}"))?;
+                if seen.aimed.load(Ordering::SeqCst) != aimed {
+                    return Ok(None);
+                }
+                let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+                conn.asking = Some(seen.asking.clone());
+                conn
+            }
+        };
         let mut briefs = self.briefs.lock().unwrap();
+        // A read that fails leaves its connection behind: the next one makes another.
         let snapshot = read(&mut conn, &mut briefs, seen)?;
+        *kept = Some((aimed, conn));
         Ok((seen.aimed.load(Ordering::SeqCst) == aimed).then_some((snapshot, aimed)))
     }
 }
