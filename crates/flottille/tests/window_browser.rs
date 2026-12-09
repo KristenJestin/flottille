@@ -655,6 +655,26 @@ fn the_larger_view_shows_the_page_live_at_the_view_s_size(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_button_released_outside_the_picture_is_released_in_the_page(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (shell, cx, _shown) = live_view(&user, json!({}), cx);
+    let drawn = cx.update(|window, _| window.find(format!("browser-view-picture-{CARD}")).bounds());
+    let inside = drawn.origin + gpui_kit::point(px(50.), px(40.));
+    let outside = drawn.origin + gpui_kit::point(px(-30.), px(40.));
+    cx.simulate_mouse_down(inside, gpui_kit::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(outside, gpui_kit::MouseButton::Left, Default::default());
+    until(&shell, cx, "the release reached the page", |_| {
+        live_verbs(&user).iter().any(|verb| verb["verb"] == "up")
+    });
+    let up = live_verbs(&user)
+        .into_iter()
+        .find(|verb| verb["verb"] == "up")
+        .unwrap();
+    // At the page's nearest edge, the border aside.
+    assert_eq!((up["x"].as_f64(), up["y"].as_f64()), (Some(0.), Some(39.)));
+}
+
+#[gpui_kit::test]
 fn a_click_a_key_a_wheel_and_a_paste_in_the_view_reach_the_page(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
     let (shell, cx, _shown) = live_view(&user, json!({}), cx);

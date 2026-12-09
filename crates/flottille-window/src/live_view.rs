@@ -289,6 +289,23 @@ pub fn to_page(at: (f32, f32), size: (f32, f32), page: (u32, u32)) -> Option<(f6
 fn round(value: f32) -> f64 {
     (f64::from(value) * 10.).round() / 10.
 }
+/// [`to_page`], a point outside the picture brought to its nearest edge: where a button pressed
+/// in the page is released when the mouse left it.
+pub fn to_page_edge(at: (f32, f32), size: (f32, f32), page: (u32, u32)) -> Option<(f64, f64)> {
+    let (width, height) = (page.0.max(1) as f32, page.1.max(1) as f32);
+    let scale = (size.0 / width).min(size.1 / height);
+    if scale <= 0. {
+        return None;
+    }
+    let (left, top) = (
+        (size.0 - width * scale) / 2.,
+        (size.1 - height * scale) / 2.,
+    );
+    let x = ((at.0 - left) / scale).clamp(0., width);
+    let y = ((at.1 - top) / scale).clamp(0., height);
+    Some((round(x), round(y)))
+}
+
 
 /// What a key pressed on the picture does in the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +420,11 @@ mod tests {
     }
 
     #[test]
+        // Released outside: at the nearest edge.
+        assert_eq!(
+            to_page_edge((-40., 500.), (900., 560.), (900, 560)),
+            Some((0., 500.))
+        );
     fn a_key_is_said_as_playwright_names_it() {
         let none = (false, false, false, false);
         assert_eq!(keyed("a", Some("a"), none), Some(Keyed::Type("a".into())));

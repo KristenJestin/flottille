@@ -42,7 +42,9 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::live_view::{Keyed, Live, LiveFrame, LiveNews, PageDialog, keyed, to_page, wheeled};
+use crate::live_view::{
+    Keyed, Live, LiveFrame, LiveNews, PageDialog, keyed, to_page, to_page_edge, wheeled,
+};
 use crate::session::{SessionPage, clock};
 
 /// The thumbnail's size in the rail: 16:9, as a page usually is.
@@ -224,11 +226,25 @@ struct Watching {
     focus: FocusHandle,
     /// A prompt's answer, typed.
     answer: Option<Entity<InputState>>,
+    /// The buttons pressed in the page and not yet released.
+    pressed: Vec<MouseButton>,
     /// The last dialog shown, drawn while it folds away.
     last_dialog: Option<(PageDialog, Option<Entity<InputState>>)>,
 }
 
 impl Watching {
+    /// The point `position` of the window, in the page, brought to its nearest edge.
+    fn at_edge(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
+        let drawn = self.drawn.get()?;
+        let frame = self.frame.as_ref()?;
+        let local = position - drawn.origin;
+        to_page_edge(
+            (f32::from(local.x), f32::from(local.y)),
+            (f32::from(drawn.size.width), f32::from(drawn.size.height)),
+            (frame.width, frame.height),
+        )
+    }
+
     /// The point `position` of the window, in the page, inside the picture.
     fn at(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
         let drawn = self.drawn.get()?;
@@ -433,6 +449,7 @@ impl BrowserList {
             moved_at: Instant::now(),
             focus: cx.focus_handle(),
             answer: None,
+            pressed: Vec::new(),
             last_dialog: None,
         });
     }
@@ -497,9 +514,21 @@ impl BrowserList {
             }
             watching.moved_at = Instant::now();
         }
-        let Some(at) = watching.at(position) else {
+        // A button pressed in the page is released there, wherever the mouse is now.
+        let at = match kind {
+            "up-out" if !watching.pressed.contains(&button) => return,
+            "up-out" => watching.at_edge(position),
+            _ => watching.at(position),
+        };
+        let Some(at) = at else {
             return;
         };
+        match kind {
+            "down" => watching.pressed.push(button),
+            "up" | "up-out" => watching.pressed.retain(|held| *held != button),
+            _ => {}
+        }
+        let kind = if kind == "up-out" { "up" } else { kind };
         let button = match button {
             MouseButton::Right => "right",
             MouseButton::Middle => "middle",
@@ -1043,6 +1072,15 @@ impl BrowserList {
                 })
                 .on_mouse_up(button, move |event, window, cx| {
                     up(event.position, event.click_count, window, cx);
+                })
+                .on_mouse_up_out(button, {
+                    let list = list.clone();
+                    move |event, _, cx| {
+                        list.update(cx, |list, _| {
+                            list.pointer("up-out", event.position, button, event.click_count)
+                        })
+                        .ok();
+                    }
                 });
         }
         let (moved, wheeled) = (list.clone(), list);
