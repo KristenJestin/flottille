@@ -3775,14 +3775,17 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     // Each node takes the most urgent mark under it, from the leaves up: the first in tree order
     // at the same urgency, its own before its children's. A session holds what its lasting
     // launches need of the user too.
+    // Where each agent is, not searched for each node: a tree may hold a thousand.
+    let index: HashMap<String, usize> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| Some((entry["agent"]["id"].as_str()?.to_owned(), at)))
+        .collect();
     for at in (0..out.len()).rev() {
-        let Some(under) = out[at]["under"].as_str().map(str::to_owned) else {
+        let Some(under) = out[at]["under"].as_str() else {
             continue;
         };
-        let Some(up) = out
-            .iter()
-            .position(|entry| entry["agent"]["id"] == under.as_str())
-        else {
+        let Some(&up) = index.get(under) else {
             continue;
         };
         let rank = |attention: &Value| {
