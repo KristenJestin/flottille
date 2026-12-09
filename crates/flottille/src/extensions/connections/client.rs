@@ -91,10 +91,6 @@ struct Server {
     vault: Mutex<Option<crate::display::Folder>>,
     /// What watches the sessions of its browser while the window has a card of it (#1691).
     watching: Mutex<Option<tokio::task::AbortHandle>>,
-    /// The version of the adapter's server that changed what the adapter relies on, and why it
-    /// does not start: kept on the connection's first browser's, for every browser of it, until
-    /// another version answers.
-    changed: Mutex<Option<(Option<String>, String)>>,
 }
 
 #[derive(Default)]
@@ -636,23 +632,26 @@ async fn start_holding(
         .pin
         .as_ref()
         .and_then(super::adapters::applying);
+    // The adapter's options are given to its server alone: another server's refused option is
+    // its own business.
+    let ours = pinned.is_some()
+        || matches!(&declaration.reach, Reach::Command(words)
+            if super::adapters::named_by(words).is_some());
+    let said = |why: String| match ours {
+        true => changed_options(why),
+        false => why,
+    };
     let running = start_with(daemon, declaration, session, pinned, headed, secret)
         .await
-        .map_err(changed_options)?;
+        .map_err(said)?;
     if let Some(why) = super::adapters::retired_refusal(None, Some(&running.listing.server)) {
         stop_running(running).await;
         return Err(why);
     }
-    let version = running.listing.server["version"]
-        .as_str()
-        .map(str::to_owned);
-    let changed = server_of(daemon, &declaration.name)
-        .changed
-        .lock()
-        .unwrap()
-        .clone()
-        .filter(|(at, _)| *at == version);
-    if let Some((_, why)) = changed {
+    let version = running.listing.server["version"].as_str();
+    if super::adapters::applying(&running.listing).is_some()
+        && let Some(why) = super::changed_at(daemon, &declaration.name, version)
+    {
         stop_running(running).await;
         return Err(why);
     }
@@ -668,7 +667,83 @@ async fn start_holding(
     stop_running(running).await;
     start_with(daemon, declaration, session, found, headed, secret)
         .await
-        .map_err(changed_options)
+        .map_err(said)
+}
+
+/// What the adapter relies on, judged on the browser `key` that `running` serves (`Looked`):
+/// with a screenshot of Flottille's own first when the browser `starts` (before any call reaches
+/// the page), which launches it and writes a file. Why it does not start, if it does not.
+async fn relied_on(
+    daemon: &Daemon,
+    adapter: &super::adapters::Adapter,
+    key: &str,
+    running: &Running,
+    starts: bool,
+) -> Option<String> {
+    let vault = vault_of(daemon, key).ok()?;
+    let output = super::adapters::output(vault.path());
+    let shot = match starts {
+        true => own_call(running, SHOT, json!({}))
+            .await
+            .filter(|said| said["isError"] != true)
+            .map(|said| text_of(&said)),
+        false => None,
+    };
+    let runtime = match running.display.as_ref() {
+        Some(shown) => shown
+            .env
+            .get(std::ffi::OsStr::new("XDG_RUNTIME_DIR"))
+            .map(std::path::PathBuf::from),
+        None => Some(super::adapters::runtime(vault.path())),
+    };
+    let mut confined = vec![vault.path()];
+    if let Some(shown) = running.display.as_ref() {
+        confined.push(shown.folder.path());
+    }
+    let browser_runs =
+        browser_state(daemon, key, running.leader).await == super::adapters::Session::Open;
+    adapter.changed_at_start(&super::adapters::Looked {
+        version: running.listing.server["version"].as_str(),
+        runtime: runtime.as_deref(),
+        output: &output,
+        confined,
+        leader: running.leader,
+        browser_runs,
+        shot: shot.as_deref(),
+    })
+}
+
+/// The screenshot of Flottille's own that launches a browser to check it.
+const SHOT: &str = "browser_take_screenshot";
+
+/// The server `turn` holds stopped, under that turn: the version it said.
+async fn stopped_in(server: &Server, turn: &mut Option<Running>) -> Option<String> {
+    let running = turn.take()?;
+    let version = running.listing.server["version"]
+        .as_str()
+        .map(str::to_owned);
+    *server.leader.lock().unwrap() = None;
+    stop_running(running).await;
+    version
+}
+
+/// A version that changed what its adapter relies on (`why`), its browser `key` stopped: kept on
+/// the connection for that `version`, so that it does not start again, and said on it. What the
+/// call answers.
+async fn changed_said(
+    daemon: &Arc<Daemon>,
+    name: &str,
+    key: &str,
+    version: Option<String>,
+    why: &str,
+    grant: &Grant,
+) -> String {
+    browser_closed(daemon, &server_of(daemon, key)).await;
+    super::remember_changed(daemon, name, version.as_deref(), why);
+    let said = not_started(why, |why| crate::mcp::masked(why, &grant.place));
+    *server_of(daemon, name).failing.lock().unwrap() = Some(said.clone());
+    super::changed_event(daemon, name, Some(&said));
+    format!("the connection {name} did not start: {why}")
 }
 
 /// `why`, a start's failure, as the adapter says it when its server refused one of the options
@@ -1480,12 +1555,18 @@ pub async fn call(
                 if switched {
                     switch_failed(daemon, name, session, "agent", &others);
                 }
+                // A version that changed what the adapter relies on is said whole to the agent:
+                // the issue to file is at its end.
+                let whole = super::adapters::is_changed(&why)
+                    .then(|| crate::mcp::masked(&why, &grant.place));
                 let why = not_started(&why, |why| crate::mcp::masked(why, &grant.place));
                 *server.failing.lock().unwrap() = Some(why.clone());
                 drop(turn);
                 super::changed_event(daemon, name, Some(&why));
-                if super::adapters::is_changed(&why) {
-                    return Outcome::Failed(format!("the connection {name} did not start: {why}"));
+                if let Some(whole) = whole {
+                    return Outcome::Failed(format!(
+                        "the connection {name} did not start: {whole}"
+                    ));
                 }
                 // Flottille's own refusal, before anything ran: no word of the server's.
                 if super::adapters::is_start_refusal(&why) {
@@ -1520,6 +1601,18 @@ pub async fn call(
         }
         keep(daemon, name, &server, &mut turn, running);
         super::changed_event(daemon, name, None);
+        // What the adapter relies on, checked before the first call reaches the page.
+        if let Some(adapter) = adapter
+            && let Some(running) = turn.as_ref()
+            && let Some(why) = relied_on(daemon, adapter, &key, running, true).await
+        {
+            let version = stopped_in(&server, &mut turn).await;
+            drop(turn);
+            if switched {
+                switch_failed(daemon, name, session, "agent", &others);
+            }
+            return Outcome::Failed(changed_said(daemon, name, &key, version, &why, grant).await);
+        }
     }
     let running = turn.as_ref().expect("started");
     if let Some(saved) = carried {
@@ -1613,45 +1706,16 @@ pub async fn call(
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
     }
-    // What the adapter relies on, checked once its browser started: a version that changed it
-    // is stopped, and does not start again.
+    // What the adapter relies on, checked again after the action: a version that changed it is
+    // stopped, and does not start again.
     if let Some(adapter) = adapter
         && action != super::adapters::CLOSE
         && let Some(running) = turn.as_ref()
+        && let Some(why) = relied_on(daemon, adapter, &key, running, false).await
     {
-        let version = running.listing.server["version"]
-            .as_str()
-            .map(str::to_owned);
-        let runtime = match running.display.as_ref() {
-            Some(shown) => shown
-                .env
-                .get(std::ffi::OsStr::new("XDG_RUNTIME_DIR"))
-                .map(std::path::PathBuf::from),
-            None => vault_of(daemon, &key)
-                .ok()
-                .map(|vault| super::adapters::runtime(vault.path())),
-        };
-        let runs =
-            browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
-        if let Some(why) = adapter.changed_at_start(
-            version.as_deref(),
-            runtime.as_deref(),
-            output.as_deref(),
-            runs,
-        ) {
-            if let Some(running) = turn.take() {
-                *server.leader.lock().unwrap() = None;
-                stop_running(running).await;
-            }
-            browser_closed(daemon, &server).await;
-            drop(turn);
-            let first = server_of(daemon, name);
-            *first.changed.lock().unwrap() = Some((version, why.clone()));
-            let said = not_started(&why, |why| crate::mcp::masked(why, &grant.place));
-            *first.failing.lock().unwrap() = Some(said.clone());
-            super::changed_event(daemon, name, Some(&said));
-            return Outcome::Failed(format!("the connection {name} did not start: {why}"));
-        }
+        let version = stopped_in(&server, &mut turn).await;
+        drop(turn);
+        return Outcome::Failed(changed_said(daemon, name, &key, version, &why, grant).await);
     }
     // What the window shows of the browser, looked at after each of the agent's actions (#1691):
     // once the agent has its answer, the turn kept for the look so that no other call meets it.
@@ -1768,13 +1832,32 @@ pub(super) async fn login(
         Ok(running) if super::changes(&pin, &running.listing).is_empty() => {
             keep(daemon, name, &server, &mut turn, running);
             let running = turn.as_ref().expect("kept");
-            loaded_state(running, &saved).await;
-            // The snapshot its click linked given inline, as every answer's is.
-            let output = vault_of(daemon, &key).map(|vault| super::adapters::output(vault.path()));
-            signed_in(running, login).await.map(|said| match &output {
-                Ok(output) => super::adapters::inlined(&said, output),
-                Err(_) => said,
-            })
+            // What the adapter relies on, checked before the secret is typed: a version that
+            // changed it never gets a signed-in browser.
+            let adapter = super::adapters::applying(&running.listing);
+            let changed = match adapter {
+                Some(adapter) => relied_on(daemon, adapter, &key, running, true).await,
+                None => None,
+            };
+            match changed {
+                Some(why) => {
+                    let version = stopped_in(&server, &mut turn).await;
+                    turn.released();
+                    Err(Failed::Failed(
+                        changed_said(daemon, name, &key, version, &why, grant).await,
+                    ))
+                }
+                None => {
+                    loaded_state(running, &saved).await;
+                    // The snapshot its click linked given inline, as every answer's is.
+                    let output =
+                        vault_of(daemon, &key).map(|vault| super::adapters::output(vault.path()));
+                    signed_in(running, login).await.map(|said| match &output {
+                        Ok(output) => super::adapters::inlined(&said, output),
+                        Err(_) => said,
+                    })
+                }
+            }
         }
         Ok(running) => {
             stop_running(running).await;

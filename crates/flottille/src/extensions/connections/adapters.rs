@@ -166,8 +166,11 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            the next browser_navigate without headed hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
-           browser_file_upload, browser_drop and browser_pdf_save are off, and no action takes \
-           a filename; a screenshot comes back as an image, and the snapshot after an action \
+           browser_file_upload, browser_drop and browser_pdf_save are off, as is any action whose \
+           name holds cookie, storage, eval, runcode, script, javascript, exec, code, tracing, \
+           trace, video, record, network, header, route, cdp, devtools, pdf, upload, download, \
+           save, file, har, permission, extension or install, and no action takes a filename, a \
+           path or a script; a screenshot comes back as an image, and the snapshot after an action \
            comes back in its answer. Every action takes session, Flottille's own argument: the name \
            of another browser of the connection, with its own profile and sign-ins, opened at \
            its first action (a second account, a second user); left out, the first browser.",
@@ -189,13 +192,136 @@ pub static AGENT_BROWSER: Retired = Retired {
 
 const RETIRED: &[&Retired] = &[&AGENT_BROWSER];
 
-/// What any action's name holding one of these words is, at any version (a later one's
-/// `browser_cookie_list`, `browser_run_code`, `browser_local_storage_get`…): one of the browser's
-/// cookies or its storage, which keep the sign-ins; a script run in the page or in the server; a
-/// trace or a PDF written to a file; the DevTools or a route, which read or rewrite the traffic;
-/// an install, which runs code of the network's.
-const LOCKED_WORDS: &[&str] = &[
-    "cookie", "storage", "evaluate", "run_code", "tracing", "pdf", "devtools", "route", "install",
+/// The words an action's name is kept off for, at any version (a later one's `browser_cookie_set`,
+/// `browser_run_code`, `browserEvaluate`…), each with why: the name compared in lower case, with
+/// no `_` nor `-` (`words_of`), so that camelCase and snake_case match alike.
+const LOCKED_WORDS: &[(&str, &str)] = &[
+    ("cookie", "the browser's cookies keep the user's sign-ins"),
+    ("storage", "the pages' storage keeps the user's sign-ins"),
+    (
+        "eval",
+        "it runs a script in the page or in the server, which no gate can judge",
+    ),
+    (
+        "runcode",
+        "it runs code in the page or in the server, which no gate can judge",
+    ),
+    (
+        "script",
+        "it runs a script in the page or in the server, which no gate can judge",
+    ),
+    (
+        "javascript",
+        "it runs a script in the page, which no gate can judge",
+    ),
+    (
+        "exec",
+        "it runs code in the page or in the server, which no gate can judge",
+    ),
+    (
+        "code",
+        "it runs code in the page or in the server, which no gate can judge",
+    ),
+    (
+        "tracing",
+        "a trace writes the page's traffic to a file, which no masking reaches",
+    ),
+    (
+        "trace",
+        "a trace writes the page's traffic to a file, which no masking reaches",
+    ),
+    (
+        "video",
+        "a video writes what the page showed to a file, which no masking reaches",
+    ),
+    (
+        "record",
+        "a recording writes what was typed in the page to a file",
+    ),
+    (
+        "network",
+        "a request's details hold its headers and body, cookies among them",
+    ),
+    (
+        "header",
+        "a request's headers hold its Authorization and its cookies",
+    ),
+    (
+        "route",
+        "a route reads or rewrites the page's traffic, its sign-ins among it",
+    ),
+    (
+        "cdp",
+        "the DevTools protocol drives the browser with no gate",
+    ),
+    ("devtools", "the DevTools drive the browser with no gate"),
+    (
+        "pdf",
+        "a PDF is written to a file by a path, which reaches the profile",
+    ),
+    (
+        "upload",
+        "it reads a file by its path, which reaches the browser's profile",
+    ),
+    ("download", "it writes a file Flottille does not choose"),
+    (
+        "save",
+        "it writes a file by a path, which reaches the browser's profile",
+    ),
+    (
+        "file",
+        "it reads or writes a file by its path, which reaches the browser's profile",
+    ),
+    (
+        "har",
+        "a HAR file holds every request's headers and body, cookies among them",
+    ),
+    (
+        "permission",
+        "a permission granted reaches the user's camera, location or clipboard",
+    ),
+    (
+        "extension",
+        "an extension runs code of its own in every page",
+    ),
+    ("install", "an install runs code of the network's"),
+];
+
+/// The word of [`LOCKED_WORDS`] that `action`'s name holds, with why, unless the action is one of
+/// [`NOT_BY_WORDS`].
+fn locking_word(action: &str) -> Option<(&'static str, &'static str)> {
+    if NOT_BY_WORDS.contains(&action) {
+        return None;
+    }
+    let name = words_of(action);
+    LOCKED_WORDS
+        .iter()
+        .find(|(word, _)| name.contains(word))
+        .copied()
+}
+
+/// The actions the words of [`LOCKED_WORDS`] leave to their own checks (#1738): the upload, which
+/// Flottille routes through its own.
+const NOT_BY_WORDS: &[&str] = &["browser_file_upload"];
+
+/// An action's name as [`LOCKED_WORDS`] are compared with it: lower case, without `_` nor `-`.
+fn words_of(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The arguments shaped like a file's path or a script, by their name as [`words_of`] gives it
+/// (`filename`, `outputPath`, `initScript`…): refused on every action.
+const SHAPED_ARGUMENTS: &[&str] = &[
+    "filename",
+    "path",
+    "paths",
+    "function",
+    "code",
+    "expression",
+    "script",
 ];
 
 pub(super) const LOGIN: &str = "login";
@@ -394,7 +520,13 @@ impl Adapter {
 
     /// What the review says of its server at `version`, and of `unknown`, the actions of the
     /// server's it does not know: a newer version than it was tested on is a line, not a refusal.
-    pub fn said_of(&self, version: Option<&str>, unknown: &[&str]) -> Vec<String> {
+    /// `widened` are the known actions that take new arguments, each with them.
+    pub fn said_of(
+        &self,
+        version: Option<&str>,
+        unknown: &[&str],
+        widened: &[String],
+    ) -> Vec<String> {
         let mut said = Vec::new();
         if let Some(version) = version.filter(|version| self.newer_than_tested(version)) {
             said.push(format!(
@@ -408,6 +540,13 @@ impl Adapter {
                 "Flottille's adapter does not know {}, which this version adds: off until the \
                  user turns it on",
                 unknown.join(", ")
+            ));
+        }
+        if !widened.is_empty() {
+            said.push(format!(
+                "{} take new arguments, which Flottille's adapter does not know: off until the \
+                 user turns them on",
+                widened.join(", ")
             ));
         }
         said
@@ -443,42 +582,78 @@ impl Adapter {
         ))
     }
 
-    /// Why what the browser left after an action says that its version changed what the adapter
-    /// relies on: with the browser running, no socket in `runtime`, the runtime folder it was
-    /// given, where the confinement expects it; or a snapshot left in `output`, the output folder,
-    /// that its answer did not link as the adapter reads it (removed, so a later version starts
-    /// afresh). `None` when all is as the adapter expects.
-    pub fn changed_at_start(
-        &self,
-        version: Option<&str>,
-        runtime: Option<&Path>,
-        output: Option<&Path>,
-        browser_runs: bool,
-    ) -> Option<String> {
-        if let Some(output) = output
-            && left_snapshots(output)
+    /// Why what the daemon saw of a browser of the adapter's (`looked`) says that its version
+    /// changed what the adapter relies on, `None` when all is as the adapter expects:
+    /// - the files of a screenshot of Flottille's own, at the browser's start, are not in the
+    ///   output folder it gave the server (`--output-dir`);
+    /// - a snapshot is left in the output folder that the answer did not link as the adapter reads
+    ///   it (removed, so a later version starts afresh);
+    /// - a process of the server's (Chrome among them) holds a Unix socket bound outside the
+    ///   folders Flottille confines it to;
+    /// - the browser runs with no socket under the runtime folder it was given, where the
+    ///   confinement expects it.
+    pub fn changed_at_start(&self, looked: &Looked) -> Option<String> {
+        let changed = |what: String| Some(self.changed_since(looked.version, &what));
+        if let Some(shot) = looked.shot {
+            for (_, target) in shot.lines().filter_map(linked) {
+                let name = Path::new(target).file_name().unwrap_or_default();
+                let file = looked.output.join(name);
+                match std::fs::symlink_metadata(&file).is_ok_and(|kind| kind.is_file()) {
+                    true => {
+                        let _ = std::fs::remove_file(&file);
+                    }
+                    false => {
+                        return changed(
+                            "it writes its files elsewhere than the output folder Flottille \
+                             gives it (--output-dir)"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+        if left_snapshots(looked.output) {
+            return changed(
+                "Flottille cannot read the snapshot it writes after an action".to_owned(),
+            );
+        }
+        if let Some(leader) = looked.leader
+            && let Some(socket) = socket_outside(leader, &looked.confined)
         {
-            return Some(self.changed_since(
-                version,
-                "Flottille cannot read the snapshot it writes after an action",
+            return changed(format!(
+                "it binds a socket outside the folders Flottille confines it to ({socket})"
             ));
         }
-        if browser_runs
-            && let Some(runtime) = runtime
+        if looked.browser_runs
+            && let Some(runtime) = looked.runtime
             && !holds_a_socket(&runtime.join("playwright"), 4)
         {
-            return Some(self.changed_since(
-                version,
+            return changed(
                 "its browser's socket is not where Flottille confines it \
-                 ($XDG_RUNTIME_DIR/playwright)",
-            ));
+                 ($XDG_RUNTIME_DIR/playwright)"
+                    .to_owned(),
+            );
         }
         None
     }
 
     /// Whether no setting turns `action` on while it applies.
     pub fn locks(&self, action: &str) -> bool {
-        self.locked.contains(&action) || LOCKED_WORDS.iter().any(|word| action.contains(word))
+        self.locked.contains(&action) || locking_word(action).is_some()
+    }
+
+    /// Why no setting turns `action` on, if none does: the word of its name that locks it, or
+    /// its list's reason.
+    pub fn locked_reason(&self, action: &str) -> Option<String> {
+        match locking_word(action) {
+            Some((word, why)) => Some(format!(
+                "its name holds {word}, which Flottille's adapter keeps off at any version: {why}"
+            )),
+            None => self
+                .locked
+                .contains(&action)
+                .then(|| self.locked_why.to_owned()),
+        }
     }
 
     /// Whether `action` is in one of its lists: one it was checked on.
@@ -574,25 +749,45 @@ impl Adapter {
 
     /// Why a call of `action` with `arguments` is refused: a file's name, which the server would
     /// write or read by its path (`file_arguments`).
+    /// On every action, at any version: an argument shaped like a file's path or a script
+    /// ([`SHAPED_ARGUMENTS`]), which no gate can judge.
     pub fn refuses_files(&self, action: &str, arguments: &Value) -> Option<String> {
         let files = self
             .file_arguments
             .iter()
             .find(|(name, _)| *name == action)
             .map_or(&[][..], |(_, files)| *files);
-        let given = files.iter().find(|name| arguments.get(**name).is_some())?;
+        if let Some(given) = files.iter().find(|name| arguments.get(**name).is_some()) {
+            return Some(format!(
+                "{action} takes no {given} while Flottille's adapter applies: the server would \
+                 write a file Flottille does not choose, where the browser's profile keeps the \
+                 user's sign-ins; call it without {given}, and its answer comes back in the call's"
+            ));
+        }
+        let given = arguments.as_object()?.keys().find(|name| {
+            let name = words_of(name);
+            SHAPED_ARGUMENTS
+                .iter()
+                .any(|shaped| name == *shaped || name.ends_with(shaped))
+        })?;
         Some(format!(
-            "{action} takes no {given} while Flottille's adapter applies: the server would write \
-             a file Flottille does not choose, where the browser's profile keeps the user's \
-             sign-ins; call it without {given}, and its answer comes back in the call's"
+            "{action} takes no {given} while Flottille's adapter applies: an argument that names \
+             a file's path or holds a script reaches the browser's profile or runs where no gate \
+             judges it; call it without {given}"
         ))
     }
 
     /// What it changes, a sentence each, as the review says it.
     pub fn changed(&self, config: &Path) -> Vec<String> {
         let mut said = vec![format!(
-            "{} are off and stay off, as is any action of the browser's cookies or storage: {}",
+            "{} are off and stay off, as is any action whose name holds one of {} (in any case, \
+             with or without _ or -): {}",
             self.locked.join(", "),
+            LOCKED_WORDS
+                .iter()
+                .map(|(word, _)| *word)
+                .collect::<Vec<_>>()
+                .join(", "),
             self.locked_why
         )];
         said.push(
@@ -1025,6 +1220,68 @@ const OWN_OPTIONS: [&str; 5] = [
 /// Whether `why` says that a version changed what the adapter relies on.
 pub fn is_changed(why: &str) -> bool {
     why.contains(CHANGED)
+}
+
+/// What the daemon saw of a browser of the adapter's, which [`Adapter::changed_at_start`] judges.
+pub struct Looked<'a> {
+    /// The version its server said.
+    pub version: Option<&'a str>,
+    /// The runtime folder its server was given.
+    pub runtime: Option<&'a Path>,
+    /// The output folder its server was given.
+    pub output: &'a Path,
+    /// The folders its sockets may be bound in: its vault folder, its display folder.
+    pub confined: Vec<&'a Path>,
+    /// The leader of its server's processes.
+    pub leader: Option<u32>,
+    pub browser_runs: bool,
+    /// The text of a screenshot of Flottille's own taken as the browser started.
+    pub shot: Option<&'a str>,
+}
+
+/// The first Unix socket bound outside `confined` that a process of `leader`'s (itself or a
+/// descendant) holds, by its path: the processes' own descriptors, never a socket's presence
+/// alone. An abstract socket (`@…`) is in no folder, and an unnamed one is a connection's end.
+fn socket_outside(leader: u32, confined: &[&Path]) -> Option<String> {
+    let mut held = std::collections::HashSet::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if !descends(pid, leader) {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(target) = std::fs::read_link(fd.path())
+                && let Some(inode) = target
+                    .to_str()
+                    .and_then(|target| target.strip_prefix("socket:["))
+                    .and_then(|rest| rest.strip_suffix(']'))
+            {
+                held.insert(inode.to_owned());
+            }
+        }
+    }
+    let table = std::fs::read_to_string("/proc/net/unix").ok()?;
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (inode, path) = (fields.get(6)?, fields.get(7)?);
+        if !held.contains(*inode) || path.starts_with('@') {
+            return None;
+        }
+        let inside = Path::new(path).is_absolute()
+            && confined
+                .iter()
+                .any(|folder| Path::new(path).starts_with(folder));
+        (!inside).then(|| (*path).to_owned())
+    })
 }
 
 /// Whether `folder`, or one of its folders down to `depth`, holds a Unix socket, never through a
@@ -2439,12 +2696,73 @@ mod tests {
             "browser_route",
             "browser_unroute",
             "browser_install",
+            // In any case, with or without _ or -.
+            "browser_eval",
+            "browser_execute",
+            "browser_run_script",
+            "browser_run_javascript",
+            "browser_add_init_script",
+            "browser_console_exec",
+            "browser_trace_start",
+            "browser_video_start",
+            "browser_download",
+            "browser_save_as",
+            "browser_network_intercept",
+            "browser_set_extra_http_headers",
+            "browser_grant_permissions",
+            "browserEvaluate",
+            "browser_runCode",
+            "browser-run-code",
+            "browser_record_har",
+            "browser_load_extension",
+            "browser_cdp_send",
+            "browser_file_chooser",
+            "browser_upload_file",
         ] {
             assert!(PLAYWRIGHT.locks(action), "{action}");
+            let why = PLAYWRIGHT.locked_reason(action).expect("a reason");
+            let (word, _) = locking_word(action).expect("a word");
+            assert!(why.contains(&format!("holds {word}")), "{action}: {why}");
         }
         for action in PLAYWRIGHT.others {
             assert!(!PLAYWRIGHT.locks(action), "{action}");
         }
+        // The upload goes through its own checks (#1738): its list locks it here, no word.
+        assert!(locking_word("browser_file_upload").is_none());
+        assert!(PLAYWRIGHT.locks("browser_file_upload"));
+    }
+
+    #[test]
+    fn every_locking_word_is_named_to_the_review_and_to_the_agent() {
+        let review = PLAYWRIGHT.changed(Path::new("/run/vault/browser/config.json"));
+        for (word, _) in LOCKED_WORDS {
+            assert!(review[0].contains(word), "{word}: {}", review[0]);
+            assert!(PLAYWRIGHT.line.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn an_argument_shaped_like_a_path_or_a_script_is_refused_on_every_action() {
+        for (action, argument) in [
+            ("browser_click", "filename"),
+            ("browser_wait_for", "path"),
+            ("browser_type", "outputPath"),
+            ("browser_find", "function"),
+            ("browser_hover", "code"),
+            ("browser_wait_for", "expression"),
+            ("browser_tabs", "initScript"),
+            ("browser_annotate", "script"),
+        ] {
+            let said = PLAYWRIGHT
+                .refuses_files(action, &json!({argument: "x"}))
+                .unwrap_or_else(|| panic!("{action} {argument}"));
+            assert!(said.contains(argument), "{said}");
+        }
+        assert!(
+            PLAYWRIGHT
+                .refuses_files("browser_type", &json!({"text": "hello", "target": "e1"}))
+                .is_none()
+        );
     }
 
     #[test]
@@ -2456,7 +2774,10 @@ mod tests {
         ] {
             let said = retired_refusal(Some(&words(line)), None).expect("refused");
             assert!(is_start_refusal(&said), "{said}");
-            assert!(said.contains("npm install --global @playwright/mcp;"), "{said}");
+            assert!(
+                said.contains("npm install --global @playwright/mcp;"),
+                "{said}"
+            );
             assert!(!said.contains("@0.0.86"), "{said}");
         }
         assert!(retired_refusal(Some(&words(&["playwright-mcp"])), None).is_none());

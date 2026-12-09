@@ -1493,16 +1493,28 @@ checked rather than trusted:
 
 - an action is locked by what it is, at any version (below), and one it does not know comes in
   off: a version that adds one is cut off until the user reviewed it, and the review says
-  `Flottille's adapter does not know <action>`;
+  `Flottille's adapter does not know <action>`. A known action whose schema takes new arguments
+  is off the same way until the user turns it on (the review names them), and an argument shaped
+  like a file's path or a script (`filename`, `path`, `function`, `code`, `expression`, `script`,
+  or a name ending so, in any case) is refused on every action;
 - the options Flottille starts it with (`--config`, `--user-data-dir`, `--output-dir`,
-  `--no-webmcp`, `--headless`): a server that refuses one (`unknown option`) does not start;
-- once its browser runs, after each of the agent's actions, its socket is under the runtime
-  folder Flottille gave it (`$XDG_RUNTIME_DIR/playwright`), and no snapshot of that action is left
-  in the output folder unread (its answer linked it as Flottille reads it, below).
+  `--no-webmcp`, `--headless`): a Playwright server that refuses one (`unknown option`) does not
+  start (another server's refusal keeps its own words);
+- as its server starts, before the first call of the agent's, or a login, reaches the page:
+  Flottille takes a screenshot of its own (`browser_take_screenshot`, which launches the browser
+  and writes a file) and checks that the file is in the output folder it gave the server
+  (`--output-dir`), that no process of the server's (Chrome among them) holds a Unix socket bound
+  outside the connection's vault and display folders (read from the processes' own descriptors and
+  `/proc/net/unix`; an abstract socket is in no folder), and that the browser's socket is under the
+  runtime folder Flottille gave it (`$XDG_RUNTIME_DIR/playwright`). The sockets are checked again
+  after each of the agent's actions, and so is the snapshot: none of that action left in the
+  output folder unread (its answer linked it as Flottille reads it, below).
 
-A version that fails one is stopped and does not start again until another version answers: the
-review, the connection's list and the agent's call say what changed, the version, the one
-Flottille was tested on, and that an issue should be filed. Each bump of the tested version is a
+A version that fails one is stopped, no call of the agent's reaching its page and no secret typed,
+and does not start again until another version answers, the user accepts a review or turns the
+connection off and on: kept in the store, so a daemon started again never runs it. The review, the
+connection's list and the agent's call say what changed, the version, the one Flottille was tested
+on, and that an issue should be filed. Each bump of the tested version is a
 pull request that checks those three again. It replaced agent-browser,
 whose Chrome listened on two TCP ports no token guards (its DevTools and its stream), which only a
 network namespace of its own (passt's `pasta`) kept from the runs, and which broke the
@@ -1563,10 +1575,14 @@ the browser itself.
   literal value alone, and its base64 came back, measured), `browser_network_requests` and
   `browser_network_request` (headers and bodies), `browser_file_upload`, `browser_drop` and
   `browser_pdf_save` (a file by its path, which reaches the profile), tracing, videos and
-  recordings, and any action whose name holds `cookie`, `storage`, `evaluate`, `run_code`,
-  `tracing`, `pdf`, `devtools`, `route` or `install` (a later version's `browser_run_code`,
-  `browser_cookie_set`, `browser_local_storage_get`…) are **off and stay off**, never listed to
-  the agent. A `filename` of
+  recordings, and any action whose name, in lower case and without `_` nor `-` (so camelCase
+  too), holds `cookie`, `storage`, `eval`, `runcode`, `script`, `javascript`, `exec`, `code`,
+  `tracing`, `trace`, `video`, `record`, `network`, `header`, `route`, `cdp`, `devtools`, `pdf`,
+  `upload`, `download`, `save`, `file`, `har`, `permission`, `extension` or `install` (a later
+  version's `browser_run_code`, `browserEvaluate`, `browser_set_extra_http_headers`…) are **off
+  and stay off**, never listed to the agent; the review says, for each, the word that locks it.
+  The upload (`browser_file_upload`) is locked by its name alone, not by these words, for the
+  checks of its own it gets (#1738). A `filename` of
   `browser_snapshot`, `browser_take_screenshot`, `browser_console_messages` or `browser_find` is
   refused (the answer comes back in the call's). A `url` of any action must be `http` or `https`
   with a host. An action it does not know (a later version's, or one of `--caps`, which the
