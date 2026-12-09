@@ -1,30 +1,29 @@
 //! The rail's Subscriptions section: what the session's agents wait for outside Flottille (the
 //! next event of a pull request or a ticket, `docs/design.md` §5.6): the pull request or the
-//! ticket, the events, since when
-//! and until when (`until merged or closed`, or the deadline the agent gave), a run the agent
-//! started and follows (`Run #43 of api`, since when), or a wake
-//! the agent asked for and when it is due, each with a Cancel that the daemon carries out (`subscription.cancel`). Nothing
-//! is drawn while the session waits for nothing; a row unfolds when a subscription opens and folds
-//! away when it ends, whatever ended it.
+//! ticket, a run the agent started and follows (`Run #43 of api`), or a wake the agent asked for,
+//! each on one line with a Cancel that the daemon carries out (`subscription.cancel`); the events,
+//! since when and until when (`until merged or closed`, or the deadline the agent gave) are in the
+//! line's tooltip. They are the agents' business more than the user's: the section is folded at
+//! first under its heading and its count, and its list stops at [`RAIL_LIST_MAX`] and scrolls
+//! inside, so the sections under it stay in sight (#1640). Nothing is drawn while the session waits for
+//! nothing; a row unfolds when a subscription opens and folds away when it ends, whatever ended it.
 
 use std::time::Duration;
 
 use flottille_core::subscription::NO_DEADLINE;
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Palette, Type, changing, icon, palette, presence, presence_of,
-    space,
+    Button, Group, Icon, Item, Listing, Palette, ScrollArea, Type, changing, icon, palette,
+    presence, presence_of, space, tipped,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::project::repository_label;
-use crate::runs::rail_label;
-use crate::session::{SessionPage, clock, said_at};
+use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, clock, said_at};
 use crate::shell::now_ms;
 
 /// A subscription of the session, as `subscription.list` gives it.
@@ -134,6 +133,15 @@ impl SubscriptionRow {
         (!self.waits.is_empty()).then(|| format!("Waits for you: {}", self.waits.join("; ")))
     }
 
+    /// What its tooltip says: the events waited for, since when and until when; when it is due
+    /// for a wake.
+    pub fn details(&self, now: u64) -> String {
+        match self.wake {
+            true => self.times(now),
+            false => format!("{} · {}", self.events.join(", "), self.times(now)),
+        }
+    }
+
     /// Whether its time left is drawn, and drawn again as it passes.
     fn timed(&self) -> bool {
         !self.following && self.until.is_none()
@@ -176,6 +184,10 @@ pub struct SubscriptionList {
     error: Option<SharedString>,
     /// Draws the time left again each half minute, while a subscription is open.
     ticker: Option<Task<()>>,
+    /// Whether the user unfolded the section, as the rail's other folds are kept: with the page.
+    open: bool,
+    /// How far the list is scrolled within its height.
+    scroll: ScrollHandle,
 }
 
 impl SubscriptionList {
@@ -186,6 +198,8 @@ impl SubscriptionList {
             list: Listing::default(),
             error: None,
             ticker: None,
+            open: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -227,22 +241,18 @@ impl SubscriptionList {
         cx.notify();
     }
 
-    /// One subscription: its pull request, the events waited for, since when and until when, and
-    /// its Cancel.
-    fn row(&self, row: &SubscriptionRow, now: u64, p: Palette) -> AnyElement {
+    /// One subscription on one line: its icon, its title and its Cancel, the events waited for,
+    /// since when and until when in the title's tooltip. What its followed session waits for the
+    /// user, and a pause, unfold under the line.
+    fn row(
+        &self,
+        row: &SubscriptionRow,
+        now: u64,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let id = |part: &str| ElementId::Name(format!("subscription-{part}-{}", row.id).into());
-        let line = |id: ElementId, text: String| {
-            div()
-                .id(id)
-                .text_size(px(11.5))
-                .text_color(p.faint)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .aria_label(SharedString::from(text.clone()))
-                .child(SharedString::from(text))
-                .test_support()
-        };
         let paused = presence(
             id("paused-block"),
             row.following && row.paused,
@@ -302,52 +312,53 @@ impl SubscriptionList {
                     .ok();
             })
         };
+        let title = div()
+            .id(id("pull"))
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.))
+            .medium()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .aria_label(SharedString::from(row.pull.clone()))
+            .child(SharedString::from(row.pull.clone()));
+        let title = tipped(title, row.details(now), RAIL_LINE, window, cx);
         div()
-            .id(id("row"))
             .flex()
-            .items_start()
-            .gap(space::SM)
-            .p(space::SM)
+            .flex_col()
             .child(
                 div()
-                    .flex_none()
-                    .h(px(18.))
+                    .id(id("row"))
+                    .h(px(RAIL_LINE))
                     .flex()
                     .items_center()
-                    .child(icon(Icon::Clock).size(px(14.)).text_color(p.faint)),
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .child(
+                        icon(Icon::Clock)
+                            .flex_none()
+                            .size(px(14.))
+                            .text_color(p.faint),
+                    )
+                    .child(title)
+                    .child(cancel)
+                    .test_support(),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .px(space::SM)
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .id(id("pull"))
-                            .text_size(px(13.))
-                            .medium()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .aria_label(SharedString::from(row.pull.clone()))
-                            .child(SharedString::from(row.pull.clone()))
-                            .test_support(),
-                    )
-                    .when(!row.wake, |d| {
-                        d.child(line(id("events"), row.events.join(", ")))
-                    })
-                    .child(line(id("times"), row.times(now)))
                     .child(waits)
                     .child(paused),
             )
-            .child(cancel)
             .into_any_element()
     }
 }
 
 impl Render for SubscriptionList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries: Vec<(String, SubscriptionRow)> = self
             .rows
             .iter()
@@ -372,7 +383,7 @@ impl Render for SubscriptionList {
         let rows: Vec<AnyElement> = listed
             .into_iter()
             .map(|(key, row, placement)| {
-                let content = self.row(&row, now, p);
+                let content = self.row(&row, now, p, window, cx);
                 Item::new(
                     ElementId::Name(format!("subscription-item-{key}").into()),
                     placement,
@@ -381,6 +392,9 @@ impl Render for SubscriptionList {
                 .into_any_element()
             })
             .collect();
+        // What is open now: a row that ended is no longer counted while it folds away.
+        let count = self.rows.len();
+        let this = cx.entity().downgrade();
         let section = div()
             .id("rail-subscriptions")
             .flex()
@@ -390,13 +404,22 @@ impl Render for SubscriptionList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-subscriptions-title")
-                    .aria_label("Subscriptions")
-                    .child(rail_label("Subscriptions", None, cx))
-                    .test_support(),
+                Group::new("rail-subscriptions-heading", "Subscriptions", count)
+                    // As tall as the rail's other headings (`rail_section`).
+                    .header_height(px(32.))
+                    .open(self.open)
+                    .on_toggle(move |open, _, cx| {
+                        this.update(cx, |list, cx| {
+                            list.open = open;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .child(
+                        ScrollArea::new("rail-subscriptions-list", &self.scroll, px(RAIL_LIST_MAX))
+                            .children(rows),
+                    ),
             )
-            .children(rows)
             .child(presence_of(
                 "rail-subscriptions-error-block",
                 self.error.clone(),

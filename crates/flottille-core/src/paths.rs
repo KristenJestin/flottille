@@ -68,6 +68,12 @@ impl Paths {
         self.runtime.join("daemon.lock")
     }
 
+    /// There, with its pid, while the daemon migrates its store before it listens: a client
+    /// waits for it rather than give up (`docs/cli.md`).
+    pub fn updating(&self) -> PathBuf {
+        self.runtime.join("daemon.updating")
+    }
+
     /// The sessions the daemon started, one a line (`<pid> <start time>`): those of its runs,
     /// setup steps and probes, which `daemon stop` ends with it, and no other session it was
     /// handed as their subreaper.

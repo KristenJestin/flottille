@@ -369,6 +369,7 @@ pub fn verdict(
             base: 0,
             class: gate::Class::Judge,
             kind: Kind::Call,
+            pin: None,
         })
     };
     match asked(args) {
@@ -935,7 +936,11 @@ pub async fn web(
                             Err(error) => Outcome::Failed(error.to_string()),
                         }
                     }
-                    None => text_of(&net, page).await,
+                    None => {
+                        let env = std::env::vars_os().collect();
+                        let secrets = secrets::Secrets::new(&env, &grant.place.secret_values());
+                        text_of(&net, page, &secrets).await
+                    }
                 },
             }
         }
@@ -1145,7 +1150,10 @@ impl From<Missed> for Outcome {
 async fn read(net: &Net, url: Url) -> Outcome {
     match fetched(net, url).await {
         Err(outcome) => outcome,
-        Ok(page) => text_of(net, page).await,
+        Ok(page) => {
+            let secrets = secrets::Secrets::new(&Default::default(), &[]);
+            text_of(net, page, &secrets).await
+        }
     }
 }
 
@@ -1162,7 +1170,7 @@ async fn fetched(net: &Net, url: Url) -> Result<Page, Outcome> {
 }
 
 /// A page that is not an image, read as text.
-async fn text_of(net: &Net, page: Page) -> Outcome {
+async fn text_of(net: &Net, page: Page, secrets: &secrets::Secrets) -> Outcome {
     let read = match kind_of(&page) {
         Ok(Body::Text) => Ok(Extracted {
             title: None,
@@ -1177,7 +1185,9 @@ async fn text_of(net: &Net, page: Page) -> Outcome {
         Err(why) => Err(why),
     };
     match read {
-        Ok(read) => {
+        Ok(mut read) => {
+            // Masked whole before it is cut.
+            read.text = secrets.mask(&read.text);
             // What the page holds is the web's: its links pass as links, never free, and only
             // those of the text the agent is given.
             shown(&cut_at(&read.text, TEXT_CHARS), Source::Link);

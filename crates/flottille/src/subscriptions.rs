@@ -169,6 +169,23 @@ pub fn all(daemon: &Daemon) -> Vec<Subscription> {
     daemon.read(Store::subscriptions).unwrap_or_default()
 }
 
+/// Whether one of `subscriptions` waits for events of `item`: the author of a change is read for
+/// those alone (`who`).
+pub fn watches(subscriptions: &[Subscription], item: &flottille_core::item::Item) -> bool {
+    subscriptions.iter().any(|s| {
+        let target = &s.target;
+        let of_item = target["project"] == item.project && target["repository"] == item.repository;
+        match (s.source.as_str(), item.kind.as_str()) {
+            ("forge", "pull") => {
+                of_item
+                    && target["number"].as_u64().map(|n| n.to_string()) == Some(item.key.clone())
+            }
+            (TICKETS, "ticket") => of_item && target["key"] == item.key.as_str(),
+            _ => false,
+        }
+    })
+}
+
 /// The agent leads the session it started: it is woken at each end of a turn of it, and when it
 /// ends, until it unsubscribes, the session or the agent ends, or the following pauses for the
 /// user's absence (`docs/tools.md`, "Following a session").
@@ -259,10 +276,10 @@ pub fn paused(daemon: &Daemon, starter: &str, session: &str) -> bool {
         .any(|s| s.seen["paused"] == true)
 }
 
-/// The two sessions of a following wrote to each other once more (`session_send`, from either;
-/// `answered` when the session wrote to its starter, said by when): at the fiftieth with no message
-/// of the user's in either, the following pauses and the user's inbox says so.
-pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: bool) {
+/// The two sessions of a following wrote to each other once more (`session_send`, from either):
+/// at the fiftieth with no message of the user's in either, the following pauses and the user's
+/// inbox says so.
+pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str) {
     let _counting = COUNTING.lock().unwrap();
     let Some(subscription) = following(daemon, starter, Some(session)).pop() else {
         return;
@@ -270,14 +287,10 @@ pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: b
     let count = subscription.seen["exchanges"].as_u64().unwrap_or(0) + 1;
     let paused = subscription.seen["paused"] == true;
     let pausing = !paused && count >= EXCHANGES;
-    let answered = match answered {
-        true => json!(now_ms()),
-        false => subscription.seen["answered"].clone(),
-    };
     store_seen(
         daemon,
         &subscription,
-        json!({"exchanges": count, "paused": paused || pausing, "answered": answered}),
+        json!({"exchanges": count, "paused": paused || pausing}),
     );
     if pausing {
         // A session led on another machine: its questions go to the user there meanwhile.
@@ -292,7 +305,8 @@ pub fn exchanged(daemon: &Arc<Daemon>, starter: &str, session: &str, answered: b
 }
 
 /// The user wrote to a session: the count of the followings it is in (as the followed, or as the
-/// starter) starts again, and a paused one resumes.
+/// starter) starts again, and a paused one resumes. A session led from another machine has its
+/// following there: that machine is told, and does the same.
 pub fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
     let _counting = COUNTING.lock().unwrap();
     for subscription in all(daemon)
@@ -301,6 +315,7 @@ pub fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
     {
         reset(daemon, &subscription);
     }
+    crate::across::user_wrote(daemon, agent);
 }
 
 /// The count of the following starts again and, paused, it resumes: `session.following_resumed`.
@@ -309,11 +324,10 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
     if !paused && subscription.seen["exchanges"].as_u64().unwrap_or(0) == 0 {
         return;
     }
-    let answered = subscription.seen["answered"].clone();
     store_seen(
         daemon,
         subscription,
-        json!({"exchanges": 0, "paused": false, "answered": answered}),
+        json!({"exchanges": 0, "paused": false}),
     );
     if paused {
         if let (true, Some(session)) = (
@@ -331,11 +345,21 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
 
 /// A turn of the session ended with `stop_reason`: the agents that lead it are woken, once each,
 /// with why (it asked, it reported, it failed, or none) and the last message of that turn, cut
-/// and said. A paused following wakes nobody, nor one whose session wrote to its pilot in the
-/// turn: that message woke it already. A turn cancelled to take a queued delivery wakes nobody:
-/// the turn that takes it does.
+/// and said. A paused following wakes nobody, nor one whose session ended a plain turn on a
+/// message to its pilot: that message woke it already. A turn cancelled to take a queued delivery
+/// wakes nobody: the turn that takes it does, with the questions it asked.
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     if stop_reason == "cancelled" && queued_for(daemon, &session.id) {
+        return;
+    }
+    let leads: Vec<Subscription> = followers(daemon, &session.id)
+        .into_iter()
+        .filter(|s| s.seen["paused"] != true)
+        .collect();
+    // A session an agent of another machine leads tells it there, while that agent follows it.
+    let remote =
+        crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session);
+    if leads.is_empty() && !remote {
         return;
     }
     let last_of = |name: &str| {
@@ -346,38 +370,80 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             .unwrap_or((0, 0))
     };
     let seq_of = |name: &str| last_of(name).0;
-    let (prompted, prompted_at) = last_of("agent.prompted");
-    let asked = seq_of("agent.asked") > prompted;
+    let prompted = seq_of("agent.prompted");
+    let before = daemon.read(|store| store.last_seq()).unwrap_or(0);
+    // The questions to its pilot that still wait and no wake said yet: those of this turn, and
+    // those of a turn that ended without a wake (one cancelled to take a delivery).
+    let told = told_up_to(daemon, &session.id);
+    let questions: Vec<Value> = crate::tree::unanswered_to(daemon, &session.id, "pilot")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|question| {
+            let seq = question["seq"].as_u64().unwrap_or(0);
+            seq > told && seq <= before
+        })
+        .collect();
+    let asked = seq_of("agent.asked") > prompted || !questions.is_empty();
     let reported = !asked && seq_of("agent.reported") > prompted;
-    // What the turn asked of the user: each request is said once, in the turn that made it.
+    // What waits for the user and was not said yet, its tree's included: each request once, in
+    // the first wake after it reached the user, whatever ended the turns between (one cancelled
+    // to take a delivery, one cut by the process's death, wake no one). The tree is read in
+    // several reads while it runs: only what was given to the user before them is said now, all of
+    // which they see if it still waits; what came during them is said by the next wake.
+    let said = said_up_to(daemon, &session.id);
     let requests: Vec<UserRequest> = waiting_for_the_user(daemon, &session.id)
         .into_iter()
-        .filter(|request| request.at >= prompted_at)
+        .filter(|request| request.seq > said && request.seq <= before)
         .collect();
     let plain = !asked && !reported && requests.is_empty();
     let user_spoke = followed_the_user(daemon, &session.id);
-    let woken: Vec<Subscription> = followers(daemon, &session.id)
+    // The last call of the turn: a plain turn whose last call wrote to the pilot woke it with that
+    // message. One that went on after it (a question, a report, more work) still wakes it (#1540).
+    let last_call = daemon
+        .read(|store| store.last_agent_events(&session.id, "agent.tool_served", 1))
+        .ok()
+        .and_then(|events| events.into_iter().next())
+        .filter(|event| event.seq > prompted);
+    // Any pilot, of this machine or of another, named by its agent id only, so the recorded
+    // argument says whom: one rule for both (docs/remote.md, "Machines are one").
+    let woken_already = |pilot: &str| {
+        plain
+            && last_call.as_ref().is_some_and(|call| {
+                call.data["tool"] == "session_send"
+                    && call.data["outcome"] == "ok"
+                    && call.data["arguments"]["session"] == pilot
+            })
+    };
+    let woken: Vec<Subscription> = leads
         .into_iter()
-        .filter(|s| s.seen["paused"] != true)
-        // A message to the pilot woke it already, but did not say what waits for the user.
-        .filter(|s| {
-            !requests.is_empty()
-                || s.seen["answered"]
-                    .as_u64()
-                    .is_none_or(|at| at < prompted_at)
-        })
+        .filter(|s| !woken_already(&s.agent))
         .collect();
-    // A session an agent of another machine leads tells it there, while that agent follows it.
-    let remote =
-        crate::across::remote_led(daemon, session) && crate::across::followed(daemon, session);
+    let remote = remote
+        && !crate::across::caller_of(daemon, session, "led")
+            .is_some_and(|pilot| woken_already(&pilot));
     if woken.is_empty() && !remote {
         return;
     }
+    if let Some(upto) = requests.iter().map(|request| request.seq).max() {
+        crate::agents::record(
+            daemon,
+            &session.id,
+            REQUESTS_SAID,
+            json!({"upto": upto}),
+            false,
+        );
+    }
+    if let Some(upto) = questions.iter().filter_map(|q| q["seq"].as_u64()).max() {
+        crate::agents::record(
+            daemon,
+            &session.id,
+            QUESTIONS_SAID,
+            json!({"upto": upto}),
+            false,
+        );
+    }
     // A pilot of another machine was asked while its machine was linked; the user otherwise.
-    let pilot_asked = crate::tree::unanswered_to(daemon, &session.id, "pilot").is_ok_and(|open| {
-        open.iter()
-            .any(|q| q["seq"].as_u64().unwrap_or(0) > prompted)
-    });
+    let pilot_asked = !questions.is_empty();
     let what = what_of(
         stop_reason,
         asked,
@@ -388,16 +454,12 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     let last = crate::tree::last_messages_after(daemon, &session.id, prompted)
         .pop()
         .unwrap_or_else(|| NO_MESSAGE.to_owned());
-    // The questions it asked its pilot in this turn and that still wait, said whole above its
+    // The questions it asked its pilot that still wait and were not said, said whole above its
     // last message: the pilot answers what it knows, or relays them, without a read.
     let env = std::env::vars_os().collect();
     let mut asked: Vec<String> = Vec::new();
     let (mut used, mut left) = (0, 0);
-    for question in crate::tree::unanswered_to(daemon, &session.id, "pilot")
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|question| question["seq"].as_u64().unwrap_or(0) > prompted)
-    {
+    for question in questions {
         let text = secrets::mask(question["question"].as_str().unwrap_or_default(), &env);
         let said = format!(
             "Its question to you (#{}):\n\n{}",
@@ -419,7 +481,23 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         ));
     }
     let waits = (!requests.is_empty()).then(|| {
-        let lines: Vec<String> = requests.iter().map(|r| format!("- {}", r.said())).collect();
+        let mut lines: Vec<String> = Vec::new();
+        let mut used = 0;
+        for request in &requests {
+            let line = format!("- {}", request.said());
+            used += line.chars().count();
+            if used > REQUESTS_CHARS {
+                break;
+            }
+            lines.push(line);
+        }
+        let left = requests.len() - lines.len();
+        if left > 0 {
+            lines.push(format!(
+                "[{left} more request{}; session_read reads them]",
+                if left == 1 { "" } else { "s" }
+            ));
+        }
         format!("{WAITS_FOR_THE_USER}\n{}", lines.join("\n"))
     });
     let last = user_spoke
@@ -475,6 +553,10 @@ fn what_of(
 const WAITS_FOR_THE_USER: &str = "It waits for the user, who answers it where they are (you \
     cannot answer it; you are told their answer):";
 
+/// What the requests a wake carries hold at most, in all: those past it are counted, so that a
+/// wake always fits what goes to another machine.
+const REQUESTS_CHARS: usize = 4_000;
+
 /// The longest a request is said in, in characters: what it is, not the whole call.
 const REQUEST_CHARS: usize = 300;
 
@@ -485,10 +567,14 @@ pub(crate) struct UserRequest {
     kind: &'static str,
     /// The request's number: a held call's, or the ask's for a vault entry.
     number: u64,
-    /// When the session asked it, in milliseconds.
-    at: u64,
-    /// What is asked and why, masked and cut: never a secret, an entry is only named.
+    /// The event that gave it to the user: the request made, its last forward to them, the ask or
+    /// its join.
+    seq: u64,
+    /// What is asked and why, masked and cut: never a secret, an entry is only named. One of its
+    /// tree's names the agent that asked it.
     what: String,
+    /// The agent of its tree that asked it, when not the session itself.
+    by: Option<String>,
 }
 
 impl UserRequest {
@@ -524,38 +610,131 @@ pub(crate) fn request_said(request: &approval::Request) -> String {
 }
 
 /// The requests of `session` that wait for the user, oldest first: its calls held for them (a
-/// connection's write asked among them), and the vault entries it asked for.
+/// connection's write asked among them), and the vault entries it asked for; and those the agents
+/// below it forwarded to the user or asked them for, each naming who asked. An ask the session and
+/// an agent below it both joined waits once, as the session's, given to the user when the first
+/// of them asked.
 pub(crate) fn waiting_for_the_user(daemon: &Daemon, session: &str) -> Vec<UserRequest> {
+    let asks = daemon.read(crate::vault::open_asks).unwrap_or_default();
+    let mut requests = requests_of(daemon, session, None, &asks);
+    for agent in crate::tree::descendants(daemon, session) {
+        let asker = asked_by(&agent, session);
+        requests.extend(requests_of(
+            daemon,
+            &agent.id,
+            Some((&agent.id, &asker)),
+            &asks,
+        ));
+    }
+    let mut first = std::collections::HashMap::new();
+    for request in &requests {
+        let seq = first
+            .entry((request.kind, request.number))
+            .or_insert(request.seq);
+        *seq = (*seq).min(request.seq);
+    }
+    let mut listed = std::collections::HashSet::new();
+    requests.retain(|request| listed.insert((request.kind, request.number)));
+    for request in &mut requests {
+        request.seq = first[&(request.kind, request.number)];
+    }
+    requests.sort_by_key(|request| request.seq);
+    requests
+}
+
+/// How far the requests of `session`'s tree were said to its leads: the event seq of the last one
+/// said, 0 before any.
+fn said_up_to(daemon: &Daemon, session: &str) -> u64 {
+    daemon
+        .read(|store| store.last_agent_events(session, REQUESTS_SAID, 1))
+        .ok()
+        .and_then(|events| events.first().and_then(|event| event.data["upto"].as_u64()))
+        .unwrap_or(0)
+}
+
+/// The agent event that says how far the requests of a session's tree were said to its leads.
+const REQUESTS_SAID: &str = "agent.requests_said";
+
+/// How far the session's questions to its pilot were said in a wake: the `seq` of the last.
+fn told_up_to(daemon: &Daemon, session: &str) -> u64 {
+    daemon
+        .read(|store| store.last_agent_events(session, QUESTIONS_SAID, 1))
+        .ok()
+        .and_then(|events| events.first().and_then(|event| event.data["upto"].as_u64()))
+        .unwrap_or(0)
+}
+
+/// The agent event that says how far a session's questions to its pilot were said to its leads.
+const QUESTIONS_SAID: &str = "agent.questions_said";
+
+/// How a request of `agent`, below `session`, says who asked it.
+fn asked_by(agent: &Agent, session: &str) -> String {
+    match agent.parent.as_deref() == Some(session) {
+        true => format!("asked by its child {}", crate::tree::named(agent)),
+        false => format!("asked by {}, below its child", crate::tree::named(agent)),
+    }
+}
+
+/// The requests `agent` made that wait for the user; `by`, the agent and how it is said, when it
+/// is not the followed session itself.
+fn requests_of(
+    daemon: &Daemon,
+    agent: &str,
+    by: Option<(&str, &str)>,
+    asks: &[crate::vault::OpenAsk],
+) -> Vec<UserRequest> {
     let env = std::env::vars_os().collect();
     let said = |what: String| {
+        let what = match by {
+            Some((_, asker)) => format!("{asker}: {what}"),
+            None => what,
+        };
         let what = secrets::mask(&what, &env);
         match what.chars().count() > REQUEST_CHARS {
             true => format!("{}…", what.chars().take(REQUEST_CHARS).collect::<String>()),
             false => what,
         }
     };
-    let mut requests: Vec<UserRequest> = daemon
-        .read(|store| store.pending_requests_of(session))
+    let held: Vec<approval::Request> = daemon
+        .read(|store| store.pending_requests_of(agent))
         .unwrap_or_default()
         .into_iter()
         .filter(|request| request.held_by == approval::USER)
-        .map(|request| UserRequest {
-            kind: kind_of(&request.tool),
-            number: request.number,
-            at: request.created_at,
-            what: said(request_said(&request)),
+        .collect();
+    let mut requests: Vec<UserRequest> = held
+        .into_iter()
+        .map(|request| {
+            // The event that gave it to the user: the request made, or its last forward to them
+            // for one forwarded up.
+            let given = match request.forwards.is_empty() {
+                true => ("approval.requested", None),
+                false => ("approval.forwarded", Some(approval::USER)),
+            };
+            let seq = daemon
+                .read(|store| store.last_request_event(agent, given.0, request.number, given.1))
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            UserRequest {
+                kind: kind_of(&request.tool),
+                number: request.number,
+                seq,
+                what: said(request_said(&request)),
+                by: by.map(|(id, _)| id.to_owned()),
+            }
         })
         .collect();
-    let asks = daemon
-        .read(|store| crate::vault::asked_by(store, session))
-        .unwrap_or_default();
-    requests.extend(asks.into_iter().map(|(number, at, name, why)| UserRequest {
-        kind: "vault",
-        number,
-        at,
-        what: said(format!("a vault entry asked: {name}: {why}")),
-    }));
-    requests.sort_by_key(|request| request.at);
+    requests.extend(
+        asks.iter()
+            .filter(|ask| ask.agent == agent)
+            .map(|ask| UserRequest {
+                kind: "vault",
+                number: ask.number,
+                seq: ask.seq,
+                what: said(format!("a vault entry asked: {}: {}", ask.name, ask.why)),
+                by: by.map(|(id, _)| id.to_owned()),
+            }),
+    );
     requests
 }
 
@@ -572,39 +751,137 @@ fn answered_id(following: &str, kind: &str, number: u64) -> String {
 }
 
 /// The user answered the request `number`, of `kind` (`call`, `connection` or `vault`), of the
-/// agent `session`, which asked `what`: each agent that leads it is told `the user <how>`, with
-/// what wakes it next; nothing rings it for this.
+/// agent `asker`, which asked `what`: each agent that leads it, or the session of its tree it is
+/// below, here or on another machine, is told `the user <how>`, once, with what wakes it next;
+/// nothing rings it for this.
 pub fn request_answered(
-    daemon: &Daemon,
-    session: &str,
+    daemon: &Arc<Daemon>,
+    asker: &str,
     kind: &str,
     number: u64,
     what: &str,
     how: &str,
 ) {
-    let followers = followers(daemon, session);
-    if followers.is_empty() {
+    let root = crate::tree::root_of(daemon, asker);
+    let Ok(Some(session)) = daemon.read(|store| store.agent(&root)) else {
+        return;
+    };
+    let followers = followers(daemon, &root);
+    let remote =
+        crate::across::remote_led(daemon, &session) && crate::across::followed(daemon, &session);
+    if followers.is_empty() && !remote {
         return;
     }
-    let Ok(Some(agent)) = daemon.read(|store| store.agent(session)) else {
-        return;
+    let whose = match root == asker {
+        true => format!("its {kind} request #{number}"),
+        false => {
+            let Ok(Some(agent)) = daemon.read(|store| store.agent(asker)) else {
+                return;
+            };
+            format!(
+                "the {kind} request #{number} {}",
+                asked_by(&agent, &root).replacen("asked by", "of", 1)
+            )
+        }
     };
     let env = std::env::vars_os().collect();
     let body = secrets::mask(
         &format!(
-            "Session {}: its {kind} request #{number}, {what}, is answered: the user {how}.",
-            crate::tree::named(&agent)
+            "Session {}: {whose}, {what}, is answered: the user {how}.",
+            crate::tree::named(&session)
         ),
         &env,
     );
+    tell_leads(daemon, &root, &followers, remote, kind, number, &body);
+}
+
+/// The user answered a question `asker` put to its launcher: `answered` quotes it and says the
+/// answer, as the asker reads it. Its pilot, which
+/// was woken with the question and may still answer it, is told at its next wake, once; its own
+/// late answer is refused until then (`pilot_answer_refusal`).
+pub fn question_answered(daemon: &Arc<Daemon>, asker: &str, seq: u64, answered: &str) {
+    let root = crate::tree::root_of(daemon, asker);
+    let Ok(Some(session)) = daemon.read(|store| store.agent(&root)) else {
+        return;
+    };
+    let followers = followers(daemon, &root);
+    let remote =
+        crate::across::remote_led(daemon, &session) && crate::across::followed(daemon, &session);
+    if followers.is_empty() && !remote {
+        return;
+    }
+    let env = std::env::vars_os().collect();
+    let body = secrets::mask(
+        &format!(
+            "The user answered {}'s question:\n\n{answered}",
+            crate::tree::named(&session)
+        ),
+        &env,
+    );
+    tell_leads(daemon, &root, &followers, remote, QUESTION, seq, &body);
+}
+
+/// The kind of what is answered, in the id of the notice of a question the user answered.
+const QUESTION: &str = "question";
+
+/// What refuses the pilot `caller` a `session_send` to `session` now: the user answered a question
+/// of that session and the notice of it was not read yet, so the message may be its own answer,
+/// which the session would get twice. It says what the user answered, and that notice is read from
+/// then: the pilot sends again at once if it still has something to say.
+pub fn pilot_answer_refusal(daemon: &Daemon, caller: &str, session: &str) -> Option<String> {
+    let kept = following(daemon, caller, Some(session));
+    unread_notice(daemon, caller, |id| {
+        kept.iter().any(|following| {
+            id.starts_with(&format!("{REQUEST_ANSWERED}-{}-{QUESTION}-", following.id))
+        })
+    })
+}
+
+/// As [`pilot_answer_refusal`], for the pilot `caller` of the session that `launch` started on
+/// another machine: that machine's notice is kept here under the launch's name
+/// (`across::tell_answered`).
+pub fn remote_pilot_answer_refusal(daemon: &Daemon, caller: &str, launch: &str) -> Option<String> {
+    let prefix = format!("{launch}-{REQUEST_ANSWERED}-{launch}-{QUESTION}-");
+    unread_notice(daemon, caller, |id| id.starts_with(&prefix))
+}
+
+/// The body of the notice of an answer queued for `caller` whose id `of` accepts, read from now:
+/// the wake that would carry it says nothing more.
+fn unread_notice(daemon: &Daemon, caller: &str, of: impl Fn(&str) -> bool) -> Option<String> {
+    let queued = daemon
+        .read(|store| store.deliveries(caller, "queued"))
+        .ok()?;
+    let notice = queued
+        .into_iter()
+        .find(|delivery| delivery.kind == REQUEST_ANSWERED && of(&delivery.id))?;
+    let ids = [notice.id.clone()];
+    let _ = daemon.write(|store| store.move_deliveries(caller, &ids, "queued", "sent", "refusal"));
+    Some(notice.body)
+}
+
+/// Queues `body` for each lead of the session `root` that follows it, and tells its pilot of
+/// another machine.
+fn tell_leads(
+    daemon: &Arc<Daemon>,
+    root: &str,
+    followers: &[Subscription],
+    remote: bool,
+    kind: &str,
+    number: u64,
+    body: &str,
+) {
     for follower in followers {
         deliveries::queue(
             daemon,
             &follower.agent,
             REQUEST_ANSWERED,
             Some(answered_id(&follower.id, kind, number)),
-            &body,
+            body,
         );
+    }
+    if remote {
+        // Its pilot there has no following here: one message per launch holds what waits for it.
+        crate::across::tell_answered(daemon, root, REQUEST_ANSWERED, kind, body);
     }
 }
 
@@ -920,9 +1197,10 @@ fn queue(daemon: &Daemon, subscription: &Subscription, body: &str) -> bool {
     .is_some()
 }
 
-/// Delivers `body` to the agent and ends the subscription.
-pub fn delivered(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
-    deliver(daemon, subscription, body, "delivered");
+/// Delivers `body` to the agent and ends the subscription; false when it had ended meanwhile,
+/// which wakes nobody.
+pub fn delivered(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) -> bool {
+    deliver(daemon, subscription, body, "delivered")
 }
 
 /// Delivers `body` to the agent, the subscription going on: a run that waits on a manual step,
@@ -942,10 +1220,10 @@ pub fn tell(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
     );
 }
 
-fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &str) {
+fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &str) -> bool {
     // A subscription the user cancelled while the source was reading wakes nobody.
     if !end(daemon, subscription, why) {
-        return;
+        return false;
     }
     deliveries::deliver(
         daemon,
@@ -955,6 +1233,7 @@ fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &
         body,
         approval::BETWEEN_TURNS,
     );
+    true
 }
 
 /// What the agent asked to be woken for.
@@ -1147,7 +1426,14 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                         let session = s.target["session"].as_str().unwrap_or_default();
                         listed["waits"] = waiting_for_the_user(daemon, session)
                             .iter()
-                            .map(|r| json!({"kind": r.kind, "number": r.number, "what": r.what}))
+                            .map(|r| {
+                                let mut wait =
+                                    json!({"kind": r.kind, "number": r.number, "what": r.what});
+                                if let Some(by) = &r.by {
+                                    wait["by"] = json!(by);
+                                }
+                                wait
+                            })
                             .collect();
                     }
                     listed

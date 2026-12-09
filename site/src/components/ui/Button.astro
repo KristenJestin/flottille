@@ -1,0 +1,40 @@
+---
+/**
+ * A call to action, as a link (with `href`) or a button. A link that leaves the site
+ * gets its `rel` on its own.
+ */
+import type { HTMLAttributes } from 'astro/types';
+import { isExternal } from '@/data/links';
+
+type Props = Omit<HTMLAttributes<'a'>, 'type'> & {
+  variant?: 'primary' | 'outline';
+  size?: 'sm' | 'md' | 'lg';
+  type?: 'button' | 'submit';
+};
+
+const { href, variant = 'primary', size = 'md', type = 'button', class: className, ...rest } = Astro.props;
+
+const variants = {
+  primary: 'bg-primary text-primary-foreground transition-opacity hover:opacity-90',
+  outline: 'border border-border-strong transition-colors hover:bg-surface-2',
+};
+const sizes = {
+  sm: 'h-9 rounded-md px-3.5',
+  md: 'h-10 rounded-lg px-4',
+  lg: 'h-11 gap-2 rounded-lg px-5',
+};
+const classes = ['inline-flex items-center text-sm font-medium', sizes[size], variants[variant], className];
+const link = typeof href === 'string';
+---
+
+{
+  link ? (
+    <a href={href} rel={isExternal(href) ? 'noreferrer noopener' : undefined} class:list={classes} {...rest}>
+      <slot />
+    </a>
+  ) : (
+    <button type={type} class:list={classes} {...(rest as HTMLAttributes<'button'>)}>
+      <slot />
+    </button>
+  )
+}

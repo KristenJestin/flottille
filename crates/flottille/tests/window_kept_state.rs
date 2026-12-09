@@ -821,13 +821,11 @@ fn a_folded_project_stays_folded_after_reopening(
 }
 
 #[gpui_kit::test]
-fn a_folded_lead_and_the_ended_group_stay_as_they_were(
-    first: &mut TestAppContext,
-    second: &mut TestAppContext,
-) {
+fn the_ended_group_stays_as_it_was(first: &mut TestAppContext, second: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
-    let (lead, led) = lead_and_led(&user, "app");
+    // A session a lead launched is in its Agents panel: no fold of the sidebar is its (#1537).
+    let (lead, _) = lead_and_led(&user, "app");
     let gone = start(&user, "app", "an ordinary one");
     user.call("agent.stop", json!({"agent": gone})).unwrap();
     eventually("the session ended", || {
@@ -835,18 +833,14 @@ fn a_folded_lead_and_the_ended_group_stay_as_they_were(
     });
 
     let (shell, cx) = window(&user, first);
-    until(&shell, cx, "the led row and the Ended group", |cx| {
+    until(&shell, cx, "the lead's row and the Ended group", |cx| {
         cx.update(|window, _| {
-            window.try_find(session_id(&led)).is_some() && window.try_find(ended_id()).is_some()
+            window.try_find(session_id(&lead)).is_some() && window.try_find(ended_id()).is_some()
         })
     });
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
-    eventually("the daemon keeps both", || {
-        let state = sidebar(&user);
-        state["leads"][&lead] == false && state["ended"] == true
-    });
+    eventually("the daemon keeps it", || sidebar(&user)["ended"] == true);
 
     let (shell, cx) = window(&user, second);
     until(&shell, cx, "the lead's row and the Ended group", |cx| {
@@ -854,14 +848,6 @@ fn a_folded_lead_and_the_ended_group_stay_as_they_were(
             window.try_find(session_id(&lead)).is_some() && window.try_find(ended_id()).is_some()
         })
     });
-    assert!(
-        !shell.read_with(cx, |s, cx| s.session(&lead).unwrap().read(cx).is_open()),
-        "the lead's led rows are folded"
-    );
-    assert!(
-        cx.update(|window, _| window.try_find(session_id(&led)).is_none()),
-        "the led row is not drawn"
-    );
     assert!(shell.read_with(cx, |s, cx| s.ended().unwrap().read(cx).is_open()));
 }
 
@@ -904,7 +890,7 @@ fn rows_held(inner: Connect, closed: Arc<AtomicBool>, asked: Arc<AtomicBool>) ->
 
 /// A window that knows what the daemon keeps of the sidebar but has no rows yet has nothing to say
 /// of the folds: what it writes (its own choice of showing the projects by machine here) carries
-/// the folds of the projects and of the leads as they were, for every window.
+/// the folds of the projects as they were, for every window.
 #[gpui_kit::test]
 fn a_second_window_opening_keeps_the_projects_folds(
     first: &mut TestAppContext,
@@ -913,23 +899,21 @@ fn a_second_window_opening_keeps_the_projects_folds(
     let user = user();
     project(&user, "app");
     project(&user, "other");
-    let (lead, led) = lead_and_led(&user, "app");
+    let (lead, _) = lead_and_led(&user, "app");
     // A project folds what it holds: one with nothing under it has no chevron.
     start(&user, "other", "a session to fold away");
 
     let (shell, cx) = window(&user, first);
     until(&shell, cx, "the lead's row", |cx| {
         cx.update(|window, _| {
-            window.try_find(session_id(&led)).is_some()
+            window.try_find(session_id(&lead)).is_some()
                 && window.try_find(toggle_id(project_id("other"))).is_some()
         })
     });
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
     cx.update(|window, cx| window.click(toggle_id(project_id("other")), cx));
     settle(cx);
-    eventually("the daemon keeps both folds", || {
-        let state = sidebar(&user);
-        state["leads"][&lead] == false && state["projects"]["other"] == false
+    eventually("the daemon keeps the fold", || {
+        sidebar(&user)["projects"]["other"] == false
     });
 
     let closed = Arc::new(AtomicBool::new(true));
@@ -960,7 +944,6 @@ fn a_second_window_opening_keeps_the_projects_folds(
         state["projects"]["app"], true,
         "the other keeps its default"
     );
-    assert_eq!(state["leads"][&lead], false, "the lead stays folded");
 
     // The rows come: the first window still has its folds, and so has the second.
     closed.store(false, Ordering::SeqCst);
@@ -1032,25 +1015,23 @@ fn the_restored_sidebar_draws_no_animation_at_opening(
     });
 
     let (shell, cx) = window(&user, first);
-    until(&shell, cx, "the led row and the Ended group", |cx| {
+    until(&shell, cx, "the folded project and the Ended group", |cx| {
         cx.update(|window, _| {
-            window.try_find(session_id(&led)).is_some() && window.try_find(ended_id()).is_some()
+            window.try_find(toggle_id(project_id("other"))).is_some()
+                && window.try_find(ended_id()).is_some()
         })
     });
     cx.update(|window, cx| window.click(toggle_id(project_id("other")), cx));
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
     eventually("the daemon keeps the folds", || {
         let state = sidebar(&user);
-        state["projects"]["other"] == false
-            && state["leads"][&lead] == false
-            && state["ended"] == true
+        state["projects"]["other"] == false && state["ended"] == true
     });
 
-    // Every frame of the new window, the clock moving, shows the folded project folded, the
-    // folded lead without its led row and the "Ended" group left open open: nothing is drawn on
-    // its way to what it was left as.
+    // Every frame of the new window, the clock moving, shows the folded project folded, the led
+    // session in no row (#1537) and the "Ended" group left open open: nothing is drawn on its way
+    // to what it was left as.
     let (shell, cx) = window(&user, second);
     let deadline = Instant::now() + Duration::from_secs(25);
     let (mut seen, mut ended) = (0, 0);
@@ -1062,7 +1043,7 @@ fn the_restored_sidebar_draws_no_animation_at_opening(
         cx.run_until_parked();
         assert!(
             cx.update(|window, _| window.try_find(session_id(&led)).is_none()),
-            "the led row is never drawn: its lead was left folded"
+            "the led row is never drawn: it is in its lead's Agents panel"
         );
         if let Some(fold) = cx.update(|window, _| window.try_find("fold-project-other")) {
             assert_eq!(fold.expanded(), Some(false), "folded from its first frame");
@@ -1084,7 +1065,7 @@ fn the_restored_sidebar_draws_no_animation_at_opening(
         assert!(Instant::now() < deadline, "the folds are never drawn");
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The lead's row itself was drawn, folded: its chevron says so.
+    // The lead's row itself was drawn.
     assert!(cx.update(|window, _| window.try_find(session_id(&lead)).is_some()));
 
     // Restored without motion, the folds still move when the user folds them: a project

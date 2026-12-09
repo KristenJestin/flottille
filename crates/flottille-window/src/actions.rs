@@ -143,6 +143,9 @@ pub enum Command {
         /// The mode the user chose for this session (`ask`, `auto` or `full`); none when they
         /// chose nothing, so that the daemon applies the machine's default.
         mode: Option<String>,
+        /// The page that stands in for the session until the answer, which says it again: the
+        /// answer finds its own page, whichever answer comes first (#1579).
+        stand_in: Option<String>,
     },
     /// Enables or disables a provider in `providers.toml`.
     SetProvider {
@@ -172,10 +175,27 @@ pub enum Command {
     ReadProviders,
     /// What the user says of themselves, which every agent reads (`about.show`).
     AboutRead,
-    /// Saves what the user says of themselves (name, how to refer to them, notes), or with no
-    /// text forgets it (`about.set`, `about.reset`).
+    /// Saves what the user says of themselves, the fields given by key (`name`, `pronouns`,
+    /// `notes`; one given empty follows all machines' value again), or with none forgets it
+    /// (`about.set`, `about.reset`).
     AboutWrite {
-        text: Option<(String, String, String)>,
+        fields: Option<Vec<(String, String)>>,
+    },
+    /// Saves the fields given as the values of all machines (`about.share`), signed with this
+    /// device's key.
+    AboutShare {
+        fields: Vec<(String, String)>,
+    },
+    /// The values of all machines this machine follows (`settings.shared`), and the connections
+    /// they may share (`connection.list`).
+    AllSettingsRead,
+    /// Saves values of all machines by name (`settings.share`), signed with this device's key.
+    AllSettingsShare {
+        values: Vec<(String, String)>,
+    },
+    /// Drops the machine's own values: they follow all machines again (`settings.use_all`).
+    AllSettingsUseAll {
+        names: Vec<String>,
     },
     /// The developer mode (`developer.show`).
     DeveloperRead,
@@ -183,8 +203,21 @@ pub enum Command {
     DeveloperSet {
         log: bool,
     },
+    /// Switches the recording of timings (`developer.set`).
+    TimingsSet {
+        on: bool,
+    },
+    /// The summary of the timings (`developer.timings`), copied once read when `copy`.
+    TimingsSummary {
+        copy: bool,
+    },
+    /// Whether this machine's daemon records timings, for the window to follow
+    /// (`developer.show`, on this machine whichever is shown).
+    TimingsFollow,
     /// The findings agents filed about Flottille itself (`developer.reports`).
     FindingsRead,
+    /// The state of the issues of the filed findings, as the forge says it.
+    FindingsIssuesRead,
     /// Writes them to a file (`developer.reports_export`).
     FindingsExport,
     /// A request of the update's (`update.show`, `.set`, `.check`, `.download`, `.restart`).
@@ -234,6 +267,16 @@ pub enum Command {
     UnchangedSet {
         unchanged: bool,
     },
+    /// Chooses whether `fs_read` gives the outline of a source file when asked
+    /// (`tool_results.set`).
+    OutlineSet {
+        outline: bool,
+    },
+    /// Chooses whether the output of a command is filtered before the agent reads it
+    /// (`tool_results.set`).
+    FiltersSet {
+        filters: bool,
+    },
     /// After how many days an inactive session is ended (`sessions.show`).
     SessionsRead,
     /// Chooses it (`sessions.set`): `None` is off.
@@ -249,9 +292,11 @@ pub enum Command {
     AppearanceRead {
         seq: u64,
     },
-    /// Keeps the window's appearance (`appearance.set`).
+    /// Keeps the window's appearance (`appearance.set`): only what differs from `before`, which
+    /// the user changed, so that the rest follows all machines still.
     AppearanceSet {
         appearance: gpui_design_system::Appearance,
+        before: Option<gpui_design_system::Appearance>,
         seq: u64,
     },
     /// What the daemon keeps of a composer's draft (`draft.get`).
@@ -673,6 +718,18 @@ pub enum Command {
     Resume {
         session: String,
     },
+    /// Hides a project on this machine, or shows it again: this machine's own choice, which
+    /// reaches no other machine (`project.hide`, `project.unhide`).
+    HideProject {
+        name: String,
+        hide: bool,
+    },
+    /// What this machine hides now, as its daemon says it (`project.hidden`): another client may
+    /// have changed it since the window read it. `serial` counts the user's Shows and Hides
+    /// when it is asked.
+    HiddenRead {
+        serial: u64,
+    },
     /// Names a session: the user's title, which its agent can no longer change.
     Rename {
         session: String,
@@ -721,6 +778,20 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
+    /// Shows the browser `browser` of the connection `name` on the screen of its machine, or
+    /// hides it (`connection.show_browser`, #1691).
+    ShowBrowser {
+        session: String,
+        name: String,
+        browser: String,
+        shown: bool,
+    },
+    /// Has the daemon look at the browser `browser` of the connection `name` again
+    /// (`connection.refresh_browser`): its view is open.
+    RefreshBrowser {
+        name: String,
+        browser: String,
+    },
     /// Ends a subscription of the session's agents, as the agent's own `unsubscribe` does.
     CancelSubscription {
         session: String,
@@ -764,6 +835,17 @@ pub enum Command {
         number: u64,
         needs: crate::waiting::Needs,
         from_step: usize,
+    },
+    /// Allow on an agent's change of About you for all machines: the `fields` the card shows
+    /// signed as `about.share` with this device's key, as Save on All machines signs them, then
+    /// the request allowed; the daemon answers the agent once all machines carry them.
+    AllowAbout {
+        session: String,
+        number: u64,
+        fields: Vec<(String, String)>,
+        /// The session is another machine's, reached through the aim, which signs each request
+        /// for it with the device key: `about.share` is asked plainly there, never signed here.
+        aimed: bool,
     },
 }
 
@@ -1023,11 +1105,15 @@ pub enum Outcome {
         agent: String,
         /// Its title, as the daemon gave it, or else the first line of its brief.
         title: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// No session started, and why, in a sentence.
     NotStarted {
         project: String,
         why: String,
+        /// The page that stood in for it, as the start said it.
+        stand_in: Option<String>,
     },
     /// A workspace was created, prepared again or removed as asked.
     WorkspaceDone {
@@ -1208,6 +1294,12 @@ pub enum Outcome {
         name: String,
         read: Result<SkillInfo, String>,
     },
+    /// The values of all machines as the daemon says them, after a read (`written` none), a save
+    /// (`true`) or the way back to all machines' value (`false`).
+    AllSettings {
+        written: Option<bool>,
+        shown: Result<crate::all_settings::Shown, String>,
+    },
     /// What the user says of themselves as the daemon says it, after a read (`written` false) or a
     /// save or a reset.
     About {
@@ -1219,8 +1311,17 @@ pub enum Outcome {
         written: bool,
         shown: Result<crate::settings::Developer, String>,
     },
+    /// The summary of the timings: its lines of text.
+    TimingsSummary {
+        copy: bool,
+        said: Result<Vec<String>, String>,
+    },
+    /// This machine's daemon answered whether it records timings, and where.
+    TimingsFollowed,
     /// The findings as the daemon lists them.
     Findings(Result<Vec<crate::findings::Finding>, String>),
+    /// The forge's word on each filed finding's issue, by finding.
+    FindingsIssues(Result<Vec<(u64, String)>, String>),
     /// Where the findings were exported, or why not.
     FindingsExported(Result<String, String>),
     /// The daemon's answer to a [`Command::Update`]: what `update.show` says, or why not.
@@ -1235,11 +1336,11 @@ pub enum Outcome {
         then: crate::extensions::Then,
         answer: Result<Value, String>,
     },
-    /// The limit of tool results as the daemon says it (`None` is Off) and whether a file is said
-    /// unchanged, after a read (`written` false) or a choice.
+    /// The limit of tool results as the daemon says it (`None` is Off), whether a file is said
+    /// unchanged and whether an outline is offered, after a read (`written` false) or a choice.
     ToolResults {
         written: bool,
-        shown: Result<(Option<usize>, bool), String>,
+        shown: Result<(Option<usize>, bool, bool, bool), String>,
     },
     /// After how many days an inactive session is ended as the daemon says it (`None` is off),
     /// and whether a session is resumed at its quota's reset, after a read (`written` none) or a
@@ -1482,6 +1583,19 @@ pub enum Outcome {
         session: String,
         refused: Option<String>,
     },
+    /// A project was hidden on this machine or shown again: what the machine hides now, or why the
+    /// daemon refused.
+    ProjectHidden {
+        name: String,
+        hide: bool,
+        result: Result<Vec<String>, String>,
+    },
+    /// What this machine hides, as its daemon said it, nothing when it did not; and the
+    /// `serial` the read was asked at.
+    HiddenRead {
+        serial: u64,
+        hidden: Option<Vec<String>>,
+    },
     /// The session was renamed, or the daemon refused with why.
     Renamed {
         refused: Option<String>,
@@ -1538,6 +1652,13 @@ pub enum Outcome {
     NotificationsRead {
         failed: bool,
     },
+    /// A browser was shown or hidden as asked, or the daemon refused with why.
+    BrowserShown {
+        session: String,
+        refused: Option<String>,
+    },
+    /// The daemon was asked to look at a browser again: what it sees comes as its event.
+    BrowserRefreshed,
     /// A subscription was cancelled, or a following resumed, as asked, or the daemon refused with
     /// why.
     SubscriptionCancelled {
@@ -1696,7 +1817,7 @@ impl Actions {
                 | Command::WindowSet { .. }
                 | Command::ArrangementChange { .. }
         ) {
-            let _ = self.keeper.send(Keep::Do(command));
+            let _ = self.keeper.send(Keep::Do(Box::new(command)));
             return;
         }
         if let Command::Details(project) = command {
@@ -1797,6 +1918,17 @@ impl Actions {
                 params,
                 then,
             },
+            Command::AllowAbout {
+                session,
+                number,
+                fields,
+                ..
+            } if shown.is_some() => Command::AllowAbout {
+                session,
+                number,
+                fields,
+                aimed: true,
+            },
             command => command,
         };
         let (updates, bounds) = (self.updates.clone(), self.bounds);
@@ -1823,7 +1955,7 @@ impl Actions {
         let connect = match &command {
             // This window's build and its update are this machine's, whichever machine is shown:
             // `update.download` and `update.restart` are never carried.
-            Command::Update { .. } => self.local.clone(),
+            Command::Update { .. } | Command::TimingsFollow => self.local.clone(),
             Command::Signed {
                 machine: Some(_), ..
             } => self.local.clone(),
@@ -1846,7 +1978,8 @@ impl Actions {
 
 /// What the keeper's thread is asked.
 enum Keep {
-    Do(Command),
+    // Boxed: a command is large, a barrier small.
+    Do(Box<Command>),
     /// Answers once everything asked before it was.
     Barrier(Sender<()>),
 }
@@ -1869,7 +2002,7 @@ fn keep(connect: Connect, asked: Receiver<Keep>, updates: Updates, bounds: Bound
                 let _ = done.send(());
                 continue;
             }
-            Keep::Do(command) => command,
+            Keep::Do(command) => *command,
         };
         let outcome = match command {
             Command::DraftRead { key } => {
@@ -2075,6 +2208,81 @@ fn ask(
     answer
 }
 
+/// This machine's update held back while it is kept (`update.hold`): a connection of its own,
+/// on a thread of its own, which closes when it is dropped and so releases the hold, as it does
+/// when the window is gone. It says when its connection was lost (the daemon restarted or out of
+/// reach): the hold is gone with it, to be taken again.
+pub struct UpdateHold {
+    _release: std::sync::mpsc::Sender<()>,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl UpdateHold {
+    /// Whether its connection is still there, the hold with it.
+    pub fn is_held(&self) -> bool {
+        !self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Holds the update of the daemon `local` reaches back until the hold is dropped.
+pub fn hold_update(local: &Connect) -> UpdateHold {
+    use std::io::{BufRead, Read, Write};
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (local, losing) = (local.clone(), lost.clone());
+    std::thread::Builder::new()
+        .name("flottille-update-hold".into())
+        .spawn(move || {
+            let held = || -> std::io::Result<()> {
+                let mut stream = local()?;
+                // Bounded from the start: a daemon that never answers holds no thread for ever.
+                stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+                let asked = json!({"id": "hold", "method": "update.hold", "params": {}});
+                stream.write_all(format!("{asked}\n").as_bytes())?;
+                let mut answer = String::new();
+                let deadline = Instant::now() + BOUNDS.quick;
+                let mut reader = std::io::BufReader::new(stream.try_clone()?);
+                while answer.is_empty() || !answer.ends_with('\n') {
+                    match reader.read_line(&mut answer) {
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) && Instant::now() < deadline => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                // Until the window lets go (the sender dropped), or the daemon closes it.
+                let mut byte = [0u8; 256];
+                loop {
+                    if let Err(std::sync::mpsc::TryRecvError::Disconnected) = released.try_recv() {
+                        return Ok(());
+                    }
+                    match stream.read(&mut byte) {
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            };
+            if held().is_err() {
+                losing.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+        .expect("a thread for the update's hold");
+    UpdateHold {
+        _release: release,
+        lost,
+    }
+}
+
 fn connected(connect: &Connect) -> Result<Conn, String> {
     let stream = connect().map_err(|e| format!("cannot reach Flottille: {e}"))?;
     Conn::new(stream).map_err(|e| e.to_string())
@@ -2136,6 +2344,85 @@ fn signed_by_device(
     connected(connect)?
         .signing(sign, machine)
         .ask_within(method, params, bound)?
+}
+
+/// [`Command::AllSettingsShare`]: each value in a request of its own, signed by this device, so
+/// that each sealed copy holds its own text alone (a guidance near its limit fills one). All are
+/// checked first (`settings.check`), so that a value refused shares none of the others. The
+/// answer is the last one, saying where the values went at the least: a hub that keeps none, or
+/// out of reach, for one of them is said.
+fn share_each(
+    connect: &Connect,
+    sign: Option<Sign>,
+    values: Vec<(String, String)>,
+    bound: Duration,
+) -> Result<Value, String> {
+    let checked: serde_json::Map<String, Value> = values
+        .iter()
+        .map(|(name, text)| (name.clone(), Value::String(text.clone())))
+        .collect();
+    answer(ask_alone(
+        connect,
+        "settings.check",
+        json!({"values": checked}),
+        bound,
+    ))?;
+    let order = |hub: &Value| match hub.as_str() {
+        Some("old-hub") => 2,
+        Some("later") => 1,
+        _ => 0,
+    };
+    let mut last: Option<Value> = None;
+    let mut hub = Value::Null;
+    let mut saved: Vec<String> = Vec::new();
+    let mut kept_here: Vec<String> = Vec::new();
+    for (name, text) in values {
+        let said = match signed_by_device(
+            connect,
+            sign.clone(),
+            None,
+            "settings.share",
+            json!({"values": {name.as_str(): text}}),
+            bound,
+        ) {
+            Ok(said) => said,
+            // Those before are shared already: the last answer shows them, and says what was.
+            Err(why) => {
+                let Some(mut shown) = last else {
+                    return Err(why);
+                };
+                let went = match hub.as_str() {
+                    Some("old-hub") => format!(
+                        " (on this machine only: {})",
+                        crate::all_settings::hub_lacks(&kept_here.join(", "))
+                    ),
+                    Some("later") => {
+                        " (on this machine: the hub is out of reach, the other machines get it \
+                         once it answers)"
+                            .to_owned()
+                    }
+                    _ => " (for all machines)".to_owned(),
+                };
+                shown["unsaved"] = json!(format!(
+                    "{} saved{went}; {name} and what follows not ({why}).",
+                    saved.join(", ")
+                ));
+                return Ok(shown);
+            }
+        };
+        if said["hub"] == "old-hub" {
+            kept_here.push(name.clone());
+        }
+        saved.push(name);
+        if order(&said["hub"]) >= order(&hub) {
+            hub = said["hub"].clone();
+        }
+        last = Some(said);
+    }
+    let mut last = last.ok_or("nothing to share")?;
+    last["hub"] = hub;
+    last["kept_here"] = json!(kept_here);
+    Ok(last)
 }
 
 /// [`Command::AllowSharing`]: the files made and shared as [`share_files`] does, for the machine
@@ -2683,6 +2970,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             mode,
+            stand_in,
         } => {
             let workspace = match target {
                 Target::Main => None,
@@ -2701,8 +2989,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 (&images, &texts),
                 bounds.quick,
             ) {
-                Ok(Ok(started)) => started_outcome(&project, &message, &started),
-                Ok(Err(why)) | Err(why) => Outcome::NotStarted { project, why },
+                Ok(Ok(started)) => started_outcome(&project, &message, &started, stand_in),
+                Ok(Err(why)) | Err(why) => Outcome::NotStarted {
+                    project,
+                    why,
+                    stand_in,
+                },
             }
         }
         Command::SetProvider { name, enabled } => {
@@ -2844,12 +3136,17 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             shown: answer(ask_alone(connect, "about.show", json!({}), bounds.quick))
                 .map(|shown| crate::about::Shown::of(&shown)),
         },
-        Command::AboutWrite { text } => {
-            let asked = match &text {
-                Some((name, pronouns, notes)) => ask_alone(
+        Command::AboutWrite { fields } => {
+            let asked = match fields {
+                Some(fields) => ask_alone(
                     connect,
                     "about.set",
-                    json!({"name": name, "pronouns": pronouns, "notes": notes}),
+                    Value::Object(
+                        fields
+                            .into_iter()
+                            .map(|(key, text)| (key, Value::String(text)))
+                            .collect(),
+                    ),
                     bounds.quick,
                 ),
                 None => ask_alone(connect, "about.reset", json!({}), bounds.quick),
@@ -2859,18 +3156,95 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: answer(asked).map(|shown| crate::about::Shown::of(&shown)),
             }
         }
-        Command::DeveloperRead | Command::DeveloperSet { .. } => {
+        Command::AboutShare { fields } => {
+            let params = Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::String(text)))
+                    .collect(),
+            );
+            Outcome::About {
+                written: true,
+                shown: signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
+                    .map(|shown| crate::about::Shown::of(&shown)),
+            }
+        }
+        Command::AllSettingsRead => Outcome::AllSettings {
+            written: None,
+            shown: all_settings_shown(
+                connect,
+                answer(ask_alone(
+                    connect,
+                    "settings.shared",
+                    json!({}),
+                    bounds.quick,
+                )),
+                bounds.quick,
+            ),
+        },
+        Command::AllSettingsShare { values } => Outcome::AllSettings {
+            written: Some(true),
+            shown: share_each(connect, sign, values, bounds.quick)
+                .map(|shown| crate::all_settings::Shown::of(&shown, &Value::Null)),
+        },
+        Command::AllSettingsUseAll { names } => Outcome::AllSettings {
+            written: Some(false),
+            shown: all_settings_shown(
+                connect,
+                answer(ask_alone(
+                    connect,
+                    "settings.use_all",
+                    json!({"names": names}),
+                    bounds.quick,
+                )),
+                bounds.quick,
+            ),
+        },
+        Command::DeveloperRead | Command::DeveloperSet { .. } | Command::TimingsSet { .. } => {
             let (method, params, written) = match command {
                 Command::DeveloperSet { log } => ("developer.set", json!({"log": log}), true),
+                Command::TimingsSet { on } => ("developer.set", json!({"timings": on}), true),
                 _ => ("developer.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
                 crate::settings::Developer {
                     log: shown["log"] == true,
                     file: shown["file"].as_str().unwrap_or_default().to_owned(),
+                    timings: shown["timings"] == true,
+                    timings_file: shown["timings_file"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                 }
             });
             Outcome::Developer { written, shown }
+        }
+        Command::TimingsSummary { copy } => Outcome::TimingsSummary {
+            copy,
+            said: answer(ask_alone(
+                connect,
+                "developer.timings",
+                json!({}),
+                bounds.quick,
+            ))
+            .map(|said| {
+                said["text"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|line| line.as_str().map(str::to_owned))
+                    .collect()
+            }),
+        },
+        Command::TimingsFollow => {
+            // Dialled for the window: the thread now says whose recording it is.
+            if let Ok(Ok(shown)) = ask_alone(connect, "developer.show", json!({}), bounds.quick)
+                && let Some(file) = shown["timings_file"].as_str()
+                && let Some(timings) = crate::timings::dialled()
+            {
+                timings.follow(shown["timings"] == true, std::path::Path::new(file));
+            }
+            Outcome::TimingsFollowed
         }
         Command::FindingsRead => Outcome::Findings(
             answer(ask_alone(
@@ -2880,6 +3254,24 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             ))
             .map(|said| crate::findings::Finding::all(&said)),
+        ),
+        Command::FindingsIssuesRead => Outcome::FindingsIssues(
+            answer(ask_alone(
+                connect,
+                "developer.report_issues",
+                json!({}),
+                bounds.quick,
+            ))
+            .map(|said| {
+                said["issues"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|issue| {
+                        Some((issue["id"].as_u64()?, crate::findings::state_said(issue)?))
+                    })
+                    .collect()
+            }),
         ),
         Command::FindingsExport => Outcome::FindingsExported(
             answer(ask_alone(
@@ -2918,7 +3310,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         }
         Command::ToolResultsRead
         | Command::ToolResultsSet { .. }
-        | Command::UnchangedSet { .. } => {
+        | Command::UnchangedSet { .. }
+        | Command::OutlineSet { .. }
+        | Command::FiltersSet { .. } => {
             let (method, params, written) = match command {
                 Command::ToolResultsSet { limit } => (
                     "tool_results.set",
@@ -2928,12 +3322,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Command::UnchangedSet { unchanged } => {
                     ("tool_results.set", json!({"unchanged": unchanged}), true)
                 }
+                Command::OutlineSet { outline } => {
+                    ("tool_results.set", json!({"outline": outline}), true)
+                }
+                Command::FiltersSet { filters } => {
+                    ("tool_results.set", json!({"filters": filters}), true)
+                }
                 _ => ("tool_results.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick)).map(|shown| {
                 (
                     shown["limit"].as_u64().map(|limit| limit as usize),
                     shown["unchanged"] == true,
+                    shown["outline"] != false,
+                    shown["filters"] != false,
                 )
             });
             Outcome::ToolResults { written, shown }
@@ -2958,9 +3360,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
         }
         Command::AppearanceRead { seq } | Command::AppearanceSet { seq, .. } => {
             let (method, params, written) = match command {
-                Command::AppearanceSet { appearance, .. } => {
-                    ("appearance.set", appearance_json(appearance), true)
-                }
+                Command::AppearanceSet {
+                    appearance, before, ..
+                } => (
+                    "appearance.set",
+                    appearance_changed(appearance, before),
+                    true,
+                ),
                 _ => ("appearance.show", json!({}), false),
             };
             let shown = answer(ask_alone(connect, method, params, bounds.quick))
@@ -3981,6 +4387,37 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::Resumed { session, refused }
         }
+        Command::HideProject { name, hide } => {
+            let method = if hide {
+                "project.hide"
+            } else {
+                "project.unhide"
+            };
+            let result = match ask_alone(connect, method, json!({"name": name}), bounds.quick) {
+                Ok(Ok(answer)) => Ok(answer["hidden"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()),
+                Ok(Err(why)) | Err(why) => Err(why),
+            };
+            Outcome::ProjectHidden { name, hide, result }
+        }
+        Command::HiddenRead { serial } => Outcome::HiddenRead {
+            serial,
+            hidden: match ask_alone(connect, "project.hidden", json!({}), bounds.quick) {
+                Ok(Ok(answer)) => Some(
+                    answer["hidden"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|name| name.as_str().map(str::to_owned))
+                        .collect(),
+                ),
+                _ => None,
+            },
+        },
         Command::Compact { session } => {
             let answer = ask_alone(
                 connect,
@@ -4095,6 +4532,32 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::ShowBrowser {
+            session,
+            name,
+            browser,
+            shown,
+        } => {
+            let refused = match ask_alone(
+                connect,
+                "connection.show_browser",
+                json!({"name": name, "session": browser, "shown": shown}),
+                bounds.quick,
+            ) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::BrowserShown { session, refused }
+        }
+        Command::RefreshBrowser { name, browser } => {
+            let _ = ask_alone(
+                connect,
+                "connection.refresh_browser",
+                json!({"name": name, "session": browser}),
+                bounds.quick,
+            );
+            Outcome::BrowserRefreshed
+        }
         Command::CancelSubscription {
             session,
             subscription,
@@ -4185,6 +4648,49 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     refused: None,
                 },
                 Ok(Err(why)) | Err(why) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: None,
+                    refused: Some(why),
+                },
+            }
+        }
+        Command::AllowAbout {
+            session,
+            number,
+            fields,
+            aimed,
+        } => {
+            let params = Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::String(text)))
+                    .collect(),
+            );
+            let shared = match aimed {
+                true => {
+                    ask_alone(connect, "about.share", params, bounds.quick).and_then(|asked| asked)
+                }
+                false => signed_by_device(connect, sign, None, "about.share", params, bounds.quick),
+            };
+            let answered = shared
+                .map_err(|why| format!("About you was not shared with all machines: {why}"))
+                .and_then(|_| {
+                    ask_alone(
+                        connect,
+                        "approval.approve",
+                        json!({"number": number}),
+                        bounds.quick,
+                    )?
+                });
+            match answered {
+                Ok(answered) => Outcome::Answered {
+                    session,
+                    number,
+                    decision: answered["request"]["decision"].as_str().map(str::to_owned),
+                    refused: None,
+                },
+                Err(why) => Outcome::Answered {
                     session,
                     number,
                     decision: None,
@@ -4293,6 +4799,19 @@ pub(crate) fn appearance_json(appearance: gpui_design_system::Appearance) -> Val
     json!({"theme": theme, "shade": shade})
 }
 
+/// The fields of `appearance` that differ from `before`, in the words of `appearance.set`: each is
+/// this machine's own choice once sent. All of them without a `before`.
+fn appearance_changed(
+    appearance: gpui_design_system::Appearance,
+    before: Option<gpui_design_system::Appearance>,
+) -> Value {
+    let mut now = appearance_json(appearance);
+    if let (Some(before), Some(fields)) = (before.map(appearance_json), now.as_object_mut()) {
+        fields.retain(|key, value| before.get(key) != Some(value));
+    }
+    now
+}
+
 /// What `appearance.show` says, or why it says nothing the window knows.
 pub fn appearance_of(shown: &Value) -> Result<gpui_design_system::Appearance, String> {
     use gpui_design_system::theme::Shade;
@@ -4311,6 +4830,18 @@ pub fn appearance_of(shown: &Value) -> Result<gpui_design_system::Appearance, St
 }
 
 /// The daemon's answer, or its sentence (or the window's) when there is none.
+/// What `settings.*` said, with the connections the machine lists, none when they cannot be read.
+fn all_settings_shown(
+    connect: &Connect,
+    shared: Result<Value, String>,
+    bound: std::time::Duration,
+) -> Result<crate::all_settings::Shown, String> {
+    let shared = shared?;
+    let connections =
+        answer(ask_alone(connect, "connection.list", json!({}), bound)).unwrap_or_default();
+    Ok(crate::all_settings::Shown::of(&shared, &connections))
+}
+
 fn answer(asked: Result<Result<Value, String>, String>) -> Result<Value, String> {
     match asked {
         Ok(answer) => answer,
@@ -4348,7 +4879,12 @@ fn start_params(
     })
 }
 
-fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
+fn started_outcome(
+    project: &str,
+    message: &str,
+    started: &Value,
+    stand_in: Option<String>,
+) -> Outcome {
     let title = match started["agent"]["title"].as_str() {
         Some(title) if !title.trim().is_empty() => title.to_owned(),
         _ => message
@@ -4363,10 +4899,12 @@ fn started_outcome(project: &str, message: &str, started: &Value) -> Outcome {
             project: project.to_owned(),
             agent: agent.to_owned(),
             title,
+            stand_in,
         },
         None => Outcome::NotStarted {
             project: project.to_owned(),
             why: "Flottille did not say which agent it started".into(),
+            stand_in,
         },
     }
 }
@@ -4617,6 +5155,7 @@ mod tests {
             images: Vec::new(),
             texts: Vec::new(),
             mode: None,
+            stand_in: None,
         }
     }
 
@@ -4635,7 +5174,8 @@ mod tests {
             Some(Outcome::Started {
                 project: "atlas".into(),
                 agent: "made-up-agent".into(),
-                title: "Fix the timeout".into()
+                title: "Fix the timeout".into(),
+                stand_in: None,
             })
         );
     }
@@ -4650,7 +5190,8 @@ mod tests {
         let actions = Actions::spawn_bounded(daemon(&["agent.start"]), sender, bounds);
         actions.send(start_in_main());
 
-        let Some(Outcome::NotStarted { project, why }) = next(&mut updates, Duration::from_secs(5))
+        let Some(Outcome::NotStarted { project, why, .. }) =
+            next(&mut updates, Duration::from_secs(5))
         else {
             panic!("no answer of the window's own");
         };

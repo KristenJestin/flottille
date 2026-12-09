@@ -20,6 +20,7 @@ use flottille_protocol::Event;
 use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
+use crate::browsers::BrowserCard;
 use crate::conversation::{VaultAsk, one_line};
 use crate::exceptions::ExceptionRow;
 use crate::leaves::LeaveRow;
@@ -80,6 +81,20 @@ pub struct TreeAgent {
     pub quota: Option<Quota>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
     pub extensions: Value,
+    /// The agent that leads it, for a session an agent leads.
+    pub led_by: Option<String>,
+    /// A session an agent of the tree leads: its launcher's child in this tree, a lasting launch.
+    pub lasting: bool,
+    /// The short text of the question it asked its launcher, while it waits on it.
+    pub asks: Option<String>,
+    /// Those questions, with their answers to choose: the user may answer them too.
+    pub launcher_questions: Vec<OpenQuestion>,
+    /// The most urgent mark of what is under it, its own included (`attention`).
+    pub attention: Option<crate::state::AgentState>,
+    /// The ticket of its place, for a lasting launch's row: its key.
+    pub workspace: Option<String>,
+    /// Its project.
+    pub project: String,
 }
 
 /// A root's wait for its quota's reset.
@@ -186,8 +201,55 @@ impl TreeAgent {
             extensions: entry["extensions"].clone(),
             compacting: agent["compacting"] == true,
             quota: Quota::of(&agent["quota"]),
+            led_by: text(&agent["led_by"]),
+            lasting: false,
+            asks: text(&entry["asks"]),
+            launcher_questions: OpenQuestion::of_entry(
+                &json!({"questions": entry["launcher_questions"]}),
+            ),
+            workspace: text(&agent["workspace"]),
+            project: text(&agent["project"]).unwrap_or_default(),
+            attention: match entry["attention"]["state"].as_str() {
+                Some("needs_user") => Some(crate::state::AgentState::NeedsYou),
+                Some("running") => Some(crate::state::AgentState::Running),
+                Some("waiting") => Some(crate::state::AgentState::Waiting),
+                _ => None,
+            },
         }
     }
+}
+
+/// The agents of a tree as `agent.tree` lists them. A session an agent of the tree leads (a
+/// lasting launch) is that agent's child here, as a one-shot child is: one row shape, one tree
+/// (#1537).
+pub fn tree_of(entries: &Value) -> Vec<TreeAgent> {
+    let mut tree: Vec<TreeAgent> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(TreeAgent::of)
+        .collect();
+    let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+    for agent in tree.iter_mut().skip(1) {
+        if agent.parent.is_none()
+            && let Some(launcher) = agent.led_by.clone().filter(|by| ids.contains(by))
+        {
+            agent.parent = Some(launcher);
+            agent.lasting = true;
+        }
+    }
+    // Its depth in this tree, each agent one under its launcher: the tree lists a launcher before
+    // what it launched.
+    let mut depths: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for agent in &mut tree {
+        if let Some(parent) = &agent.parent
+            && let Some(depth) = depths.get(parent)
+        {
+            agent.depth = depth + 1;
+        }
+        depths.insert(agent.id.clone(), agent.depth);
+    }
+    tree
 }
 
 /// A request the user holds, asked by an agent of the session.
@@ -216,6 +278,22 @@ pub struct Request {
     pub decision: Option<String>,
     /// A held launch's files to share before it is allowed (its `needs`).
     pub needs: Option<crate::waiting::Needs>,
+    /// The fields of About you an agent proposes for all machines (`project set_about {all}`),
+    /// which Allow signs as `about.share` before it allows the request.
+    pub shares_about: Option<Vec<(String, String)>>,
+}
+
+/// The fields of a `project {action: set_about, all: true}`, as the request carries them whole.
+fn shares_about(tool: &Value, call: &Value) -> Option<Vec<(String, String)>> {
+    if *tool != "project" || call["action"] != "set_about" || call["all"] != true {
+        return None;
+    }
+    Some(
+        ["name", "pronouns", "notes"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), call[key].as_str()?.to_owned())))
+            .collect(),
+    )
 }
 
 impl Request {
@@ -260,6 +338,7 @@ impl Request {
                 _ => request["decision"].as_str().map(str::to_owned),
             },
             needs: crate::waiting::Needs::of(&request["call"]["needs"]),
+            shares_about: shares_about(&request["tool"], &request["call"]),
         }
     }
 
@@ -439,6 +518,9 @@ pub enum RepositoryFacts {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
+    /// What this machine keeps of a session of another machine, its ghost, as that machine last
+    /// showed it: no word of that machine now.
+    Ghost(Vec<SessionUpdate>),
     Tree(Vec<TreeAgent>),
     /// The last pages of the shown agent's stored conversation, oldest first, once per link;
     /// `earlier` when older events were left out.
@@ -448,6 +530,14 @@ pub enum SessionUpdate {
     },
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
+    /// The page of the shown agent's events before those shown, oldest first
+    /// ([`SessionLink::earlier`]); `earlier` when older ones remain.
+    Earlier {
+        events: Vec<Event>,
+        earlier: bool,
+    },
+    /// The page asked by [`SessionLink::earlier`] could not be read, with why.
+    EarlierFailed(String),
     /// An event of the shown agent, as it comes.
     Live(Event),
     /// The requests an agent of the session asked that reached the user, pending or decided,
@@ -484,6 +574,8 @@ pub enum SessionUpdate {
     Exceptions(Vec<ExceptionRow>),
     /// The root's session refused a model or an effort the user changed to, with why.
     OptionsRefused(String),
+    /// The browsers its agents drive that are open (`connection.browsers`, #1691).
+    Browsers(Vec<BrowserCard>),
 }
 
 /// Where the session works.
@@ -500,6 +592,9 @@ pub struct SessionLink {
     stream: Arc<Mutex<Option<UnixStream>>>,
     /// The command whose output the link reads, about once a second.
     watched: Arc<Mutex<Option<String>>>,
+    connect: Connect,
+    updates: Updates,
+    shown: String,
 }
 
 impl SessionLink {
@@ -512,6 +607,44 @@ impl SessionLink {
     pub fn watch(&self, run: Option<String>) {
         *self.watched.lock().unwrap() = run;
     }
+
+    /// Reads the page of the shown agent's events numbered before `before`, the oldest shown,
+    /// and sends it as [`SessionUpdate::Earlier`]. It is read beside the link, whose own
+    /// connection waits on the events: the link goes on, and nothing read is read again.
+    pub fn earlier(&self, before: u64) {
+        let (connect, updates) = (self.connect.clone(), self.updates.clone());
+        let (token, stop, shown) = (self.token, self.stop.clone(), self.shown.clone());
+        let read = move || {
+            let mut conn =
+                Conn::new(connect().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            read_page(&mut conn, &shown, before)
+        };
+        std::thread::Builder::new()
+            .name("flottille-earlier".into())
+            .spawn(move || {
+                let update = match read() {
+                    Ok((events, earlier)) => SessionUpdate::Earlier { events, earlier },
+                    Err(why) => SessionUpdate::EarlierFailed(why),
+                };
+                if !stop.load(Ordering::SeqCst) {
+                    let _ = updates.unbounded_send(Update::Session { token, update });
+                }
+            })
+            .expect("a thread for an earlier page");
+    }
+}
+
+/// The page of `agent`'s events numbered before `before`, oldest first, as the daemon pages
+/// them; whether older ones remain.
+fn read_page(conn: &mut Conn, agent: &str, before: u64) -> Result<(Vec<Event>, bool), String> {
+    let shown = conn.request("agent.show", json!({"agent": agent, "before": before}))?;
+    let page = shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| serde_json::from_value(e.clone()).ok())
+        .collect();
+    Ok((page, shown["more"] == true))
 }
 
 impl Drop for SessionLink {
@@ -585,9 +718,10 @@ const COMMANDS_EVERY: Duration = Duration::from_secs(1);
 /// breaks sooner (a request that keeps failing) waits longer each time.
 const HEALTHY: Duration = Duration::from_secs(10);
 
-/// Whether the event is a request of a session a following follows, asked or answered: it
-/// changes what the following says the session waits for (#1305). An ask answered names the
-/// sessions that joined it, which wait on it as the one that asked.
+/// Whether the event is a request of a session a following follows, or of an agent below it,
+/// asked or answered: it changes what the following says the session waits for (#1305, #1496).
+/// `followed` holds those sessions and every agent below them. An ask answered names the sessions
+/// that joined it, which wait on it as the one that asked.
 fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -> bool {
     let of = |agent: &Value| agent.as_str().is_some_and(|agent| followed.contains(agent));
     (name.starts_with("approval.")
@@ -601,8 +735,17 @@ fn request_of_a_followed(name: &str, data: &Value, followed: &HashSet<String>) -
                 .is_some_and(|joined| joined.iter().any(of)))
 }
 
+/// Where the ghost of a session of another machine is read (`docs/remote.md`, "Machines are
+/// one"): this machine's own daemon, which keeps it, and that machine's name.
+#[derive(Clone)]
+pub struct Ghosted {
+    pub local: Connect,
+    pub machine: String,
+}
+
 /// Starts the link of the session of `root`, showing the last `pages` pages of `shown`'s
-/// conversation.
+/// conversation. A session of another machine whose ghost this machine keeps (`ghost`) shows it
+/// first, read from this machine's daemon, then follows that machine from where its ghost stops.
 pub fn spawn(
     connect: Connect,
     updates: impl Into<Updates>,
@@ -610,23 +753,97 @@ pub fn spawn(
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
 ) -> SessionLink {
-    let token = TOKENS.fetch_add(1, Ordering::Relaxed);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stream = Arc::new(Mutex::new(None));
-    let watched = Arc::new(Mutex::new(None));
+    let updates = updates.into();
     let link = Link {
-        connect,
-        updates: updates.into(),
-        token,
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
         root,
-        shown,
+        shown: shown.clone(),
         place,
         pages: pages.max(1),
-        stop: stop.clone(),
-        stream: stream.clone(),
-        watched: watched.clone(),
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: false,
+        requests_only: false,
     };
+    start(link, connect, updates, shown)
+}
+
+/// A link that follows the conversation of the session `agent` alone, and its tree for its state:
+/// an agent a session launched on another machine, read there and shown in its launcher's page
+/// (#1537). `ghost` is where that machine's ghost of it is read first.
+pub fn spawn_conversation(
+    connect: Connect,
+    updates: impl Into<Updates>,
+    agent: String,
+    ghost: Option<Ghosted>,
+) -> SessionLink {
+    let updates = updates.into();
+    let link = Link {
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
+        root: agent.clone(),
+        shown: agent.clone(),
+        place: Where {
+            project: String::new(),
+            workspace: None,
+        },
+        pages: 1,
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: true,
+        requests_only: false,
+    };
+    start(link, connect, updates, agent)
+}
+
+/// A link that follows the tree of the session `agent` and the requests it asked the user, and
+/// no conversation: a launch of another machine of a page's tree, whose requests wait in that
+/// page's rail while it is open (#1696). `ghost` is where that machine's ghost of it is read
+/// first, which says them while the machine is off.
+pub fn spawn_requests(
+    connect: Connect,
+    updates: impl Into<Updates>,
+    agent: String,
+    ghost: Option<Ghosted>,
+) -> SessionLink {
+    let updates = updates.into();
+    let link = Link {
+        connect: connect.clone(),
+        updates: updates.clone(),
+        token: TOKENS.fetch_add(1, Ordering::Relaxed),
+        root: agent.clone(),
+        shown: agent.clone(),
+        place: Where {
+            project: String::new(),
+            workspace: None,
+        },
+        pages: 1,
+        ghost,
+        stop: Arc::new(AtomicBool::new(false)),
+        stream: Arc::new(Mutex::new(None)),
+        watched: Arc::new(Mutex::new(None)),
+        conversation_only: true,
+        requests_only: true,
+    };
+    start(link, connect, updates, agent)
+}
+
+fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> SessionLink {
+    let (token, stop, stream, watched) = (
+        link.token,
+        link.stop.clone(),
+        link.stream.clone(),
+        link.watched.clone(),
+    );
     std::thread::Builder::new()
         .name("flottille-session".into())
         .spawn(move || link.run())
@@ -636,6 +853,9 @@ pub fn spawn(
         stop,
         stream,
         watched,
+        connect,
+        updates,
+        shown,
     }
 }
 
@@ -647,9 +867,14 @@ struct Link {
     shown: String,
     place: Where,
     pages: usize,
+    ghost: Option<Ghosted>,
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     watched: Arc<Mutex<Option<String>>>,
+    /// It follows the shown agent's conversation and state alone ([`spawn_conversation`]).
+    conversation_only: bool,
+    /// It follows its tree and the requests it asked the user alone ([`spawn_requests`]).
+    requests_only: bool,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -678,6 +903,7 @@ struct Stale {
     subscriptions: bool,
     leaves: bool,
     exceptions: bool,
+    browsers: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -713,6 +939,12 @@ impl Link {
     fn run(self) {
         let mut retry = FIRST_RETRY;
         let mut resume = Resume::default();
+        // Its ghost first, from this machine: nothing waits for the link to the session's own.
+        if self.shown == self.root
+            && let Some(ghost) = &self.ghost
+        {
+            self.read_ghost(ghost, &mut resume);
+        }
         while !self.stopped() {
             let began = Instant::now();
             let broke = match (self.connect)().and_then(|s| Ok((s.try_clone()?, s))) {
@@ -748,19 +980,30 @@ impl Link {
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
         let mut tree = self.read_tree(&mut conn)?;
-        self.read_requests(&mut conn, &tree)?;
-        if !resume.read {
+        if !self.conversation_only || self.requests_only {
+            self.read_requests(&mut conn, &tree)?;
+        }
+        // A launch of the tree on another machine: the browsers its agents drive there are the
+        // page's when it is a child, as a child's of the page's machine are (#1691).
+        if self.requests_only {
+            self.read_browsers(&mut conn)?;
+        }
+        if !resume.read && !self.requests_only {
             let (events, earlier) = self.read_history(&mut conn, after)?;
             if !self.send(SessionUpdate::History { events, earlier }) {
                 return Ok(());
             }
             resume.read = true;
         }
+        if self.conversation_only {
+            return self.follow_conversation(&mut conn, tree, resume);
+        }
         // The runs and the subscriptions never wait for the place, whose forge and tracker are
         // reads of seconds.
         let mut followed = self.read_subscriptions(&mut conn)?;
         self.read_leaves(&mut conn)?;
         self.read_exceptions(&mut conn)?;
+        self.read_browsers(&mut conn)?;
         let mut running = self.read_commands(&mut conn)?;
         self.read_place(&mut conn, &mut resume.known)?;
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -796,6 +1039,9 @@ impl Link {
                 }
                 if stale.exceptions {
                     self.read_exceptions(&mut conn)?;
+                }
+                if stale.browsers {
+                    self.read_browsers(&mut conn)?;
                 }
                 let due = running && Instant::now() >= next_commands;
                 if stale.commands || due {
@@ -844,6 +1090,11 @@ impl Link {
                 stale.subscriptions = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
+            // A browser of the session's agents opened, changed or closed: it names their roots.
+            if self.browser_of_its_tree(name, data) {
+                stale.browsers = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
             // The tree's exceptions are listed, and each goes with the end of its session.
             if name.starts_with("exception.") || matches!(name, "agent.ended" | "agent.failed") {
                 stale.exceptions = true;
@@ -858,6 +1109,14 @@ impl Link {
             let ours = tree.contains(agent)
                 || (name == "agent.created"
                     && data["parent"].as_str().is_some_and(|p| tree.contains(p)));
+            // An agent that joins a followed session's tree: its requests are the following's to say.
+            if name == "agent.created"
+                && data["parent"]
+                    .as_str()
+                    .is_some_and(|p| followed.contains(p))
+            {
+                followed.insert(agent.to_owned());
+            }
             if !ours {
                 continue;
             }
@@ -903,6 +1162,122 @@ impl Link {
         }
     }
 
+    /// Follows the shown agent's conversation and its tree's states alone, until the connection
+    /// breaks (an error) or the link is stopped (`Ok`).
+    fn follow_conversation(
+        &self,
+        conn: &mut Conn,
+        mut tree: HashSet<String>,
+        resume: &mut Resume,
+    ) -> Result<(), String> {
+        let mut stale = None;
+        let mut requests = false;
+        let mut browsers = false;
+        loop {
+            if self.stopped() {
+                return Ok(());
+            }
+            let wait = quiet_wait(stale).unwrap_or(COMMANDS_EVERY);
+            let Some(event) = conn.next_event(Some(wait))? else {
+                if stale.take().is_some() {
+                    tree = self.read_tree(conn)?;
+                }
+                if std::mem::take(&mut requests) {
+                    self.read_requests(conn, &tree)?;
+                }
+                if std::mem::take(&mut browsers) {
+                    self.read_browsers(conn)?;
+                }
+                continue;
+            };
+            resume.last = Some(event.seq);
+            let agent = event.data["agent"].as_str().unwrap_or_default();
+            if !tree.contains(agent) {
+                continue;
+            }
+            let name = event.name.as_str();
+            let approval = self.requests_only
+                && (name.starts_with("approval.")
+                    || matches!(
+                        name,
+                        "vault.asked" | "vault.ask_answered" | "vault.ask_joined"
+                    ));
+            requests |= approval;
+            let browser = self.requests_only && self.browser_of_its_tree(name, &event.data);
+            browsers |= browser;
+            if TREE_EVENTS.contains(&name) || approval || browser {
+                stale.get_or_insert_with(Instant::now);
+            }
+            if agent == self.shown
+                && !self.requests_only
+                && !self.send(SessionUpdate::Live(event.clone()))
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The ghost this machine keeps of the session, sent as the session's own machine would
+    /// have answered it: its tree, its waits, its conversation. The link to that machine then
+    /// resumes its events after the ghost's last one, and reads no conversation again. A ghost
+    /// that cannot be read, or holds no event yet, changes nothing: the session is read there.
+    fn read_ghost(&self, ghost: &Ghosted, resume: &mut Resume) {
+        let Ok(stream) = (ghost.local)() else {
+            return;
+        };
+        let Ok(mut conn) = Conn::new(stream) else {
+            return;
+        };
+        let kept = conn.ask(
+            "remote.ghost",
+            json!({"machine": ghost.machine, "session": self.root}),
+        );
+        let Ok(Ok(kept)) = kept else {
+            return;
+        };
+        let Some(last) = kept["last"].as_u64() else {
+            return;
+        };
+        let view = &kept["view"];
+        let tree = tree_of(&view["tree"]);
+        let ids: HashSet<String> = tree.iter().map(|agent| agent.id.clone()).collect();
+        let requests = view["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Request::of)
+            .collect();
+        let asks = view["asks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|ask| {
+                ask["agent"]
+                    .as_str()
+                    .is_some_and(|agent| ids.contains(agent))
+            })
+            .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
+            .collect();
+        let events: Vec<Event> = kept["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|event| serde_json::from_value(event.clone()).ok())
+            .collect();
+        let mut shown = Vec::new();
+        if !tree.is_empty() {
+            shown.push(SessionUpdate::Tree(tree));
+        }
+        shown.push(SessionUpdate::Requests(requests));
+        shown.push(SessionUpdate::VaultAsks(asks));
+        let earlier = kept["more"] == true;
+        shown.push(SessionUpdate::History { events, earlier });
+        if self.send(SessionUpdate::Ghost(shown)) {
+            resume.last = Some(last);
+            resume.read = true;
+        }
+    }
+
     /// The last pages of the shown agent's events up to `after`, oldest first, as the daemon
     /// pages them; whether older ones remain.
     fn read_history(&self, conn: &mut Conn, after: u64) -> Result<(Vec<Event>, bool), String> {
@@ -910,15 +1285,8 @@ impl Link {
         let mut before = after.saturating_add(1);
         let mut earlier = false;
         for _ in 0..self.pages {
-            let shown =
-                conn.request("agent.show", json!({"agent": self.shown, "before": before}))?;
-            let page: Vec<Event> = shown["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| serde_json::from_value(e.clone()).ok())
-                .collect();
-            earlier = shown["more"] == true;
+            let (page, more) = read_page(conn, &self.shown, before)?;
+            earlier = more;
             before = page.first().map_or(before, |e| e.seq);
             events.splice(0..0, page);
             if !earlier {
@@ -931,12 +1299,7 @@ impl Link {
     /// The tree, sent; the ids of its agents.
     fn read_tree(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("agent.tree", json!({"agent": self.root}))?;
-        let agents: Vec<TreeAgent> = answer["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(TreeAgent::of)
-            .collect();
+        let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
         self.send(SessionUpdate::Tree(agents));
         Ok(ids)
@@ -982,20 +1345,29 @@ impl Link {
         Ok(running)
     }
 
-    /// The subscriptions of the session's tree, sent; the sessions its followings follow.
+    /// The subscriptions of the session's tree, sent; the sessions its followings follow, and
+    /// every agent below them, whose requests the followings say too.
     fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let answer = conn.request("subscription.list", json!({"tree": self.root}))?;
         let listed = answer["subscriptions"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let followed = listed
+        let sessions: HashSet<String> = listed
             .iter()
             .filter(|s| s["source"] == "session")
             .filter_map(|s| s["target"]["session"].as_str().map(str::to_owned))
             .collect();
         let rows = listed.iter().map(SubscriptionRow::of).collect();
         self.send(SessionUpdate::Subscriptions(rows));
+        // A session that ended since is its own tree; its following goes with it.
+        let mut followed = sessions.clone();
+        for session in &sessions {
+            if let Ok(tree) = conn.ask("agent.tree", json!({"agent": session}))? {
+                let below = tree["agents"].as_array().into_iter().flatten();
+                followed.extend(below.filter_map(|a| a["agent"]["id"].as_str().map(str::to_owned)));
+            }
+        }
         Ok(followed)
     }
 
@@ -1025,6 +1397,31 @@ impl Link {
             .map(ExceptionRow::of)
             .collect();
         self.send(SessionUpdate::Exceptions(rows));
+        Ok(())
+    }
+
+    /// Whether the event `name` is a browser of the session's agents that opened, changed or
+    /// closed: it names their roots.
+    fn browser_of_its_tree(&self, name: &str, data: &Value) -> bool {
+        name == "connection.browser"
+            && data["roots"]
+                .as_array()
+                .is_some_and(|roots| roots.iter().any(|root| root == self.root.as_str()))
+    }
+
+    /// The browsers the session's agents drive, sent. A daemon whose Connections are off answers
+    /// none, which is no error of the connection.
+    fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {
+        let cards = match conn.ask("connection.browsers", json!({"tree": self.root}))? {
+            Ok(answer) => answer["browsers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(BrowserCard::of)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        self.send(SessionUpdate::Browsers(cards));
         Ok(())
     }
 
@@ -1180,5 +1577,28 @@ mod tests {
         ));
         let own = json!({"agent": "led", "ask": 7});
         assert!(request_of_a_followed("vault.ask_answered", &own, &followed));
+    }
+
+    #[test]
+    fn a_request_of_an_agent_below_a_followed_session_touches_the_following_and_no_other() {
+        let followed = HashSet::from(["led".to_owned(), "child".to_owned()]);
+        let child = json!({"agent": "child", "number": 3, "held_by": "user"});
+        assert!(request_of_a_followed(
+            "approval.forwarded",
+            &child,
+            &followed
+        ));
+        assert!(request_of_a_followed("approval.decided", &child, &followed));
+        let unrelated = json!({"agent": "elsewhere", "number": 4, "held_by": "user"});
+        assert!(!request_of_a_followed(
+            "approval.forwarded",
+            &unrelated,
+            &followed
+        ));
+        assert!(!request_of_a_followed(
+            "agent.turn_ended",
+            &child,
+            &followed
+        ));
     }
 }

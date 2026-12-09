@@ -88,6 +88,14 @@ impl History {
         });
     }
 
+    /// The page `from` is `to`'s now, wherever the history holds it: a session that started in
+    /// place of the page that stood in for it.
+    pub fn rename(&mut self, from: &Selection, to: &Selection) {
+        for visit in self.visits.iter_mut().filter(|v| &v.selection == from) {
+            visit.selection = to.clone();
+        }
+    }
+
     fn push(&mut self, visit: Visit) {
         self.visits
             .truncate(self.at + usize::from(!self.visits.is_empty()));

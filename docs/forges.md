@@ -24,7 +24,9 @@ would send a read or a write to another host than the one the declaration was ch
 - **Flottille never reads, keeps nor prints a token.** It never runs `gh auth token` nor
   `--show-token`, never reads `gh`'s configuration folder. Of `gh auth status --hostname
   github.com` it reads the exit code, and, when that is not 0, whether the command line says it
-  holds no login (below): nothing else it prints is kept.
+  holds no login (below); when it is 0, the account in use (shown masked to its first letter, as
+  every account is) and the names of its token's scopes ("Which `gh`, which scopes", below):
+  nothing else it prints is kept.
 - **What `gh` and `bkt` print is masked** before it is shown or stored (titles, comments, errors),
   as every output is (`flottille_core::secrets`).
 - **Agents never get that environment.** An agent's process and its command runs have the forge
@@ -87,6 +89,34 @@ on the line of a program that is not ready (Check again); never in a loop and ne
 `project.programs` (`docs/protocol.md`), the window below, and `flottille doctor`
 (`docs/cli.md`), which names the programs of the registered projects only, a missing one a warning
 and never a failure.
+
+### Which `gh`, which scopes
+
+**The sign-in of a command line is that of the machine and the user that run the daemon** (#1615).
+On a server where Flottille runs as a system user of its own (`flottille`, home `/home/flottille`),
+`gh` is that user's sign-in, not the one on the user's PC; a session in Full runs the real `gh` of
+that machine and that user, no other. So what is said of `gh` always says whose it is, in the same
+words wherever it is said (the machine's name among the user's when it has one, else the host's own,
+then the user the daemon runs as):
+
+- **A refusal for a scope.** A run that failed and whose output holds GitHub's refusal of a token
+  without a scope (`refusing to allow an OAuth App to create or update workflow … without `workflow`
+  scope`) is answered with one more line, the output kept as it was: `gh on server (user flottille)
+  lacks the workflow scope: run `gh auth refresh -s workflow` there`. Only GitHub's own refusal
+  counts, on one line: words alone in a failed run's output (a test that prints them) say nothing,
+  and nor does the refusal of a Personal Access Token (one a credential helper gives), which
+  `gh auth refresh` does not change.
+- **The account and what it lacks.** `flottille doctor` and the Forge row of the project's Settings
+  (on the machine shown: the daemon of that machine reads it and says it) show the account `gh` is
+  signed in with, and warn when the token lacks a scope Flottille's pushes need: `repo`, and
+  `workflow` only for a repository that has `.github/workflows/` and is pushed over HTTPS (over SSH
+  there is no token to check; the same line). The line names the host unless it is `github.com`
+  (`gh auth refresh -h <host> -s workflow`). A token that lists
+  no scopes (a fine-grained one) says nothing is missing: nothing is known of it. Only `gh auth
+  status`'s account and scope names are read, never a token.
+- **The agent's guide** (the project's map) says on which machine, as which user, its commands run,
+  and that a sign-in refused there is that one's: it says which command was refused, there, and
+  what it said, rather than guessing (a copy of a login, the vault).
 
 ### Signing in from the window
 
@@ -771,17 +801,21 @@ moves, and only when the forge says so:
   a lenient Auto no one approves it) is the forge's: the workspace's base stays, the answer says
   the merge into it will be refused and why, and `merge` refuses as before. A pull request that is
   not the workspace's own, a refused edit and a failed one leave it too.
-- **A base branch merged and deleted on the forge.** Before a `create` or a `merge` of a base
-  that is not one of the repository's base rule (a stacked one, started with `--base`), the forge
-  is asked whether it still has the branch (`gh api repos/<repository>/branches/<b>`; Bitbucket
-  Cloud's `refs/branches/<b>`; Data Center cannot be asked and is taken to have it). When it has
+- **A base branch gone from the forge** (merged and deleted, most often). Before a `create` of
+  any base, and before a `merge` of a base that is not one of the repository's base rule (a
+  stacked one, started with `--base`), the forge is asked whether it still has the branch (`gh
+  api repos/<repository>/branches/<b>`; Bitbucket Cloud's `refs/branches/<b>`; Data Center's
+  listing `branches?filterText=<b>`), never the local clone, which may still hold it. When it has
   not, the base goes where the branch went: the base of its merged pull request (`gh pr list
-  --head <b> --state merged`; `bkt pr list --state MERGED`) when the forge has that base, else
-  the first branch of the repository's base rule that the forge confirms it has, said in the
-  answer to be where the branch was not found, not merged and deleted. A forge's answer that is
-  not a clear "not found" (`HTTP 404` / `Not Found`, never a bare `404`: a branch named
-  `fix/1404-x` is in the URL a dropped call prints; and a 404 may also be a repository the
-  sign-in cannot see) for the base, and a clear "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
+  --head <b> --state merged`; `bkt pr list --state MERGED`) when the forge has that base. Else it
+  is the project's base branch: the first branch of the repository's base rule that the forge
+  confirms it has, else the forge's default branch (`gh api repos/<repository>`'s
+  `default_branch`; Cloud's `mainbranch`; Data Center's `default-branch`), the answer saying
+  which, and that the branch was not found, not merged and deleted. A forge's answer that is not
+  a clear "not found" (`HTTP 404` / `Not Found`, never a bare `404`: a branch named `fix/1404-x`
+  is in the URL a dropped call prints; and a 404 may also be a repository the sign-in cannot see;
+  on Data Center, a listing that was read and does not hold the branch) for the base, and a clear
+  "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
   base, and only into it (GitHub retargets a pull request there itself when its base branch is
   deleted); a pull request into any other branch is refused as before, and so is one into the
   project's base while the branch is still there.
@@ -791,8 +825,8 @@ moves, and only when the forge says so:
 `create` takes an optional `base`, the branch the pull request goes into in place of the
 workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened
 when the forge has no such branch, and it does not change the workspace's base. Without it, a
-workspace whose base branch is gone opens the pull request into where it went and says so in the
-answer.
+workspace whose base branch is gone from the forge opens the pull request into where that branch
+went, else into the project's base branch, as above, and says so in the answer.
 
 A move is made from the base its decision was read at: written only if the record still holds
 that base (one transaction), else the record is left and the answer says the base moved meanwhile
@@ -921,7 +955,10 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
   (Bitbucket `successful`, `failed`, `error`, `stopped`; GitHub `success`, `failure`, `cancelled`…)
   and its duration (Bitbucket `created_on` to `completed_on`; GitHub `startedAt` to `updatedAt`),
   and for a failure the failed steps (jobs) by name, no log: `run_logs` reads it. The following is
-  then over.
+  then over. Its session keeps the run and its result as the last followed run that ended, which
+  its tree's line says (`run`, `docs/protocol.md`) and its pilot counts as a red check when it
+  ended red (`docs/design.md` §10, "A pilot sums up"), until the next one that ends; a run
+  `follow_run` finds over already takes its place the same way.
 - **A wait wakes it once**: a Bitbucket run paused on a manual step (the step named, someone
   starting it on the run's page), a GitHub run held by its environment's reviewers. The following
   goes on until the run ends; the same wait is not said twice.
@@ -1150,7 +1187,9 @@ it, after the checks.
   newest five of a round at most;
 - `merged`, `closed` (`item.merged`, `item.closed`): the pull request's state became that; either
   ends every subscription to it, said (`The pull request #12 of api was merged: your subscription
-  to checks is over.`).
+  to checks is over.`); on GitHub it says who did it (`was merged by maya`), as the issue's events
+  give it (`docs/items.md`, "Who did it"), and `by someone the forge does not name` when they
+  cannot be read.
 
 `forge subscribe` reads the pull request once and stores it before the subscription opens: what
 is already so is no event. It finds the pull request by the workspace's branch, or by `number` and
@@ -1253,7 +1292,12 @@ store keeps, for each post that succeeded: the project, the forge or tracker (`g
 `bitbucket`, `jira`), the repository (the repository's path in the project for a pull request, the
 tracker's repository for a GitHub issue, none for Jira), the pull request's number or the ticket's
 key, whether it is a `comment` or the item's own `body` (its description), the comment's id when
-the forge answered one, a hash of the text and the time. A post that failed is not recorded. The
+the forge answered one, a hash of the text and the time. A post that failed is not recorded. A
+change an agent's tool made (a closing, a reopening, a status, the assignees put on or taken off,
+a merge, a draft made ready) is recorded the same way, once the forge or the tracker took it, as a
+post of kind `change`: its text is what changed (`state:closed`, `merged`, `assignees:+maya`), with
+the agent and the time, so that a round says the change was an agent's (`docs/items.md`, "Who did
+it"). The
 record survives a restart of the daemon, and reading a comment back asks the forge nothing more
 than it did.
 

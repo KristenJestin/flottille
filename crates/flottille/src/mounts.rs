@@ -13,8 +13,8 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const OPEN_TREE_CLONE: libc::c_uint = 1;
 const AT_RECURSIVE: libc::c_uint = 0x8000;
@@ -162,6 +162,7 @@ pub fn sandbox() -> serde_json::Value {
     if namespaces == Namespaces::Available {
         warnings.extend(whole_refused());
         warnings.extend(copies_failed());
+        warnings.extend(unviewed());
         warnings.extend(crate::ssh_owned::gaps());
     }
     // Where no push is lifted, the agent's lending to one is moot.
@@ -169,20 +170,14 @@ pub fn sandbox() -> serde_json::Value {
         Some(why) => warnings.push(crate::pushed::unlifted_said(&why)),
         None => warnings.extend(unlent.as_ref().map(|why| crate::pushed::said(why))),
     }
-    // Chrome's DevTools, in the network of the browser a connection runs: out of the runs' reach
-    // only in a namespace of its own (`docs/vault.md`, "The browser's network").
-    let browser = crate::extensions::browser_network_available();
-    if let Err(why) = &browser {
-        warnings.push(format!(
-            "the agent's browser (a connection to agent-browser) cannot run in a network of its \
-             own, where no run reaches its DevTools: {why}. Its login refuses to fill until \
-             then"
-        ));
+    // The agent's browser, whose socket a run would reach here (`docs/vault.md`, "The runtime
+    // folder").
+    if let Err(why) = crate::extensions::browser_out_of_reach() {
+        warnings.push(why);
     }
     serde_json::json!({
         "landlock_abi": crate::landlock::abi(),
         "private_mounts": namespaces == Namespaces::Available,
-        "browser_network": browser.is_ok(),
         "ssh_lent": unlent.is_none(),
         "warnings": warnings,
     })
@@ -285,6 +280,10 @@ pub struct Plan {
 struct Copies {
     staging: Option<CString>,
     files: Vec<Copy>,
+    /// The folders shown as they were at the start, shallowest first.
+    views: Vec<View>,
+    /// The folders that would be views but hold too many entries.
+    unviewed: Vec<PathBuf>,
     /// Where the child says why they were not given.
     failed: Option<&'static AtomicI32>,
     /// A test's: the file system is not taken away, as when the kernel refuses it.
@@ -302,6 +301,44 @@ struct Copy {
     text: Vec<u8>,
     tree: libc::c_int,
 }
+
+/// A folder the user cannot write that holds copies, put over itself whole as it was when the
+/// command started: its copies files of the view, its links made again, every other entry bound
+/// from what it was. A file of it replaced by a rename (as a package update writes one) takes the
+/// mount on the old one away in every namespace, and a copy put over the file alone was gone
+/// with it for a command that had started: its `ssh` then refused the new file, owned by no one
+/// it knows (#1542). Over the folder, the view is not on any file a rename replaces.
+struct View {
+    staged: CString,
+    target: CString,
+    /// The folder read (device, inode), as for a copy.
+    id: (u64, u64),
+    entries: Vec<Entry>,
+    tree: libc::c_int,
+}
+
+/// An entry of a [`View`], at its path in the staged folder.
+struct Entry {
+    staged: CString,
+    kind: Kind,
+}
+
+enum Kind {
+    Copied(Vec<u8>),
+    Link(CString),
+    /// A folder (true) or a file bound from `source`, cloned before anything is mounted, when it
+    /// is still the one listed (device, inode); left out of the view when it is not (`tree` -1).
+    Bound {
+        source: CString,
+        folder: bool,
+        id: (u64, u64),
+        tree: libc::c_int,
+    },
+}
+
+/// The entries of a folder shown whole, at most; one with more has its copies put over its files
+/// alone.
+const VIEW_ENTRIES_MAX: usize = 64;
 
 /// Whether the kernel gives a confined command a private mount namespace.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -464,7 +501,14 @@ impl Plan {
 
     /// The plan, which also puts a copy of each file, with its text, over it, read-only and owned
     /// by the user in the namespace (`ssh_owned.rs`). None where a path cannot be a C string.
-    pub fn giving(mut self, copies: Vec<crate::ssh_owned::Copied>) -> Option<Plan> {
+    pub fn giving(self, copies: Vec<crate::ssh_owned::Copied>) -> Option<Plan> {
+        let plan = self.giving_owned(copies, 0)?;
+        said_unviewed(&plan.copies.unviewed);
+        Some(plan)
+    }
+
+    /// As `giving`, with the folders `owner` owns shown whole: root's, the test's own in a test.
+    fn giving_owned(mut self, copies: Vec<crate::ssh_owned::Copied>, owner: u32) -> Option<Plan> {
         let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).ok();
         // Said by every command, with copies or none: a failure lasts until one gets them.
         self.copies.failed = failed();
@@ -476,6 +520,35 @@ impl Plan {
         else {
             return Some(self);
         };
+        let mut folders: Vec<PathBuf> = copies
+            .iter()
+            .filter_map(|copied| copied.path.parent().map(Path::to_owned))
+            .collect();
+        folders.sort_by_key(|folder| (folder.components().count(), folder.clone()));
+        folders.dedup();
+        let mut views = Vec::new();
+        for folder in folders {
+            let k = views.len();
+            match view(
+                &folder,
+                &copies,
+                &staging.join(format!(".flottille-view-{k}")),
+                owner,
+            ) {
+                Ok(view) => views.push((folder, view)),
+                Err(Unviewed::TooMany) => self.copies.unviewed.push(folder),
+                Err(Unviewed::Not) => {}
+            }
+        }
+        let copies: Vec<_> = copies
+            .into_iter()
+            .filter(|copied| {
+                !views
+                    .iter()
+                    .any(|(folder, _)| copied.path.parent() == Some(folder))
+            })
+            .collect();
+        self.copies.views = views.into_iter().map(|(_, view)| view).collect();
         let mut files = Vec::new();
         for (n, copied) in copies.into_iter().enumerate() {
             files.push(Copy {
@@ -490,6 +563,102 @@ impl Plan {
         self.copies.files = files;
         Some(self)
     }
+}
+
+/// Why a folder is not shown whole.
+enum Unviewed {
+    /// It holds more than [`VIEW_ENTRIES_MAX`] entries: said, its copies put over its files alone.
+    TooMany,
+    Not,
+}
+
+/// The view of `folder` as it is now, staged at `staged`, with the text of each of `copies` it
+/// holds: none where `owner` does not own it or another can write it (as `ssh` judges a file: a
+/// run could change what it holds, and the copies are then put over its files alone, judged as
+/// they were read; a mode alone is no bar, its owner sets it back), it holds more than
+/// [`VIEW_ENTRIES_MAX`] entries or another kind than a file, a folder or a link, or a path cannot
+/// be a C string.
+fn view(
+    folder: &Path,
+    copies: &[crate::ssh_owned::Copied],
+    staged: &Path,
+    owner: u32,
+) -> Result<View, Unviewed> {
+    use std::os::unix::fs::MetadataExt;
+    let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| Unviewed::Not);
+    let target = c(folder)?;
+    let meta = std::fs::symlink_metadata(folder).map_err(|_| Unviewed::Not)?;
+    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
+        return Err(Unviewed::Not);
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(|_| Unviewed::Not)? {
+        let entry = entry.map_err(|_| Unviewed::Not)?;
+        if entries.len() >= VIEW_ENTRIES_MAX {
+            return Err(Unviewed::TooMany);
+        }
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|_| Unviewed::Not)?;
+        let kind = match copies.iter().find(|copied| copied.path == path) {
+            Some(copied) => Kind::Copied(copied.text.clone()),
+            None if kind.is_symlink() => {
+                Kind::Link(c(&std::fs::read_link(&path).map_err(|_| Unviewed::Not)?)?)
+            }
+            None if kind.is_dir() || kind.is_file() => {
+                let meta = entry.metadata().map_err(|_| Unviewed::Not)?;
+                Kind::Bound {
+                    source: c(&path)?,
+                    folder: kind.is_dir(),
+                    id: (meta.dev(), meta.ino()),
+                    tree: -1,
+                }
+            }
+            None => return Err(Unviewed::Not),
+        };
+        entries.push(Entry {
+            staged: c(&staged.join(entry.file_name()))?,
+            kind,
+        });
+    }
+    Ok(View {
+        staged: c(staged)?,
+        target,
+        id: (meta.dev(), meta.ino()),
+        entries,
+        tree: -1,
+    })
+}
+
+/// The folders shown file by file for holding too many entries, said once for as long as they
+/// are the same, and kept for `flottille doctor`.
+static UNVIEWED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn said_unviewed(folders: &[PathBuf]) {
+    if let Ok(mut said) = UNVIEWED.lock()
+        && *said != folders
+    {
+        if let Some(said) = unviewed_said(folders) {
+            eprintln!("flottille daemon: {said}");
+        }
+        *said = folders.to_vec();
+    }
+}
+
+/// What a run's `ssh` may meet in `folders`, in the user's words.
+fn unviewed_said(folders: &[PathBuf]) -> Option<String> {
+    let folders: Vec<_> = folders.iter().map(|f| f.display().to_string()).collect();
+    (!folders.is_empty()).then(|| {
+        format!(
+            "{} holds more than {VIEW_ENTRIES_MAX} entries: a run's ssh is given its files one by \
+             one, and refuses one root replaces while the run goes on (Bad owner or permissions)",
+            folders.join(", ")
+        )
+    })
+}
+
+/// The last folders [`said_unviewed`] said, for `flottille doctor`.
+pub fn unviewed() -> Option<String> {
+    unviewed_said(&UNVIEWED.lock().ok()?)
 }
 
 /// The flags of the mount `path` is in that a namespace of the user's cannot clear, kept when it
@@ -822,34 +991,136 @@ unsafe fn give(given: &mut Copies) -> Result<(), Failed> {
     let Some(staging) = given.staging.as_deref() else {
         return Ok(());
     };
-    let copies = &mut given.files[..];
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     // SAFETY: as the function says.
     unsafe {
-        check(libc::mount(
+        // What a view binds, cloned before the staging file system hides the folder it is in.
+        let cloned = clone_bound(&mut given.views);
+        if cloned.is_err() {
+            close_trees(&mut given.files, &mut given.views);
+        }
+        cloned.map_err(Failed::Without)?;
+        let mounted = check(libc::mount(
             c"tmpfs".as_ptr(),
             staging.as_ptr(),
             c"tmpfs".as_ptr(),
             flags,
             c"mode=0755".as_ptr().cast(),
-        ) as libc::c_long)
-        .map_err(Failed::Without)?;
-        let staged = stage(staging, copies, flags);
+        ) as libc::c_long);
+        if mounted.is_err() {
+            close_trees(&mut given.files, &mut given.views);
+        }
+        mounted.map_err(Failed::Without)?;
+        let staged = stage(staging, &mut given.files, &mut given.views, flags);
         if staged.is_err() {
-            for copy in copies.iter_mut().filter(|copy| copy.tree >= 0) {
-                libc::close(copy.tree);
-            }
+            close_trees(&mut given.files, &mut given.views);
         }
         // What the staging folder held before, shown again, whatever came of the copies.
         check(libc::umount2(staging.as_ptr(), detach) as libc::c_long).map_err(Failed::Left)?;
         staged.map_err(Failed::Without)?;
-        for copy in copies.iter() {
-            let moved = cover(copy);
-            libc::close(copy.tree);
-            moved.map_err(Failed::Without)?;
+        // The folders first, shallowest first: a copy of a file below one is put over it through
+        // the view.
+        let mut covered = Ok(());
+        for view in &given.views {
+            if covered.is_ok() {
+                covered = cover_at(&view.target, libc::O_DIRECTORY, view.id, view.tree);
+            }
+        }
+        for copy in &given.files {
+            if covered.is_ok() {
+                covered = cover_at(&copy.target, 0, copy.id, copy.tree);
+            }
+        }
+        close_trees(&mut given.files, &mut given.views);
+        covered.map_err(Failed::Without)?;
+    }
+    Ok(())
+}
+
+/// Each tree of `files` and `views` still open, closed.
+///
+/// # Safety
+/// As `give`.
+unsafe fn close_trees(files: &mut [Copy], views: &mut [View]) {
+    let views = views.iter_mut().flat_map(|view| {
+        let bound = view
+            .entries
+            .iter_mut()
+            .filter_map(|entry| match &mut entry.kind {
+                Kind::Bound { tree, .. } => Some(tree),
+                _ => None,
+            });
+        std::iter::once(&mut view.tree).chain(bound)
+    });
+    for tree in files.iter_mut().map(|copy| &mut copy.tree).chain(views) {
+        if *tree >= 0 {
+            // SAFETY: a descriptor of the plan's own, open.
+            unsafe { libc::close(*tree) };
+            *tree = -1;
+        }
+    }
+}
+
+/// What each view binds, cloned with what is mounted below it.
+///
+/// # Safety
+/// As `give`.
+unsafe fn clone_bound(views: &mut [View]) -> io::Result<()> {
+    for entry in views.iter_mut().flat_map(|view| view.entries.iter_mut()) {
+        if let Kind::Bound {
+            source, id, tree, ..
+        } = &mut entry.kind
+        {
+            // SAFETY: as the function says.
+            *tree = unsafe { cloned_unfollowed(source, *id) }?.unwrap_or(-1);
         }
     }
     Ok(())
+}
+
+/// A clone of the tree at `source`, reached through no link, when it is still the one with `id`
+/// (device, inode): none where it is gone, a link or another since it was listed. A link on its
+/// way could reach what the run is kept from (the runtime folder, its bus): the clone is made
+/// before what hides that.
+///
+/// # Safety
+/// As `give`.
+unsafe fn cloned_unfollowed(source: &CStr, id: (u64, u64)) -> io::Result<Option<libc::c_int>> {
+    // SAFETY: as the function says.
+    unsafe {
+        let path = open_unfollowed(source, libc::O_PATH);
+        if path < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ELOOP) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        let path = path as libc::c_int;
+        let tree = libc::syscall(
+            libc::SYS_open_tree,
+            path,
+            c"".as_ptr(),
+            OPEN_TREE_CLONE
+                | AT_RECURSIVE
+                | libc::AT_EMPTY_PATH as libc::c_uint
+                | libc::AT_SYMLINK_NOFOLLOW as libc::c_uint
+                | libc::O_CLOEXEC as libc::c_uint,
+        );
+        libc::close(path);
+        check(tree)?;
+        let tree = tree as libc::c_int;
+        let mut stat: libc::stat = std::mem::zeroed();
+        if let Err(error) = check(libc::fstat(tree, &mut stat) as libc::c_long) {
+            libc::close(tree);
+            return Err(error);
+        }
+        if (stat.st_dev, stat.st_ino) != id {
+            libc::close(tree);
+            return Ok(None);
+        }
+        Ok(Some(tree))
+    }
 }
 
 /// Moves `copy`'s file onto its target, opened without following a link on its way, when it is
@@ -858,10 +1129,15 @@ unsafe fn give(given: &mut Copies) -> Result<(), Failed> {
 ///
 /// # Safety
 /// As `give`.
-unsafe fn cover(copy: &Copy) -> io::Result<()> {
+unsafe fn cover_at(
+    target: &CStr,
+    kind: libc::c_int,
+    id: (u64, u64),
+    tree: libc::c_int,
+) -> io::Result<()> {
     // SAFETY: as the function says.
     unsafe {
-        let target = open_unfollowed(&copy.target, libc::O_PATH);
+        let target = open_unfollowed(target, libc::O_PATH | kind);
         if target < 0 {
             let error = io::Error::last_os_error();
             // Gone, or a link on its way now: not the file read, not covered.
@@ -873,10 +1149,10 @@ unsafe fn cover(copy: &Copy) -> io::Result<()> {
         let target = target as libc::c_int;
         let mut stat: libc::stat = std::mem::zeroed();
         let mut result = check(libc::fstat(target, &mut stat) as libc::c_long);
-        if result.is_ok() && (stat.st_dev, stat.st_ino) == copy.id {
+        if result.is_ok() && (stat.st_dev, stat.st_ino) == id {
             result = check(libc::syscall(
                 libc::SYS_move_mount,
-                copy.tree,
+                tree,
                 c"".as_ptr(),
                 target,
                 c"".as_ptr(),
@@ -893,29 +1169,33 @@ unsafe fn cover(copy: &Copy) -> io::Result<()> {
 ///
 /// # Safety
 /// As `give`.
-unsafe fn stage(staging: &CStr, copies: &mut [Copy], flags: libc::c_ulong) -> io::Result<()> {
+unsafe fn stage(
+    staging: &CStr,
+    copies: &mut [Copy],
+    views: &mut [View],
+    flags: libc::c_ulong,
+) -> io::Result<()> {
     let none = std::ptr::null::<libc::c_char>();
     // SAFETY: as the function says.
     unsafe {
         for copy in copies.iter() {
-            let fd = libc::open(
-                copy.staged.as_ptr(),
-                libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC,
-                0o644,
-            );
-            check(fd as libc::c_long)?;
-            let mut written = 0;
-            while written < copy.text.len() {
-                let rest = &copy.text[written..];
-                let n = libc::write(fd, rest.as_ptr().cast(), rest.len());
-                if n <= 0 {
-                    let error = io::Error::last_os_error();
-                    libc::close(fd);
-                    return Err(error);
+            written(&copy.staged, &copy.text)?;
+        }
+        for view in views.iter() {
+            check(libc::mkdir(view.staged.as_ptr(), 0o755) as libc::c_long)?;
+            for entry in &view.entries {
+                match &entry.kind {
+                    Kind::Copied(text) => written(&entry.staged, text)?,
+                    Kind::Link(to) => {
+                        check(libc::symlink(to.as_ptr(), entry.staged.as_ptr()) as libc::c_long)?
+                    }
+                    Kind::Bound { tree: -1, .. } => {}
+                    Kind::Bound { folder: true, .. } => {
+                        check(libc::mkdir(entry.staged.as_ptr(), 0o755) as libc::c_long)?
+                    }
+                    Kind::Bound { folder: false, .. } => written(&entry.staged, &[])?,
                 }
-                written += n as usize;
             }
-            libc::close(fd);
         }
         // Read-only as a file system: no mount of it can be written, and a command, which has no
         // capability left once it runs its program, cannot remount it.
@@ -936,6 +1216,62 @@ unsafe fn stage(staging: &CStr, copies: &mut [Copy], flags: libc::c_ulong) -> io
             check(fd)?;
             copy.tree = fd as libc::c_int;
         }
+        // Each bound entry onto its place in the view, then the view taken out whole, with them.
+        for view in views.iter_mut() {
+            for entry in view.entries.iter_mut() {
+                if let Kind::Bound { tree, .. } = &mut entry.kind
+                    && *tree >= 0
+                {
+                    check(libc::syscall(
+                        libc::SYS_move_mount,
+                        *tree,
+                        c"".as_ptr(),
+                        libc::AT_FDCWD,
+                        entry.staged.as_ptr(),
+                        MOVE_MOUNT_F_EMPTY_PATH,
+                    ))?;
+                    libc::close(*tree);
+                    *tree = -1;
+                }
+            }
+            let fd = libc::syscall(
+                libc::SYS_open_tree,
+                libc::AT_FDCWD,
+                view.staged.as_ptr(),
+                OPEN_TREE_CLONE | AT_RECURSIVE | libc::O_CLOEXEC as libc::c_uint,
+            );
+            check(fd)?;
+            view.tree = fd as libc::c_int;
+        }
+    }
+    Ok(())
+}
+
+/// A new file at `path` holding `text`.
+///
+/// # Safety
+/// As `give`.
+unsafe fn written(path: &CStr, text: &[u8]) -> io::Result<()> {
+    // SAFETY: as the function says.
+    unsafe {
+        let fd = libc::open(
+            path.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC,
+            0o644,
+        );
+        check(fd as libc::c_long)?;
+        let mut done = 0;
+        while done < text.len() {
+            let rest = &text[done..];
+            let n = libc::write(fd, rest.as_ptr().cast(), rest.len());
+            if n <= 0 {
+                let error = io::Error::last_os_error();
+                libc::close(fd);
+                return Err(error);
+            }
+            done += n as usize;
+        }
+        libc::close(fd);
     }
     Ok(())
 }
@@ -1473,5 +1809,224 @@ mod tests {
             std::fs::remove_dir_all(&elsewhere).unwrap();
             let _ = std::fs::remove_dir_all(root.join("on"));
         }
+    }
+
+    #[test]
+    fn a_copy_outlives_its_file_replaced_while_the_command_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // A package update writes a file of `/etc/ssh/ssh_config.d` anew and renames it over the
+        // old one: the kernel takes away every mount on the old one, in every namespace, and a
+        // command that started before saw the new file as no one's (#1542). A folder of the
+        // user's no one else can write plays root's.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("ssh_config.d");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        std::fs::write(folder.join("README"), "other\n").unwrap();
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        mode(0o555).unwrap();
+        let mut plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "read\n"), me())
+            .unwrap();
+        let go = temp.path().join("go");
+        let mut command = std::process::Command::new("python3");
+        command
+            .args([
+                "-c",
+                "import os, sys, time\n\
+                 print(open(sys.argv[1]).read(), end='', flush=True)\n\
+                 while not os.path.exists(sys.argv[2]):\n\
+                 \x20   time.sleep(0.05)\n\
+                 print(open(sys.argv[1]).read(), end='')\n\
+                 print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n",
+            ])
+            .arg(&target)
+            .arg(&go)
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: as in `landlock::confine`.
+        unsafe { command.pre_exec(move || plan.enter()) };
+        let mut child = command.spawn().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut first = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+        mode(0o755).unwrap();
+        std::fs::write(folder.join(".new"), "replaced\n").unwrap();
+        std::fs::rename(folder.join(".new"), &target).unwrap();
+        std::fs::write(folder.join("60-late.conf"), "late\n").unwrap();
+        mode(0o555).unwrap();
+        std::fs::write(&go, "").unwrap();
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+        child.wait().unwrap();
+        mode(0o755).unwrap();
+
+        assert_eq!(first, "read\n");
+        // The folder as the command started with it: its copy, its other files, none since.
+        assert_eq!(rest, "read\n['50-a.conf', 'README']\n");
+    }
+
+    /// The user, who plays root in a test: a folder of theirs no one else can write.
+    fn me() -> u32 {
+        // SAFETY: getuid cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    /// `folder`'s mode set to `mode`.
+    fn chmod(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// What `python3 -c script args` prints, run with `plan`.
+    fn printed_with(plan: Plan, script: &str, args: &[&Path]) -> String {
+        use std::os::unix::process::CommandExt;
+        let mut plan = plan;
+        let mut command = std::process::Command::new("python3");
+        command.arg("-c").arg(script).args(args);
+        // SAFETY: as in `landlock::confine`.
+        unsafe { command.pre_exec(move || plan.enter()) };
+        let output = command.output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// Prints the file `argv[1]` and the folder it is in.
+    const READ_AND_LIST: &str = "import os, sys\n\
+         print(open(sys.argv[1]).read(), end='')\n\
+         print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n";
+
+    #[test]
+    fn a_folder_the_user_owns_unwritable_is_no_view() {
+        // Mode 0555 keeps no one from writing a folder of the user's: they chmod it back, which
+        // Landlock does not govern. Only root's, written by no one else, is shown whole.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving(copy_of(&target, "read\n"))
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+        assert_eq!(plan.copies.files.len(), 1);
+    }
+
+    #[test]
+    fn a_folder_writable_by_others_is_no_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o575);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "read\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+    }
+
+    #[test]
+    fn a_bound_subfolder_swapped_for_a_link_before_the_start_is_not_bound() {
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // Between the daemon's listing and the child's clone, a subfolder becomes a link to a
+        // folder the command must not reach: what is bound is the subfolder listed, or nothing.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let folder = root.join("x");
+        std::fs::create_dir_all(folder.join("d")).unwrap();
+        std::fs::write(folder.join("d/inner"), "listed\n").unwrap();
+        let hidden = root.join("hidden");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(hidden.join("inner"), "hidden\n").unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "real\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "copied\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+        std::fs::rename(folder.join("d"), root.join("d.old")).unwrap();
+        std::os::unix::fs::symlink(&hidden, folder.join("d")).unwrap();
+        chmod(&folder, 0o555);
+        let printed = printed_with(
+            plan,
+            "import os, sys\n\
+             print(open(sys.argv[1]).read(), end='')\n\
+             print(sorted(os.listdir(os.path.dirname(sys.argv[1]))))\n\
+             print(os.path.exists(sys.argv[2]))\n",
+            &[&target, &folder.join("d/inner")],
+        );
+        chmod(&folder, 0o755);
+
+        assert_eq!(printed, "copied\n['50-a.conf']\nFalse\n");
+    }
+
+    #[test]
+    fn an_entry_removed_before_the_start_leaves_the_copies_given() {
+        if !available() {
+            eprintln!("skipped: this kernel refuses user namespaces to this user");
+            return;
+        }
+        // A `.dpkg-new` listed, then renamed into place by the very update #1542 is about.
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir_all(folder.join("d")).unwrap();
+        std::fs::write(folder.join("60-b.conf.dpkg-new"), "new\n").unwrap();
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "real\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "copied\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+        std::fs::remove_file(folder.join("60-b.conf.dpkg-new")).unwrap();
+        std::fs::remove_dir(folder.join("d")).unwrap();
+        chmod(&folder, 0o555);
+        let printed = printed_with(plan, READ_AND_LIST, &[&target]);
+        chmod(&folder, 0o755);
+
+        assert_eq!(printed, "copied\n['50-a.conf']\n");
+    }
+
+    #[test]
+    fn a_folder_over_the_limit_keeps_its_copies_and_is_said() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().canonicalize().unwrap().join("x");
+        std::fs::create_dir(&folder).unwrap();
+        for n in 0..VIEW_ENTRIES_MAX {
+            std::fs::write(folder.join(format!("{n}.conf")), "").unwrap();
+        }
+        let target = folder.join("50-a.conf");
+        std::fs::write(&target, "read\n").unwrap();
+        chmod(&folder, 0o555);
+        let plan = plan(&[], &[], &[], None)
+            .unwrap()
+            .giving_owned(copy_of(&target, "read\n"), me())
+            .unwrap();
+        chmod(&folder, 0o755);
+
+        assert!(plan.copies.views.is_empty());
+        assert_eq!(plan.copies.files.len(), 1);
+        assert_eq!(plan.copies.unviewed, vec![folder.clone()]);
+        let said = unviewed_said(&plan.copies.unviewed).unwrap();
+        assert!(said.contains(&folder.display().to_string()), "{said}");
     }
 }

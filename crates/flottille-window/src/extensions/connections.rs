@@ -28,13 +28,16 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::Command;
 use crate::commands::{
-    boxed, line_field, optional_line, perform_later, problem_line, section_blocks, spaced, stack,
+    boxed, boxed_short, line_field, optional_line, perform_later, problem_line, section_blocks,
+    spaced, stack,
 };
 use crate::modals::Modals;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
 pub const NAME: &str = "connections";
+/// What the row of a connection says that all machines declare and this machine does not.
+const FROM_ALL: &str = "From all machines";
 
 /// The ids of the section's two dialogs, the ones the window's host holds: the server's form, and
 /// the review of a connection.
@@ -211,6 +214,8 @@ pub struct Server {
     pub version: Option<String>,
     /// Each action accepted and its setting (`judged`, `passes`, `asked` or `off`).
     pub actions: Vec<(String, String)>,
+    /// All machines declare it and this machine does not: nothing here removes it.
+    pub from_all: bool,
 }
 
 impl Server {
@@ -261,6 +266,7 @@ impl Server {
             url_fault: value["url_fault"].as_str().map(str::to_owned),
             signed_out: value["signed_out"].as_str().map(str::to_owned),
             version: value["server"]["version"].as_str().map(str::to_owned),
+            from_all: value["from_all"] == true,
             actions: value["actions"]
                 .as_array()
                 .into_iter()
@@ -995,7 +1001,7 @@ pub struct ConnectionsSection {
     _subscriptions: Vec<Subscription>,
 }
 
-type MenuMade = (bool, bool, bool, Option<String>);
+type MenuMade = (bool, bool, bool, bool, Option<String>);
 
 impl ConnectionsSection {
     pub fn new(
@@ -1136,11 +1142,12 @@ impl ConnectionsSection {
     /// online, one row each; choosing one shares the connection with it.
     pub fn share_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let this = cx.entity().downgrade();
-        let modal = Modal::new(
+        let modal = crate::dialogs::modal(
             SHARE_MODAL,
             format!("Share the connection {} with…", self.shared_name),
+            self.sharing.is_some(),
+            cx,
         )
-        .open(self.sharing.is_some())
         .on_close(move |_, cx| {
             this.update(cx, |this, cx| this.close_share(cx)).ok();
         })
@@ -2229,7 +2236,8 @@ impl ConnectionsSection {
             .elsewhere
             .get(&server.name)
             .map(|(machine, _)| machine.clone());
-        let made = (server.enabled, url, remote, elsewhere.clone());
+        let from_all = server.from_all;
+        let made = (server.enabled, url, remote, from_all, elsewhere.clone());
         if let Some((was, menu)) = self.menus.get(&server.name)
             && *was == made
         {
@@ -2321,15 +2329,19 @@ impl ConnectionsSection {
                 }
                 None => menu,
             };
-            menu.danger(
-                format!("remove-connection-{name}"),
-                "Remove…",
-                move |_, cx| {
-                    remove
-                        .update(cx, |this, cx| this.remove(&to_remove, cx))
-                        .ok();
-                },
-            )
+            // One of all machines alone is taken away there, not here.
+            match from_all {
+                true => menu,
+                false => menu.danger(
+                    format!("remove-connection-{name}"),
+                    "Remove…",
+                    move |_, cx| {
+                        remove
+                            .update(cx, |this, cx| this.remove(&to_remove, cx))
+                            .ok();
+                    },
+                ),
+            }
         });
         self.menus.insert(name, (made, menu.clone()));
         menu
@@ -2381,8 +2393,30 @@ impl ConnectionsSection {
                 }
             },
         );
+        // Said once, under the row: it unfolds when this machine's own declaration goes, and
+        // folds away once there is one.
+        let from_all = presence_of(
+            SharedString::from(format!("connection-from-all-block-{name}")),
+            server.from_all.then(|| SharedString::from(FROM_ALL)),
+            {
+                let name = name.clone();
+                move |said| {
+                    div()
+                        .id(SharedString::from(format!("connection-from-all-{name}")))
+                        .aria_label(said.clone())
+                        .flex()
+                        .pt(space::XS)
+                        .child(Tag::new(
+                            SharedString::from(format!("connection-from-all-tag-{name}")),
+                            said,
+                        ))
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        );
         row.line(SharedString::from(line))
-            .below(elsewhere)
+            .below(div().flex().flex_col().child(from_all).child(elsewhere))
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.saving {
@@ -2394,25 +2428,29 @@ impl ConnectionsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked_name.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("connection-removal", format!("Remove the server {name}?"))
-            .sentence(
-                "Its tool leaves every agent, its server is stopped, and what you accepted of it \
+        crate::dialogs::confirm(
+            "connection-removal",
+            format!("Remove the server {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(
+            "Its tool leaves every agent, its server is stopped, and what you accepted of it \
                  is forgotten.",
-            )
-            .action("Remove server")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        )
+        .action("Remove server")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     // ── The form dialog ──────────────────────────────────────────────────────────────────────
@@ -2562,7 +2600,7 @@ impl ConnectionsSection {
         let name = div().child(Field::new(
             SharedString::from(format!("{id}-name-field")),
             "Name",
-            boxed(format!("{id}-name"), Input::new(&line.name), cx),
+            boxed_short(format!("{id}-name"), Input::new(&line.name), cx),
         ));
         let prefix = div().w(px(260.)).child(Field::new(
             SharedString::from(format!("{id}-prefix-field")),
@@ -2650,9 +2688,8 @@ impl ConnectionsSection {
             ),
             None => (title, FORM_SENTENCE.to_owned()),
         };
-        let modal = Modal::new(FORM_MODAL, title)
+        let modal = crate::dialogs::modal(FORM_MODAL, title, self.form != Form::Closed, cx)
             .wide()
-            .open(self.form != Form::Closed)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
@@ -2693,7 +2730,7 @@ impl ConnectionsSection {
                 .child(SharedString::from(name.clone()))
                 .test_support()
                 .into_any_element(),
-            None => boxed("connection-name", Input::new(&fields.name), cx).into_any_element(),
+            None => boxed_short("connection-name", Input::new(&fields.name), cx).into_any_element(),
         };
         let reach = {
             let this = cx.entity().downgrade();
@@ -3860,10 +3897,9 @@ impl ConnectionsSection {
             .review
             .as_ref()
             .map_or_else(String::new, |r| format!("Review {}", r.name));
-        let modal = Modal::new(REVIEW_MODAL, title)
+        let modal = crate::dialogs::modal(REVIEW_MODAL, title, self.review_open, cx)
             .wide()
             .takes_focus()
-            .open(self.review_open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.review_left(cx)).ok();
             });

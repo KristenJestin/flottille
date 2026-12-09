@@ -52,6 +52,24 @@ latest_published() {
     sort -k 1,1 -k 2,2V | tail -n 1 | cut -d ' ' -f 3
 }
 
+# The version of the release an archive's address is of, without its pre-release: `0.4.4` for
+# `…/flottille-0.4.4-beta.36-x86_64-linux.tar.gz`.
+core_of() {
+  name=${1##*/}
+  name=${name#flottille-}
+  printf '%s' "${name%%-*}"
+}
+
+# The beta channel's archive: the latest beta ($1), or the latest stable release ($2) when its
+# version is not below it (`0.4.4` is above `0.4.4-beta.36`, so a release is above its own
+# betas). Either may be empty. The channel is the user's choice, the version is what it gives.
+highest_of() {
+  if [ -z "$1" ]; then printf '%s' "$2"; return; fi
+  if [ -z "$2" ]; then printf '%s' "$1"; return; fi
+  top=$(printf '%s\n%s\n' "$(core_of "$1")" "$(core_of "$2")" | sort -V | tail -n 1)
+  if [ "$(core_of "$2")" = "$top" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
+
 # The archive of the highest version among the alphas of the branch whose slug is $2, in a list
 # of releases: `*-alpha.<slug>.<n>`, the slug whole (`feat-a` is not `feat-a-b`), each alpha being
 # a release of its own.
@@ -85,6 +103,26 @@ daemon_runs() {
     ! flock -n "$XDG_RUNTIME_DIR/flottille/daemon.lock" true
   else
     [ -S "$XDG_RUNTIME_DIR/flottille/daemon.sock" ]
+  fi
+}
+
+# Renames $1 over the binary $2 unless the daemon runs (3 then), holding its lock meanwhile, so
+# that none starts in between: it would go on from a file that is gone. 4 when flock fails for
+# another reason than a lock that is held.
+place() {
+  lock=${XDG_RUNTIME_DIR:-}/flottille/daemon.lock
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$lock" ] && command -v flock >/dev/null 2>&1; then
+    (
+      locked=0
+      flock -n 9 || locked=$?
+      # 1 is flock's answer for a lock another holds.
+      [ "$locked" != 1 ] || exit 3
+      [ "$locked" = 0 ] || exit 4
+      mv -f "$1" "$2"
+    ) 9<"$lock"
+  else
+    if daemon_runs; then return 3; fi
+    mv -f "$1" "$2"
   fi
 }
 
@@ -219,6 +257,12 @@ main() {
       beta)
         read_api "$api/releases?per_page=100" "$answer" || fail "cannot read the releases at $api"
         url=$(latest_published "$answer")
+        # Dev's betas fill the page of the list, so the stable is asked for apart.
+        stable=
+        if read_api "$api/releases/latest" "$work/stable.json"; then
+          stable=$(archives "$work/stable.json" | head -n 1)
+        fi
+        url=$(highest_of "$url" "$stable")
         ;;
       alpha)
         [ -n "$branch" ] || fail "the alpha channel needs --branch <name>"
@@ -243,9 +287,17 @@ main() {
   bin="$HOME/.local/bin"
   mkdir -p "$bin"
   folder=${name%-x86_64-linux.tar.gz}
-  # Beside it, then renamed over it: a running flottille keeps its own file.
+  # Beside it, then renamed over it: the binary is the old one or the new one.
   install -m 0755 "$work/$folder/flottille" "$bin/.flottille.new"
-  mv -f "$bin/.flottille.new" "$bin/flottille"
+  # Asked again: the download left time for a daemon to start (an open window reconnects at once).
+  status=0
+  place "$bin/.flottille.new" "$bin/flottille" || status=$?
+  if [ "$status" != 0 ]; then
+    rm -f "$bin/.flottille.new"
+    [ "$status" != 3 ] || fail "Flottille's daemon was started during the download: nothing was installed. Close its window, stop it with \`flottille daemon stop\`, then install again."
+    [ "$status" != 4 ] || fail "flock could not lock $lock: nothing was installed."
+    fail "cannot write $bin/flottille"
+  fi
   ln -sfn flottille "$bin/flot"
   # The binary is installed: the launcher's files failing (a folder that cannot be written) is
   # said, not undone.

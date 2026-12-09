@@ -222,7 +222,8 @@ fn names(value: &Value) -> Vec<&str> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        // Each `{name, login}`, or a login alone as a round before the name was kept stored it.
+        .filter_map(|who| who.as_str().or_else(|| who["login"].as_str()))
         .collect()
 }
 

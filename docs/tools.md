@@ -183,7 +183,7 @@ documentation, changelogs and published source, never by running one):
 
 ## Long results
 
-A tool result longer than the limit, **8,000 characters** until the user chooses another
+A tool result longer than the limit (a command's output is filtered before, "Filtered command output"), **8,000 characters** until the user chooses another
 (Settings → Agents → Long tool results, `docs/protocol.md`, "The tool results methods"), is cut at
 the source, by Flottille and without any model, whichever agent runs and whichever tool answered.
 It is the core's own, not an extension's: every agent gets it, and it needs nothing of the agent's
@@ -212,7 +212,8 @@ program.
   The session knows a file's fingerprint once a page of it was read, and `fs_write` and `fs_edit`
   rely on that: a page cut in its middle would let the agent replace text it never saw. A page is
   shorter than before when the limit is the default (`range.length` is still at most 32 KiB, the
-  page ends on a line before the limit), and each page names the next offset.
+  page ends on a line before the limit), and each page names the next offset. The outline of a
+  file (`outline: true`) makes no fingerprint and is cut as any result.
 - **What is kept**: the whole masked text, in the store, for the agent whose call it was, and
   that agent alone (`refused: res_… is no cut result of this session`: another agent, another
   session, or an id that never existed). It is kept for as long as the session: it goes when the
@@ -299,7 +300,7 @@ Paths are shown relative to the place's top.
 
 | Tool | Arguments | |
 |---|---|---|
-| `fs_read` | `path`, `repository?`, `range? {offset?, length? 1..32768}`, `again?` | A page of a file, lines numbered `%6d\t`, then `(bytes a-b of N; the next page starts at offset M)` or `(…, the end of the file)`, then `{"offset", "end", "size", "next"}`. A page holds at most 32 KiB and ends after its last newline (else on a character); an offset inside a character starts at the next one. A page is cut shorter to keep the result under the limit (a file of empty lines). A page the session already read, whose file has not changed since and with no compaction of the session since, is answered in one line (see "Unchanged files"). A file that is a PNG, a JPEG, a GIF or a WebP is answered as an image (see "Images"). |
+| `fs_read` | `path`, `repository?`, `range? {offset?, length? 1..32768}`, `again?`, `outline?` | A page of a file, lines numbered `%6d\t`, then `(bytes a-b of N; the next page starts at offset M)` or `(…, the end of the file)`, then `{"offset", "end", "size", "next"}`. A page holds at most 32 KiB and ends after its last newline (else on a character); an offset inside a character starts at the next one. A page is cut shorter to keep the result under the limit (a file of empty lines). A page the session already read, whose file has not changed since and with no compaction of the session since, is answered in one line (see "Unchanged files"). A file that is a PNG, a JPEG, a GIF or a WebP is answered as an image (see "Images"). `outline: true` answers the file's declarations instead of a page (see "Outline of a source file"). |
 | `fs_list` | `path`, `repository?`, `depth? 1..5` | The entries, sorted, a folder's after it: `path  file  size`, `path/  folder`, `path  link  -> target`. `.git` is left out. It stops at 1000 entries, or shorter to stay under the limit, and says so. |
 | `search` | `pattern`, `repository?`, `glob?`, `cursor?` | A case-insensitive substring, not a pattern. A sorted, depth-first walk that never enters `.git` or `node_modules` nor follows a link; the top `.gitignore` applies (simple patterns: no `!`, a pattern with a `/` is anchored, a trailing `/` is a folder). A file `fs_read` refuses, a login's place (The gate, 1), is never searched. `glob` keeps to the files it matches (on the name alone without a `/`; `**` for any folders). A file with a NUL byte in its first 64 KiB is skipped and named (20 at most). Hits are `path:line: text`, trimmed and cut at 200 characters. It stops at 100 matches, 1 MiB read or the size limit, with a cursor `path:line` that resumes it. The head says the count, the stop and its cursor, the limits, the skipped files. |
 | `fs_write` | `path`, `content`, `repository?`, `why?` | The whole file, made with its folders when new. |
@@ -317,15 +318,17 @@ picture pasted in the conversation. The same gate and places apply as to any `fs
   is about text. One larger than 2000 px on its long side is scaled down, as a message's picture
   is; one still over 2 MiB is scaled again, its long side halved down to 500 px, a PNG being tried
   as a JPEG at each size (a JPEG of a phone's camera becomes a JPEG of 2000 px). A GIF and a WebP
-  are never scaled: past 2 MiB, or over 8000 px on a side (what the providers read), they are
-  left out. A file over 32 MiB is not opened. The size is read from the header before anything is
-  decoded: a PNG or a JPEG that declares more than 64 megapixels (8000 × 8000), or more than
+  are decoded and scaled like the others, and become a PNG or a JPEG when they are. An animated one
+  is always sent as its first frame, whatever its size, and the line says so (`40×30; its first
+  frame, as 1 KB PNG, 40×30`): the other frames are not checked, so they are not sent, and one cut
+  short further on still shows its first. A file over 32 MiB is not opened. The size is read from the header before
+  anything is decoded: a picture that declares more than 64 megapixels (8000 × 8000), or more than
   16384 px on a side, is left out, as a small file can declare gigabytes (and scaling one row of
   64 million pixels asks a gigabyte of buffer a time), and what is decoded is given at most
   320 MiB.
 - **When it is not shown** the line says why, in place of "is attached" (`[image: photo.gif,
-  8.0 MB GIF, left out: over 2 MiB]`): a file over a limit, one that cannot be read (its header
-  is unreadable, or a PNG is cut short or damaged, which the provider would refuse and keep in
+  2 KB GIF, left out: it cannot be decoded]`): a file over a limit, one that cannot be read (its
+  header is unreadable, or it is cut short or damaged, which the provider would refuse and keep in
   the history, breaking every later turn), and an agent whose provider reads no image in the
   result of a tool (OpenCode). Nothing is refused that `fs_read` allowed. Claude
   and Codex pass the image of a tool's result to their model.
@@ -368,6 +371,43 @@ shown).
   results, trimming the history) is not seen, so the one line could then answer a page the model no
   longer has. Settings → Agents → Long tool results has it as "Say when a
   file is unchanged".
+
+**Outline of a source file.** `fs_read {path, outline: true}` answers the declarations of a Rust,
+TypeScript or TSX, JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`), Python or Go file without their
+bodies, read with tree-sitter (the extension says the language): functions, methods, types,
+traits and interfaces, `impl` blocks, constants, modules, namespaces and classes, a Go package
+clause. A head says what it is (`outline of src/api.rs (Rust, 612 bytes; line:byte offset, then
+the declaration; read one with fs_read range.offset). Not a read: fs_write and fs_edit still need
+a page of it read.`), then a line per declaration, `line:offset`, two spaces, the declaration
+indented by two spaces for each level it is nested in (the members of a class, an `impl`, a
+trait, an interface, a module or a namespace; `line` from 1, `offset` the byte where the
+declaration starts, as `range.offset` takes it). A declaration is its signature on one line (up to
+its body, or its value for a constant, at most 160 characters, masked of secrets before it is cut);
+a decorator is part of a Python one; doc comments, docstrings, bodies and `use`/`import` lines are
+left out. Some declarations are not listed either: Rust `extern` blocks, TypeScript `declare …`
+statements other than modules, functions and classes, an anonymous `export default`, and Python
+definitions under an `if` or a `try`.
+
+- **It is not a read.** It gives no fingerprint: `fs_write` and `fs_edit` still need a page of
+  the file read first (`refused: X exists and this session has not read it…`), and nothing is
+  remembered of it for "Unchanged files".
+- **Same gate as a read**: the same path checks and the same refusals (outside the place, a login's
+  place, a link, a folder, a file that is not a regular one), whoever allowed the call. Another
+  extension is refused: `refused: no outline for <ext> files; read it with fs_read` (`files without
+  an extension` for one with none; an extension that is not text is named as it reads); so is a
+  file over 512 KiB, a file the parser cannot read in 2 seconds (`refused: <path> took too long for
+  an outline; read it with fs_read`), and `range` or `again` given with it. An outline
+  longer than the limit is cut as any other result ("Long results"): only a
+  page of `fs_read` is sized not to be, since it makes a fingerprint.
+- **The switch** is `outline` in `tool-results.toml` (`docs/protocol.md`, "The tool results
+  methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Offer the
+  outline of a file", and All machines shares it as `tool_results.outline` beside the other two
+  (`docs/remote.md`, "Settings for all machines"). Off, `outline: true` is refused (`refused:
+  outlines are turned off by the user; read it with fs_read`) while the description of `fs_read`
+  still names it: the descriptions of the tools are the same for every agent whatever the user
+  chose, as for "Unchanged files". Recording it with the turns' `tuning` is #998.
+- **The dependency**: the `tree-sitter` crate and the official grammars of those five languages
+  (Rust, TypeScript with TSX, JavaScript, Python, Go), no other.
 
 **Only regular files are read.** `fs_read` and `fs_edit` refuse a pipe, a socket or a device
 (`refused: X is not a regular file …`), which would hold the call forever; `search` skips them.
@@ -433,16 +473,17 @@ own while the judge thought), it is refused (`refused: X: the path changed since
 
 | Tool | Arguments | |
 |---|---|---|
-| `tasks` | `action list \| show \| add \| edit \| remove`, `name?`, `line?`, `repository?`, `serve?`, `check?`, `read_only?`, `ask_before_running?`, `ready?`, `url?`, `needs?` | The project's tasks (`docs/projects.md`, "Tasks"). `list` gives one line each: `name: line`, and where it runs, whether it keeps running, is a check, changes nothing, is judged each time it runs, when it is ready and where it answers; `show` gives one. `ready` is `{"line"}`, `{"url"}` or `{"command"}`, `url` an address or `{"command"}`, `null` removing either; a `command` line is judged as a run of it, as the task's own line is. Every agent reads them; a root writes them ("The project"): `add` takes `name` and `line` and the flags, `edit` changes what it is given (`repository: null` puts the task back at the place's top), `remove` removes it, refused while a setup step runs it. A child's write is refused, pointing it to `ask_parent`. |
+| `tasks` | `action list \| show \| add \| edit \| remove`, `name?`, `line?`, `repository?`, `serve?`, `check?`, `read_only?`, `ask_before_running?`, `ready?`, `url?`, `needs?` | The project's tasks (`docs/projects.md`, "Tasks"). `list` gives one line each: `name: line`, and where it runs, whether it keeps running, is a check, changes nothing, is judged each time it runs, when it is ready and where it answers; `show` gives one. Both say what runs of it others do (below, "A task's runs"). `ready` is `{"line"}`, `{"url"}` or `{"command"}`, `url` an address or `{"command"}`, `null` removing either; a `command` line is judged as a run of it, as the task's own line is. Every agent reads them; a root writes them ("The project"): `add` takes `name` and `line` and the flags, `edit` changes what it is given (`repository: null` puts the task back at the place's top), `remove` removes it, refused while a setup step runs it. A child's write is refused, pointing it to `ask_parent`. |
 | `run` | `task` or `line` (exactly one), `repository?`, `timeout? 1..600`, `notify? "ready"`, `why?`, `exception?` (a forced push of the agent's own branch, its destination named in full, `HEAD:refs/heads/<its branch>`, asked as an exception, `docs/design.md` §7.3) | Runs a task (`refused: the project has no task X: list them with tasks {"action": "list"}`) or one line, in the repository's folder (the task's, or the one named) or the place's top. Its description holds a call of each form: `{"task": "test"}`, `{"task": "dev", "notify": "ready"}`, `{"line": "cargo test -p core", "repository": "api", "timeout": 120}`. With `notify: "ready"`, for a task that says when it is ready, the agent is told when it is (below); on a task that does not, or a line, it is refused with a sentence. |
 | `services` | `action list \| show \| start \| stop \| add \| edit \| remove`, `name?`, `folder?`, `line?`, `needs?`, `ready?`, `url?`, `ask_before_running?` | The services of the machine (`docs/projects.md`, "Services"), for every agent. `list` gives one line each: `- <name>: <state> in <folder>`, why it failed, its address, and what it needs that is not running; `show` gives one with its line and the last 20 lines of its output. `list` and `show` run no command: they try again only a service seen outside Flottille whose `ready` is an address. `start` starts it, what it needs first and waited for, and answers with what it started (`Nothing started: the service X runs.` when it runs); it is judged as a run of its line in its folder, which is outside the place, as any line outside the place is; each service it starts first that Flottille does not run (one seen outside Flottille included) is held when marked `ask_before_running`, and one an agent wrote has its lines judged in the caller's mode as runs in its folder (as are the `ready` and `url` commands of a service an agent wrote and starts itself); one Flottille ran when the call was judged and that stopped since refuses it, to be called again. `stop` of a service that does not run, or runs outside Flottille, is refused at once. **`stop` is held for the user every time, in every mode, Full included**: a service is shared by every project. The call is answered at once that it is held, the result comes later as a delivery, and the request names the service, the projects' tasks that need it and what runs now and needs it (`app's api needs it and is running: it goes on without it.`). A root's `add`, `edit` and `remove` are judged as a write of `tasks` is, the line (and its ready's and address's commands) as a run of it in its folder; `folder`, `ready` and `url` take `null` to remove them; `remove` is refused while a service or a project's task needs it. A child's write is refused, pointing it to `ask_parent`. Listed short, its guide read on demand ("Guides read on demand"): its description holds `{"action": "start", "name": "mongo"}`, its guide also `{"action": "stop", "name": "mongo"}` and an `add`. |
-| `run_status` | `run?`, `action? output \| stop \| notify`, `when? "ready"`, `tail? 1..1000`, `start?` | With no `run` (and no `action`, `tail`, `start` or `when`, refused with it): the list of the agent's commands that run and those that ended and are not dismissed (the last 30), the oldest started first, one line each: id, line (and task), folder, state, how long ago it started and its last line, masked; it gives back the id an agent lost to a compaction, to read or stop its dev server. A child lists its own; a root lists its tree's (as `run.list` with `tree` does), a child's command named by its starter's id, which only the starter reads and stops. `action output` (the default): the run's state and lines of its output, the last `tail` (40 by default), or `tail` lines from line `start`. `run` may also be the id of a cut result ("Long results"), read by lines with `start`, never stopped. `action stop`: stops the run and everything in its process group, `SIGTERM`, then `SIGKILL` 5 s later, and answers once it ended; `tail` and `start` are refused with it. `action notify` with `when: "ready"`: the agent is told when a run already started is ready, as `notify` on `run` does; refused for a run of a task that says no ready. |
+| `run_status` | `run?`, `action? output \| stop \| notify`, `when? "ready"`, `tail? 1..1000`, `start?`, `raw?` | With no `run` (and no `action`, `tail`, `start` or `when`, refused with it): the list of the agent's commands that run and those that ended and are not dismissed (the last 30), the oldest started first, one line each: id, line (and task), folder, state, how long ago it started and its last line, masked; it gives back the id an agent lost to a compaction, to read or stop its dev server. A child lists its own; a root lists its tree's (as `run.list` with `tree` does), a child's command named by its starter's id, which only the starter reads and stops. `action output` (the default): the run's state and lines of its output, the last `tail` (40 by default), or `tail` lines from line `start`; the lines are the filtered ones ("Filtered command output"), their numbers too, and `raw: true` reads the lines as the command wrote them (refused with `stop`, `notify`, no `run` or a cut result's id). `run` may also be the id of a cut result ("Long results"), read by lines with `start`, never stopped. `action stop`: stops the run and everything in its process group, `SIGTERM`, then `SIGKILL` 5 s later, and answers once it ended; `tail` and `start` are refused with it. `action notify` with `when: "ready"`: the agent is told when a run already started is ready, as `notify` on `run` does; refused for a run of a task that says no ready. |
 
 Until #131 these were `commands_list`, `commands_run` (its `command` now `task`) and
 `commands_status`. For one release a call under an old name is the new tool's (`commands_list`
 is `tasks` with `action list`), and the store renamed them in the agents' fixed lists and their
 pending requests.
 
+- **The output of a command is filtered** before the agent reads it ("Filtered command output").
 - **A line that only prints a part of a file is an `fs_read`.** A `run` of exactly `sed -n <range>p
   <file>` (`5p`, `5,20p`, `5,$p`), `head [-n N] <file>`, `tail [-n N] <file>` or `cat <file>`, with
   no `task`, `timeout` or `notify`, is read from the words the splitter below makes of it. When
@@ -498,9 +539,27 @@ pending requests.
   back.`
 - **Waiting**: the call waits `timeout` seconds (30 by default) for the end. A task
   that keeps running (`serve`) answers at once, and one already running for the agent is joined.
-  A call stopped by its client stops its run.
+  **An urgent note pinned for the agent answers the call early** (#1558): the run is detached as
+  at the timeout (the answer says it is running, with its id, and its end is delivered, once),
+  and the note goes in that answer, so the turn is kept and the 30 s fallback does not cancel it.
+  Another agent's note does not, nor a note too long for what the answer leaves of a result: that
+  one waits for the fallback, as before. Two run calls of the agent waiting at once are both woken
+  and usually both answer early, only one of them carrying the note; one that looks after the
+  other took it goes on waiting.
+  A call its client gives up because Flottille cancelled its turn (to take a delivery that was
+  not taken in time, a message sent at once, a compaction) leaves its run going, as the timeout
+  does: its end is delivered, also when it ends as the call is given up. **The user's Stop on the
+  turn stops the runs its calls wait on**, as the user's (`was stopped by the user`), and their
+  ends are not delivered: that would start again the turn the user stopped. **A run goes on to
+  its end unless someone stops it**: the agent (`run_status` with `action: stop`), the user, its
+  session ending, the removal of its workspace by an agent of its tree, or the daemon stopping;
+  no one else.
 - **The answer**: `run <id>: <name> <state> after <s> s` (`is running`, `exited with code N`,
-  `was killed by signal N`, `was stopped`, `was interrupted…`), then, while it runs, `it keeps
+  `was killed by signal N (SIGKILL) from outside Flottille: the system's out-of-memory killer, or
+  a kill`, `was killed by signal N from outside Flottille`, `was stopped by the agent that started
+  it`, `was stopped by the user`, `was stopped because its session ended`, `was stopped because
+  its workspace was removed`, `was interrupted: Flottille stopped while it ran`): who stopped it, never only that it stopped (`was stopped`
+  alone is a run stopped before who stopped it was kept), then, while it runs, `it keeps
   going: read it with run_status {"run": "<id>"}, stop it with run_status {"run": "<id>", "action": "stop"}; Flottille tells you when it ends`, then `(lines a-b of N…)` with
   how to read the lines before or after (`run_status {"run", "start"}`), then the lines. A
   line longer than 2,000 characters shows as several; the lines shown are cut to stay under the
@@ -513,9 +572,32 @@ pending requests.
   once it is; a run that ends before is told by its `command-ended` delivery, which then says
   `It ended before it was ready.`, never by a second one. The end of a run is told as before,
   without asking.
+- **A task's runs**: what one session runs may change what every workspace of the project shares
+  (a database a seed resets), so an agent that reads or runs a task is told of its runs there,
+  whoever started them. They are the runs of the project on the machine of the agent's place, a
+  run's state read as `run_status` reads it; names, places, times and states only, never a run's
+  line, arguments, environment or output.
+  - `tasks` `show` ends with the task's last runs, 5 at most, those running and those that ended
+    in the last 24 hours, the newest started first, one line each under `Last runs:`: `- 14:02,
+    is running, in workspace fix-142-login (session "Login retries")`, `- 13:10, exited with code
+    0, in main (the user)`. The place is the workspace, `main` the project folder; who started it
+    is `you`, `the user`, or the session by its title (the title of the root of the starter's
+    tree; its id while it has none). A time is the daemon's machine's, with its day once it is a
+    day old.
+  - A task running now in another workspace than the agent's says it before them: `It runs now in
+    workspace fix-142-login: what it changes may change under you until it ends.`
+  - `tasks` `list` adds to a task's line only what runs now in another workspace: `; running now
+    in workspace fix-142-login for session "Login retries" since 14:02` (`for the user`).
+  - `run` of a task says that line before `run <id>: …` (after what it says of the services it
+    started) when another workspace runs it now; when one ran it and it ended less than 10
+    minutes before the call: `It ran in workspace fix-142-login until 14:02: what it changed may
+    have changed under you.`
+  - Not among them: a `line` run, even one equal to a task's, a setup step's, and the runs of a
+    session forgotten for good, which go with it.
 - **Only the agent that started a run** reads or stops it: `refused: X is not a run this agent
   started`.
-- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB),
+- **The output kept** is its last 64 KiB (cut back from a line's start once it passes 80 KiB,
+  and inside a longer line never inside a word),
   standard output and error together, masked when shown and when stored: the values of the
   daemon's variables named like secrets, every value of the `KEY=VALUE` lines of the place's
   `.env` and `.env.*` files (at its top and each repository's), private keys, URL passwords,
@@ -549,7 +631,12 @@ pending requests.
   is an expression set with spaces around its `=` (`token = self.token`, `os.getenv(…)`,
   `config[…]`), calls or names a type of no argument or a name (`Optional[str]`), or is a
   single word or a number (`token: str`, `max_token: 100`). Any key's passes its name on
-  (`password=password,`). And the
+  (`password=password,`). After a whitespace or a `(` in the middle of a line, only `key=value` with no
+  space is read, and it is code, kept, when its value, less the `)`, `,` or `;` that may end it,
+  starts with `$` or is a dotted name or a call (`Client(url, token=self.token)`,
+  `--token=$GH_TOKEN`, `token=$(gh auth token)`), so that a diff or a file read back shows its
+  code; that end alone makes none, and a bare name is masked as an opaque value is
+  (`token=AbC123…,`, `let token=foo_bar;`). And the
   password of each `-p<password>` of a MySQL or MariaDB command, up to a `|` or a `;`
   (`mysql -uapp -p…`; not a shell's `pwd`), but a
   tokenizer's special tokens (`pad_token`, `bos_token`, `eos_token`, `unk_token`, `sep_token`,
@@ -703,12 +790,14 @@ pending requests.
   pinned as a note on the next tool result): the line, how it ended (`exited with code N`, `was
   killed by signal N`, or `was stopped by the user`), how long it ran and the last 20 lines of its
   output, masked. A command whose call saw it end, one the agent stopped with `run_status`,
-  and those that stop with their agent or the daemon deliver nothing. No timer is involved. A
+  those that stop with their agent or the daemon, those the user's Stop on the turn stopped, and
+  those of the agent that removed their workspace deliver nothing (another agent of its tree is
+  told `was stopped because its workspace was removed`). No timer is involved. A
   command that ends at the very moment its call answers can give both: the call's answer (the end
   it saw, or the run still going) and the delivery, so the agent may be told the same end twice;
   nothing is lost, and the delivery carries the run's id to recognise it. A command the user stops
   while its call still waits says so in that answer (`was stopped by the user`); the agent's own
-  stop says `was stopped`. A command the user restarts from the window (`run.restart`) is not
+  stop says `was stopped by the agent that started it`. A command the user restarts from the window (`run.restart`) is not
   delivered as stopped: the agent is told, in a `command-ended` delivery of its own for each
   restart (so also when it was already told the first run's end), that the user restarted it and
   which run it now is (its own, read with `run_status`); if the stop happened and the new run could
@@ -742,6 +831,64 @@ pending requests.
   stops its runs, interrupted. When a run's own process ends, what it left in its group is killed with it. The
   runs that ended go with their session, as its images do: when its root failed or ended and
   cannot be resumed, or 7 days after a root that can (`docs/protocol.md`, `agent.image`).
+
+### Filtered command output
+
+What a command writes is made for a person watching a terminal: compile progress, download lines, a
+dot per passing test, colour codes, the same warning a hundred times. Flottille runs every command
+itself, so it takes that noise out **at the source, for every agent, with nothing installed**, and
+does so lightly: a study found that a faithful filter lowered the cost without hurting the success
+and that an aggressive rewriting cost more than it saved.
+
+- **Only the output of a command an agent runs**: what `run` answers, what `run_status` reads, and
+  the end of the output a command that outlived its call is delivered with. It is filtered before
+  the cut of a long result ("Long results"). `fs_read`, `search`, `forge`, `tickets`, `web` and
+  every other tool are never filtered: what an agent reads of a file stays byte for byte what it
+  will edit. The window shows a run's output as the command wrote it.
+- **The filters are data.** One TOML file per filter in `crates/flottille-core/filters/`, built
+  into the binary, each with its own tests (`input`, `expected`, the number of lines `removed`)
+  that `cargo test` runs. A filter matches the command by its program (`program = "cargo"`, its
+  folder ignored) and its first argument (`args = ["test", "t"]`: any of them; a `+toolchain` is
+  not an argument; no `args` is every argument): words, never a shell line. The first filter that
+  matches is the command's; a command with none is given the generic filter.
+- **What a filter may do**: remove the lines that match a pattern (`drop`); remove the escapes and
+  keep only the last state of a line redrawn with `\r` (a state that says an error stays on its
+  own line, the others count as removed lines); replace a run of three identical lines or more
+  with the line and `(×N)`; keep the head and the tail of an output beyond `max_lines`, with a
+  line `[… N lines left out …]` where the middle was; and replace an output left empty with
+  `on_empty` (`cargo: ok`), **only for a command that exited with code 0**: one that failed, was
+  stopped or was killed by a signal says `(no output left)` and the line below. The generic filter
+  does the escapes, the redrawn lines and the runs, nothing else: **blank lines are left as they
+  are**, and the lines of a diff are never collapsed. The output of `git diff`, `git show` and
+  `git log` is never filtered at all: a blank context line of a diff is a single space.
+- **A line that says error, warning, failed or panicked (in any case) or holds a place
+  (`path.ext:line`) is never removed**, whatever a filter says: no pattern, no `max_lines`, no empty
+  output takes it. A run of identical such lines is the one line and its count, which loses none of
+  what it says. A test guards it for every filter. A line that only looks like one stays too: the
+  rule is wide on purpose.
+- **The first set**: `cargo` (`build`, `check`, `clippy`, `doc`: no `Compiling`, `Checking`,
+  `Downloaded`, `Finished` line, `cargo: ok` for a build with nothing else to say; `test`: no
+  progress line and no `test … ok` line, every failure, its output and the summary of each binary
+  kept), `npm install`, `pnpm install`, `yarn install`, `pytest`, `go test`, and the progress of
+  `git fetch`, `clone`, `pull` and `push` (the refs they moved stay).
+- **Only once the command ended.** A command that still runs is read as it writes it, unfiltered:
+  the lines of a page would otherwise shift as it goes on. The filter is applied to its output from
+  the moment it ended, with the code it exited with.
+- **Nothing is lost.** When a filter removed lines, the answer ends with one line: `[N lines
+  filtered out: read the whole output with run_status {"run": "<id>", "start": 1, "raw": true}]`.
+  `raw: true` reads the run's lines as the command wrote them, up to the 64 KiB kept. The line
+  numbers of an answer without `raw` are those of the filtered lines, and the hints to read the
+  earlier and the later lines of a `raw` read carry `"raw": true`.
+- **Masked again once filtered.** The output is masked before the filter, and what the filter
+  leaves is masked once more: an escape or a `\r` state it removes can join the two halves of a
+  secret that masking did not see whole.
+- **The switch** is `filters` in `tool-results.toml` (`docs/protocol.md`, "The tool results
+  methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Filter
+  command output". It is shared as the others are (`tool_results.filters`, `docs/remote.md`,
+  "The guidance and the rest"): All machines has it, and a machine's own choice wins there. It is
+  read at every call: a change applies to the next answer of every session, to the lines of a run
+  already started too. Off, an output reaches the agent as the command wrote it.
+- **Not done yet**: the turns do not record `filters` in their `tuning` (#998).
 
 ### `acli` in a run
 
@@ -877,8 +1024,10 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   gate with another method, `refused: forge merge by merge takes no message: …`, or on another
   action), or re-runs the failed jobs of its last
   commit's pipelines (`docs/commands.md`, "`forge`"). **`create`** also takes `base` (the branch it
-  goes into, in place of the workspace's, which must exist on the forge; `docs/forges.md`, "A
-  workspace's base"), `reviewers`
+  goes into, in place of the workspace's, which must exist on the forge; left out when the
+  workspace's base branch is gone from the forge, it goes where that branch's merge went, else
+  into the project's base branch, the base rule's or the forge's default one, and the answer says
+  so; `docs/forges.md`, "A workspace's base"), `reviewers`
   (each a person as the agent knows them, "People" below; added to the project's, none twice,
   and asked **when the pull request is opened, on GitHub (`gh pr create --reviewer`) and on
   Bitbucket (`bkt pr create --reviewer`) alike**: an agent adds none afterwards with `edit`,
@@ -1091,9 +1240,9 @@ services, `services`, lists two more actions, for every agent, a root and a chil
 
 | Action | |
 |---|---|
-| `report {title, expected, called, happened}` | Files a finding about Flottille itself: what the agent called, what it expected, what happened. Answers `Filed as finding #3.` |
-| `report {finding, called, happened, differs?}` | Adds an occurrence to an open finding (`finding` its number): when it came, the agent's session, what it called, what happened this time, and what differs from the others. Refused for a finding that is filed (the bug is a new finding) or that holds 200 occurrences, and when `title` or `expected` come with it. |
-| `find_reports {query}` | The open findings whose title or text hold every word of `query`, at most 10, each with its number, expected, count. The agent judges whether its bug is there; Flottille matches nothing else. |
+| `report {title, expected, called, happened, kind?, task?}` | Files a finding about Flottille itself: what the agent called, what it expected, what happened. `kind` is `bug` (the default), `friction` (it worked, but at a cost the agent can say) or `idea` (something missing that would have helped). For a friction and an idea, `expected` is what the agent wished for, `happened` what it had to do instead, and `task`, the task it was doing in one sentence, is required. Answers `Filed as finding #3.` |
+| `report {finding, called, happened, differs?, task?}` | Adds an occurrence to an open finding (`finding` its number): when it came, the agent's session, what it called, what happened this time, and what differs from the others; `task` is required for a friction and an idea. Refused for a finding that is filed (it is a new finding) or that holds 200 occurrences, and when `kind`, `title` or `expected` come with it. |
+| `find_reports {query}` | The open findings, of every kind, whose title or text hold every word of `query`, at most 10, each with its number, kind, title, expected, count. The agent judges whether its own is there; Flottille matches nothing else. |
 
 **Where they live.** `services` is the tool of the machine, which Flottille itself runs, that every
 agent has in every project and whose reads the gate already lets through; a family of its own would
@@ -1104,9 +1253,11 @@ on, so a client that listed it before the mode was switched calls it again after
 gate lets both through in every mode: they change nothing of the project or the machine.
 
 **The guide.** The description tells when to report: what Flottille did wrong (a tool that answered
-wrong, a refusal that makes no sense, a step that hangs), never the agent's own mistake, the user's
-request or a bug of the project's code; to search first and add an occurrence when the bug is
-there; and never to put a secret in a finding. (It rides on the tool, not on `guide.md`, which is
+wrong, a refusal that makes no sense, a step that hangs), what worked at a cost or what was missing
+(a friction or an idea comes from what the agent just did, never a wish list; one per need), never
+the agent's own mistake, the user's request or the project's code; to search first and add an
+occurrence when it is there already, the count being how many times it was met; and never to put a
+secret in a finding. (It rides on the tool, not on `guide.md`, which is
 the same short text for every agent whether the mode is on or not.)
 
 Every text is masked as any result of a tool is (`[masked]` for a secret of the daemon or of the
@@ -1178,10 +1329,10 @@ agent never talks to the server.
   `for: "@instructions"` the server's own instructions, cut the same. Answered from what the user
   accepted, never by a call to the server, and harmless. Each text is framed as the server's, in
   a `<connection_text>` block with every `<` and `&` escaped. For a server Flottille has an
-  adapter for, `help` also says Flottille's own words beside the server's: agent-browser's
-  browser is headless, and `agent_browser_open` takes `headed` to show it on the user's screen,
-  only when the user must act in the page (sign in, a captcha) or see it, never to read a page
-  (`extensions.md`, "Adapters", "The browser can be shown").
+  adapter for, `help` also says Flottille's own words beside the server's: the browser is
+  headless, and `browser_navigate` takes Flottille's own `headed` to show it on the user's
+  screen, only when the user must act in the page (sign in, a captcha) or see it, never to read a
+  page (`extensions.md`, "Adapters", "Show the browser").
 - **`arguments`** is the action's own object, checked against the accepted schema (types,
   properties, the required ones, the values taken, items, bounds) and the user's limits before the
   server sees anything: an unknown action, one turned off, arguments that do not fit or a value
@@ -1602,12 +1753,12 @@ child none of them (it does its brief). Families with an `action`, as `agent_sta
 | `skills {action: list \| show \| add \| edit \| remove, name?, description?, path?, text?}` | The project's skills (`docs/skills.md`). `add` takes `name`, `description` and one of `path` (a file or a folder of the project folder) and `text` (a text Flottille keeps); `edit` changes what it is given; `remove` removes it, and its text. As `flottille skill` does. |
 | `commands {action: list \| show \| add \| edit \| remove, name?, description?, instructions?, template?}` | The project's commands (`docs/commands.md`). `add` takes `name`, `description` and `instructions`, or a `template` (`open-prs`, `merge-stack`, `close`) added as it is; `edit` changes what it is given. A command is sent to a child by writing `/name` in `agent_send`'s message. A command imported from a `.claude` folder points at a file: `show` names it and gives its text as it is now, and an edit of its instructions is refused (the file's to edit). |
 | `setup {action: list \| add \| edit \| remove \| move, number?, to?, step?}` | The project's setup (`docs/projects.md`, "The setup"), its steps numbered from 1 in order. `add {step, number?}` adds one, the last when `number` is left out; `edit {number, step}` replaces one; `remove {number}`; `move {number, to}`. A `step` is whole, as the file has it: one of `copy` (globs), `link`, `root_entries`, `run` (a line) and `task`, with `repository` or `for_each_repository`, and `time_limit` (seconds) with `run` or `task`; it is checked as the file is. The workspaces made after play it; one already made keeps its own. |
-| `project {action: settings \| set_settings \| rules \| set_rules, …}` | `settings` reads each repository's forge (and what its remote proposes) and the tracker (`docs/projects.md`). `set_settings {repositories?: [{path, forge?, base?, depends_on?}], tracker?}` declares a repository's forge, its base branches (in order of preference) and the repositories it depends on, or the tracker (`null` removes a forge or the tracker, `[]` no dependency; what is left out is kept, a tracker and a repository's forge too), checked by the code of `project.set_settings` itself, as the window's: a forge its remote does not lead to, a base branch missing on the remote, a dependency on itself or a cycle are refused with their reason, nothing saved. The gate judges it as every settings change but the tracker's, which is base; the check runs when the call is done, so a call held for the user may be refused after the approval. `rules` reads the rules the project's agents get from now on and where they come from (the global rules, the user's else Flottille's default, then the project's own; or the project's alone when it says `rules_alone`, `docs/projects.md`, "Rules"), and says when the project's text repeats the global one; `set_rules {text?, rules_alone?}` replaces the project's own rules by `text` (8,000 characters at most) and sets whether it uses only them (`rules_alone`), one of the two at least, what is left out being kept, for the agents created after: the one that asked keeps what it started with. |
+| `project {action: settings \| set_settings \| rules \| set_rules \| about \| set_about, …}` | `settings` reads each repository's forge (and what its remote proposes) and the tracker (`docs/projects.md`). `set_settings {repositories?: [{path, forge?, base?, depends_on?}], tracker?}` declares a repository's forge, its base branches (in order of preference) and the repositories it depends on, or the tracker (`null` removes a forge or the tracker, `[]` no dependency; what is left out is kept, a tracker and a repository's forge too), checked by the code of `project.set_settings` itself, as the window's: a forge its remote does not lead to, a base branch missing on the remote, a dependency on itself or a cycle are refused with their reason, nothing saved. The gate judges it as every settings change but the tracker's, which is base; the check runs when the call is done, so a call held for the user may be refused after the approval. `rules` reads the rules the project's agents get from now on and where they come from (the global rules, the user's else Flottille's default, then the project's own; or the project's alone when it says `rules_alone`, `docs/projects.md`, "Rules"), and says when the project's text repeats the global one; `set_rules {text?, rules_alone?}` replaces the project's own rules by `text` (8,000 characters at most) and sets whether it uses only them (`rules_alone`), one of the two at least, what is left out being kept, for the agents created after: the one that asked keeps what it started with. `about` reads About you (`docs/design.md` §8, "Instructions") as `about.show` answers it: what agents read, the fields this machine holds and the values of all machines; `set_about {name?, pronouns?, notes?}` writes this machine's own fields through `about.set`, with its checks and limits (8,000 characters for the notes, 100 and one line for the others, no secret), each field given whole, one given empty cleared, for the agents started after: the one that asked keeps what it started with. `set_about {…, all: true}` proposes the values of all machines instead (`docs/remote.md`, "Settings for all machines"), refused at once on a machine with no hub as `about.share` is; its card says each field before and after for all machines. They still change only as a request the user's device signs: the window's Allow signs `about.share` with the card's fields, then allows the request, and the call is done only if the values of all machines then carry them, else answered `not executed` (allowed from the command line, which signs nothing, or changed again between the signature and the approval). Allowed on the card of a session of another machine, the share is asked there, through the connection the window drives that machine on, which signs it with the device's key, as every request to it. The share the device signed on Allow stands even when the approval that follows fails (the agent ended, a Deny from another device at the same moment, the gate's own check of the situation): the user consented to it on the card, and the agent is told what the approval answers. A field the card would mask (a secret, a value of the environment or the vault) or holding an invisible character (zero width, a direction control) is refused at once, this machine's `set_about` too, so that what the user reads is what is kept. |
 
 The file is written where it stands, its comments kept.
 
 - **Reads run at once.** `list` and `show` of `tasks`, `skills` and `commands`, `setup` `list`,
-  `project` `settings` and `rules`.
+  `project` `settings`, `rules` and `about`.
 - **Every write is to judge** (a card in Ask, the judge in Auto) unless it is base below, as any call is (answered at
   once that it waits, the result later as a delivery). Its request is an `action`: it says what
   it changes in words, one sentence each (`Add the skill style (docs/STYLE.md): The code style`;
@@ -1617,7 +1768,11 @@ The file is written where it stands, its comments kept.
   changed meanwhile is not written (`Request #n (commands) was not executed: what it does changed
   since the user allowed it; it would now: …`). A change of the tracker is base: nothing checks it
   against the project, as a forge is checked against its remote. A `set_rules` is base too: it
-  rewrites the instructions of every agent created after it, so no judge decides it.
+  rewrites the instructions of every agent created after it, so no judge decides it. A
+  `set_about` is base and held for the user in every mode, Full included: About you is read by
+  every agent started after it, on every project, so a text an agent writes there is an
+  instruction to all of them. Its request says each field before and after; with `all: true`,
+  for all machines.
 - **A line set is judged as a run of it.** A task's `line` and a setup step's `run` or `task`
   run later without the gate: a task in a workspace is harmless, a workspace's setup plays on
   its own. So `add` and `edit` that set one are also judged as `run` would judge that run, with
@@ -1988,27 +2143,40 @@ id), says why (`it asked you a question with ask`, `it reported`, `the turn fail
 plain turn, or, for the end of the session, `ended: <why>` or `failed: <why>`), says when the turn
 followed the user's own message to the session, and holds the session's last message, masked and
 cut at 2,000 characters, the cut said (`[cut: N more characters; session_read reads the rest]`).
-The questions it asked its pilot in that turn that still wait come before that last message
+The questions it asked its pilot that still wait and no wake said yet come before that last message
 (`Its question to you (#12):`, the number of its `agent.asked` event), masked and cut the same way,
 4,000 characters of them at most in all, those past it counted (`[2 more questions; session_read
 reads them]`). A question asked in the
 middle of a long turn adds no wake of its own: the turn's end carries it, and `session_read` says it
-at once.
-**Every request of the turn that waits for the user** comes after them, each once, in the turn that
-made it (#1305): a call held for their approval (`request #31, a call held for approval: fs_read:
+at once. A turn that ends without a wake (one cancelled to take a delivery) does not lose one: the
+next wake says it, `agent.questions_said` marking how far they were said (#1540).
+**Every request that waits for the user** comes after them, each once, in the first wake after it
+reached the user (#1305, #1470): a call held for their approval (`request #31, a call held for approval: fs_read:
 <its reasons>`), a connection's write asked (`request #32, a connection asked: Add the connection
 notes …`) and a vault entry asked for (`request #345, a vault entry asked: staging-login: <the
 agent's reason>`, the entry named, never a secret), masked and cut at 300 characters each, under `It
-waits for the user, who answers it where they are`. A turn that made one says so (`ended a turn: it
+waits for the user, who answers it where they are`, 4,000 characters of them at most in all, those
+past it counted (`[3 more requests; session_read reads them]`) and not said again. A request an agent below the session (its
+child, or one further down) forwarded to the user or asked them for is said the same way, naming
+who asked (`request #33, asked by its child "Reader" (agent …): a call held for approval: …`); an
+ask the session and an agent below it both joined is said once, as the session's. A turn that
+ends without a wake (one cancelled to take a delivery, one cut by the death of its process) does
+not lose one: the next wake says it, `agent.requests_said` marking how far they were said
+(`docs/events.md`). A turn that made one says so (`ended a turn: it
 waits for the user.` when it neither asked nor reported) and wakes the pilot even when it wrote to
 it with `session_send`. **The pilot is told, it does not answer**: the request stays the user's, in
 their inbox and on the session's card, and no tool lets the pilot allow, deny or fill it. When the
 user answers it (allowed, denied, an entry set or dismissed, a connection written with values of
-their own), each pilot of the session is told with what wakes it next: a delivery
+their own), each pilot of the session, on this machine or another (through the link, as the wake),
+is told with what wakes it next: a delivery
 `session-request-answered` (`Session "Login" (agent …): its vault request #345, a vault entry
 asked: staging-login, is answered: the user dismissed it.`), queued, which rings nobody: one per
 request, its kind (`call`, `connection`, `vault`) in its id and its words, since two kinds count
-their numbers apart. An entry the session's project cannot see is never said: the pilot is told
+their numbers apart. A pilot on another machine is sent each answer as a message of its own while its
+machine is linked; while it is off, one message per launch waits for it, listing every answer not
+sent yet (the newest that fit in a message to another machine, when they do not all fit), so that
+the answers given meanwhile never fill what may wait for it. A request of an agent below the session names it (`the call request #33 of
+its child "Reader" (agent …), …`). An entry the session's project cannot see is never said: the pilot is told
 the request is `answered`. A session nobody
 leads is not changed by any of it. A turn cancelled because a delivery was not taken in time wakes nobody: the turn that
 takes that delivery does, once.
@@ -2160,7 +2328,8 @@ project `project` names), a session that ended and an empty text.
   changes. The leave is one
   way (A to X, not X to A) and lasts until either session ends (one
   resumed asks again) or the user withdraws it, in the window's Write access section of either
-  session or with `leave.withdraw` (`leave.withdrawn`). A message the judge allows after the
+  session (whose list stops at the rail's one height and scrolls inside, as Subscriptions does)
+  or with `leave.withdraw` (`leave.withdrawn`). A message the judge allows after the
   user withdrew the leave, or after X ended, is refused, saying which, and is not sent.
 - **It is to judge**, as a write is (a card in Ask, the judge in Auto, through in Full), as an
   `action` request whose words name the session and give the text whole (`Send to the session
@@ -2181,9 +2350,12 @@ project `project` names), a session that ended and an empty text.
   that Resume (`subscription.resume`), starts the count again and resumes it
   (`session.following_resumed`); no agent can. A session that is not followed has nothing to
   pause.
-- **One wake a turn**: a turn of the session that wrote to its pilot with `session_send` does not
-  wake it again at its end; the wake of a turn carries that turn's last message only (`(no message
-  this turn)` when it said nothing), and says it asked only when it did in that turn.
+- **One wake a turn**: a turn of the session whose last call wrote to its pilot with
+  `session_send`, and that neither asked, reported nor made a request for the user, does not wake
+  it again at its end: that message woke it, its pilot of this machine or of another alike (#1554). A turn that went on after its message (more calls, a
+  question, a report) wakes it at its end as any other (#1540); the wake of a turn carries that turn's last message only (`(no message
+  this turn)` when it said nothing), and says it asked when it did in that turn, or when a question
+  of an earlier turn, cancelled to take a delivery, was not said yet.
 - **The judge never takes it for the user's words**: the user's last messages it is given are
   the user's only; the last messages written to the session with `session_send` come in blocks of
   their own, each `written by agent <id> with session_send (an agent's words, not the user's)`.
@@ -2533,6 +2705,52 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   changed between the call and the click: if it no longer passes (made executable, replaced by a
   link or a folder, removed), nothing opens and a failure toast says why (`Not opened: it is
   executable, and opening it would run it`). An address opens unchanged.
+- **A picture cannot be masked.** Masking finds secrets in characters (`docs/design.md`), and a
+  picture of a terminal or of an `.env` file shows them as pixels. This is accepted, as it is for
+  a picture in the message (below): a picture is only ever a file of the agent's place, which the
+  user can read anyway; its bytes never go into the store or an event (only its path, device and
+  inode), and a copy another machine sends goes to the window's private folder, removed when the
+  window quits.
+
+### A picture in the message
+
+A picture the agent writes in its message as `![alt](path)` is shown at its place in the text,
+whatever machine the session runs on and whatever window shows it (#1733). It adds no tool: the
+agent writes Markdown, and the daemon checks it.
+
+- **When the message ends**, the daemon reads its pictures with the parser the window's Markdown
+  view uses, each source once, and checks each one with the very checks of `show_link` on a file
+  (above: inside the place where it really leads, no link followed out of it, a regular file, no
+  execute bit, no extension a desktop runs, checked on the file opened), then as a picture: a
+  `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` whose first bytes say so, at most 20 MiB, at most
+  2,000 pixels on a side by its header (only its first 256 KiB are read). The checks run on a
+  blocking thread, never on the one that reads the agent, and at most 20 pictures of a message
+  are checked: the rest are said in one event, not shown (`only the first 20 pictures of a
+  message are shown`). A file written several ways (`a.png`, `./a.png`) is one picture, said
+  once with every source that leads to it. Each one is said in an `agent.picture_shown` event
+  after the message and before the turn's end (`docs/events.md`): the file shown, never its
+  bytes, or why it is not shown.
+- **No address is ever fetched**: a source with a scheme (`https://…`, `file:`, `data:`) or
+  starting with `//` is refused (`… is an address, and an address is never fetched: a picture of
+  the message is a file of your place`).
+- **Every window reads it with `agent.file`**, named by the session and the event, from the
+  machine of the session, this one as any other (`docs/remote.md`, "A file an agent showed"): one
+  path, no direct read of a local file, no rule of its own for another machine. What is drawn is
+  decoded within the bounds of a thumbnail, at its own size, the first frame of a GIF.
+- **In the window**, a paragraph made of one picture is a frame at its place in the reply, no
+  wider than 480 pixels and never wider than the picture, its alt text as caption, then a faint
+  line with its path and size (`server · shots/login.png · 12 KiB` on another machine). A
+  placeholder of its size stands in its place while it is checked and read, and fades into the
+  picture as its height moves to the picture's own (`awaiting`, over `PANEL`); its border fades to
+  the accent on hover (`HOVER`). A click opens it in the picture viewer. A picture that is not
+  shown is a quiet dashed line in its place, `Picture not shown: <why>`, faded in the same way;
+  while the turn runs, one the daemon has not said yet keeps its placeholder. The same picture
+  written twice is two frames, each with its own motion. A picture inside a sentence is not
+  drawn, as before. Only a piece of a reply that writes `![` is given the parser of pictures
+  (the view parses a piece again, whole, when its parsers change), and copying a picture gives
+  back the Markdown it was written with.
+- A picture block the agent's CLI sends over ACP stays out, dropped as before: the agent shows a
+  picture by writing its path.
 
 ## The gate
 
@@ -2759,7 +2977,7 @@ says who answers a call to judge (`docs/design.md` §7.1).
      emptied as `gh`'s is (`docs/forges.md`, "Bitbucket"). An agent reads the tickets with
      `tickets` and the pull requests with `forge`;
    - a `forge` merge that waives the checks or a review; a change of the project's tracker
-     or of its rules (`set_rules`);
+     or of its rules (`set_rules`); a change of About you (`set_about`), held in Full too;
    - a write of `forge` or `tickets` whose title or body, or a session for the user whose brief,
      holds what the masking takes for a secret; a session for the user started by a session an
      agent started ("Sessions an agent starts");

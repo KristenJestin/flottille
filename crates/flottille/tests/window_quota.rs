@@ -83,7 +83,7 @@ fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.simulate_resize(size(px(1280.), px(3000.)));
     (shell, cx)
 }
 
@@ -150,6 +150,17 @@ fn open_session(
     until(shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(id)).is_some())
     });
+    // Settings is a modal over the sidebar: closed first, as the user would.
+    if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some()) {
+        shell.update_in(cx, |s, window, cx| s.close_modal(window, cx));
+        // Its scrim takes the clicks until it has faded out.
+        for _ in 0..30 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page shows", |cx| {
         session_page(shell, cx).read_with(cx, |page, cx| {

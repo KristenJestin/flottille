@@ -166,6 +166,16 @@ pub struct TurnUsage {
     pub ended_at: u64,
     pub stop_reason: String,
     pub used: Used,
+    /// The optimisations on during the turn, sorted and joined by commas
+    /// (`crate::usage::tuning`); empty when none was.
+    pub tuning: String,
+    /// The effort its agent ran with (`low` … `max`), empty when it had none; `None` for a row
+    /// recorded before the effort was.
+    pub effort: Option<String>,
+    /// What it was for (`crate::usage::Purpose`); `None` for a row recorded before.
+    pub purpose: Option<String>,
+    /// The pilot of the review a turn of `review` is of: one review's agents share it.
+    pub review: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +228,16 @@ impl Agent {
     /// across machines"). Every check of a root reads this, never the parent alone.
     pub fn is_child(&self) -> bool {
         self.parent.is_some() || self.depth > 0
+    }
+
+    /// Its parent when that parent runs on this machine: none for a root, nor for a child an agent
+    /// of another machine launched here, whose parent is that agent stood in for here
+    /// (`<agent>@<machine's key>`, the only ids that hold an `@`). What this machine does for a root
+    /// it does for such a child; its parent there is told what a parent here is.
+    pub fn parent_here(&self) -> Option<&str> {
+        self.parent
+            .as_deref()
+            .filter(|parent| !parent.contains('@'))
     }
 
     pub fn to_json(&self) -> serde_json::Value {

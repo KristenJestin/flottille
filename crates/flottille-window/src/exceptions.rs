@@ -3,20 +3,21 @@
 //! do, the branch or pull request it covers, the agent's reason, who holds it when it is not the root, since when, and a Withdraw that
 //! the daemon carries out (`exception.withdraw`). Nothing is drawn while there is none; a row
 //! unfolds when an exception is given and folds away when it ends, withdrawn or with its session.
+//! The list stops at the rail's maximum height and scrolls inside it.
 
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Palette, Type, icon, palette, presence, space,
+    Button, Icon, Item, Listing, Palette, ScrollArea, Type, icon, palette, presence, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, div,
-    px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
-use crate::runs::rail_label;
-use crate::session::{SessionPage, said_at};
+use crate::runs::{rail_fold, rail_section};
+use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
 /// An exception the session holds, as `exception.list` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +105,10 @@ pub struct ExceptionList {
     rows: Vec<ExceptionRow>,
     /// The rows as drawn: one that ends folds away before it is gone.
     list: Listing<ExceptionRow>,
+    /// How far the list is scrolled within the rail's maximum height (#1640).
+    scroll: ScrollHandle,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    pub(crate) open: bool,
 }
 
 impl ExceptionList {
@@ -113,6 +118,8 @@ impl ExceptionList {
             root,
             rows: Vec::new(),
             list: Listing::default(),
+            scroll: ScrollHandle::new(),
+            open: true,
         }
     }
 
@@ -232,6 +239,9 @@ impl Render for ExceptionList {
                 .into_any_element()
             })
             .collect();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-exceptions")
             .flex()
@@ -241,13 +251,11 @@ impl Render for ExceptionList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-exceptions-title")
-                    .aria_label("Exceptions")
-                    .child(rail_label("Exceptions", None, cx))
-                    .test_support(),
+                rail_section("rail-exceptions-heading", "Exceptions", self.open, toggle).child(
+                    ScrollArea::new("rail-exceptions-list", &self.scroll, px(RAIL_LIST_MAX))
+                        .children(rows),
+                ),
             )
-            .children(rows)
             .test_support();
         presence("rail-exceptions-presence", present, section)
     }

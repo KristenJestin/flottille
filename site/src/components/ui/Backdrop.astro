@@ -1,0 +1,27 @@
+---
+/**
+ * The blueprint grid and the soft light behind a band, faded out at the edges: under
+ * the hero's headline (`top`) or rising from the bottom of the install band
+ * (`bottom`). Its parent is `relative isolate overflow-hidden`.
+ */
+interface Props {
+  placement: 'top' | 'bottom';
+}
+
+const { placement } = Astro.props;
+const top = placement === 'top';
+---
+
+<div
+  class:list={['bg-grid pointer-events-none absolute inset-0 -z-20', top ? 'mask-fade-top' : 'mask-fade-center']}
+  aria-hidden="true"
+>
+</div>
+<div
+  class:list={[
+    'pointer-events-none absolute left-1/2 -z-10 -translate-x-1/2 rounded-full bg-glow blur-[130px]',
+    top ? '-top-40 h-[34rem] w-[64rem]' : '-bottom-56 h-[30rem] w-[52rem]',
+  ]}
+  aria-hidden="true"
+>
+</div>

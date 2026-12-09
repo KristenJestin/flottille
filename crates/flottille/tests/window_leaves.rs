@@ -12,13 +12,16 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
 use flottille_window::Shell;
-use flottille_window::leaves::LeaveRow;
+use flottille_window::leaves::{LeaveList, LeaveRow};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
+
+/// The most a list of the rail is tall.
+const LIST_MAX: gpui_kit::Pixels = px(flottille_window::session::RAIL_LIST_MAX);
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -195,7 +198,10 @@ fn the_leave_is_listed_on_both_sessions_and_can_be_withdrawn(cx: &mut TestAppCon
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("agent {writer} may write here")
     );
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert!(
         label(cx, &format!("leave-since-{key}"))
             .unwrap()
@@ -230,7 +236,7 @@ fn the_leave_is_listed_on_both_sessions_and_can_be_withdrawn(cx: &mut TestAppCon
     settle(cx);
 
     assert!(!present(cx, &format!("leave-said-{key}")));
-    assert!(!present(cx, "rail-leaves-title"));
+    assert!(!present(cx, "rail-leaves-heading-title"));
     let listed = user
         .call("leave.list", json!({"session": session}))
         .unwrap();
@@ -320,7 +326,10 @@ fn the_write_access_across_projects_is_listed_on_both_sessions(cx: &mut TestAppC
         !rows(&shown, cx).is_empty()
     });
     settle(cx);
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert_eq!(
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("agent {writer} may write here")
@@ -331,9 +340,54 @@ fn the_write_access_across_projects_is_listed_on_both_sessions(cx: &mut TestAppC
         !rows(&shown, cx).is_empty()
     });
     settle(cx);
-    assert_eq!(label(cx, "rail-leaves-title").unwrap(), "Write access");
+    assert_eq!(
+        label(cx, "rail-leaves-heading-title").unwrap(),
+        "Write access"
+    );
     assert_eq!(
         label(cx, &format!("leave-said-{key}")).unwrap(),
         format!("May write to agent {session}")
     );
+}
+
+/// The rail's Write access section alone, holding `count` rows.
+fn leaves_of(count: usize, list: &Entity<LeaveList>, cx: &mut VisualTestContext) {
+    let rows = (0..count)
+        .map(|n| {
+            LeaveRow::of(&json!({
+                "writer": {"id": "a1", "title": "Docs"},
+                "session": {"id": format!("b{n}"), "title": format!("Login {n}")},
+                "granted_at": 0,
+            }))
+        })
+        .collect();
+    list.update(cx, |list, cx| list.set(rows, cx));
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn many_leaves_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let (list, cx) =
+        cx.add_window_view(|_, _| LeaveList::new(gpui_kit::WeakEntity::new_invalid(), "a1".into()));
+    cx.simulate_resize(size(px(290.), px(800.)));
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("rail-leaves-list").bounds().size.height)
+    };
+
+    // A few take their own height, with no bar.
+    leaves_of(1, &list, cx);
+    let one = height(cx);
+    assert!(one < LIST_MAX, "{one:?}");
+    assert!(!present(cx, "rail-leaves-list-scrollbar"));
+
+    // Many stop at the rail's maximum and scroll inside it.
+    leaves_of(12, &list, cx);
+    assert_eq!(height(cx), LIST_MAX);
+    assert!(present(cx, "rail-leaves-list-scrollbar"));
 }

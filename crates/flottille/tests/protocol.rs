@@ -81,6 +81,33 @@ fn every_method_the_sources_name_is_catalogued() {
         "rules.changed",
         // Another, said in the same place.
         "about.changed",
+        // The values of all machines, by their names (`docs/remote.md`, "Settings for all
+        // machines").
+        "about.name",
+        "about.pronouns",
+        "about.notes",
+        "sessions.end_inactive_days",
+        "sessions.resume_at_reset",
+        "review.spec_model",
+        "review.bugs_model",
+        "review.standards_model",
+        "review.security_model",
+        "review.verifier_model",
+        // And the guidance and the rest (#1525).
+        "judge.guidance",
+        "compaction.guidance",
+        "review.guidance",
+        "review.passes",
+        "tool_results.limit",
+        "tool_results.unchanged",
+        "tool_results.outline",
+        "tool_results.filters",
+        "appearance.shade",
+        "autosubscriptions.created_pull",
+        "autosubscriptions.branch_pull",
+        "autosubscriptions.ticket",
+        // The agents' own settings file, beside the `settings.` methods.
+        "settings.json",
         // A git setting a push the gate let through keeps of the repository's (`push_folder`).
         "remote.pushdefault",
     ];

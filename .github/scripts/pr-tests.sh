@@ -16,13 +16,14 @@
 # - for a changed file of the run sandbox (`mounts.rs`, `landlock.rs`, `ssh_owned.rs` and the run
 #   tool `runs.rs` of `crates/flottille/src/`), the file `real_programs` of the tests, which runs
 #   real programs through it (the fakes of the other tests read nothing as a real program does);
-# - when no binary is selected, the unit tests of the crates whose `src/` the pull request
-#   changes, if the crate has a library and is not one of the big ones (compiling them is the
-#   cost this avoids).
+# - the unit tests (`--lib`) of the crates whose `src/` the pull request changes, when the crate
+#   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
+#   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
 #
-# The output is the arguments of `cargo nextest run` on one line: `--test <binary>` for each binary
-# built, and, when a grouped file is selected, `-E <filterset>` with no space in it (the line is
-# split on spaces by the workflow).
+# The output is the arguments of `cargo nextest run` on one line: `-p <crate>` for each crate whose
+# unit tests run and, beside them, each crate of a binary (so that `--lib` builds those crates'
+# libraries only), `--lib`, `--test <binary>` for each binary built, and, when a grouped file is
+# selected, `-E <filterset>` with no space in it (the line is split on spaces by the workflow).
 #
 # Run in a checkout of the pull request. Reads BASE and HEAD (commits) and BODY (the description).
 # A name reaches a command line: only letters, digits, dashes and underscores are kept, and it
@@ -31,7 +32,8 @@ set -euo pipefail
 
 : "${BASE:?the commit the pull request starts from}" "${HEAD:?the last commit of the pull request}"
 body=${BODY:-}
-big=" flottille flottille-window "
+# Its unit tests are the binary's, which the job `guards` runs.
+big=" flottille "
 valid='^[A-Za-z0-9_][A-Za-z0-9_-]*$'
 
 binaries=()
@@ -113,6 +115,25 @@ select_test_file() {
 }
 add_binary() { if [ -n "$1" ] && ! has "$1" ${binaries[@]+"${binaries[@]}"}; then binaries+=("$1"); fi; }
 
+# The crate whose test binary is $1, on stdout: a file or folder of its tests/, or a `[[test]]` of
+# its Cargo.toml. Nothing when none is (cargo then says the name is no test binary).
+crate_of_binary() {
+  local name=$1 dir
+  for dir in crates/*/; do
+    if [ -f "${dir}tests/$name.rs" ] || [ -f "${dir}tests/$name/main.rs" ] ||
+      { [ -f "${dir}Cargo.toml" ] && awk -v want="$name" '
+          /^\[\[test\]\]/ { t = 1; next }
+          /^\[/ { t = 0 }
+          t && /^name[ \t]*=/ { split($0, a, "\""); if (a[2] == want) { found = 1; exit } }
+          END { exit !found }
+        ' "${dir}Cargo.toml"; }; then
+      dir=${dir#crates/}
+      echo "${dir%/}"
+      return 0
+    fi
+  done
+}
+
 # Not read as a stream: a failure of git must fail this script, not say "nothing changed".
 # Deleted files are left out: there is nothing of them to run.
 files=$(git diff --name-only --no-renames --diff-filter=AM "$BASE...$HEAD")
@@ -143,6 +164,9 @@ done <<< "$files"
 # The files' binaries in one order, whatever the order git lists the paths in.
 if [ ${#binaries[@]} -gt 1 ]; then
   mapfile -t binaries < <(printf '%s\n' "${binaries[@]}" | LC_ALL=C sort)
+fi
+if [ ${#crates[@]} -gt 1 ]; then
+  mapfile -t crates < <(printf '%s\n' "${crates[@]}" | LC_ALL=C sort)
 fi
 
 # The description's own list, read on the first line that starts with `Tests:`.
@@ -187,15 +211,24 @@ if [ ${#filtered[@]} -gt 0 ]; then
     terms+=("binary(=$binary)&($expr)")
   done
   for binary in ${binaries[@]+"${binaries[@]}"}; do terms+=("binary(=$binary)"); done
+  for crate in ${crates[@]+"${crates[@]}"}; do terms+=("package(=$crate)&kind(lib)"); done
   mapfile -t binaries < <(printf '%s\n' ${binaries[@]+"${binaries[@]}"} ${built[@]+"${built[@]}"} | LC_ALL=C sort -u)
 fi
 
 args=()
+if [ ${#crates[@]} -gt 0 ]; then
+  # Beside the unit tests, each binary's crate is named: `--lib` alone would build every crate's.
+  packages=("${crates[@]}")
+  for name in ${binaries[@]+"${binaries[@]}"}; do
+    crate=$(crate_of_binary "$name")
+    if [ -n "$crate" ]; then packages+=("$crate"); fi
+  done
+  mapfile -t packages < <(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u)
+  for crate in "${packages[@]}"; do args+=(-p "$crate"); done
+  args+=(--lib)
+fi
 if [ ${#binaries[@]} -gt 0 ]; then
   for name in "${binaries[@]}"; do args+=(--test "$name"); done
   if [ ${#terms[@]} -gt 0 ]; then args+=(-E "$(IFS='|'; echo "${terms[*]}")"); fi
-elif [ ${#crates[@]} -gt 0 ]; then
-  for crate in "${crates[@]}"; do args+=(-p "$crate"); done
-  args+=(--lib)
 fi
 echo "${args[*]:-}"

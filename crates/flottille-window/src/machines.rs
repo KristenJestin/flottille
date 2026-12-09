@@ -284,6 +284,12 @@ pub struct Listed {
     /// and the agent's id there. Its row goes under that agent's only where the window can tell
     /// that row is that machine's (`Snapshot::with_lists`).
     pub pilot_elsewhere: Option<(String, String)>,
+    /// Its line, as its machine's `agent.list` says it, what its tree follows, as its
+    /// `subscription.list {tree}` does, and the sub-agents those are of, each with its parent, all
+    /// from its ghost (`remote.sessions`): `null` while this machine holds no ghost of it.
+    pub line: Value,
+    pub subscriptions: Value,
+    pub sub_agents: Value,
 }
 
 impl Listed {
@@ -300,6 +306,9 @@ impl Listed {
                 .as_str()
                 .zip(value["pilot_elsewhere"]["agent"].as_str())
                 .map(|(machine, agent)| (machine.to_owned(), agent.to_owned())),
+            line: value["line"].clone(),
+            subscriptions: value["subscriptions"].clone(),
+            sub_agents: value["sub_agents"].clone(),
         }
     }
 
@@ -1359,12 +1368,55 @@ pub fn picker(
     on_toggle: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     on_choose: impl Fn(Option<String>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> gpui_kit::AnyElement {
-    use gpui_design_system::{Dropdown, MenuItem};
+    picker_of(
+        id, entries, choices, chosen, None, open, on_toggle, on_choose,
+    )
+}
+
+/// The entry of Settings' picker before the machines: the values every machine uses
+/// (`docs/remote.md`, "Settings for all machines"), whether it is chosen, and what choosing it
+/// does.
+pub struct AllMachines {
+    pub chosen: bool,
+    pub on_choose: OnAll,
+}
+
+/// What choosing All machines does.
+pub type OnAll = Box<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
+
+/// What the picker says of All machines, under its name.
+pub const ALL_MACHINES_DETAIL: &str = "What every machine uses, unless it changes it";
+
+/// [`picker`], All machines first when `all` is given: chosen, it is what the picker shows, and no
+/// machine is checked.
+#[allow(clippy::too_many_arguments)]
+pub fn picker_of(
+    id: &'static str,
+    entries: &'static str,
+    choices: &[Choice],
+    chosen: usize,
+    all: Option<AllMachines>,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    on_choose: impl Fn(Option<String>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> gpui_kit::AnyElement {
+    use gpui_design_system::{Dropdown, Icon, MenuItem};
     use gpui_kit::{IntoElement as _, div};
     let current = choices.get(chosen).or(choices.first());
     let Some(current) = current else {
         return div().into_any_element();
     };
+    let on_all = all.as_ref().is_some_and(|all| all.chosen);
+    let chosen = if on_all { usize::MAX } else { chosen };
+    let first = all.map(|all| {
+        let on_choose = all.on_choose;
+        MenuItem::new(format!("{entries}-all"), "All machines")
+            .leading(Icon::Lucide("network"))
+            .detail(ALL_MACHINES_DETAIL)
+            .selected(all.chosen)
+            .checked(all.chosen)
+            .on_click(move |window, cx| on_choose(window, cx))
+    });
     let on_choose = std::rc::Rc::new(on_choose);
     let items = choices.iter().enumerate().map(|(at, choice)| {
         let item = MenuItem::new(format!("{entries}-{}", choice.key()), choice.title.clone())
@@ -1385,12 +1437,16 @@ pub fn picker(
             }
         }
     });
-    Dropdown::new(id, current.title.clone())
-        .leading(crate::glyphs::device(&current.icon))
-        .tint(shade(&current.colour))
+    let dropdown = match on_all {
+        true => Dropdown::new(id, "All machines").leading(Icon::Lucide("network")),
+        false => Dropdown::new(id, current.title.clone())
+            .leading(crate::glyphs::device(&current.icon))
+            .tint(shade(&current.colour)),
+    };
+    dropdown
         .open(open)
         .on_toggle(on_toggle)
-        .items(items)
+        .items(first.into_iter().chain(items))
         .into_any_element()
 }
 
@@ -1456,14 +1512,34 @@ pub fn hold(
     hold_when(page, holding, window, cx)
 }
 
+/// Whether Settings or a project's settings are open as a modal over the page (#1145).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnderModal(pub bool);
+
+impl gpui_kit::Global for UnderModal {}
+
+/// As [`hold`], for a page that a modal may cover: under one, the modal's own page is held, and
+/// what is under it, out of reach behind the scrim, is not held a second time.
+pub fn hold_unless_covered(
+    page: gpui_kit::Stateful<gpui_kit::Div>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some() && !covered;
+    hold_when(page, holding, window, cx)
+}
+
 /// As [`hold`], but only for a machine that takes no change from this device (a viewer): one that
-/// is off leaves the page free, for what picks another machine to be reached.
+/// is off leaves the page free, for what picks another machine to be reached. Under a modal, as
+/// [`hold_unless_covered`], it is not held a second time.
 pub fn hold_unless_off(
     page: gpui_kit::Stateful<gpui_kit::Div>,
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let holding = held(cx).is_some_and(|holding| !holding.offline);
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some_and(|holding| !holding.offline) && !covered;
     hold_when(page, holding, window, cx)
 }
 
@@ -1726,6 +1802,9 @@ mod tests {
             created_at: 1,
             pilot: None,
             pilot_elsewhere: None,
+            line: Value::Null,
+            subscriptions: Value::Null,
+            sub_agents: Value::Null,
         }
     }
 

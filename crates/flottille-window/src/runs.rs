@@ -20,9 +20,9 @@ use flottille_core::ansi;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{MODAL, Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, Modal, Palette, Skeleton, Toast, Type, awaiting, changing,
-    fade, fold_frame, hoverable, icon, palette, presence, section_label, space, tipped,
-    tipped_when_cut, toast, turning,
+    Button, Group, Icon, Item, Listing, Menu, Palette, Skeleton, Toast, Type, awaiting, changing,
+    fade, fold_frame, hoverable, icon, palette, presence, space, tipped, tipped_when_cut, toast,
+    turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,7 +33,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::conversation::{CommandCard, Ending};
+use crate::conversation::{CommandCard, Ending, Stopper};
 use crate::services::ServicesPage;
 use crate::session::{SessionPage, THE_CONVERSATION, seconds};
 use crate::shell::now_ms;
@@ -157,6 +157,9 @@ pub struct CommandRow {
     pub service: bool,
     /// The services it needs that stopped while it runs.
     pub needs_stopped: Vec<String>,
+    /// Who stopped it, for one stopped or interrupted (`agent`, `user`, `session`, `workspace`,
+    /// `daemon`).
+    pub stopped_by: Option<String>,
 }
 
 /// What the drawer follows: a command, or a step of a workspace's setup.
@@ -210,6 +213,7 @@ impl CommandRow {
                 .flatten()
                 .filter_map(|name| name.as_str().map(str::to_owned))
                 .collect(),
+            stopped_by: value["stopped_by"].as_str().map(str::to_owned),
         }
     }
 
@@ -245,6 +249,7 @@ impl CommandRow {
             url: None,
             service: false,
             needs_stopped: Vec::new(),
+            stopped_by: None,
         }
     }
 
@@ -275,7 +280,7 @@ impl CommandRow {
             ("running", ..) => Ending::Running,
             ("exited", Some(code), _) => Ending::Exited(code),
             ("exited", None, signal) => Ending::Killed(signal.unwrap_or_default()),
-            ("stopped", ..) => Ending::Stopped,
+            ("stopped", ..) => Ending::Stopped(Stopper::of(self.stopped_by.as_deref())),
             _ => Ending::Interrupted,
         }
     }
@@ -336,7 +341,7 @@ pub fn mark_of(ending: Ending, p: &Palette) -> (Icon, Hsla, String) {
         Ending::Running => (Icon::Running, p.run),
         Ending::Exited(0) => (Icon::Check, p.ok),
         Ending::Exited(_) | Ending::Killed(_) => (Icon::Close, p.fail),
-        Ending::Stopped => (Icon::Stopped, p.faint),
+        Ending::Stopped(_) => (Icon::Stopped, p.faint),
         Ending::Interrupted => (Icon::Interrupted, p.faint),
     };
     (mark, ink, ending.said())
@@ -440,7 +445,10 @@ pub fn card(
                 .text_color(color)
                 .aria_label(SharedString::from(said.clone()))
                 .child(icon(mark).size(px(12.)).text_color(color))
-                .child(SharedString::from(said))
+                // From running to how it ended, and who stopped it: the words cross-fade.
+                .child(changing(id("exit-said"), said, |said| {
+                    div().child(said).into_any_element()
+                }))
                 .test_support(),
         )
         .children(card.seconds.map(|seconds_taken| {
@@ -759,6 +767,8 @@ pub struct CommandList {
     ended: Listing<CommandRow>,
     /// The `N ended` row is open.
     open_ended: bool,
+    /// The section is open under its heading, as the user left it: open at first (#1690).
+    pub(crate) open: bool,
     fold: EndedFold,
     /// How many ended runs the row last said, drawn while it folds away.
     ended_said: usize,
@@ -789,6 +799,7 @@ impl CommandList {
             running: Listing::default(),
             ended: Listing::default(),
             open_ended: false,
+            open: true,
             fold: EndedFold::new(),
             ended_said: 0,
             names: HashMap::new(),
@@ -1203,18 +1214,10 @@ impl Render for CommandList {
                 }),
         );
         // Run a task comes and goes with the project's tasks.
-        let picker = Some(
-            presence(
-                "rail-run-task-shown",
-                !self.tasks.is_empty(),
-                // The presence frame is as wide as the row: the button goes to its end.
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .child(self.run_picker(cx)),
-            )
-            .into_any_element(),
+        let picker = presence(
+            "rail-run-task-shown",
+            !self.tasks.is_empty(),
+            self.run_picker(cx),
         );
         // Switching the agent shown fades the other's runs in.
         let body = div()
@@ -1233,6 +1236,9 @@ impl Render for CommandList {
                     .test_support()
             }))
             .into_any_element();
+        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
+            list.open = open
+        });
         let section = div()
             .id("rail-runs")
             .flex()
@@ -1242,20 +1248,25 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div()
-                    .id("rail-runs-title")
-                    .aria_label("Runs")
-                    .child(rail_label("Runs", picker, cx))
-                    .test_support(),
+                rail_section("rail-runs-heading", "Runs", self.open, toggle)
+                    .trailing(picker)
+                    .child(changing(
+                        "rail-runs-body",
+                        self.agent.clone().unwrap_or_default(),
+                        move |_| body,
+                    )),
             )
-            .child(changing(
-                "rail-runs-body",
-                self.agent.clone().unwrap_or_default(),
-                move |_| body,
-            ))
             .test_support();
-        // Before the first listing the section is a skeleton: a run's row, which folds away when
-        // the session ran nothing.
+        // Before the first listing the section is a skeleton: a run's row, its mark, its line and
+        // what it says under it, each bar of its text's size in a line of its height; it folds
+        // away when the session ran nothing.
+        let bar = |id: &'static str, width: f32, size: f32| {
+            div()
+                .h(px((size * 1.4).round()))
+                .flex()
+                .items_center()
+                .child(Skeleton::new(id).w(px(width)).h(px(size)))
+        };
         let waiting = div()
             .id("rail-runs-skeleton")
             .flex()
@@ -1265,17 +1276,29 @@ impl Render for CommandList {
             .pt(space::SM)
             .pb(space::MD)
             .child(
-                div().h(px(32.)).flex().items_center().child(
-                    Skeleton::new("rail-runs-skeleton-title")
-                        .w(px(40.))
-                        .h(px(10.)),
-                ),
+                div()
+                    .h(px(32.))
+                    .px(space::SM)
+                    .flex()
+                    .items_center()
+                    .child(bar("rail-runs-skeleton-title", 40., 11.)),
             )
             .child(
                 div()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .child(Skeleton::new("rail-runs-skeleton-row").h(px(40.))),
+                    .id("rail-runs-skeleton-row")
+                    .p(space::SM)
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .child(bar("rail-runs-skeleton-mark", 14., 14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(bar("rail-runs-skeleton-line", 150., 12.5))
+                            .child(bar("rail-runs-skeleton-meta", 90., 11.)),
+                    )
+                    .test_support(),
             )
             .test_support();
         awaiting(
@@ -1287,15 +1310,36 @@ impl Render for CommandList {
     }
 }
 
-/// A rail section's title row: 32 px, its label in small capitals, and what goes on its right.
-pub fn rail_label(text: &str, right: Option<AnyElement>, cx: &App) -> impl IntoElement {
-    div()
-        .h(px(32.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(section_label(text, cx))
-        .children(right)
+/// A section of the rail under its heading, which folds it: 32 px, its chevron, its name in small
+/// capitals and its count at the same edge for every section, a control at its end
+/// ([`Group::trailing`]). `<id>` is the heading, `<id>-title` its name (#1690).
+pub fn rail_section(
+    id: &'static str,
+    title: &'static str,
+    open: bool,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Group {
+    Group::new(id, title, 0)
+        .kept()
+        .header_height(px(32.))
+        .open(open)
+        .on_toggle(on_toggle)
+}
+
+/// What a click on a section's heading does: `set` keeps whether it is open on `entity`, which
+/// draws it again.
+pub fn rail_fold<T: 'static>(
+    entity: WeakEntity<T>,
+    set: fn(&mut T, bool),
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+    move |open, _, cx| {
+        entity
+            .update(cx, |this, cx| {
+                set(this, open);
+                cx.notify();
+            })
+            .ok();
+    }
 }
 
 /// The detail of one run, in the drawer that slides in from the right: what it runs, where, who
@@ -1743,6 +1787,7 @@ impl CommandPanel {
 impl Render for CommandPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.run.is_some() && !self.focused && !self.expanded {
@@ -2053,15 +2098,19 @@ impl Render for CommandPanel {
                 .is_some_and(|at_close| at.saturating_duration_since(at_close) < MODAL * 2);
         let modal = {
             let panel = cx.entity().downgrade();
-            let mut modal = Modal::new("run-modal", SharedString::from(row.line.clone()))
-                .sentence(sub)
-                .under_title(Some(modal_link))
-                .large()
-                .takes_focus()
-                .open(self.expanded)
-                .on_close(move |_, cx| {
-                    panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
-                });
+            let mut modal = crate::dialogs::modal(
+                "run-modal",
+                SharedString::from(row.line.clone()),
+                self.expanded,
+                cx,
+            )
+            .sentence(sub)
+            .under_title(Some(modal_link))
+            .large()
+            .takes_focus()
+            .on_close(move |_, cx| {
+                panel.update(cx, |panel, cx| panel.collapse(cx)).ok();
+            });
             if showing {
                 let (restart, stop) = actions("run-modal");
                 let output = self.output_box(true, at, reduce, &p, copy("run-modal-copy"));
@@ -2147,7 +2196,25 @@ mod tests {
             url: None,
             service: false,
             needs_stopped: Vec::new(),
+            stopped_by: None,
         }
+    }
+
+    #[test]
+    fn a_stopped_command_says_who_stopped_it() {
+        for (by, said) in [
+            ("agent", "stopped by the agent"),
+            ("user", "stopped by you"),
+            ("session", "stopped when its session ended"),
+            ("workspace", "stopped when its workspace was removed"),
+        ] {
+            let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "stopped",
+                "stopped_by": by}));
+            assert_eq!(row.ending().said(), said, "{by}");
+        }
+        let row = CommandRow::of(&serde_json::json!({"run": "r1", "state": "interrupted",
+            "stopped_by": "daemon"}));
+        assert_eq!(row.ending().said(), "interrupted when Flottille stopped");
     }
 
     #[test]

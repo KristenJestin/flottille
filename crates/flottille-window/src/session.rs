@@ -27,12 +27,13 @@ use std::time::Duration;
 use gpui_design_system::card::Block as CardBlock;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
+use gpui_design_system::typography::BODY;
 use gpui_design_system::{
-    Badge, Button, Card, Confirm, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette,
-    Piece, PulsingLabel, Side, Skeleton, Toast, TokenEvent, TokenField, TokenText, Type, awaiting,
-    changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon, palette, path_line,
-    presence, presence_of, section_label, selectable, space, text_region, tint, tipped,
-    tipped_when_cut, toast, toggle_id, turning,
+    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Menu, Modal, Palette, Piece,
+    PulsingLabel, Side, Skeleton, Tie, TieAt, Toast, TokenEvent, TokenField, TokenText, Type,
+    awaiting, changed, changing, enter, fade, fold_frame, follow_theme, hoverable, icon, palette,
+    path_line, presence, presence_of, section_label, selectable, space, text_region, tint, tipped,
+    tipped_when_cut, toast, toggle_id, tree_through, tree_tie_at, turning, with_menu,
 };
 use gpui_kit::base::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
@@ -53,6 +54,7 @@ use crate::actions::{
     Answer, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
+use crate::browsers::{BrowserCard, BrowserList};
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
@@ -61,10 +63,12 @@ use crate::conversation::{
 };
 use crate::end_led::{self, LedEnd};
 use crate::exceptions::ExceptionList;
+use crate::inline_pictures::Pictures;
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
+use crate::loading::{ConversationLoading, Opening, SessionStarting, Start};
 use crate::mode::ModeSwitch;
 use crate::model::Place;
 use crate::open::Opener;
@@ -73,7 +77,7 @@ use crate::project::removal_refused;
 use crate::project_settings::Reveal as ProjectReveal;
 use crate::providers::Providers;
 use crate::queued::QueuedMessages;
-use crate::runs::{self, CommandList, CommandPanel, EndedFold, ended_row, rail_label};
+use crate::runs::{self, CommandList, CommandPanel, EndedFold, rail_fold, rail_section};
 use crate::session_link::{
     self, ForgeFacts, PlaceFacts, PullRequest, Quota, RepositoryFacts, Request, SessionLink,
     SessionUpdate, TicketFacts, TreeAgent, Where,
@@ -112,6 +116,90 @@ pub const SEND: &str = "Send";
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
 pub const COMPACT_CHIP: &str = "Compact";
+
+/// What a session is about, as the Workspace section says it: a ticket or a pull request.
+#[derive(Clone, Debug, PartialEq)]
+struct About {
+    /// A pull request (`#12`); else a ticket.
+    pull: bool,
+    key: SharedString,
+    /// The repository of a pull request, its path in the project, when the daemon says it.
+    repository: Option<String>,
+    title: Option<String>,
+    url: Option<String>,
+    /// Where it comes from, in a few words: the line's tooltip.
+    from: String,
+}
+
+/// Whether the pull request `number` of `repository` is the one a wait names (`repository` none:
+/// the daemon did not say it, the number alone tells): #12 of another repository is not.
+fn is_that_pull(on: Option<&str>, number: u64, repository: Option<&str>, other: u64) -> bool {
+    number == other && on.is_none_or(|on| repository.is_none_or(|repository| repository == on))
+}
+
+/// Whether two keys say the same ticket, however they are spelt: `#5` and `5`, `abc-1` and `ABC-1`.
+fn same_ticket(a: &str, b: &str) -> bool {
+    let plain = |key: &str| key.trim().trim_start_matches('#').to_uppercase();
+    plain(a) == plain(b)
+}
+
+/// The number of a pull request's key (`#12`).
+fn pull_number(key: &str) -> Option<u64> {
+    key.trim().trim_start_matches('#').parse().ok()
+}
+
+/// What a subject is about, as the Workspace section says it; none when it is free.
+fn about_of(subject: &crate::model::Subject) -> Option<About> {
+    let pull = match subject.kind.as_str() {
+        "ticket" => false,
+        "pull_request" => true,
+        _ => return None,
+    };
+    let key = subject.key.clone()?;
+    // A pull request's page is the one its subject carries beside it.
+    let url = subject.url.clone().or_else(|| {
+        subject
+            .pull
+            .as_ref()
+            .filter(|_| pull)
+            .map(|pull| pull.url.clone())
+            .filter(|url| !url.is_empty())
+    });
+    Some(About {
+        pull,
+        key: SharedString::from(key),
+        repository: subject
+            .pull
+            .as_ref()
+            .filter(|_| pull)
+            .map(|pull| pull.repository.clone())
+            .filter(|repository| !repository.is_empty()),
+        title: subject.title.clone(),
+        url,
+        from: subject.from.clone(),
+    })
+}
+
+/// What the Workspace section says of a session's subject now, and what it said last (a line
+/// stays drawn while it folds away).
+#[derive(Default)]
+struct AboutNow {
+    /// It is about a ticket or a pull request now.
+    present: bool,
+    about: Option<About>,
+    /// It is free and says what it last held now.
+    held_present: bool,
+    held: Option<String>,
+}
+
+/// The key of the ticket a subject is about, said in the Workspace section; none for another kind.
+fn ticket_key(subject: &crate::model::Subject) -> Option<SharedString> {
+    subject
+        .key
+        .clone()
+        .filter(|_| subject.kind == "ticket")
+        .map(SharedString::from)
+}
 /// The same for `Resume at 13:00`.
 const QUOTA_CHIP_WIDTH: f32 = 136.;
 /// What a chip takes once it gave its words up for its icon (12 px each side and the icon).
@@ -152,12 +240,16 @@ pub fn state_of(agent: &TreeAgent) -> AgentState {
         "failed" => AgentState::Failed,
         "ended" if agent.state_reason.as_deref() == Some("it reported") => AgentState::Completed,
         "ended" => AgentState::Stopped,
-        _ if agent.parent.is_none() && agent.needs_user => AgentState::NeedsYou,
+        // A lasting launch is its launcher's child in the tree, and a root of its own: what it
+        // needs of the user is said (#1537).
+        _ if (agent.parent.is_none() || agent.lasting) && agent.needs_user => AgentState::NeedsYou,
         // Not idle, nor waiting for what happens outside: it works on its conversation.
         _ if agent.compacting => AgentState::Running,
         _ if agent.parent.is_some() && agent.waiting_on.as_deref() == Some("parent") => {
             AgentState::Waiting
         }
+        // A lasting launch waits on its launcher's answer as a child waits on its parent's.
+        _ if agent.lasting && agent.waiting_on.as_deref() == Some("pilot") => AgentState::Waiting,
         // Between turns, for what happens outside: a pull request's checks, a review.
         _ if agent.waiting_on.as_deref() == Some("subscription") => AgentState::Waiting,
         // Between turns, for its quota's reset.
@@ -247,6 +339,41 @@ pub fn said_at_offset(ms: u64, offset: i64) -> String {
     )
 }
 
+/// What the Workspace section's line of a session blocked by someone else says: `Waits for Maya ·
+/// since 14:02`, the day said too when it is not today.
+pub fn blocked_line(blocked: &crate::model::Blocked, what: bool) -> String {
+    let since = since_at_offset(blocked.since, now_ms(), local_offset(blocked.since));
+    match what {
+        true => format!(
+            "Waits for {}: {} · since {since}",
+            blocked.who(),
+            blocked.why
+        ),
+        false => format!("Waits for {} · since {since}", blocked.who()),
+    }
+}
+
+/// The line's tooltip: it needs nothing of the user.
+pub fn blocked_tip(blocked: &crate::model::Blocked) -> String {
+    let answers = match blocked.by.len() {
+        1 => format!("{} answers", blocked.who()),
+        _ => "they answer".to_owned(),
+    };
+    format!("It comes back by itself when {answers}.")
+}
+
+/// When `ms` was, as a wait says it at `now`, `offset` seconds east of UTC: its time of day
+/// when it is the same day, else its date too (`31 Oct 2026, 14:05`).
+pub fn since_at_offset(ms: u64, now: u64, offset: i64) -> String {
+    let said = said_at_offset(ms, offset);
+    let today = said_at_offset(now, offset);
+    let day = |at: &str| at.rsplit_once(", ").map(|(day, _)| day.to_owned());
+    match day(&said) == day(&today) {
+        true => said.rsplit(", ").next().unwrap_or(&said).to_owned(),
+        false => said,
+    }
+}
+
 /// How far east of UTC the machine's clock was at `ms`, in seconds.
 pub(crate) fn local_offset(ms: u64) -> i64 {
     let time = (ms / 1000) as libc::time_t;
@@ -265,6 +392,9 @@ pub struct Follow {
     pub connect: Connect,
     pub updates: Updates,
     pub opener: Opener,
+    /// For a page of another machine: where its sessions' ghosts are read, at once and while
+    /// that machine is off (`docs/remote.md`, "Machines are one").
+    pub ghost: Option<crate::session_link::Ghosted>,
 }
 
 /// What the shell knows of the session when it opens it.
@@ -273,6 +403,8 @@ pub struct Opened {
     /// The root agent.
     pub id: String,
     pub title: String,
+    /// What the header says: the sidebar row's first line, by its rule (#1661).
+    pub header: String,
     pub project: String,
     pub place: Place,
     /// The place's folder, for the editor.
@@ -287,6 +419,100 @@ pub struct Opened {
     pub child_of: Option<String>,
 }
 
+/// A launch of another machine than the page's, as its row in the Agents list names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launch {
+    /// Its row's key among the Agents: the page's `shown` while it is shown.
+    pub key: String,
+    /// Its id on its machine.
+    pub agent: String,
+    /// The agent of the page's tree that launched it.
+    pub launcher: String,
+    pub title: String,
+    /// A session launched to last (a led session), which the user writes to, not a child.
+    pub lasting: bool,
+}
+
+/// A launch of another machine shown in the page, and the link that reads it there.
+struct Aside {
+    launch: Launch,
+    /// Its machine (`None`: this one), whose answers to what it asks are the page's.
+    machine: Option<String>,
+    /// Its machine's actions, and where its conversation is read.
+    asks: crate::actions::Actions,
+    follow: Follow,
+    link: SessionLink,
+    /// It, as its machine's tree says it: its state and the questions it asks its launcher;
+    /// `None` before it is read.
+    agent: Option<TreeAgent>,
+    /// The decisions on requests its conversation says: numbers of its machine, never mixed
+    /// with those of the page's.
+    decisions: HashMap<u64, String>,
+}
+
+/// A launch of another machine than the page's, of an agent of its tree, whose requests to the
+/// user the page holds as it holds its own tree's, while it is open (#1696): read on its machine,
+/// answered there.
+struct Watch {
+    /// Its machine (`None`: this one).
+    machine: Option<String>,
+    /// Its id there, and its title.
+    agent: String,
+    title: String,
+    asks: crate::actions::Actions,
+    link: SessionLink,
+    /// Its tree there, to place each request in its session's conversation.
+    tree: Vec<TreeAgent>,
+    requests: HashMap<u64, Request>,
+    /// The requests for a vault entry its tree asked there, answered there (`docs/vault.md`).
+    vault_asks: Vec<VaultAsk>,
+    /// The decisions answered from here, before its link reads them.
+    decisions: HashMap<u64, String>,
+    /// A child of the tree, not a session it leads: the browsers it drives there are the page's,
+    /// as a child's of this machine are (#1691).
+    child: bool,
+    /// The browsers its tree drives there that are open.
+    browsers: Vec<crate::browsers::BrowserCard>,
+}
+
+/// Where a request was asked: on the machine of the page, or on another one (`None`: this one),
+/// whose numbers are its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Origin {
+    #[default]
+    Page,
+    Machine(Option<String>),
+}
+
+/// A request as the page and its rail tell it from any other: its machine and its number there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RequestKey {
+    pub origin: Origin,
+    pub number: u64,
+}
+
+impl RequestKey {
+    /// A request of the page's own machine.
+    pub fn page(number: u64) -> Self {
+        Self {
+            origin: Origin::Page,
+            number,
+        }
+    }
+}
+
+/// What the ids of a card end with: its number for the page's machine, as always; its machine
+/// first for another one.
+impl std::fmt::Display for RequestKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.origin {
+            Origin::Page => write!(f, "{}", self.number),
+            Origin::Machine(Some(machine)) => write!(f, "{machine}-{}", self.number),
+            Origin::Machine(None) => write!(f, "here-{}", self.number),
+        }
+    }
+}
+
 pub struct SessionPage {
     shell: WeakEntity<Shell>,
     /// Its session's machine (`None`: this one), and the actions it asks that machine with:
@@ -294,13 +520,31 @@ pub struct SessionPage {
     machine: Option<String>,
     asks: crate::actions::Actions,
     opened: Opened,
+    /// What the session is about, as the daemon derives it: the Workspace section says its ticket.
+    subject: Option<crate::model::Subject>,
+    /// The last ticket or pull request it was about, which stays drawn while its line folds away.
+    about: Option<About>,
+    /// What it last held, said once it is free, which stays drawn while its line folds away.
+    held: Option<String>,
+    /// The last wait it had, which stays drawn while its line folds away.
+    blocked_last: Option<crate::model::Blocked>,
+    /// The sessions it leads, as its rail lists them, as it was last given them.
+    led_lines: Vec<crate::leads::LedLine>,
     follow: Follow,
     layout: Layout,
+    /// It waits on a person, at rest (`blocked`): the Workspace section says who, what and since
+    /// when.
+    blocked: Option<crate::model::Blocked>,
     /// The session's state, as the shell's tree draws it.
     status: Entity<Status>,
     /// The agent whose conversation is shown: the root, or a sub-agent read.
     shown: String,
     link: Option<SessionLink>,
+    /// An agent the session launched on another machine than the page's, shown in the page as an
+    /// agent of its own tree is (#1537): its conversation is read there, and Stop goes there.
+    aside: Option<Aside>,
+    /// The launches of other machines it showed, by their rows' keys.
+    launches: HashMap<String, (Option<String>, Launch)>,
     tree: Vec<TreeAgent>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
@@ -335,7 +579,13 @@ pub struct SessionPage {
     vault_asks: Vec<VaultAsk>,
     decisions: HashMap<u64, String>,
     /// The held launches this window allowed after sharing their files: how many it shared.
-    shared: HashMap<u64, usize>,
+    shared: HashMap<RequestKey, usize>,
+    /// The launches of other machines of its tree, by their row's key, whose requests it holds.
+    watches: HashMap<String, Watch>,
+    /// The browsers of the page's own machine its agents drive (#1691).
+    own_browsers: Vec<crate::browsers::BrowserCard>,
+    /// Those whose link is being made.
+    opening_watches: HashSet<String>,
     /// How many pages of the shown agent's conversation are read, from its end.
     pages: usize,
     /// The shown agent's conversation was read by the current link.
@@ -373,9 +623,20 @@ pub struct SessionPage {
     /// It was opened by a switch to its machine: its sections enter, one after the other.
     arrived: bool,
     renders: usize,
+    /// What its sections' entrances are kept by: the id it was made with, which a session that
+    /// started in place of its stand-in keeps.
+    key: String,
+    /// A session being started: what stands in over the conversation until it shows the message.
+    starting: Option<Entity<SessionStarting>>,
     _status: Subscription,
     _run_drawer: Subscription,
     _reply: Subscription,
+    /// The composer of the session launched to last that is shown (#1696): the shell's, as on
+    /// its own page. Kept once made, so that it folds away when the page shows another agent.
+    launched_reply: Option<Entity<Reply>>,
+    _launched_reply: Option<Subscription>,
+    /// It is being asked of the shell.
+    asking_reply: bool,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -425,8 +686,58 @@ pub fn older_tools(root: Option<&TreeAgent>) -> Option<&'static str> {
 }
 
 impl SessionPage {
+    /// The viewer of the pictures of the conversation, which a diagram also opens in.
+    pub fn picture_viewer(&self) -> &Entity<PictureViewer> {
+        &self.viewer
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        shell: WeakEntity<Shell>,
+        opened: Opened,
+        status: Entity<Status>,
+        reply: Entity<Reply>,
+        ask_dock: Entity<crate::ask_dock::AskDock>,
+        follow: Follow,
+        asked: (Option<String>, crate::actions::Actions),
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = Self::build(
+            shell, opened, status, reply, ask_dock, follow, asked, layout, cx,
+        );
+        page.relink();
+        page.sync_pending(cx);
+        page
+    }
+
+    /// The page of a session being started, before the daemon answered: it stands in for it
+    /// with `message`, follows nothing, and becomes the session's once it started
+    /// ([`SessionPage::started`]). Its sections enter, as a page that shows up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn starting(
+        shell: WeakEntity<Shell>,
+        opened: Opened,
+        (message, pictures): (&str, Vec<Arc<gpui_kit::Image>>),
+        status: Entity<Status>,
+        reply: Entity<Reply>,
+        ask_dock: Entity<crate::ask_dock::AskDock>,
+        follow: Follow,
+        asked: (Option<String>, crate::actions::Actions),
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = Self::build(
+            shell, opened, status, reply, ask_dock, follow, asked, layout, cx,
+        );
+        let this = cx.entity().downgrade();
+        page.starting = Some(cx.new(|_| SessionStarting::new(message, pictures, this)));
+        page.arrived = true;
+        page
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
         shell: WeakEntity<Shell>,
         opened: Opened,
         status: Entity<Status>,
@@ -471,6 +782,8 @@ impl SessionPage {
             status,
             shown,
             link: None,
+            aside: None,
+            launches: HashMap::new(),
             tree: Vec::new(),
             providers: Providers::default(),
             unchecked: false,
@@ -491,6 +804,9 @@ impl SessionPage {
             vault_asks: Vec::new(),
             decisions: HashMap::new(),
             shared: HashMap::new(),
+            watches: HashMap::new(),
+            own_browsers: Vec::new(),
+            opening_watches: HashSet::new(),
             pages: 1,
             read: false,
             histories: 0,
@@ -513,10 +829,20 @@ impl SessionPage {
             _status,
             _run_drawer,
             _reply,
+            launched_reply: None,
+            _launched_reply: None,
+            asking_reply: false,
             opened,
+            blocked: None,
+            subject: None,
+            about: None,
+            held: None,
+            blocked_last: None,
+            key: String::new(),
+            starting: None,
+            led_lines: Vec::new(),
         };
-        page.relink();
-        page.sync_pending(cx);
+        page.key = page.opened.id.clone();
         page
     }
 
@@ -632,6 +958,131 @@ impl SessionPage {
         &self.opened.project
     }
 
+    pub fn title(&self) -> &str {
+        &self.opened.title
+    }
+
+    pub fn place(&self) -> &Place {
+        &self.opened.place
+    }
+
+    /// It stands in for a session the daemon has not started yet.
+    pub fn is_starting(&self, cx: &gpui_kit::App) -> bool {
+        self.starting.as_ref().is_some_and(|starting| {
+            matches!(starting.read(cx).start(), Start::Asked | Start::Refused(_))
+        })
+    }
+
+    /// Where the start it stands in for is, while it stands in for one.
+    pub fn start(&self, cx: &gpui_kit::App) -> Option<Start> {
+        self.starting
+            .as_ref()
+            .map(|starting| starting.read(cx).start().clone())
+    }
+
+    /// The session is asked again: it waits for the daemon's answer again.
+    pub fn start_asked(&mut self, cx: &mut Context<Self>) {
+        if let Some(starting) = &self.starting {
+            starting.update(cx, |starting, cx| starting.set(Start::Asked, cx));
+        }
+    }
+
+    /// The daemon did not start the session: the page says why, the message kept.
+    pub fn not_started(&mut self, why: &str, cx: &mut Context<Self>) {
+        if let Some(starting) = &self.starting {
+            let why = why.to_owned();
+            starting.update(cx, |starting, cx| starting.set(Start::Refused(why), cx));
+        }
+    }
+
+    /// "Try again": the project's composer, which kept the message, sends it again.
+    pub fn start_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.read(cx).composer_of(&self.opened.project).cloned());
+        if let Some(composer) = composer {
+            // The composer asks the shell, which may hand this page the answer: not from here.
+            window.defer(cx, move |window, cx| {
+                composer.update(cx, |composer, cx| composer.send(window, cx));
+            });
+        }
+    }
+
+    /// "Edit message": the project's page, whose composer kept the message.
+    pub fn edit_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (shell, project) = (self.shell.clone(), self.opened.project.clone());
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    shell.open(crate::shell::Selection::Project(project), window, cx)
+                })
+                .ok();
+        });
+    }
+
+    /// The daemon started the session it stood in for: the page is that session's, the root
+    /// `agent` written to by `reply`, its state `status`. What it shows stays until its
+    /// conversation shows the message.
+    pub fn started(
+        &mut self,
+        agent: &str,
+        reply: Entity<Reply>,
+        status: Entity<Status>,
+        cx: &mut Context<Self>,
+    ) {
+        self.opened.id = agent.to_owned();
+        self.shown = agent.to_owned();
+        self.conversation
+            .update(cx, |view, _| view.id = agent.to_owned());
+        // The rail and its drawer stay, as they are: only what reads the root follows it.
+        self.rail
+            .update(cx, |rail, cx| rail.started(agent.to_owned(), cx));
+        let asks = self.asks.clone();
+        self.queued =
+            cx.new(|_| QueuedMessages::new(self.shell.clone(), agent.to_owned()).asking(asks));
+        self._reply = cx.observe(&reply, |this, _, cx| this.sync_pending(cx));
+        self.reply = reply;
+        self.set_status(status, cx);
+        if let Some(starting) = &self.starting {
+            starting.update(cx, |starting, cx| starting.set(Start::Started, cx));
+        }
+        self.relink();
+        self.sync_pending(cx);
+        cx.notify();
+    }
+
+    /// The model of the session's row, once it has one.
+    pub fn set_status(&mut self, status: Entity<Status>, cx: &mut Context<Self>) {
+        if self.status == status {
+            return;
+        }
+        self._status = cx.observe(&status, |this, status, cx| {
+            let needs_you = status.read(cx).state() == AgentState::NeedsYou;
+            if this.needs_you != needs_you {
+                this.needs_you = needs_you;
+                cx.notify();
+            }
+        });
+        self.needs_you = status.read(cx).state() == AgentState::NeedsYou;
+        self.status = status;
+        cx.notify();
+    }
+
+    /// A session started in place of its stand-in: once its conversation shows something (the
+    /// message, or why it failed) or could not be read, what stood in fades out.
+    fn shown_started(&mut self, read_failed: bool, cx: &mut Context<Self>) {
+        let Some(starting) = &self.starting else {
+            return;
+        };
+        if *starting.read(cx).start() != Start::Started {
+            return;
+        }
+        if read_failed || !self.conversation.read(cx).rows.is_empty() {
+            starting.update(cx, |starting, cx| starting.set(Start::Shown, cx));
+        }
+    }
+
     /// The rail's Run a task: the task starts as the user's in the session's place, and its row
     /// unfolds into the Runs once the daemon lists it.
     pub fn run_task(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -674,6 +1125,22 @@ impl SessionPage {
         self.link.as_ref().map(SessionLink::token)
     }
 
+    /// Whether what a link of `token` sends is the page's: its own link's, or the one that reads a
+    /// launch of another machine it shows.
+    pub fn takes(&self, token: u64) -> bool {
+        self.watches.values().any(|w| w.link.token() == token)
+            || self.token() == Some(token)
+            || self
+                .aside
+                .as_ref()
+                .is_some_and(|aside| aside.link.token() == token)
+    }
+
+    /// The launch of another machine the page shows, as its row names it.
+    pub fn aside(&self) -> Option<&Launch> {
+        self.aside.as_ref().map(|aside| &aside.launch)
+    }
+
     pub fn renders(&self) -> usize {
         self.renders
     }
@@ -685,10 +1152,62 @@ impl SessionPage {
 
     /// The decision the page knows of a request.
     pub fn decision(&self, number: u64) -> Option<&str> {
-        self.decisions
-            .get(&number)
-            .or_else(|| self.requests.get(&number)?.decision.as_ref())
-            .map(String::as_str)
+        self.decision_of(&self.shown_key(number))
+    }
+
+    /// The key of a request the conversation shown names by its number: of the machine of the
+    /// launch of another machine shown, else of the page's.
+    fn shown_key(&self, number: u64) -> RequestKey {
+        match &self.aside {
+            Some(aside) => RequestKey {
+                origin: Origin::Machine(aside.machine.clone()),
+                number,
+            },
+            None => RequestKey::page(number),
+        }
+    }
+
+    /// The watches of `machine`, whose numbers are that machine's.
+    fn watches_of<'a>(
+        &'a self,
+        machine: &Option<String>,
+    ) -> impl Iterator<Item = &'a Watch> + use<'a> {
+        let machine = machine.clone();
+        self.watches.values().filter(move |w| w.machine == machine)
+    }
+
+    /// The request `key`, as its machine said it.
+    fn request(&self, key: &RequestKey) -> Option<&Request> {
+        match &key.origin {
+            Origin::Page => self.requests.get(&key.number),
+            Origin::Machine(machine) => self
+                .watches_of(machine)
+                .find_map(|w| w.requests.get(&key.number)),
+        }
+    }
+
+    /// The decision the page knows of the request `key`.
+    fn decision_of(&self, key: &RequestKey) -> Option<&str> {
+        let number = key.number;
+        match &key.origin {
+            Origin::Page => self
+                .decisions
+                .get(&number)
+                .or_else(|| self.requests.get(&number)?.decision.as_ref()),
+            Origin::Machine(machine) => self
+                .aside
+                .as_ref()
+                .filter(|aside| &aside.machine == machine)
+                .and_then(|aside| aside.decisions.get(&number))
+                .or_else(|| {
+                    self.watches_of(machine).find_map(|w| {
+                        w.decisions
+                            .get(&number)
+                            .or_else(|| w.requests.get(&number)?.decision.as_ref())
+                    })
+                }),
+        }
+        .map(String::as_str)
     }
 
     pub fn tree(&self) -> &[TreeAgent] {
@@ -707,6 +1226,11 @@ impl SessionPage {
     /// The rail's Subscriptions section.
     pub fn subscriptions(&self, cx: &gpui_kit::App) -> Entity<SubscriptionList> {
         self.rail.read(cx).subscriptions.clone()
+    }
+
+    /// The rail's Browser section (#1691).
+    pub fn browsers(&self, cx: &gpui_kit::App) -> Entity<BrowserList> {
+        self.rail.read(cx).browsers.clone()
     }
 
     /// The rail's Write access section.
@@ -1017,12 +1541,116 @@ impl SessionPage {
         self.perform(Command::Detach { session, from }, cx);
     }
 
-    pub fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
+    /// The sessions it leads, as it was last given them.
+    pub fn led(&self) -> &[crate::leads::LedLine] {
+        &self.led_lines
+    }
+
+    pub fn set_leads(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
+        if self.led_lines != lines {
+            self.led_lines = lines.clone();
+            self.rail.update(cx, |rail, cx| rail.set_led(lines, cx));
+            cx.notify();
+        }
+    }
+
+    /// Whom it waits on, as the daemon derives it now: the Workspace section's line unfolds,
+    /// changes or folds away, and the Agents row takes the person.
+    pub fn set_blocked(&mut self, blocked: Option<crate::model::Blocked>, cx: &mut Context<Self>) {
+        if self.blocked != blocked {
+            if blocked.is_some() {
+                self.blocked_last = blocked.clone();
+            }
+            self.blocked = blocked;
+            self.show_states(cx);
+            cx.notify();
+        }
+    }
+
+    /// The Workspace section's facts, as the daemon says them now.
+    pub fn set_place(&mut self, place: Option<PlaceFacts>, cx: &mut Context<Self>) {
+        self.rail.update(cx, |rail, cx| rail.set_place(place, cx));
+    }
+
+    /// The Agents row of the root is the person while the session waits on someone else.
+    fn state_shown(&self, agent: &TreeAgent) -> AgentState {
+        match state_of(agent) {
+            AgentState::Waiting if agent.parent.is_none() && self.blocked.is_some() => {
+                AgentState::Blocked
+            }
+            state => state,
+        }
+    }
+
+    /// Draws each agent of the tree in the state it is shown with.
+    fn show_states(&mut self, cx: &mut Context<Self>) {
+        let tree = self.tree.clone();
+        for agent in &tree {
+            let state = self.state_shown(agent);
+            if let Some(status) = self.statuses.get(&agent.id)
+                && status.read(cx).state() != state
+            {
+                status.update(cx, |status, cx| status.set(state, cx));
+            }
+        }
+    }
+
+    /// What it is about now, and what it was about last.
+    fn about_now(&self) -> AboutNow {
+        AboutNow {
+            present: self.subject.as_ref().and_then(about_of).is_some(),
+            about: self.about.clone(),
+            held_present: self
+                .subject
+                .as_ref()
+                .is_some_and(|subject| subject.kind == "free" && subject.last.is_some()),
+            held: self.held.clone(),
+        }
+    }
+
+    /// The wait it has now, and the last one it had.
+    fn wait_now(&self) -> (Option<crate::model::Blocked>, Option<crate::model::Blocked>) {
+        (self.blocked.clone(), self.blocked_last.clone())
+    }
+
+    pub fn blocked(&self) -> Option<&crate::model::Blocked> {
+        self.blocked.as_ref()
+    }
+
+    pub fn subject(&self) -> Option<&crate::model::Subject> {
+        self.subject.as_ref()
+    }
+
+    pub fn set_subject(&mut self, subject: Option<crate::model::Subject>, cx: &mut Context<Self>) {
+        if self.subject != subject {
+            if let Some(subject) = &subject {
+                if let Some(about) = about_of(subject) {
+                    self.about = Some(about);
+                }
+                if let Some(last) = &subject.last {
+                    self.held = Some(last.clone());
+                }
+            }
+            self.subject = subject;
+            cx.notify();
+        }
+    }
+
+    pub fn set_title(&mut self, title: &str, header: &str, cx: &mut Context<Self>) {
         if self.opened.title != title {
             self.opened.title = title.to_owned();
             self.ask_dock.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
+        if self.opened.header != header {
+            self.opened.header = header.to_owned();
+            cx.notify();
+        }
+    }
+
+    /// What the header says.
+    pub fn header(&self) -> &str {
+        &self.opened.header
     }
 
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -1036,6 +1664,20 @@ impl SessionPage {
     }
 
     fn name(&self, id: &str) -> String {
+        if let Some(aside) = self.aside.as_ref().filter(|aside| aside.launch.agent == id) {
+            return aside.launch.title.clone();
+        }
+        if let Some(watch) = self.watches.values().find(|w| w.agent == id) {
+            return watch.title.clone();
+        }
+        // A sub-agent of a launch of another machine, as that machine's tree names it.
+        if let Some(agent) = self
+            .watches
+            .values()
+            .find_map(|w| w.tree.iter().find(|a| a.id == id))
+        {
+            return name_of(agent);
+        }
         self.tree
             .iter()
             .find(|a| a.id == id)
@@ -1075,6 +1717,7 @@ impl SessionPage {
                 workspace: self.opened.place.clone(),
             },
             self.pages,
+            self.follow.ghost.clone(),
         ));
         if let Some(link) = &self.link {
             link.watch(self.watching.clone());
@@ -1092,6 +1735,7 @@ impl SessionPage {
             panel.open(run, cx);
             panel.set_rows(&rows, cx);
         });
+        crate::timings::opened("panel", cx);
         self.run_drawer.update(cx, |drawer, cx| drawer.open(cx));
     }
 
@@ -1139,6 +1783,44 @@ impl SessionPage {
             },
             cx,
         );
+    }
+
+    /// The user shows a browser of the session's agents, or hides it: the daemon of its machine
+    /// starts it again in that mode, and the card follows its event.
+    pub fn show_browser(&mut self, card: &BrowserCard, shown: bool, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.failed(None, cx));
+        let command = Command::ShowBrowser {
+            session: self.opened.id.clone(),
+            name: card.name.clone(),
+            browser: card.session.clone(),
+            shown,
+        };
+        self.perform_for(card, command, cx);
+    }
+
+    /// The daemon of its machine looks at a browser again: its view is open while it is shown.
+    pub fn refresh_browser(&mut self, card: &BrowserCard, cx: &mut Context<Self>) {
+        let command = Command::RefreshBrowser {
+            name: card.name.clone(),
+            browser: card.session.clone(),
+        };
+        self.perform_for(card, command, cx);
+    }
+
+    /// `command` asked of the machine of the browser of `card`: the page's own, or that of the
+    /// launch of the tree it is read from.
+    fn perform_for(&self, card: &BrowserCard, command: Command, cx: &mut Context<Self>) {
+        match card.via.as_ref().and_then(|key| self.watches.get(key)) {
+            Some(watch) => watch.asks.send(command),
+            None => self.perform(command, cx),
+        }
+    }
+
+    /// What the daemon answered to Show or Hide: the section says why when it refused.
+    pub fn browser_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.answered(refused, cx));
     }
 
     /// The user cancels a subscription: the daemon ends it, and the list follows its event.
@@ -1266,6 +1948,7 @@ impl SessionPage {
             panel.follow(run, cx);
             panel.set_rows(&rows, cx);
         });
+        crate::timings::opened("panel", cx);
         self.run_drawer.update(cx, |drawer, cx| drawer.open(cx));
     }
 
@@ -1278,7 +1961,23 @@ impl SessionPage {
         if !again {
             self.pages += 1;
         }
-        self.relink();
+        // Only the page before the oldest event shown is read, beside the link.
+        let oldest = self.conversation.read(cx).oldest();
+        let link = match &self.aside {
+            Some(aside) => Some(&aside.link),
+            None => self.link.as_ref(),
+        };
+        match (link, oldest) {
+            (Some(link), Some(before)) => link.earlier(before),
+            _ => self.relink_shown(),
+        }
+        cx.notify();
+    }
+
+    /// The first page of the shown conversation, which could not be read, is asked again.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.conversation.update(cx, |view, cx| view.read_again(cx));
+        self.relink_shown();
         cx.notify();
     }
 
@@ -1307,6 +2006,7 @@ impl SessionPage {
 
     pub fn show(&mut self, agent: &str, cx: &mut Context<Self>) {
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        let aside = self.aside.take().is_some();
         // An agent that left the tree has no conversation to show: the session's is. Before the
         // tree is read nothing is known, and `set_tree` looks again.
         let known = self.tree.is_empty() || self.tree.iter().any(|a| a.id == agent);
@@ -1315,7 +2015,7 @@ impl SessionPage {
             false => self.opened.id.clone(),
         };
         self.unchecked = self.tree.is_empty() && agent != self.opened.id;
-        if self.shown == agent {
+        if self.shown == agent && !aside {
             return;
         }
         let agent = agent.as_str();
@@ -1333,6 +2033,131 @@ impl SessionPage {
         self.relink();
         self.refresh_conversation(cx);
         cx.notify();
+    }
+
+    /// Shows `launch`, an agent the session launched on another machine than the page's, as an
+    /// agent of its own tree is shown (#1537): the panel stays, its conversation is read on its
+    /// machine (`asks` and `follow` are that machine's), and Stop goes there.
+    pub fn show_launch(
+        &mut self,
+        machine: Option<String>,
+        launch: Launch,
+        (asks, follow): (crate::actions::Actions, Follow),
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.launch == launch)
+        {
+            return;
+        }
+        self.launches
+            .insert(launch.key.clone(), (machine.clone(), launch.clone()));
+        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.unchecked = false;
+        self.shown = launch.key.clone();
+        self.pages = 1;
+        self.read = false;
+        let parent = Some(self.said_name(&launch.launcher));
+        let page = cx.entity().downgrade();
+        let (shown, name, project) = (
+            launch.key.clone(),
+            launch.title.clone(),
+            self.opened.project.clone(),
+        );
+        self.conversation =
+            cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
+        self.rail
+            .update(cx, |rail, cx| rail.set_selected(shown.clone(), cx));
+        let link = session_link::spawn_conversation(
+            follow.connect.clone(),
+            follow.updates.clone(),
+            launch.agent.clone(),
+            follow.ghost.clone(),
+        );
+        let key = launch.key.clone();
+        self.aside = Some(Aside {
+            launch,
+            machine,
+            asks,
+            follow,
+            link,
+            agent: None,
+            decisions: HashMap::new(),
+        });
+        self.refresh_conversation(cx);
+        cx.emit(Chose(key));
+        cx.notify();
+    }
+
+    /// The launch of another machine the page showed under `key`, and its machine: the window's
+    /// history shows it again.
+    pub fn launch_shown(&self, key: &str) -> Option<(Option<String>, Launch)> {
+        self.launches.get(key).cloned()
+    }
+
+    /// Whether an answer of `machine` (`None`: this one) about `session` is for what the page
+    /// shows in its place: the launch of another machine than its own it shows.
+    pub fn shows_launch(&self, machine: Option<&str>, session: &str) -> bool {
+        self.aside.as_ref().is_some_and(|aside| {
+            aside.machine.as_deref() == machine && aside.launch.agent == session
+        })
+    }
+
+    /// `machine` is no longer the user's: a launch of it shown gives its place to the root, and
+    /// the history finds none of it.
+    pub fn forget_launches_of(&mut self, machine: &str, cx: &mut Context<Self>) {
+        self.launches
+            .retain(|_, (of, _)| of.as_deref() != Some(machine));
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.machine.as_deref() == Some(machine))
+        {
+            let root = self.opened.id.clone();
+            self.show(&root, cx);
+        }
+    }
+
+    /// The actions that reach the agent shown, and its id there: those of its machine for a
+    /// launch of another machine, the page's own otherwise.
+    fn shown_there(&self) -> (&crate::actions::Actions, String) {
+        match &self.aside {
+            Some(aside) => (&aside.asks, aside.launch.agent.clone()),
+            None => (&self.asks, self.shown.clone()),
+        }
+    }
+
+    /// The decisions the conversation shown says.
+    fn decisions_shown(&mut self) -> &mut HashMap<u64, String> {
+        match &mut self.aside {
+            Some(aside) => &mut aside.decisions,
+            None => &mut self.decisions,
+        }
+    }
+
+    /// What the machine of the agent shown answered to its Stop: a refusal is said.
+    pub fn stop_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        if let Some(why) = refused {
+            toast(Toast::failure(NOT_STOPPED).detail(why), cx);
+        }
+    }
+
+    /// A new link for the conversation shown: the page's own, or the one of the launch of another
+    /// machine it shows.
+    fn relink_shown(&mut self) {
+        let Some(aside) = &mut self.aside else {
+            self.relink();
+            return;
+        };
+        self.read = false;
+        aside.link = session_link::spawn_conversation(
+            aside.follow.connect.clone(),
+            aside.follow.updates.clone(),
+            aside.launch.agent.clone(),
+            aside.follow.ghost.clone(),
+        );
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -1355,6 +2180,14 @@ impl SessionPage {
     /// The machine of its session, `None` for this one.
     pub fn machine(&self) -> Option<&str> {
         self.machine.as_deref()
+    }
+
+    /// The machine (`None`: this one) the request `key` was asked on, where it is answered.
+    pub fn machine_of(&self, key: &RequestKey) -> Option<String> {
+        match &key.origin {
+            Origin::Page => self.machine.clone(),
+            Origin::Machine(machine) => machine.clone(),
+        }
     }
 
     /// What the daemon answered to a ticket linked from the rail: the rail says why when it was
@@ -1405,10 +2238,68 @@ impl SessionPage {
 
     /// What the page's link read or saw; what an older link sends is not for it.
     pub fn apply(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
-        if self.token() != Some(token) {
+        if let Some(key) = self
+            .watches
+            .iter()
+            .find(|(_, w)| w.link.token() == token)
+            .map(|(key, _)| key.clone())
+        {
+            return self.apply_watch(&key, update, cx);
+        }
+        let aside = self
+            .aside
+            .as_ref()
+            .is_some_and(|aside| aside.link.token() == token);
+        if !aside && self.token() != Some(token) {
+            return;
+        }
+        let conversation = matches!(
+            update,
+            SessionUpdate::History { .. }
+                | SessionUpdate::Earlier { .. }
+                | SessionUpdate::EarlierFailed(_)
+                | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Live(_)
+        );
+        // While a launch of another machine is shown, its link fills the conversation; it says
+        // nothing else of the page but its state.
+        if aside {
+            match update {
+                SessionUpdate::Ghost(updates) => {
+                    for update in updates {
+                        self.apply(token, update, cx);
+                    }
+                    return;
+                }
+                SessionUpdate::Tree(tree) => {
+                    let Some(aside) = &mut self.aside else {
+                        return;
+                    };
+                    let agent = tree
+                        .iter()
+                        .find(|agent| agent.id == aside.launch.agent)
+                        .or(tree.first())
+                        .cloned();
+                    if aside.agent != agent {
+                        aside.agent = agent;
+                        self.refresh_conversation(cx);
+                        self.ask_dock.update(cx, |_, cx| cx.notify());
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ if !conversation => return,
+                _ => {}
+            }
+        } else if conversation && self.aside.is_some() {
             return;
         }
         match update {
+            SessionUpdate::Ghost(updates) => {
+                for update in updates {
+                    self.apply(token, update, cx);
+                }
+            }
             SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
@@ -1422,40 +2313,35 @@ impl SessionPage {
                 for event in &events {
                     self.cache_news(event, cx);
                 }
-                let root = self.shown == self.opened.id;
-                // The requests another agent of the tree asked are not in this one's events:
-                // each is placed at the time it was asked.
-                let placed = match root {
-                    true => self
-                        .requests
-                        .values()
-                        .map(|r| (r.created_at, r.number))
-                        .collect(),
-                    false => Vec::new(),
-                };
-                let launched_before = earlier && self.has_children();
-                let follow = self.pages == 1;
-                let (conversation, this) = (self.conversation.clone(), &*self);
-                conversation.update(cx, |view, cx| {
-                    let read = Read {
-                        events: &events,
-                        earlier,
-                        placed,
-                        launched_before,
-                        follow,
-                    };
-                    view.rebuild(read, this, cx)
-                });
-                self.refresh_conversation(cx);
-                self.sync_command_cards(cx);
-                self.note_activity(cx);
-                self.fetch_pictures(cx);
+                self.fold(events, earlier, cx);
+                self.shown_started(false, cx);
+            }
+            SessionUpdate::Earlier { events, earlier } => {
+                // What newer events decided stands.
+                let known = self.decisions_shown().clone();
+                for event in &events {
+                    self.note_decision(event);
+                }
+                self.decisions_shown().extend(known);
+                let mut events = events;
+                let shown = self.conversation.update(cx, |view, _| view.take_events());
+                events.extend(shown);
+                self.fold(events, earlier, cx);
+            }
+            SessionUpdate::EarlierFailed(why) => {
+                self.conversation
+                    .update(cx, |view, cx| view.load_failed(why, cx));
             }
             SessionUpdate::HistoryFailed(why) => {
-                // The first read is the skeleton's; only a page asked for is told.
-                if self.pages > 1 {
-                    self.conversation
-                        .update(cx, |view, cx| view.load_failed(why, cx));
+                self.shown_started(true, cx);
+                // A page asked for says why at its line; the first read, in place of the rows.
+                match self.pages > 1 {
+                    true => self
+                        .conversation
+                        .update(cx, |view, cx| view.load_failed(why, cx)),
+                    false => self
+                        .conversation
+                        .update(cx, |view, cx| view.unread(why, cx)),
                 }
             }
             // One row added or drawn again: nothing else is looked at.
@@ -1467,7 +2353,11 @@ impl SessionPage {
                 self.cache_news(&event, cx);
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
+                    let new = event.seq > view.model.last_seq();
                     let changes = view.model.apply(&event);
+                    if new {
+                        view.events.push(view.model.kept(event.clone()));
+                    }
                     view.changed(&changes, this, cx);
                 });
                 if event.name == "agent.tool_call" {
@@ -1480,6 +2370,7 @@ impl SessionPage {
                 ) {
                     self.fetch_pictures(cx);
                 }
+                self.shown_started(false, cx);
             }
             SessionUpdate::Requests(requests) => {
                 self.requests = requests.into_iter().map(|r| (r.number, r)).collect();
@@ -1515,6 +2406,10 @@ impl SessionPage {
                 let list = self.subscriptions(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
             }
+            SessionUpdate::Browsers(cards) => {
+                self.own_browsers = cards;
+                self.sync_browsers(cx);
+            }
             SessionUpdate::Leaves(rows) => {
                 let list = self.leaves(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
@@ -1534,15 +2429,156 @@ impl SessionPage {
         }
     }
 
+    /// What the link of a launch of another machine of the tree read there: its tree and the
+    /// requests it asked the user; its conversation is read where it is shown.
+    fn apply_watch(&mut self, key: &str, update: SessionUpdate, cx: &mut Context<Self>) {
+        let Some(watch) = self.watches.get_mut(key) else {
+            return;
+        };
+        match update {
+            SessionUpdate::Ghost(updates) => {
+                for update in updates {
+                    self.apply_watch(key, update, cx);
+                }
+                return;
+            }
+            SessionUpdate::Tree(tree) => watch.tree = tree,
+            SessionUpdate::Requests(requests) => {
+                watch.requests = requests.into_iter().map(|r| (r.number, r)).collect();
+            }
+            SessionUpdate::VaultAsks(asks) => watch.vault_asks = asks,
+            SessionUpdate::Browsers(cards) => {
+                watch.browsers = cards;
+                self.sync_browsers(cx);
+                return;
+            }
+            _ => return,
+        }
+        self.refresh_conversation(cx);
+    }
+
+    /// The rail's Browser section: the browsers of the page's own machine, and those the children
+    /// of its tree on other machines drive there, each marked with where it is asked (`via`).
+    fn sync_browsers(&mut self, cx: &mut Context<Self>) {
+        let mut cards = self.own_browsers.clone();
+        let mut watched: Vec<(&String, &Watch)> =
+            self.watches.iter().filter(|(_, w)| w.child).collect();
+        watched.sort_by_key(|(key, _)| key.as_str());
+        for (key, watch) in watched {
+            cards.extend(watch.browsers.iter().cloned().map(|mut card| {
+                card.via = Some(key.clone());
+                card
+            }));
+        }
+        let list = self.browsers(cx);
+        list.update(cx, |list, cx| list.set(cards, cx));
+    }
+
+    /// Keeps a link to each launch of another machine of the tree while the page is open, and
+    /// lets go of those that left: their requests wait in the rail as those of a launch of the
+    /// page's own machine do (#1696, "Machines are one").
+    fn sync_watches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.remote(cx);
+        let before = self.watches.len();
+        self.watches
+            .retain(|key, _| wanted.iter().any(|remote| &remote.key == key));
+        if self.watches.len() != before {
+            self.refresh_conversation(cx);
+            self.sync_browsers(cx);
+        }
+        let missing: Vec<crate::model::RemoteAgent> = wanted
+            .into_iter()
+            .filter(|remote| {
+                !self.watches.contains_key(&remote.key)
+                    && !self.opening_watches.contains(&remote.key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.opening_watches
+            .extend(missing.iter().map(|remote| remote.key.clone()));
+        let shell = self.shell.clone();
+        cx.defer_in(window, move |this, _, cx| {
+            for remote in missing {
+                this.opening_watches.remove(&remote.key);
+                let machine = (!remote.here).then(|| remote.machine.clone());
+                let Ok((asks, follow)) =
+                    shell.update(cx, |shell, _| shell.reach_of(machine.clone()))
+                else {
+                    continue;
+                };
+                let link = session_link::spawn_requests(
+                    follow.connect.clone(),
+                    follow.updates.clone(),
+                    remote.agent.clone(),
+                    follow.ghost.clone(),
+                );
+                let watch = Watch {
+                    machine,
+                    agent: remote.agent.clone(),
+                    title: remote.title.clone(),
+                    asks,
+                    link,
+                    tree: Vec::new(),
+                    requests: HashMap::new(),
+                    vault_asks: Vec::new(),
+                    decisions: HashMap::new(),
+                    child: remote.kind == "child",
+                    browsers: Vec::new(),
+                };
+                this.watches.insert(remote.key.clone(), watch);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Makes the shown conversation's rows from its events read, oldest first: what the page
+    /// opened on, or an earlier page with the events shown after it.
+    fn fold(
+        &mut self,
+        events: Vec<flottille_protocol::Event>,
+        earlier: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // The requests another agent of the tree asked are not in this one's events:
+        // each is placed at the time it was asked.
+        let placed = self
+            .placed_here()
+            .into_iter()
+            .filter_map(|number| self.request(&self.shown_key(number)))
+            .map(|r| (r.created_at, r.number))
+            .collect();
+        let launched_before = earlier && self.has_children();
+        let follow = self.pages == 1;
+        let (conversation, this) = (self.conversation.clone(), &*self);
+        conversation.update(cx, |view, cx| {
+            let read = Read {
+                events,
+                earlier,
+                placed,
+                launched_before,
+                follow,
+            };
+            view.rebuild(read, this, cx)
+        });
+        self.refresh_conversation(cx);
+        self.sync_command_cards(cx);
+        self.note_activity(cx);
+        self.fetch_pictures(cx);
+    }
+
     /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
     /// comes back to [`SessionPage::answered`].
-    pub fn answer(&mut self, number: u64, answer: Answer, cx: &mut Context<Self>) {
-        let command = Command::Answer {
-            session: self.opened.id.clone(),
-            number,
-            answer,
+    pub fn answer(&mut self, key: RequestKey, answer: Answer, _: &mut Context<Self>) {
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
         };
-        self.perform(command, cx);
+        asks.send(Command::Answer {
+            session,
+            number: key.number,
+            answer,
+        });
     }
 
     /// Allow on a held launch that needs files: they are made and shared from `from_step` on,
@@ -1550,69 +2586,113 @@ impl SessionPage {
     /// approval to [`SessionPage::answered`].
     pub fn allow_sharing(
         &mut self,
-        number: u64,
+        key: RequestKey,
         needs: crate::waiting::Needs,
         from_step: usize,
-        cx: &mut Context<Self>,
+        _: &mut Context<Self>,
     ) {
-        let command = Command::AllowSharing {
-            session: self.opened.id.clone(),
-            number,
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
+        };
+        asks.send(Command::AllowSharing {
+            session,
+            number: key.number,
             needs,
             from_step,
+        });
+    }
+
+    /// Allow on an agent's change of About you for all machines: the device signs `about.share`
+    /// with the card's `fields`, then the request is allowed. The answer comes back to
+    /// [`SessionPage::answered`].
+    pub fn allow_about(
+        &mut self,
+        key: RequestKey,
+        fields: Vec<(String, String)>,
+        _: &mut Context<Self>,
+    ) {
+        let Some((asks, session)) = self.answering(&key) else {
+            return;
         };
-        self.perform(command, cx);
+        asks.send(Command::AllowAbout {
+            session,
+            number: key.number,
+            fields,
+            aimed: false,
+        });
     }
 
     /// A step of an Allow that shares files, for its card.
     pub fn allowing(
         &mut self,
-        number: u64,
+        key: RequestKey,
         at: Option<usize>,
         step: crate::waiting::Step,
         why: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let waiting = self.waiting(cx);
-        waiting.update(cx, |waiting, cx| {
-            waiting.allowing(number, at, step, why, cx)
-        });
+        waiting.update(cx, |waiting, cx| waiting.allowing(key, at, step, why, cx));
     }
 
     /// What the daemon answered to an answer given on a card.
     pub fn answered(
         &mut self,
-        number: u64,
+        key: RequestKey,
         decision: Option<String>,
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let waiting = self.waiting(cx);
         if decision.as_deref() == Some("once")
-            && let Some(files) = waiting.read(cx).shared(number)
+            && let Some(files) = waiting.read(cx).shared(&key)
         {
-            self.shared.insert(number, files);
+            self.shared.insert(key.clone(), files);
         }
+        // The decision is the request's of its own machine, whatever the page shows now.
         if let Some(decision) = decision {
-            self.decisions.insert(number, decision);
+            let number = key.number;
+            match &key.origin {
+                Origin::Page => {
+                    self.decisions.insert(number, decision);
+                }
+                Origin::Machine(machine) => {
+                    for watch in self.watches.values_mut() {
+                        if &watch.machine == machine {
+                            watch.decisions.insert(number, decision.clone());
+                        }
+                    }
+                    if let Some(aside) = self.aside.as_mut().filter(|a| &a.machine == machine) {
+                        aside.decisions.insert(number, decision);
+                    }
+                }
+            }
         }
-        waiting.update(cx, |waiting, cx| waiting.answered(number, refused, cx));
+        waiting.update(cx, |waiting, cx| waiting.answered(key, refused, cx));
         self.refresh_conversation(cx);
     }
 
     /// Opens the dialog of an agent's request to write a connection.
-    pub fn open_connection_request(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub fn open_connection_request(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.shell
-            .update(cx, |shell, cx| shell.open_connection_request(number, cx))
+            .update(cx, |shell, cx| match key.origin {
+                Origin::Page => shell.open_connection_request(key.number, cx),
+                // A launch of another machine's request is read and answered there.
+                Origin::Machine(machine) => {
+                    shell.open_connection_request_on(key.number, machine, cx)
+                }
+            })
             .ok();
     }
 
     /// The conversation's line about a request was clicked: the rail shows its card, at its top.
     pub fn reveal_waiting(&mut self, number: u64, cx: &mut Context<Self>) {
         if self.layout != Layout::Wide {
+            crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
-        self.rail.update(cx, |rail, cx| rail.reveal(number, cx));
+        let key = self.shown_key(number);
+        self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
     }
 
     /// A decision on a request, read from the shown agent's events.
@@ -1623,7 +2703,7 @@ impl SessionPage {
             _ => None,
         };
         if let (Some(decision), Some(number)) = (decision, event.data["number"].as_u64()) {
-            self.decisions.insert(number, decision.to_owned());
+            self.decisions_shown().insert(number, decision.to_owned());
         }
     }
 
@@ -1681,11 +2761,8 @@ impl SessionPage {
             .collect();
         for name in wanted {
             self.asked_pictures.insert(name.clone());
-            let command = Command::Image {
-                session: self.shown.clone(),
-                name,
-            };
-            self.asks.send(command);
+            let (asks, session) = self.shown_there();
+            asks.send(Command::Image { session, name });
         }
     }
 
@@ -1699,11 +2776,9 @@ impl SessionPage {
             return;
         }
         self.text_wanted = Some(file.to_owned());
-        let command = Command::Image {
-            session: self.shown.clone(),
-            name: file.to_owned(),
-        };
-        self.asks.send(command);
+        let (asks, session) = self.shown_there();
+        let name = file.to_owned();
+        asks.send(Command::Image { session, name });
     }
 
     /// A picture read back from the daemon: the rows that show it draw it. A pasted text comes
@@ -1755,7 +2830,7 @@ impl SessionPage {
 
     fn set_tree(&mut self, tree: Vec<TreeAgent>, cx: &mut Context<Self>) {
         for agent in &tree {
-            let state = state_of(agent);
+            let state = self.state_shown(agent);
             match self.statuses.get(&agent.id) {
                 Some(status) => {
                     if status.read(cx).state() != state {
@@ -1832,6 +2907,10 @@ impl SessionPage {
                         .map(|quota| out_of_quota(quota.reset_at)),
                     status,
                     extensions: agent.extensions.clone(),
+                    lasting: agent.lasting,
+                    place: agent.workspace.clone(),
+                    asks: agent.asks.clone(),
+                    attention: agent.attention,
                 })
             })
             .collect();
@@ -1859,10 +2938,11 @@ impl SessionPage {
         let (was_ended, now_ended) = (ended(&self.tree), ended(&tree));
         let root = |tree: &[TreeAgent]| older_tools(tree.iter().find(|a| a.parent.is_none()));
         let older_changed = root(&self.tree) != root(&tree);
+        // The root's questions, and those each agent it launched asks its launcher.
         let questions = |tree: &[TreeAgent]| {
             tree.iter()
-                .find(|a| a.parent.is_none())
-                .map(|root| root.questions.clone())
+                .map(|a| (a.questions.clone(), a.launcher_questions.clone()))
+                .collect::<Vec<_>>()
         };
         let asked_changed = questions(&self.tree) != questions(&tree);
         let was_waiting = self.reloads_after_turn();
@@ -1897,11 +2977,17 @@ impl SessionPage {
         }
     }
 
-    /// The asks of the root that wait for the user, oldest first, as the dock draws them. While
-    /// a sub-agent's conversation is shown, or before the root's is read, the page cannot say
+    /// The asks of the agent shown that wait for the user, oldest first, as the dock draws them:
+    /// the root's to the user, or those an agent the session launched asked its launcher, which
+    /// the user may answer too (#1537). Before its conversation is read, the page cannot say
     /// them: the dock keeps its cards, and drops those the tree says were answered.
     pub(crate) fn asks(&self, cx: &App) -> crate::ask_dock::Asks {
-        let waiting = (self.shown == self.opened.id && self.read).then(|| {
+        // An agent the session launched that asks nothing leaves the root's cards as they are.
+        let own = self.shown == self.opened.id
+            || self
+                .shown_questions()
+                .is_some_and(|asked| !asked.is_empty());
+        let waiting = (self.read && own).then(|| {
             let view = self.conversation.read(cx);
             let mut waiting = Vec::new();
             for &at in &view.specials {
@@ -1922,14 +3008,41 @@ impl SessionPage {
                     });
                 }
             }
+            // A question an agent the session launched asks its launcher is a line of its
+            // conversation, not a card: its card is the tree's, at that line.
+            if self.shown != self.opened.id {
+                let blocks = view.model.blocks();
+                for asked in self.shown_questions().unwrap_or_default() {
+                    if waiting.iter().any(|w| w.seq == asked.seq) || blocks.is_empty() {
+                        continue;
+                    }
+                    let at = blocks
+                        .iter()
+                        .rposition(|block| {
+                            matches!(block, Block::Asked { text, .. } if *text == asked.text)
+                        })
+                        .unwrap_or(blocks.len() - 1);
+                    waiting.push(crate::ask_dock::Waiting {
+                        at,
+                        seq: asked.seq,
+                        questions: asked.questions.clone(),
+                        when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
+                        answered: false,
+                    });
+                }
+            }
             waiting.sort_by_key(|w| w.at);
             waiting
         });
-        let asking = self
-            .tree
-            .iter()
-            .find(|a| a.parent.is_none())
-            .map(|root| root.questions.iter().map(|q| q.seq).collect());
+        let asking = match own {
+            true => self.shown_questions(),
+            false => self
+                .tree
+                .iter()
+                .find(|a| a.parent.is_none())
+                .map(|root| root.questions.as_slice()),
+        }
+        .map(|questions| questions.iter().map(|q| q.seq).collect());
         crate::ask_dock::Asks {
             waiting,
             asking,
@@ -1958,12 +3071,12 @@ impl SessionPage {
         answers: Vec<flottille_core::question::Answer>,
         _: &mut Context<Self>,
     ) {
-        let command = Command::AnswerQuestion {
-            session: self.opened.id.clone(),
+        let (asks, session) = self.shown_there();
+        asks.send(Command::AnswerQuestion {
+            session,
             seq,
             answers,
-        };
-        self.asks.send(command);
+        });
     }
 
     /// What the daemon answered to the answer of the question of `seq`.
@@ -1990,10 +3103,24 @@ impl SessionPage {
 
     /// Whether the question of `seq` waits for the user's answer, as the daemon says it.
     fn asking(&self, seq: u64) -> bool {
-        self.tree
-            .iter()
-            .find(|a| a.parent.is_none())
-            .is_some_and(|root| root.questions.iter().any(|q| q.seq == seq))
+        self.shown_questions()
+            .is_some_and(|questions| questions.iter().any(|q| q.seq == seq))
+    }
+
+    /// The questions of the agent shown the user may answer: the root's to the user, or those an
+    /// agent the session launched asked its launcher.
+    fn shown_questions(&self) -> Option<&[crate::model::OpenQuestion]> {
+        if let Some(aside) = &self.aside {
+            return aside
+                .agent
+                .as_ref()
+                .map(|agent| agent.launcher_questions.as_slice());
+        }
+        let shown = self.tree.iter().find(|a| a.id == self.shown)?;
+        Some(match shown.parent.is_none() {
+            true => &shown.questions,
+            false => &shown.launcher_questions,
+        })
     }
 
     /// Brings the cards of running commands up to the rail's list, which is read each second while
@@ -2016,20 +3143,17 @@ impl SessionPage {
         }
         let conversation = self.conversation.clone();
         let has_children = self.has_children();
-        let root = self.shown == self.opened.id;
-        let mut numbers: Vec<u64> = self.requests.keys().copied().collect();
+        let mut numbers = self.placed_here();
         numbers.sort();
         conversation.update(cx, |view, cx| {
             if has_children {
                 let changes = view.model.add_sub_agents();
                 view.changed(&changes, self, cx);
             }
-            if root {
-                for number in numbers {
-                    if !view.model.has_approval(number) {
-                        let changes = view.model.add_approval(number);
-                        view.changed(&changes, self, cx);
-                    }
+            for number in numbers {
+                if !view.model.has_approval(number) {
+                    let changes = view.model.add_approval(number);
+                    view.changed(&changes, self, cx);
                 }
             }
             for at in view.specials.clone() {
@@ -2073,7 +3197,7 @@ impl SessionPage {
                         }
                     }
                     Some(number) => {
-                        let card = self.card(number);
+                        let card = self.card(&self.shown_key(number));
                         if row.read(cx).card != card {
                             row.update(cx, |row, cx| {
                                 row.card = card;
@@ -2090,18 +3214,51 @@ impl SessionPage {
     /// Brings the rail's "Waiting for you" up to the requests that wait for the user, in the order
     /// they were asked.
     fn sync_waiting(&self, cx: &mut Context<Self>) {
-        let mut numbers: Vec<u64> = self.requests.keys().copied().collect();
-        numbers.sort();
-        let cards: Vec<ApprovalCard> = numbers
+        // The tree's own, then those of each launch of another machine, as asked on each machine.
+        let mut keys: Vec<(u64, RequestKey)> = self
+            .requests
+            .values()
+            .map(|r| (r.created_at, RequestKey::page(r.number)))
+            .collect();
+        let mut seen = HashSet::new();
+        for watch in self.watches.values() {
+            for r in watch.requests.values() {
+                let key = RequestKey {
+                    origin: Origin::Machine(watch.machine.clone()),
+                    number: r.number,
+                };
+                if seen.insert(key.clone()) {
+                    keys.push((r.created_at, key));
+                }
+            }
+        }
+        keys.sort_by(|a, b| (a.0, &a.1.to_string()).cmp(&(b.0, &b.1.to_string())));
+        let cards: Vec<ApprovalCard> = keys
             .into_iter()
-            .filter_map(|number| self.card(number))
+            .filter_map(|(_, key)| self.card(&key))
             .filter(|card| card.decision.is_none())
             .collect();
-        let asks: Vec<(VaultAsk, String)> = self
+        // The tree's own requests for a vault entry, then those of each launch of another machine.
+        let mut asks: Vec<(RequestKey, VaultAsk, String)> = self
             .vault_asks
             .iter()
-            .map(|ask| (ask.clone(), self.said_name(&ask.agent)))
+            .map(|ask| {
+                let key = RequestKey::page(ask.seq);
+                (key, ask.clone(), self.said_name(&ask.agent))
+            })
             .collect();
+        let mut seen = HashSet::new();
+        for watch in self.watches.values() {
+            for ask in &watch.vault_asks {
+                let key = RequestKey {
+                    origin: Origin::Machine(watch.machine.clone()),
+                    number: ask.seq,
+                };
+                if seen.insert(key.clone()) {
+                    asks.push((key, ask.clone(), self.said_name(&ask.agent)));
+                }
+            }
+        }
         let waiting = self.waiting(cx);
         waiting.update(cx, |waiting, cx| {
             waiting.set(cards, cx);
@@ -2118,7 +3275,10 @@ impl SessionPage {
             .unwrap_or_default();
         launched
             .into_iter()
-            .filter(|remote| self.tree.iter().any(|agent| agent.id == remote.caller))
+            .filter(|remote| {
+                remote.from.as_deref() == self.machine.as_deref()
+                    && self.tree.iter().any(|agent| agent.id == remote.caller)
+            })
             .collect()
     }
 
@@ -2170,10 +3330,10 @@ impl SessionPage {
                     runs_on: runs_on(&self.providers, &agent.provider, agent.model.as_deref()),
                     doing: agent.doing.clone(),
                     status: self.statuses.get(&agent.id)?.clone(),
-                    asks: self
-                        .requests
-                        .values()
-                        .any(|r| r.agent == agent.id && self.decision(r.number).is_none()),
+                    asks: self.requests.values().any(|r| {
+                        r.agent == agent.id
+                            && self.decision_of(&RequestKey::page(r.number)).is_none()
+                    }),
                     machine: None,
                 })
             })
@@ -2181,13 +3341,64 @@ impl SessionPage {
             .collect()
     }
 
-    fn card(&self, number: u64) -> Option<ApprovalCard> {
-        let request = self.requests.get(&number);
-        let decision = self.decision(number).map(str::to_owned);
+    /// The requests whose lines the conversation shown holds: those of its session's agents,
+    /// for the root and for a session launched to last, on any machine; a child's are its root's.
+    fn placed_here(&self) -> Vec<u64> {
+        let (tree, root, requests) = match &self.aside {
+            Some(aside) => match self.watches.get(&aside.launch.key) {
+                Some(watch) => (&watch.tree, watch.agent.as_str(), &watch.requests),
+                None => return Vec::new(),
+            },
+            None => (&self.tree, self.opened.id.as_str(), &self.requests),
+        };
+        let shown = match &self.aside {
+            Some(aside) => aside.launch.agent.as_str(),
+            None => self.shown.as_str(),
+        };
+        if shown != root && session_of(tree, root, shown) != shown {
+            return Vec::new();
+        }
+        requests
+            .values()
+            .filter(|r| session_of(tree, root, &r.agent) == shown)
+            .map(|r| r.number)
+            .collect()
+    }
+
+    /// The actions an answer to the request `key` goes by, and the session the answer names: its
+    /// machine's, the page's own for one of the page's machine.
+    fn answering(&self, key: &RequestKey) -> Option<(crate::actions::Actions, String)> {
+        match &key.origin {
+            Origin::Page => Some((self.asks.clone(), self.opened.id.clone())),
+            Origin::Machine(machine) => self
+                .watches_of(machine)
+                .find(|w| w.requests.contains_key(&key.number))
+                .map(|w| (w.asks.clone(), w.agent.clone())),
+        }
+    }
+
+    /// Whether a launch of `machine` whose id there is `session` is one whose requests the page
+    /// holds: what its machine answers to them comes to the page.
+    pub fn watches_launch(&self, machine: Option<&str>, session: &str) -> bool {
+        self.watches
+            .values()
+            .any(|w| w.machine.as_deref() == machine && w.agent == session)
+    }
+
+    /// The card of the request `number` of the conversation shown.
+    pub fn shown_card(&self, number: u64) -> Option<ApprovalCard> {
+        self.card(&self.shown_key(number))
+    }
+
+    fn card(&self, key: &RequestKey) -> Option<ApprovalCard> {
+        let number = key.number;
+        let request = self.request(key);
+        let decision = self.decision_of(key).map(str::to_owned);
         if request.is_none() && decision.is_none() {
             return None;
         }
         Some(ApprovalCard {
+            key: key.clone(),
             number,
             tool: request.map(|r| r.tool.clone()).unwrap_or_default(),
             base: request.is_some_and(|r| r.base),
@@ -2225,7 +3436,8 @@ impl SessionPage {
             }),
             asker: request.map(|r| self.said_name(&r.agent)),
             needs: request.and_then(|r| r.needs.clone()),
-            shared: self.shared.get(&number).copied(),
+            shares_about: request.and_then(|r| r.shares_about.clone()),
+            shared: self.shared.get(key).copied(),
             decision,
         })
     }
@@ -2242,6 +3454,8 @@ impl Render for SessionPage {
             self.remote_launched = launched;
             self.refresh_conversation(cx);
         }
+        self.ask_launched_reply(window, cx);
+        self.sync_watches(window, cx);
         let asks = self.asks(cx);
         let room = self.room.take();
         self.ask_dock.update(cx, |dock, cx| {
@@ -2283,16 +3497,17 @@ impl Render for SessionPage {
                     .text_ellipsis()
                     .text_size(px(14.))
                     .semibold()
-                    // A title its agent or the user gives fades in over the one before.
+                    // The row's words, which fade in over the ones before: another session's,
+                    // a rename, a new ticket.
                     .opacity(gpui_design_system::changed(
                         &"session-title".into(),
-                        &SharedString::from(self.opened.title.clone()),
+                        &SharedString::from(self.opened.header.clone()),
                         window,
                         cx,
                     ))
-                    .aria_label(SharedString::from(self.opened.title.clone()))
-                    .child(SharedString::from(self.opened.title.clone())),
-                SharedString::from(self.opened.title.clone()),
+                    .aria_label(SharedString::from(self.opened.header.clone()))
+                    .child(SharedString::from(self.opened.header.clone())),
+                SharedString::from(self.opened.header.clone()),
                 window,
                 cx,
             ))
@@ -2366,6 +3581,7 @@ impl Render for SessionPage {
                     .test_support(),
             )
             .child(self.by_line(window, cx))
+            .child(self.launched_by(cx))
             .child(div().flex_1())
             .children(self.end_error.clone().map(|error| {
                 div()
@@ -2377,7 +3593,10 @@ impl Render for SessionPage {
             }))
             .when(!wide, |d| {
                 let mut agents = Button::icon("open-rail", Icon::PanelRight, "Session details")
-                    .on_click(move |_, _, cx| drawer.update(cx, |d, cx| d.open(cx)));
+                    .on_click(move |_, _, cx| {
+                        crate::timings::opened("panel", cx);
+                        drawer.update(cx, |d, cx| d.open(cx))
+                    });
                 if self.needs_you {
                     agents = agents.badge(Badge::alert());
                 }
@@ -2385,6 +3604,12 @@ impl Render for SessionPage {
             })
             .test_support();
         let root = self.shown == self.opened.id;
+        // The session launched to last shown, once its composer is made.
+        let launched_reply = self.lasting_shown().filter(|(_, agent, _)| {
+            self.launched_reply
+                .as_ref()
+                .is_some_and(|reply| reply.read(cx).session() == agent)
+        });
         let older = older_tools(self.root().filter(|_| root)).map(SharedString::from);
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
@@ -2432,11 +3657,8 @@ impl Render for SessionPage {
             // user detached it.
             .child(presence_of(
                 "session-led-note-line",
-                self.opened
-                    .led_by
-                    .as_ref()
-                    .filter(|_| root)
-                    .map(|_| LED_NOTE.into()),
+                (self.opened.led_by.is_some() && root || launched_reply.is_some())
+                    .then(|| LED_NOTE.into()),
                 move |said| {
                     div()
                         .id("session-led-note")
@@ -2471,6 +3693,21 @@ impl Render for SessionPage {
                 (true, Some(ended)) => d.child(self.ended_bar(ended, cx)),
                 (false, _) => d.child(self.read_only(cx)),
             })
+            // A session launched to last takes the user's messages, as on its own page: its
+            // composer unfolds under the bar, and folds away with it.
+            // From one launched session to another, the composer cross-fades to the new one's.
+            .children(self.launched_reply.clone().map(|reply| {
+                let whose = reply.read(cx).session().to_owned();
+                presence(
+                    "session-launched-reply",
+                    launched_reply.is_some(),
+                    div().pt(space::SM).child(changing(
+                        "session-launched-reply-whose",
+                        whose,
+                        move |_| reply.into_any_element(),
+                    )),
+                )
+            }))
             .relative()
             .child(self.room.watch(crate::ask_dock::Part::Composer));
         let column = div()
@@ -2491,6 +3728,7 @@ impl Render for SessionPage {
                     .min_h_0()
                     .relative()
                     .child(self.conversation.clone())
+                    .children(self.starting.clone())
                     .child(self.room.watch(crate::ask_dock::Part::Conversation)),
             )
             // A review says what it waits for under its steps, and the line folds away with it.
@@ -2535,7 +3773,7 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
-            .child(self.section(2, dock))
+            .child(self.section(1, dock))
             .test_support();
         div()
             .id("session-page")
@@ -2565,11 +3803,11 @@ impl Render for SessionPage {
 
 impl SessionPage {
     /// The section `index` of the page: it enters, after those before it, once the page arrived
-    /// by a switch to its machine (the conversation's rows, section 1, enter as their own).
+    /// by a switch to its machine (the conversation's rows enter as their own).
     fn section(&self, index: usize, section: impl IntoElement) -> AnyElement {
         match self.arrived {
             true => enter(
-                ElementId::Name(format!("session-section-{}-{index}", self.opened.id).into()),
+                ElementId::Name(format!("session-section-{}-{index}", self.key).into()),
                 index,
                 section,
             )
@@ -2583,8 +3821,7 @@ impl SessionPage {
         let p = palette(cx);
         let count = self.end_count();
         let this = cx.entity().downgrade();
-        Modal::new("session-end-modal", "End the session?")
-            .open(self.ending)
+        crate::dialogs::modal("session-end-modal", "End the session?", self.ending, cx)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.cancel_end(cx)).ok();
             })
@@ -2651,20 +3888,208 @@ impl SessionPage {
             }))
     }
 
-    /// What the bar in place of the composer says while a sub-agent is read, and its button:
-    /// `None` while the root is shown.
+    /// What the bar in place of the composer says while an agent the session launched is read,
+    /// and its button back: `None` while the root is shown (#1537).
     pub fn read_only_text(&self) -> Option<(String, String)> {
         if self.shown == self.opened.id {
             return self.child_text().map(|said| (said, String::new()));
         }
-        Some((
-            format!(
-                "Reading {}. It belongs to {THE_CONVERSATION}: only {THE_CONVERSATION} takes \
-                 your messages.",
-                self.name(&self.shown)
+        let mut said = match self.lasting_shown().is_some() {
+            true => format!(
+                "Launched by {}, which talks to it. You can write to it, answer its questions or \
+                 stop it.",
+                self.launcher_name()
             ),
-            format!("Back to {THE_CONVERSATION}"),
-        ))
+            false => format!(
+                "Launched by {}, which talks to it. You can answer its questions or stop it.",
+                self.launcher_name()
+            ),
+        };
+        if self
+            .shown_questions()
+            .is_some_and(|asked| !asked.is_empty())
+        {
+            said.push(' ');
+            said.push_str(LAUNCHER_ANSWERS);
+        }
+        Some((said, "Back".to_owned()))
+    }
+
+    /// The session launched to last shown in the page, which the user writes to (#1696): the row
+    /// its composer is kept under, its id on its machine and that machine. `None` for the root
+    /// and a child.
+    fn lasting_shown(&self) -> Option<(String, String, Option<String>)> {
+        self.lasting_launch()
+            .map(|(row, agent, machine, _)| (row, agent, machine))
+    }
+
+    /// [`SessionPage::lasting_shown`], with its project as its tree says it (empty before its tree
+    /// is read).
+    fn lasting_launch(&self) -> Option<(String, String, Option<String>, String)> {
+        let (agent, machine, project) = match &self.aside {
+            Some(aside) => {
+                if !aside.launch.lasting {
+                    return None;
+                }
+                let project = aside
+                    .agent
+                    .as_ref()
+                    .map(|agent| agent.project.clone())
+                    .unwrap_or_default();
+                (aside.launch.agent.clone(), aside.machine.clone(), project)
+            }
+            None => {
+                let found = self
+                    .tree
+                    .iter()
+                    .find(|a| a.id == self.shown && a.lasting)
+                    .filter(|_| self.shown != self.opened.id)?;
+                (
+                    self.shown.clone(),
+                    self.machine.clone(),
+                    found.project.clone(),
+                )
+            }
+        };
+        let row = match &machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &agent),
+            None => agent.clone(),
+        };
+        Some((row, agent, machine, project))
+    }
+
+    /// The composer of the session launched to last shown, asked of the shell once it shows.
+    fn ask_launched_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((row, agent, machine, project)) = self.lasting_launch() else {
+            return;
+        };
+        let made = self
+            .launched_reply
+            .as_ref()
+            .is_some_and(|reply| reply.read(cx).session() == agent);
+        if made || self.asking_reply {
+            return;
+        }
+        self.asking_reply = true;
+        let shell = self.shell.clone();
+        cx.defer_in(window, move |this, window, cx| {
+            this.asking_reply = false;
+            let Ok(reply) = shell.update(cx, |shell, cx| {
+                shell.launched_reply(&row, &agent, &project, machine, window, cx)
+            }) else {
+                return;
+            };
+            this._launched_reply = Some(cx.observe(&reply, |this, _, cx| {
+                this.launched_sent(cx);
+            }));
+            this.launched_reply = Some(reply);
+            cx.notify();
+        });
+    }
+
+    /// A message sent from the composer of a launched session leaves it once the daemon took it:
+    /// the conversation shows it when it is recorded. One refused says why.
+    fn launched_sent(&mut self, cx: &mut Context<Self>) {
+        let Some(reply) = self.launched_reply.clone() else {
+            return;
+        };
+        let answered: Vec<(u64, Option<String>)> = reply
+            .read(cx)
+            .pending()
+            .iter()
+            .filter(|p| p.accepted.is_some() || p.refused.is_some())
+            .map(|p| (p.key, p.refused.clone()))
+            .collect();
+        for (key, refused) in answered {
+            reply.update(cx, |reply, cx| reply.resolve(key, cx));
+            if let Some(why) = refused {
+                toast(Toast::failure(NOT_SENT).detail(why), cx);
+            }
+        }
+    }
+
+    /// The agent that launched the agent shown, by the name the page gives it: `None` while the
+    /// root is shown.
+    pub fn launcher(&self) -> Option<String> {
+        if let Some(aside) = &self.aside {
+            return Some(aside.launch.launcher.clone());
+        }
+        (self.shown != self.opened.id)
+            .then(|| self.parent_of(&self.shown))
+            .flatten()
+    }
+
+    fn launcher_name(&self) -> String {
+        self.launcher()
+            .map(|id| self.said_name(&id))
+            .unwrap_or_else(|| THE_CONVERSATION.to_owned())
+    }
+
+    /// Why Stop is not offered for the agent shown, `None` while it runs and can be stopped.
+    pub fn stop_refusal(&self) -> Option<&'static str> {
+        let state = match &self.aside {
+            Some(aside) => aside.agent.as_ref()?.state.as_str(),
+            None => self
+                .tree
+                .iter()
+                .find(|a| a.id == self.shown)?
+                .state
+                .as_str(),
+        };
+        matches!(state, "ended" | "failed").then_some("It has ended.")
+    }
+
+    /// Stop in the bar of an agent the session launched: it is stopped, with what it launched,
+    /// on its own machine, and its launcher is told.
+    pub fn stop_shown(&mut self, _: &mut Context<Self>) {
+        if self.shown == self.opened.id || self.stop_refusal().is_some() {
+            return;
+        }
+        // A launch of another machine is stopped there, as one of the page's own machine is
+        // here.
+        let (asks, session) = self.shown_there();
+        asks.send(Command::Stop { session });
+    }
+
+    /// "launched by <launcher>" in the header while an agent the session launched is shown: a
+    /// link that opens its launcher. It unfolds and fades in, and folds away with the agent.
+    fn launched_by(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let launcher = self.launcher();
+        let link = launcher.map(|id| {
+            let said = SharedString::from(self.said_name(&id));
+            let label = SharedString::from(format!("launched by {said}"));
+            let link = div()
+                .id("session-launched-by-link")
+                .flex()
+                .gap(space::XS)
+                .mono(12.)
+                .cursor_pointer()
+                .aria_label(SharedString::from(format!("launched by {said}")))
+                .child(div().text_color(p.faint).child("launched by"))
+                .child(
+                    div()
+                        .id("session-launched-by-name")
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(said),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)));
+            div()
+                .id(LAUNCHED_BY)
+                .aria_label(label)
+                .child(hoverable(link, move |d, t| {
+                    d.text_color(mix(p.mute, p.text, t))
+                }))
+                .test_support()
+        });
+        let shown = link.is_some();
+        presence(
+            "session-launched-by-block",
+            shown,
+            div().min_w_0().children(link),
+        )
+        .into_any_element()
     }
 
     /// What the bar in place of the composer says of a root that is a child of an agent of
@@ -2702,19 +4127,47 @@ impl SessionPage {
             .aria_label(said.clone())
             .child(div().flex_1().min_w_0().child(SharedString::from(said)))
             .when(!back.is_empty(), |d| {
-                d.child(Button::quiet("back-to-root", back).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.select(&root, cx);
-                    },
-                )))
+                // Stop, secondary, says why it is not offered when the agent does not run.
+                let mut stop = Button::secondary(STOP_SHOWN, "Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_shown(cx)));
+                if let Some(why) = self.stop_refusal() {
+                    stop = stop.disabled(true).tooltip(why);
+                }
+                d.child(stop)
+                    .child(Button::quiet("back-to-root", back).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.select(&root, cx);
+                        },
+                    )))
             })
             .test_support()
     }
 }
 
+/// The session of `tree`, whose root is `root`, an agent works in: the nearest session launched
+/// to last at or above it, else the root's.
+fn session_of<'a>(tree: &'a [TreeAgent], root: &'a str, mut agent: &'a str) -> &'a str {
+    for _ in 0..=tree.len() {
+        if agent == root {
+            break;
+        }
+        let Some(found) = tree.iter().find(|a| a.id == agent) else {
+            break;
+        };
+        if found.lasting {
+            return agent;
+        }
+        let Some(parent) = found.parent.as_deref() else {
+            break;
+        };
+        agent = parent;
+    }
+    root
+}
+
 /// What a link read of the shown agent's conversation, to make its rows again.
-struct Read<'a> {
-    events: &'a [flottille_protocol::Event],
+struct Read {
+    events: Vec<flottille_protocol::Event>,
     /// Older events were left out.
     earlier: bool,
     /// The requests that reached the user, each `(when it was asked, its number)`.
@@ -2734,6 +4187,9 @@ pub struct ConversationView {
     page: WeakEntity<SessionPage>,
     id: String,
     model: Conversation,
+    /// The events folded into the model, oldest first, as [`Conversation::kept`] keeps them: a
+    /// page of earlier events is folded with them, none read again.
+    events: Vec<flottille_protocol::Event>,
     rows: Vec<Entity<Row>>,
     /// The rows that show what the tree or the requests say (the sub-agents list, the requests),
     /// brought up to date when those change.
@@ -2775,6 +4231,12 @@ pub struct ConversationView {
     /// The user's messages recorded while one sent from here waits for the daemon's answer: not
     /// drawn until it says which is that one, which then becomes it in place.
     held: HashSet<usize>,
+    /// The row of the reply still being written, whose end is drawn as what it is about to be.
+    writing: Option<usize>,
+    /// What it shows until its first page has arrived, over the list.
+    loading: Entity<ConversationLoading>,
+    /// The pictures written in its replies, read from the machine of the session.
+    pictures: Pictures,
     renders: usize,
 }
 
@@ -2877,12 +4339,14 @@ impl ConversationView {
     ) -> Self {
         let list = Self::list();
         let to_end = cx.new(|_| ToEnd::new(list.clone()));
+        let loading = cx.new(|cx| ConversationLoading::new(id, page.clone(), cx));
         let mut model = Conversation::new(me, parent);
         model.set_project(project);
         let this = Self {
             page,
             id: id.to_owned(),
             model,
+            events: Vec::new(),
             rows: Vec::new(),
             specials: Vec::new(),
             earlier: false,
@@ -2901,6 +4365,9 @@ impl ConversationView {
             pending: Vec::new(),
             in_place: HashMap::new(),
             held: HashSet::new(),
+            writing: None,
+            loading,
+            pictures: Pictures::default(),
             renders: 0,
         };
         this.watch(cx);
@@ -3363,6 +4830,24 @@ impl ConversationView {
         self.earlier
     }
 
+    /// The number of the oldest event shown: the page before it is the one to read.
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.events.first().map(|event| event.seq)
+    }
+
+    /// How many bytes of events the view holds beside its rows.
+    pub fn held(&self) -> usize {
+        self.events
+            .iter()
+            .map(|event| serde_json::to_string(event).map_or(0, |held| held.len()))
+            .sum()
+    }
+
+    /// The events folded, for a page of earlier events to be folded in front of them.
+    fn take_events(&mut self) -> Vec<flottille_protocol::Event> {
+        std::mem::take(&mut self.events)
+    }
+
     /// The user scrolled the list: a page of earlier events is asked when what is left above
     /// is about a window's worth. Only a scroll of the user's gets here, never the list
     /// opening on its end nor the jump back to it.
@@ -3411,6 +4896,26 @@ impl ConversationView {
         }
         cx.notify();
         Some(again)
+    }
+
+    /// Whether its first page has arrived.
+    pub fn is_read(&self, cx: &gpui_kit::App) -> bool {
+        *self.loading.read(cx).opening() == Opening::Read
+    }
+
+    /// Its first page could not be read, with why: it says so, unless a page arrived before.
+    pub(crate) fn unread(&mut self, why: String, cx: &mut Context<Self>) {
+        self.loading.update(cx, |loading, cx| {
+            if *loading.opening() != Opening::Read {
+                loading.set(Opening::Unread(why), cx);
+            }
+        });
+    }
+
+    /// Its first page is asked again.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.loading
+            .update(cx, |loading, cx| loading.set(Opening::Waiting, cx));
     }
 
     /// The page asked for did not come, with why.
@@ -3582,12 +5087,29 @@ impl ConversationView {
     fn rebuild(&mut self, read: Read, page: &SessionPage, cx: &mut Context<Self>) {
         // A page of earlier events keeps the user where they were reading.
         let anchor = (!read.follow).then(|| self.anchor()).flatten();
+        // The rows shown stay as they are below an earlier page: only new blocks get a row.
+        let mut kept = HashMap::new();
+        if !read.follow {
+            for (at, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+                if !self.in_place.contains_key(&at) {
+                    kept.insert(self.key_of(at), row);
+                }
+            }
+        }
         let had_head = self.head() == 1;
+        self.loading
+            .update(cx, |loading, cx| loading.set(Opening::Read, cx));
         self.model = self.model.restarted();
         self.model.place_approvals(read.placed);
-        for event in read.events {
-            self.model.apply(event);
-        }
+        // What is kept to be folded again is only what the fold reads.
+        self.events = read
+            .events
+            .into_iter()
+            .map(|event| {
+                self.model.apply(&event);
+                self.model.kept(event)
+            })
+            .collect();
         if read.launched_before {
             self.model.prepend_sub_agents();
         }
@@ -3642,8 +5164,15 @@ impl ConversationView {
             }
         }
         self.pending.retain(|shown| shown.motion.target() == 1.0);
+        self.writing = self.model.arriving();
         for at in 0..self.model.blocks().len() {
-            self.add_row(at, page, cx);
+            let block = &self.model.blocks()[at];
+            let row = kept
+                .remove(&self.key_of(at))
+                .filter(|row: &Entity<Row>| *row.read(cx).block == *block);
+            self.add_row(at, row, page, cx);
+            let arriving = self.writing == Some(at);
+            self.rows[at].update(cx, |row, cx| row.set_arriving(arriving, cx));
             self.more[at] = self.rows[at].read(cx).more_pieces().len();
             self.place(at);
         }
@@ -3689,10 +5218,29 @@ impl ConversationView {
                 }
             }
         }
+        self.read_pictures(page, cx);
         cx.notify();
     }
 
-    fn add_row(&mut self, at: usize, page: &SessionPage, cx: &mut Context<Self>) {
+    /// What names the block `at` whatever page of the history was read first: the number of its
+    /// event, and how many blocks before it that event made.
+    fn key_of(&self, at: usize) -> (u64, usize) {
+        let seq = self.model.seq_of(at);
+        let same = (0..at)
+            .rev()
+            .take_while(|&before| self.model.seq_of(before) == seq)
+            .count();
+        (seq, same)
+    }
+
+    /// Gives the block `at` its row: the one it had when it is the same block, else a new one.
+    fn add_row(
+        &mut self,
+        at: usize,
+        kept: Option<Entity<Row>>,
+        page: &SessionPage,
+        cx: &mut Context<Self>,
+    ) {
         let block = self.model.blocks()[at].clone();
         if matches!(
             block,
@@ -3706,10 +5254,27 @@ impl ConversationView {
         if matches!(block, Block::Question { .. }) {
             page.ask_dock.update(cx, |_, cx| cx.notify());
         }
+        let when = self.model.at(at);
+        if let Some(row) = kept {
+            row.update(cx, |row, cx| row.moved(at, when, cx));
+            self.rows.push(row);
+            self.more.push(0);
+            return;
+        }
         let me = self.model.me().to_owned();
         let root = self.id == page.id();
-        let when = self.model.at(at);
-        let row = Row::view(at, block, when, me, root, page, self.page.clone(), cx);
+        let pictures = Some(self.pictures.clone());
+        let row = Row::view(
+            at,
+            block,
+            when,
+            me,
+            root,
+            page,
+            self.page.clone(),
+            pictures,
+            cx,
+        );
         self.rows.push(row);
         self.more.push(0);
         self.touched += 1;
@@ -3754,7 +5319,7 @@ impl ConversationView {
                             self.in_place.insert(at, key);
                         }
                         None => {
-                            self.add_row(at, page, cx);
+                            self.add_row(at, None, page, cx);
                             if sent.is_none() && self.holds(at, page, cx) {
                                 self.held.insert(at);
                             }
@@ -3820,9 +5385,88 @@ impl ConversationView {
                 }
             }
         }
+        redraw |= self.follow_writing(cx);
+        self.read_pictures(page, cx);
         if redraw {
             cx.notify();
         }
+    }
+
+    /// The pictures the daemon said since the last look are drawn again where they are written,
+    /// and those of the place are read with `agent.file` from the machine of the session, this
+    /// one as any other (`crate::inline_pictures`).
+    fn read_pictures(&mut self, page: &SessionPage, cx: &mut Context<Self>) {
+        self.pictures.view_with(&page.viewer);
+        // Once the turn ended, a picture never said is not awaited any more.
+        if self.pictures.wait(self.model.writing()) {
+            self.rows_writing("![", cx);
+        }
+        let (said, to_read) = self.pictures.said(self.model.pictures());
+        for src in &said {
+            self.picture_changed(src, cx);
+        }
+        let connect = crate::shown_files::connect(cx);
+        for crate::inline_pictures::ToRead { src, link, mime } in to_read {
+            let seq = link.seq;
+            let Some(connect) = connect.clone() else {
+                self.pictures.read(
+                    seq,
+                    Err("the machine of the session cannot be reached".into()),
+                );
+                self.picture_changed(&src, cx);
+                continue;
+            };
+            let reading = cx
+                .background_spawn(async move { crate::shown_files::still(&connect, &link, mime) });
+            cx.spawn(async move |this, cx| {
+                let read = reading.await;
+                this.update(cx, |this, cx| {
+                    this.pictures.read(seq, read);
+                    this.picture_changed(&src, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The rows whose reply writes the picture `src` are drawn again.
+    fn picture_changed(&mut self, src: &str, cx: &mut Context<Self>) {
+        self.rows_writing(src, cx);
+        cx.notify();
+    }
+
+    /// The rows whose reply holds `written` draw their pictures again. Each row is read first:
+    /// an update counts as a change and builds the row again even when it notifies nothing.
+    fn rows_writing(&self, written: &str, cx: &mut Context<Self>) {
+        for row in &self.rows {
+            if row.read(cx).writes(written) {
+                row.update(cx, |row, cx| row.pictures_changed(cx));
+            }
+        }
+    }
+
+    /// How many pictures written in its replies are read.
+    pub fn pictures_drawn(&self) -> usize {
+        self.pictures.pictures_read()
+    }
+
+    /// The reply being written is another one, or none: the row that was is drawn as it is
+    /// written, whole now, and the one that is with its end settled. Whether one changed.
+    fn follow_writing(&mut self, cx: &mut Context<Self>) -> bool {
+        let writing = self.model.arriving();
+        let was = std::mem::replace(&mut self.writing, writing);
+        let mut changed = false;
+        for at in [was, writing].into_iter().flatten() {
+            let Some(row) = self.rows.get(at).cloned() else {
+                continue;
+            };
+            if row.update(cx, |row, cx| row.set_arriving(writing == Some(at), cx)) {
+                self.fit(at, cx);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A row's card was brought up to date: a request answered folds into its group.
@@ -3867,11 +5511,7 @@ impl ConversationView {
         }
         // Named by its event, not its index: a page of earlier events shifts the indices, and
         // what is read must not enter again.
-        let seq = self.model.seq_of(at);
-        let same = (0..at)
-            .rev()
-            .take_while(|&before| self.model.seq_of(before) == seq)
-            .count();
+        let (seq, same) = self.key_of(at);
         enter(
             ElementId::Name(format!("enter-row-{}-{seq}-{same}", self.id).into()),
             0,
@@ -4239,29 +5879,47 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        let _frame = crate::timings::frame("conversation", cx);
+        if crate::timings::on(cx) && self.is_read(cx) {
+            crate::timings::shown_once_drawn("session", window, cx);
+        }
         let p = palette(cx);
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
         if self.rows.is_empty() && !self.earlier && self.pending.is_empty() {
+            // Nothing was said only once the history says so: until then it is being read.
+            let read = self.is_read(cx);
+            let empty = fade(
+                SharedString::from(format!("conversation-empty-fade-{}", self.id)),
+                read,
+                PANEL,
+                window,
+                cx,
+            );
             return div()
                 .id(id)
                 .size_full()
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "conversation-empty-{}",
-                            self.id
-                        )))
-                        .max_w(px(780.))
-                        .w_full()
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pt(if narrow { space::XL } else { space::XXL })
-                        .text_color(p.faint)
-                        .aria_label("Nothing said yet.")
-                        .child("Nothing said yet.")
-                        .test_support(),
-                )
+                .relative()
+                .when(read || empty > 0.0, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "conversation-empty-{}",
+                                self.id
+                            )))
+                            .max_w(px(780.))
+                            .w_full()
+                            .mx_auto()
+                            .px(if narrow { space::LG } else { space::XXL })
+                            .pt(if narrow { space::XL } else { space::XXL })
+                            .text_color(p.faint)
+                            .opacity(empty)
+                            .aria_label("Nothing said yet.")
+                            .child("Nothing said yet.")
+                            .test_support(),
+                    )
+                })
+                .child(self.loading.clone())
                 .into_any_element();
         }
         div()
@@ -4276,6 +5934,7 @@ impl Render for ConversationView {
                 .size_full(),
             )
             .child(self.to_end.clone())
+            .child(self.loading.clone())
             .test_support()
             .into_any_element()
     }
@@ -4320,6 +5979,8 @@ pub struct RemoteMark {
 /// What a request's card shows, once the page knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalCard {
+    /// Its machine and its number there.
+    pub key: RequestKey,
     pub number: u64,
     /// The tool the agent called.
     pub tool: String,
@@ -4339,6 +6000,8 @@ pub struct ApprovalCard {
     pub asker: Option<String>,
     /// What a held launch needs shared before it is allowed, when it needs anything.
     pub needs: Option<crate::waiting::Needs>,
+    /// The fields of About you an agent proposes for all machines: Allow signs them first.
+    pub shares_about: Option<Vec<(String, String)>>,
     /// How many files this window shared before it allowed it.
     pub shared: Option<usize>,
     /// `deny`, `once` or `cancelled`, once decided.
@@ -4382,7 +6045,7 @@ impl ApprovalCard {
 
 /// The pictures of a row as thumbnails, one tile each (empty while the picture is not read): a
 /// click opens them large among those read, and the border of a tile fades in on the hover.
-fn thumbnails(
+pub(crate) fn thumbnails(
     id: &dyn Fn(&str) -> ElementId,
     name: &str,
     pictures: &[Option<Arc<gpui_kit::Image>>],
@@ -4457,6 +6120,8 @@ pub struct Row {
     /// did not change counts none, one that grew counts its whole length (the parser reads
     /// again its last block, which is no more than that).
     parsed: usize,
+    /// It is the reply still being written: see [`crate::stream_markdown`].
+    arriving: bool,
     /// Where a selection begun in its text stays: see [`MarkdownPiece`].
     scope: TextSelectionScopeId,
     /// A user's message with chips (its pictures where they were put, its commands): drawn as
@@ -4476,6 +6141,10 @@ pub struct Row {
     sent: Option<Sent>,
     /// The lines of a card of links, and the pictures among them.
     links: LinksCard,
+    /// The pictures of the conversation, which its reply draws where it wrote them.
+    pictures: Option<Pictures>,
+    /// It shows a reply of the agent: the pictures written in it are drawn.
+    pictured: bool,
     renders: usize,
 }
 
@@ -4511,6 +6180,7 @@ impl Row {
         root: bool,
         page: &SessionPage,
         weak: WeakEntity<SessionPage>,
+        pictures: Option<Pictures>,
         cx: &mut gpui_kit::App,
     ) -> Entity<Row> {
         let sub_agents = match block {
@@ -4518,7 +6188,7 @@ impl Row {
             _ => Vec::new(),
         };
         let card = match block {
-            Block::Approval { number } => page.card(number),
+            Block::Approval { number } => page.shown_card(number),
             _ => None,
         };
         let asking = match block {
@@ -4538,6 +6208,7 @@ impl Row {
                 open: false,
                 markdown: Vec::new(),
                 parsed: 0,
+                arriving: false,
                 scope: TextSelectionScopeId::new(),
                 pieces: None,
                 thinking: None,
@@ -4550,6 +6221,8 @@ impl Row {
                 asking,
                 sent: None,
                 links: LinksCard::default(),
+                pictures,
+                pictured: false,
                 renders: 0,
             };
             row.set_block(block, cx);
@@ -4573,7 +6246,17 @@ impl Row {
                 .collect(),
             commands: None,
         };
-        let row = Row::view(0, block.clone(), None, String::new(), root, page, weak, cx);
+        let row = Row::view(
+            0,
+            block.clone(),
+            None,
+            String::new(),
+            root,
+            page,
+            weak,
+            None,
+            cx,
+        );
         row.update(cx, |row, cx| {
             row.sent = Some(Sent {
                 key: pending.key,
@@ -4608,6 +6291,13 @@ impl Row {
             .animate(if failed { 1.0 } else { 0.0 }, PANEL, now, reduce);
         sent.sending
             .animate(if failed { 0.0 } else { 1.0 }, PANEL, now, reduce);
+        cx.notify();
+    }
+
+    /// Its block is the same, at another index: older blocks came in before it.
+    fn moved(&mut self, at: usize, when: Option<u64>, cx: &mut Context<Self>) {
+        self.at = at;
+        self.when = when;
         cx.notify();
     }
 
@@ -4848,6 +6538,11 @@ impl Row {
             .collect()
     }
 
+    /// Every Markdown piece it draws.
+    pub fn pieces(&self) -> &[Entity<MarkdownPiece>] {
+        &self.markdown
+    }
+
     /// The pieces of a reply past its first, which the list draws as items of their own.
     pub fn more_pieces(&self) -> &[Entity<MarkdownPiece>] {
         match *self.block {
@@ -4860,11 +6555,37 @@ impl Row {
     /// grew parses what it gained.
     fn set_markdown(&mut self, text: &str, muted: bool, chips: bool, cx: &mut Context<Self>) {
         let pieces = markdown_pieces(text);
-        for (at, piece) in pieces.iter().enumerate() {
+        for (at, &piece) in pieces.iter().enumerate() {
+            // Only the end of a reply still arriving is not what it will be.
+            let arriving = self.arriving && at + 1 == pieces.len();
+            let piece = match arriving {
+                true => crate::stream_markdown::arriving(piece),
+                false => piece.into(),
+            };
+            let piece: &str = &piece;
+            // Only a piece that writes a picture is given the parser of pictures: another parser
+            // configuration than the view's own parses the piece again, whole and at once.
+            let pictures = self
+                .pictures
+                .clone()
+                .filter(|_| self.pictured && piece.contains("!["));
             match self.markdown.get(at) {
                 Some(markdown) => {
-                    let (state, grew) = markdown.update(cx, |markdown, _| {
+                    let (state, grew) = markdown.update(cx, |markdown, cx| {
                         markdown.chips = chips;
+                        if markdown.arriving != arriving {
+                            markdown.arriving = arriving;
+                            cx.notify();
+                        }
+                        if !markdown.draws && crate::drawn_blocks::may_draw(piece) {
+                            markdown.draws = true;
+                            cx.notify();
+                        }
+                        // Once given, it keeps it: its configuration changes once at most.
+                        if markdown.pictures.is_none() && pictures.is_some() {
+                            markdown.pictures = pictures;
+                            cx.notify();
+                        }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
                         (markdown.state.clone(), grew)
@@ -4876,12 +6597,17 @@ impl Row {
                     let state = cx.new(|cx| TextViewState::markdown(piece, cx));
                     let scope = self.scope;
                     self.parsed += piece.len();
+                    let page = Some(self.page.clone());
                     self.markdown.push(cx.new(|_| MarkdownPiece {
                         state,
                         muted,
                         chips,
                         scope,
+                        arriving,
+                        page,
+                        draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
+                        pictures,
                         renders: 0,
                     }));
                 }
@@ -4916,6 +6642,7 @@ impl Row {
     }
 
     fn set_block(&mut self, block: Block, cx: &mut Context<Self>) {
+        self.pictured = matches!(block, Block::Text { .. });
         if let Block::Links { links } = &block {
             self.links.show(links, cx, |row: &mut Row| &mut row.links);
         }
@@ -4963,7 +6690,8 @@ impl Row {
                 self.pieces = crate::tokens::has_tokens(&pieces).then_some(pieces);
                 self.set_markdown(&as_typed(text), false, false, cx);
             }
-            Block::Relayed { text, .. } => self.set_markdown(&as_typed(text), false, false, cx),
+            // Another session's words are an agent's, written in Markdown as its replies are.
+            Block::Relayed { text, .. } => self.set_markdown(text, false, false, cx),
             _ => {}
         }
         match &block {
@@ -5046,6 +6774,33 @@ impl Row {
         }
         self.block = Rc::new(block);
         cx.notify();
+    }
+
+    /// Whether it shows a reply of the agent whose text holds `written`.
+    fn writes(&self, written: &str) -> bool {
+        matches!(&*self.block, Block::Text { text } if text.contains(written))
+    }
+
+    /// A picture it writes was said, read or no longer awaited: its pieces draw it again.
+    fn pictures_changed(&mut self, cx: &mut Context<Self>) {
+        for piece in &self.markdown {
+            piece.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    /// Its reply is still being written, or no longer. Whether that changed it.
+    fn set_arriving(&mut self, arriving: bool, cx: &mut Context<Self>) -> bool {
+        if self.arriving == arriving {
+            return false;
+        }
+        self.arriving = arriving;
+        if let Block::Text { text } = &*self.block {
+            let text = text.clone();
+            self.set_markdown(&text, false, false, cx);
+            cx.notify();
+        }
+        true
     }
 
     /// The reply or the thought it shows goes on with `piece`.
@@ -5226,7 +6981,11 @@ impl MarkdownText {
                     muted,
                     chips: false,
                     scope,
+                    arriving: false,
+                    page: None,
+                    draws: false,
                     bytes: piece.len(),
+                    pictures: None,
                     renders: 0,
                 })
             })
@@ -5273,10 +7032,28 @@ pub struct MarkdownPiece {
     /// Its inline code is the commands of a message the user typed: the accent's chip.
     chips: bool,
     scope: TextSelectionScopeId,
+    /// It is the end of a reply still arriving: a block it draws whose fence is open waits.
+    arriving: bool,
+    /// The page of the conversation it is in, whose picture viewer opens a block it draws larger.
+    /// A text outside a conversation (a pull request's description, a comment) draws no block.
+    page: Option<WeakEntity<SessionPage>>,
+    /// Its text may hold a block the window draws: only then is it given the plugin, so that the
+    /// others are never parsed again for it.
+    draws: bool,
     /// The length of the text it was last given, to tell a piece that grew from one that did not.
     bytes: usize,
+    /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
+    /// made of one picture is drawn as it (`crate::inline_pictures`).
+    pictures: Option<Pictures>,
     /// How many times it was drawn.
     renders: usize,
+}
+
+impl MarkdownPiece {
+    /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
+    pub fn draws_pictures(&self) -> bool {
+        self.pictures.is_some()
+    }
 }
 
 impl Render for MarkdownPiece {
@@ -5299,13 +7076,33 @@ impl Render for MarkdownPiece {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 TextSelection::activate_scope(scope, window, cx)
             })
-            .child(
-                TextView::new(&self.state)
-                    .style(style)
+            .child({
+                let mut view = TextView::new(&self.state).style(style);
+                // Each plugin behind its own gate: a piece of the conversation holding a mermaid
+                // fence draws it, a piece of a reply writing a picture shows it. A piece given
+                // neither is never parsed again for them.
+                if let (true, Some(page)) = (self.draws, self.page.clone()) {
+                    view = view.markdown_extensions(crate::drawn_blocks::DrawnBlocks::extensions(
+                        self.arriving,
+                        page,
+                    ));
+                }
+                let view = view
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
-                    .code_block_actions(move |block, _, _| code_actions(block, &p)),
-            )
+                    .code_block_actions(move |block, _, _| code_actions(block, &p));
+                match self.pictures.clone() {
+                    Some(pictures) => {
+                        let machine = crate::machines::shown_machine(cx);
+                        view.markdown_block_parser(crate::inline_pictures::figure_of)
+                            .markdown_block_renderer(
+                                crate::inline_pictures::FIGURE,
+                                move |node, _, cx| pictures.draw(node, machine.as_deref(), cx),
+                            )
+                    }
+                    None => view,
+                }
+            })
             .text_selection_scope(scope)
     }
 }
@@ -5388,17 +7185,16 @@ pub fn markdown_pieces(text: &str) -> Vec<&str> {
             || (numbered.len() < line.len() && numbered.starts_with(". "))
     };
     let (mut pieces, mut start, mut at) = (Vec::new(), 0, 0);
-    let (mut fenced, mut previous): (bool, Option<&str>) = (false, None);
+    let mut fences = crate::stream_markdown::Fences::default();
+    let mut previous: Option<&str> = None;
     for line in text.split_inclusive('\n') {
         let margin = line.starts_with(|c: char| !c.is_whitespace());
         let starts_block = previous.is_some_and(|p| p.trim().is_empty() || (item(p) && item(line)));
-        if !fenced && margin && starts_block && at - start >= MARKDOWN_PIECE {
+        if !fences.open() && margin && starts_block && at - start >= MARKDOWN_PIECE {
             pieces.push(&text[start..at]);
             start = at;
         }
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-        }
+        fences.read(line);
         previous = Some(line);
         at += line.len();
     }
@@ -5776,12 +7572,29 @@ impl Render for Row {
                     )),
                     false => {
                         let turn = turning(id("relayed-toggle"), self.open, window, cx);
-                        let first = SharedString::from(
+                        // The first line as drawn, its marks gone, once the Markdown is
+                        // parsed; as written until then.
+                        let drawn = self.markdown.first().map(|piece| {
+                            piece
+                                .read(cx)
+                                .state
+                                .read(cx)
+                                .rendered_text()
+                                .as_str()
+                                .to_owned()
+                        });
+                        let first_of = |text: &str| {
                             text.lines()
                                 .map(str::trim)
                                 .find(|line| !line.is_empty())
-                                .unwrap_or_default()
-                                .to_owned(),
+                                .map(str::to_owned)
+                        };
+                        let first = SharedString::from(
+                            drawn
+                                .as_deref()
+                                .and_then(first_of)
+                                .or_else(|| first_of(text))
+                                .unwrap_or_default(),
                         );
                         bubble
                             .child(hoverable(
@@ -6986,6 +8799,19 @@ impl Row {
     }
 }
 
+/// The element id of "launched by <launcher>" in the header of an agent the session launched.
+pub const LAUNCHED_BY: &str = "session-launched-by";
+
+/// What the bar of an agent the session launched adds while its question waits for its launcher.
+pub const LAUNCHER_ANSWERS: &str =
+    "Its launcher answers at the end of its turn; you can answer here too.";
+
+/// The element id of Stop in the bar of an agent the session launched.
+pub const STOP_SHOWN: &str = "stop-shown";
+
+/// The toast of a Stop of an agent the session launched that its machine refused.
+pub const NOT_STOPPED: &str = "The agent was not stopped";
+
 /// What a led session's page says above its composer, before its pilot's name.
 /// The line above a led session's composer: it names no session, whose title would make it a
 /// paragraph.
@@ -7126,30 +8952,35 @@ pub struct RailAgent {
     pub status: Entity<Status>,
     /// What the parts of Flottille the user can turn off say of it (`agent.tree`).
     pub extensions: serde_json::Value,
+    /// A session an agent of the tree leads: a lasting launch, its row says its place.
+    pub lasting: bool,
+    /// Its place, for a lasting launch: its workspace, `None` for the project's folder.
+    pub place: Option<String>,
+    /// What it asks its launcher, while it waits on it.
+    pub asks: Option<String>,
+    /// The most urgent mark of what is under it (`attention` of `agent.tree`): its row says it
+    /// while it is folded (#1537).
+    pub attention: Option<AgentState>,
 }
 
-/// A row of the rail: an agent, the folded row that gathers the ended children of `parent`, or a
-/// review's own row, which folds from its right what is under it: its checks and its findings.
+/// A row of the rail: an agent, or the row of an agent that holds agents of its own, which folds
+/// from its right what is under it: a review's checks and its findings, a launch's own launches
+/// (#1537). An agent that ended has no row (`docs/design.md` §10, "The Agents panel").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailRow {
     Agent(String),
-    Ended {
-        parent: String,
-        /// The agents behind the row, the ended children's own ended children included.
-        count: usize,
-        open: bool,
-    },
-    Review {
-        pilot: String,
-        /// The agents behind the row: its checks, every one of them, ended or not.
+    Fold {
+        holder: String,
+        /// The rows behind it while it is unfolded: a review's checks, every one of them, ended
+        /// or not; a launch's live agents, and theirs behind their own folds.
         count: usize,
         open: bool,
     },
 }
 
-/// The key a review's fold is animated under, beside the "ended" rows' parents.
-pub fn review_key(pilot: &str) -> String {
-    format!("review:{pilot}")
+/// The key a row's fold is animated and kept under.
+pub fn fold_key(holder: &str) -> String {
+    format!("fold:{holder}")
 }
 
 /// What [`rail_rows`] needs of an agent.
@@ -7161,9 +8992,10 @@ struct Node<'a> {
     pilot: bool,
 }
 
-/// The rail's rows, in tree order. A child that ended is left out and counted in the "ended" row
-/// that closes its parent's children, unless one of its descendants has not ended: that one
-/// would be hidden with it. Those behind an open row follow it, in tree order.
+/// The rail's rows, in tree order. An agent that ended is left out, unless one of its
+/// descendants has not ended: that one would be hidden with it. An agent below the root that
+/// holds live agents of its own has a fold, as a review has: the rows behind an open one follow
+/// it, in tree order.
 fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
     fn children<'a, 'b>(
         nodes: &'b [Node<'a>],
@@ -7181,42 +9013,31 @@ fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
         }
     }
     fn walk(nodes: &[Node], open: &HashSet<String>, parent: &str, rows: &mut Vec<RailRow>) {
-        let mut gathered: Vec<&str> = Vec::new();
         for child in children(nodes, parent) {
-            if child.pilot {
-                let mut behind = Vec::new();
-                descendants(nodes, child.id, &mut behind);
-                let open = open.contains(&review_key(child.id));
-                rows.push(RailRow::Review {
-                    pilot: child.id.to_owned(),
-                    count: behind.len(),
-                    open,
-                });
-                if open {
-                    rows.extend(behind.into_iter().map(|id| RailRow::Agent(id.to_owned())));
-                }
+            if child.ended && all_ended(nodes, child.id) {
                 continue;
             }
-            if child.ended && all_ended(nodes, child.id) {
-                gathered.push(child.id);
-                descendants(nodes, child.id, &mut gathered);
+            let mut behind = Vec::new();
+            if child.pilot {
+                let mut ids = Vec::new();
+                descendants(nodes, child.id, &mut ids);
+                behind.extend(ids.into_iter().map(|id| RailRow::Agent(id.to_owned())));
             } else {
-                rows.push(RailRow::Agent(child.id.to_owned()));
-                walk(nodes, open, child.id, rows);
+                walk(nodes, open, child.id, &mut behind);
             }
-        }
-        if gathered.is_empty() {
-            return;
-        }
-        let open = open.contains(parent);
-        rows.push(RailRow::Ended {
-            parent: parent.to_owned(),
-            count: gathered.len(),
-            open,
-        });
-        if open {
-            // `gathered` is already in tree order: each agent, then its own descendants.
-            rows.extend(gathered.into_iter().map(|id| RailRow::Agent(id.to_owned())));
+            if behind.is_empty() && !child.pilot {
+                rows.push(RailRow::Agent(child.id.to_owned()));
+                continue;
+            }
+            let open = open.contains(&fold_key(child.id));
+            rows.push(RailRow::Fold {
+                holder: child.id.to_owned(),
+                count: behind.len(),
+                open,
+            });
+            if open {
+                rows.extend(behind);
+            }
         }
     }
     let known: HashSet<&str> = nodes.iter().map(|n| n.id).collect();
@@ -7231,8 +9052,40 @@ fn rail_rows(nodes: &[Node], open: &HashSet<String>) -> Vec<RailRow> {
     rows
 }
 
+/// The element id of the Agents list, which scrolls within its height.
+pub const AGENTS_LIST: &str = "rail-agents-rows";
+
+/// The share of the window's height the Agents list takes at most.
+pub const AGENTS_SHARE: f32 = 0.5;
+
 /// The height of a child's row in the rail, which the lines that tie it to its parent run over.
-const RAIL_ROW: f32 = 44.;
+pub(crate) const RAIL_ROW: f32 = 44.;
+
+/// The height of a one-line row of the rail's lists: a subscription.
+pub const RAIL_LINE: f32 = 28.;
+
+/// The most a list of the rail is tall (Subscriptions, Exceptions, Write access), about six
+/// lines, past which it scrolls inside: the sections under it stay in sight (#1640).
+pub const RAIL_LIST_MAX: f32 = 6. * RAIL_LINE;
+
+/// The side of a row's status icon, which sits first on the row's first line.
+const MARK: f32 = 16.;
+/// The side of a machine's icon on the row of a launch on another machine.
+const REMOTE_MARK: f32 = 13.;
+/// The height of a row's first line, which holds its icon.
+pub(crate) const FIRST_LINE: f32 = 20.;
+/// The height of a row's second line, in the mono face at 11 pixels.
+const SECOND_LINE: f32 = 15.;
+
+/// Where a row of the rail at `depth` puts its status icon, the one place the lines that tie the
+/// rows read it from (#1641): the middle of the icon from the row's left, and from the row's top,
+/// on its first line, the lines being centred in the row; `second` is how much of a second line
+/// it shows (0 to 1, as one unfolds or folds away).
+fn mark_at(depth: u64, second: f32) -> (f32, f32) {
+    let x = f32::from(space::LG) * depth as f32 + f32::from(space::SM) + MARK / 2.;
+    let y = (RAIL_ROW - FIRST_LINE - SECOND_LINE * second) / 2. + FIRST_LINE / 2.;
+    (x, y)
+}
 
 /// The column of a row's context gauge, the same on every row so that the gauges line up.
 const GAUGE: Pixels = px(64.);
@@ -7240,14 +9093,19 @@ const GAUGE: Pixels = px(64.);
 /// The lines the rail draws on a row to tie the children to their parent: a child turns right
 /// into its row from the line that comes down from its parent, and that line goes on below the
 /// turn while the parent has another child under this one, past every row between them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Lines {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Lines {
     /// This row is its parent's first child listed: its line starts at the parent's row.
     first: bool,
     /// This row is a child and its parent has another child below it: the line goes on.
     below: bool,
     /// The levels (the depth of the children each ties) whose line goes on past this row.
     through: Vec<u64>,
+    /// How much of a second line its parent's row shows (0 to 1), which moves the parent's icon
+    /// up with its first line (#1641).
+    parent_second_line: f32,
+    /// The side of its parent's drawn icon, whose bottom its line leaves from.
+    parent_glyph: f32,
 }
 
 /// The lines of each row of the rail, in order: `rows` holds, for each row, the parent and the
@@ -7283,65 +9141,145 @@ fn rail_lines(rows: &[Option<(&str, u64)>]) -> Vec<Lines> {
         .collect()
 }
 
-/// The lines a row carries, from `x` of its left: the turn into a child's row at its vertical
-/// middle (`middle`, from the row's top), the line below it, and those that go on past it.
-fn rail_tie(
-    id: &str,
-    lines: &Lines,
-    turn: Option<u64>,
-    middle: f32,
-    height: Option<Pixels>,
-    color: gpui_kit::Hsla,
-) -> Stateful<Div> {
-    let line = |x: f32| div().absolute().left(px(x)).w(px(1.)).bg(color);
-    let x = |level: u64| f32::from(space::LG) * level as f32 - 10.;
+/// How a child's row is tied to its parent: how much of a second line it shows (0 to 1, which
+/// moves its icon up with its first line) and the side of its icon's drawn shape, which its turn
+/// ends against.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turn {
+    pub second: f32,
+    pub glyph: f32,
+}
+
+/// Where the kit's connector runs on the rail's rows (#1641): each level's line under the
+/// middle of its parent's icon, the turn ending against the left side of the child's drawn icon
+/// (`glyph` wide), and a first child's line leaving from under its parent's drawn icon a row up.
+fn tie_at(lines: &Lines, glyph: f32, p: Palette) -> TieAt {
+    let (centre, _) = mark_at(0, 0.);
+    let from = match lines.first {
+        true => RAIL_ROW - mark_at(0, lines.parent_second_line).1 - lines.parent_glyph / 2.,
+        false => 0.,
+    };
+    TieAt {
+        indent: f32::from(space::LG),
+        // A line of one pixel, centred on the icon.
+        line: centre - 0.5,
+        into: centre - glyph / 2.,
+        from,
+        ink: Some(p.line2),
+    }
+}
+
+/// The levels whose line goes on past a row, as the kit's connector reads them: one entry for
+/// each level from the first, up to `levels`.
+fn through_of(lines: &Lines, levels: u64) -> Vec<bool> {
+    (1..=levels)
+        .map(|level| lines.through.contains(&level))
+        .collect()
+}
+
+/// A row of the rail at `depth`, indented and tied to its parent by the lines `tie` says, which
+/// come in over the row's own entrance: the one place a child's branch is drawn, through the
+/// kit's connector, whether the row is an agent of the tree, a session its pilot leads or its
+/// launch on another machine. A row that is no child (`child` `None`) carries only the lines that
+/// go on past it. The lines are drawn over the row, so that a chosen row's fill does not hide
+/// the end of its turn.
+pub(crate) fn tied(
+    key: &str,
+    depth: u64,
+    child: Option<Turn>,
+    tie: &Lines,
+    p: Palette,
+    row: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let id = ElementId::Name(key.to_owned().into());
+    let lines = match child {
+        Some(turn) => {
+            let kit = Tie {
+                through: through_of(tie, depth.saturating_sub(1)),
+                last: !tie.below,
+            };
+            let at = tie_at(tie, turn.glyph, p);
+            // The bottom of the turn is a line of one pixel, centred on the icon's middle.
+            let first_line = mark_at(depth, turn.second).1 + 0.5;
+            Some(tree_tie_at(id, &kit, first_line, 1., &at, cx).into_any_element())
+        }
+        None if !tie.through.is_empty() => {
+            let levels = tie.through.iter().copied().max().unwrap_or_default();
+            let at = tie_at(tie, MARK, p);
+            Some(tree_through(id, &through_of(tie, levels), &at, cx).into_any_element())
+        }
+        None => None,
+    };
     div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .map(|d| match height {
-            Some(height) => d.h(height),
-            None => d.bottom_0(),
-        })
-        .id(ElementId::Name(format!("tie-{id}").into()))
-        .children(lines.through.iter().map(|&level| {
-            line(x(level))
-                .id(ElementId::Name(
-                    format!("elbow-through-{id}-{level}").into(),
-                ))
-                .top_0()
-                .map(|d| match height {
-                    Some(height) => d.h(height),
-                    None => d.bottom_0(),
-                })
-                .test_support()
-        }))
-        .children(turn.map(|level| {
-            let top = if lines.first { -6. } else { 0. };
-            div()
-                .id(ElementId::Name(format!("elbow-turn-{id}").into()))
-                .absolute()
-                .left(px(x(level)))
-                .top(px(top))
-                .w(px(9.))
-                .h(px(middle - top))
-                .border_l_1()
-                .border_b_1()
-                .border_color(color)
-                .rounded_bl(px(6.))
-                .test_support()
-        }))
-        .children(turn.filter(|_| lines.below).map(|level| {
-            line(x(level))
-                .id(ElementId::Name(format!("elbow-below-{id}").into()))
-                .top(px(middle))
-                .bottom_0()
-                .test_support()
+        .relative()
+        .flex()
+        .items_center()
+        .pl(space::LG * depth as f32)
+        .child(row)
+        .children(lines.map(|lines| {
+            div().absolute().top_0().left_0().w_full().child(enter(
+                ElementId::Name(format!("elbow-{key}").into()),
+                0,
+                div().relative().w_full().h(px(RAIL_ROW)).child(lines),
+            ))
         }))
 }
 
+/// The column of a row's status icon, first on its first line, where [`mark_at`] says it is.
+pub(crate) fn mark_column(mark: impl IntoElement) -> Div {
+    div()
+        .size(px(MARK))
+        .mr(space::SM)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+}
+
+/// A row's second line, under its name, past the icon's column.
+pub(crate) fn second_line_column(line: impl IntoElement) -> Div {
+    div()
+        .pl(space::LG + space::SM)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(line)
+}
+
+/// Whether a root's row says, on a second line, what it waits for between turns.
+fn says_what_it_waits_for(agent: &RailAgent) -> bool {
+    agent.waits_on_subscription || agent.compacting || agent.out_of_quota.is_some()
+}
+
 /// Whether a review still runs, from its pilot's facts.
+/// What an agent's row says under its name (#1537): the question it asks its launcher while it
+/// waits on it; else, for a one-shot, its model and effort then what it does; for a lasting launch,
+/// its place then what it does.
+pub fn second_line(agent: &RailAgent) -> String {
+    if let Some(asks) = &agent.asks {
+        return format!("asks: {asks}");
+    }
+    let first = match agent.lasting {
+        true => agent.place.clone().unwrap_or_else(|| "main".to_owned()),
+        false => agent.model_effort.clone(),
+    };
+    match (first.as_str(), agent.doing.as_str()) {
+        (first, "") => first.to_owned(),
+        ("", doing) => doing.to_owned(),
+        (first, doing) => format!("{first} · {doing}"),
+    }
+}
+
+/// Whether a row's fold is open until the user folds or unfolds it: a review's while it runs, and
+/// a one-shot child's; a lasting launch's own launches are folded (#1537).
+fn opens_by_default(lasting: bool, facts: &serde_json::Value) -> bool {
+    match facts["review"]["kind"] == "pilot" {
+        true => review_runs(facts),
+        false => !lasting,
+    }
+}
+
 fn review_runs(facts: &serde_json::Value) -> bool {
     !matches!(facts["review"]["state"].as_str(), Some("done" | "failed"))
 }
@@ -7454,14 +9392,22 @@ pub struct SessionRail {
     page: WeakEntity<SessionPage>,
     agents: Vec<RailAgent>,
     marks: HashMap<String, Entity<StateIcon>>,
-    /// The parents whose "ended" row is open: kept while the window shows the session.
-    open_ended: HashSet<String>,
-    /// How far each "ended" row's children, and each review's, are unfolded: they stay drawn
-    /// until a fold ends.
+    /// How far each fold of a row is unfolded (a review's, a launch's): what is under it stays
+    /// drawn until a fold ends.
     ended_folds: HashMap<String, EndedFold>,
-    /// The reviews the user folded or unfolded by hand, by their pilot; the others are open while
-    /// they run and folded once they ended.
+    /// The rows the user folded or unfolded by hand, by their agent; the others are as they come:
+    /// a review open while it runs and folded once it ended, a launch's own launches folded.
     review_choice: HashMap<String, bool>,
+    /// The agents that came into the tree since it was first read: their rows unfold on the next
+    /// frame (#1537).
+    arriving: HashSet<String>,
+    /// The rows that came, drawn folded until a frame has passed.
+    coming: HashSet<String>,
+    /// When each agent that ended while its row was drawn ended: its row folds away over
+    /// [`PANEL`], then leaves the panel, which shows no ended agent (#1537).
+    leaving: HashMap<String, std::time::Instant>,
+    /// How far the Agents list is scrolled within its height.
+    agents_scroll: ScrollHandle,
     /// How far the bar of each agent's gauge is filled, following the use.
     gauges: HashMap<String, Motion>,
     /// How many task runs each agent last had going: its row says it while the count folds away.
@@ -7469,6 +9415,12 @@ pub struct SessionRail {
     /// The sessions and children started on other machines the rail has drawn: one that is gone
     /// from the tree's launches folds away with its last words.
     remote_seen: HashMap<String, crate::model::RemoteAgent>,
+    /// When each of them left the tree's launches: its row is folding away, and is forgotten,
+    /// with the lines it was in, once it has folded.
+    remote_left: HashMap<String, std::time::Instant>,
+    /// The sessions the session leads: a row each among its Agents, but for those launched on
+    /// another machine, whose row is their launch's.
+    led: crate::leads::LedRows,
     selected: String,
     workspace: Option<String>,
     project: String,
@@ -7478,6 +9430,10 @@ pub struct SessionRail {
     place_known: bool,
     /// The "⋯" menu of the WORKSPACE section.
     menu: Entity<Menu>,
+    /// The Agents and Workspace sections are open under their headings, as the user left them:
+    /// open at first (#1690).
+    agents_open: bool,
+    workspace_open: bool,
     /// A ticket is linked to the place (or its tracker is being read), as the menu says.
     linked: bool,
     /// The place is a workspace, which the menu can remove.
@@ -7490,6 +9446,8 @@ pub struct SessionRail {
     commands: Entity<CommandList>,
     /// What the agents of the session's tree wait for outside Flottille.
     subscriptions: Entity<SubscriptionList>,
+    /// The browsers its agents drive (#1691).
+    browsers: Entity<BrowserList>,
     /// The leaves that let the session write to another, or another to write to it.
     leaves: Entity<LeaveList>,
     /// The rules of the gate the user lifted for the session.
@@ -7542,6 +9500,7 @@ impl SessionRail {
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
+        let browsers = cx.new(|_| BrowserList::new(page.clone()));
         let leaves = cx.new(|_| LeaveList::new(page.clone(), root.clone()));
         let exceptions = cx.new(|_| ExceptionList::new(page.clone(), root.clone()));
         let waiting = cx.new(|cx| Waiting::new(page.clone(), cx));
@@ -7549,18 +9508,24 @@ impl SessionRail {
             page,
             commands,
             subscriptions,
+            browsers,
             leaves,
             exceptions,
             waiting,
             scroll: ScrollHandle::new(),
             agents: Vec::new(),
             marks: HashMap::new(),
-            open_ended: HashSet::new(),
+            arriving: HashSet::new(),
+            coming: HashSet::new(),
+            leaving: HashMap::new(),
+            agents_scroll: ScrollHandle::new(),
             ended_folds: HashMap::new(),
             review_choice: HashMap::new(),
             gauges: HashMap::new(),
             last_runs: HashMap::new(),
             remote_seen: HashMap::new(),
+            remote_left: HashMap::new(),
+            led: crate::leads::LedRows::default(),
             menu,
             linked: false,
             removable,
@@ -7571,6 +9536,8 @@ impl SessionRail {
             project: opened.project.clone(),
             place: None,
             place_known: false,
+            agents_open: true,
+            workspace_open: true,
             ticket_field: None,
             linking: false,
             ticket_error: None,
@@ -7582,6 +9549,33 @@ impl SessionRail {
             removed: false,
             renders: 0,
         }
+    }
+
+    /// The session it stood in for started: its root is `root` now.
+    fn started(&mut self, root: String, cx: &mut Context<Self>) {
+        // The sections keep the folds the user left them in (#1690).
+        let open = (
+            self.commands.read(cx).open,
+            self.leaves.read(cx).open,
+            self.exceptions.read(cx).open,
+        );
+        self.commands = cx.new(|_| {
+            let mut list = CommandList::new(self.page.clone()).of_agent(root.clone());
+            list.open = open.0;
+            list
+        });
+        self.leaves = cx.new(|_| {
+            let mut list = LeaveList::new(self.page.clone(), root.clone());
+            list.open = open.1;
+            list
+        });
+        self.exceptions = cx.new(|_| {
+            let mut list = ExceptionList::new(self.page.clone(), root.clone());
+            list.open = open.2;
+            list
+        });
+        self.selected = root;
+        cx.notify();
     }
 
     /// Who started the session, as the daemon says now: the agent's menu offers Detach from it
@@ -7710,27 +9704,25 @@ impl SessionRail {
         self.rows_among(&self.open_keys())
     }
 
-    /// Whether a review's row is unfolded: as the user left it, else while the review runs.
+    /// Whether a row's fold is open: as the user left it, else a review while it runs, and a
+    /// launch's own launches folded.
     fn review_open(&self, pilot: &RailAgent) -> bool {
         self.review_choice
             .get(&pilot.id)
             .copied()
-            .unwrap_or_else(|| review_runs(&pilot.extensions))
+            .unwrap_or_else(|| opens_by_default(pilot.lasting, &pilot.extensions))
     }
 
-    /// The keys of the rows that are unfolded: the "ended" rows' parents and the reviews'.
+    /// The keys of the folds that are open.
     fn open_keys(&self) -> HashSet<String> {
-        let mut open = self.open_ended.clone();
-        open.extend(
-            self.agents
-                .iter()
-                .filter(|a| a.extensions["review"]["kind"] == "pilot" && self.review_open(a))
-                .map(|a| review_key(&a.id)),
-        );
-        open
+        self.agents
+            .iter()
+            .filter(|a| self.review_open(a))
+            .map(|a| fold_key(&a.id))
+            .collect()
     }
 
-    /// Folds or unfolds a review's row, over [`PANEL`], and keeps what the user chose.
+    /// Folds or unfolds a row's fold, over [`PANEL`], and keeps what the user chose.
     pub fn toggle_review(&mut self, pilot: &str, cx: &mut Context<Self>) {
         let Some(agent) = self.agents.iter().find(|a| a.id == pilot) else {
             return;
@@ -7740,13 +9732,28 @@ impl SessionRail {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         self.ended_folds
-            .entry(review_key(pilot))
+            .entry(fold_key(pilot))
             .or_insert_with(|| EndedFold::at(!open))
             .animate(open, now, reduce);
+        self.sync_marks(cx);
         cx.notify();
     }
 
-    /// [`SessionRail::rows`] with the "ended" rows of `open` unfolded.
+    /// The children this tree started on other machines that the rail draws in the tree, under
+    /// the agent that started them, as a child of this machine: the live ones and those folding
+    /// away, in the order of their keys.
+    fn remote_children(&self) -> impl Iterator<Item = &crate::model::RemoteAgent> {
+        let mut children: Vec<_> = self
+            .remote_seen
+            .values()
+            .filter(|found| found.kind != "led" && self.agents.iter().any(|a| a.id == found.caller))
+            .collect();
+        children.sort_by(|a, b| a.key.cmp(&b.key));
+        children.into_iter()
+    }
+
+    /// [`SessionRail::rows`] with the folds of `open` unfolded. An agent whose row folds away
+    /// keeps it until the fold ends.
     fn rows_among(&self, open: &HashSet<String>) -> Vec<RailRow> {
         let nodes: Vec<Node> = self
             .agents
@@ -7754,28 +9761,17 @@ impl SessionRail {
             .map(|a| Node {
                 id: &a.id,
                 parent: a.parent.as_deref(),
-                ended: a.ended,
+                ended: a.ended && !self.leaving.contains_key(&a.id),
                 pilot: a.extensions["review"]["kind"] == "pilot",
             })
+            .chain(self.remote_children().map(|remote| Node {
+                id: &remote.key,
+                parent: Some(&remote.caller),
+                ended: false,
+                pilot: false,
+            }))
             .collect();
         rail_rows(&nodes, open)
-    }
-
-    /// Opens or folds the row that gathers the ended children of `parent`; they come and go over
-    /// [`PANEL`].
-    pub fn toggle_ended(&mut self, parent: &str, cx: &mut Context<Self>) {
-        let open = !self.open_ended.remove(parent);
-        if open {
-            self.open_ended.insert(parent.to_owned());
-        }
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let fold = self
-            .ended_folds
-            .entry(parent.to_owned())
-            .or_insert_with(EndedFold::new);
-        fold.animate(open, now, reduce);
-        cx.notify();
     }
 
     /// The Workspace section's "⋯" menu.
@@ -7787,15 +9783,26 @@ impl SessionRail {
         self.place.as_ref()
     }
 
+    /// The state the mark of `agent`'s row in the Agents list is drawn with.
+    pub fn mark_of(&self, agent: &str, cx: &App) -> Option<AgentState> {
+        let icon = self.marks.get(agent)?;
+        Some(icon.read(cx).status().read(cx).state())
+    }
+
+    /// How far the Agents list can scroll within its height: zero when it holds all its rows.
+    pub fn agents_overflow(&self) -> f32 {
+        f32::from(self.agents_scroll.max_offset().y)
+    }
+
     /// How far the rail is scrolled, in pixels from its top.
     pub fn scrolled(&self) -> Pixels {
         -self.scroll.offset().y
     }
 
     /// Lights the card of request `number`, in sight at the rail's bottom.
-    pub fn reveal(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.waiting
-            .update(cx, |waiting, cx| waiting.point_at(number, cx));
+            .update(cx, |waiting, cx| waiting.point_at(key, cx));
     }
 
     pub fn renders(&self) -> usize {
@@ -7807,21 +9814,45 @@ impl SessionRail {
             return;
         }
         for agent in &agents {
-            self.marks.entry(agent.id.clone()).or_insert_with(|| {
-                let status = agent.status.clone();
-                cx.new(|cx| StateIcon::new(status, cx))
-            });
+            if self.marks.contains_key(&agent.id) {
+                continue;
+            }
+            // Its mark is the rail's own: a folded row says what it hides. It follows the agent's
+            // state as it changes.
+            let state = agent.status.read(cx).state();
+            let shown = cx.new(|_| Status::new(state));
+            cx.observe(&agent.status, |rail, _, cx| rail.sync_marks(cx))
+                .detach();
+            self.marks
+                .insert(agent.id.clone(), cx.new(|cx| StateIcon::new(shown, cx)));
         }
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
         // The gauges of the agents that left the rail go with them.
         self.gauges
             .retain(|id, _| agents.iter().any(|agent| &agent.id == id));
+        // An agent that comes unfolds its row; one that ends folds its row away (#1537). The
+        // first tree read is simply there.
+        if !self.agents.is_empty() {
+            for agent in &agents {
+                match self.agents.iter().find(|before| before.id == agent.id) {
+                    None if !agent.ended => {
+                        self.arriving.insert(agent.id.clone());
+                    }
+                    Some(before) if agent.ended && !before.ended => {
+                        self.leaving.insert(agent.id.clone(), now);
+                    }
+                    _ => {}
+                }
+            }
+        }
         // So do a review's fold and the choice the user made of it.
         let here = |id: &str| agents.iter().any(|agent| agent.id == id);
+        self.leaving.retain(|id, _| here(id));
+        self.arriving.retain(|id| here(id));
         self.review_choice.retain(|id, _| here(id));
         for gone in self.agents.iter().filter(|agent| !here(&agent.id)) {
-            self.ended_folds.remove(&review_key(&gone.id));
+            self.ended_folds.remove(&fold_key(&gone.id));
         }
         for agent in &agents {
             let fill = agent.context.unwrap_or(0) as f32;
@@ -7866,12 +9897,48 @@ impl SessionRail {
             let open = self.review_open(&self.agents[at]);
             let fold = self
                 .ended_folds
-                .entry(review_key(&id))
+                .entry(fold_key(&id))
                 .or_insert_with(|| EndedFold::at(was.map_or(open, |(open, _)| open)));
             if was.is_some_and(|(was, _)| was != open) {
                 fold.animate(open, now, reduce);
             }
         }
+        self.sync_marks(cx);
+        cx.notify();
+    }
+
+    /// Draws each row's mark: its agent's state, or, while its row is folded, the most urgent
+    /// mark of what it hides when that one is more urgent. It cross-fades as it changes.
+    fn sync_marks(&mut self, cx: &mut Context<Self>) {
+        let folded: HashSet<String> = self
+            .rows_among(&self.open_keys())
+            .into_iter()
+            .filter_map(|row| match row {
+                RailRow::Fold {
+                    holder,
+                    open: false,
+                    ..
+                } => Some(holder),
+                _ => None,
+            })
+            .collect();
+        for agent in &self.agents {
+            let own = agent.status.read(cx).state();
+            let shown = match agent.attention.filter(|_| folded.contains(&agent.id)) {
+                Some(held) if AgentState::strongest_held([own, held]) == Some(held) => held,
+                _ => own,
+            };
+            if let Some(mark) = self.marks.get(&agent.id) {
+                let status = mark.read(cx).status().clone();
+                if status.read(cx).state() != shown {
+                    status.update(cx, |status, cx| status.set(shown, cx));
+                }
+            }
+        }
+    }
+
+    fn set_led(&mut self, lines: Vec<crate::leads::LedLine>, cx: &mut Context<Self>) {
+        self.led.set(lines, cx);
         cx.notify();
     }
 
@@ -7931,26 +9998,88 @@ impl SessionRail {
     }
 }
 
+/// The ink the words of a launch's row take while they ask: that of the mark of what it waits
+/// for, and, when nothing here names it, that of its own mark, which says the user is needed
+/// there (`server · needs you`); else the muted one.
+fn launch_ink(p: &Palette, asked: Option<AgentState>, mark: AgentState) -> gpui_kit::Hsla {
+    asked
+        .or((mark == AgentState::NeedsYou).then_some(mark))
+        .map_or(p.faint, |state| state.colors(p).0)
+}
+
 /// The row of a session or a child this tree started on another machine, in the rail's Agents:
 /// its machine's icon in its colour, its title, and the machine and its state. A click brings
 /// that machine in front on it. It unfolds as it comes and folds away as it goes, and fades while
-/// its machine is off.
+/// its machine is off. A session it leads says there too what it waits for, in place of its state,
+/// and its failing pull request (`led`), as the row of one of this machine does, and sits under
+/// its pilot as its child does, indented and joined by its branch line (`branch`).
 fn remote_row(
     remote: &crate::model::RemoteAgent,
     present: bool,
-    shell: Option<WeakEntity<Shell>>,
+    led: Option<crate::leads::Facts>,
+    branch: Option<(&Lines, u64)>,
+    (shell, page): (Option<WeakEntity<Shell>>, WeakEntity<SessionPage>),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let p = palette(cx);
     let id = format!("rail-remote-{}", remote.agent);
     let off = fade(format!("{id}-off"), remote.offline, HOVER, window, cx);
-    let (machine, agent) = (remote.machine.clone(), remote.agent.clone());
+    let (waits, ink) = match led {
+        Some(led) => (led.waits, led.ink),
+        None => (None, None),
+    };
+    // Its words take the ink of the mark of what it waits for, and give it back as it ends.
+    let asks = waits.is_some() || remote.mark == AgentState::NeedsYou;
+    let asking = fade(format!("{id}-asks"), asks, HOVER, window, cx);
+    let ink = launch_ink(&p, ink, remote.mark);
+    let said = SharedString::from(format!(
+        "{} · {}",
+        remote.machine,
+        waits.as_deref().unwrap_or(&remote.state)
+    ));
+    let said_id = match waits {
+        Some(_) => crate::leads::led_waits_id(&remote.key),
+        None => ElementId::Name(format!("{id}-state").into()),
+    };
+    let shown = changed(
+        &ElementId::Name(format!("{id}-said").into()),
+        &said,
+        window,
+        cx,
+    );
+    let words = tipped_when_cut(
+        div()
+            .id(ElementId::Name(format!("{id}-words").into()))
+            .mono(11.)
+            .text_color(mix(p.faint, ink, asking))
+            .text_ellipsis()
+            .overflow_hidden()
+            .opacity(shown)
+            .child(said.clone()),
+        said.clone(),
+        window,
+        cx,
+    );
+    let state = div()
+        .id(said_id)
+        .aria_label(said)
+        .child(words)
+        .test_support();
+    // One launched here by an agent of another machine is read here.
+    let machine = (!remote.here).then(|| remote.machine.clone());
+    let launch = Launch {
+        key: remote.key.clone(),
+        agent: remote.agent.clone(),
+        launcher: remote.caller.clone(),
+        title: remote.title.clone(),
+        lasting: remote.kind != "child",
+    };
     let mark = crate::machines::mark(
         format!("{id}-mark"),
         &remote.icon,
         &remote.colour,
-        13.,
+        REMOTE_MARK,
         window,
         cx,
     );
@@ -7968,43 +10097,38 @@ fn remote_row(
         .cursor_pointer()
         .child(
             div()
-                .w(px(16.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .child(mark),
-        )
-        .child(
-            div()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
+                // Its icon on the first line, where its turn meets it (#1641); each line clips
+                // its own words, and the icon's pulse is not clipped.
                 .child(
                     div()
-                        .medium()
-                        .text_size(px(13.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(remote.title.clone())),
+                        .h(px(FIRST_LINE))
+                        .flex()
+                        .items_center()
+                        .child(mark_column(mark))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .medium()
+                                .text_size(px(13.))
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(SharedString::from(remote.title.clone())),
+                        ),
                 )
-                .child(
-                    div()
-                        .mono(11.)
-                        .text_color(p.faint)
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(format!(
-                            "{} · {}",
-                            remote.machine, remote.state
-                        ))),
-                ),
+                .child(second_line_column(state)),
         )
-        .on_click(move |_, window, cx| {
-            if let Some(shell) = &shell {
+        // It opens in its launcher's page, as an agent of its tree does, read on its machine
+        // (#1537).
+        .on_click(move |_, _, cx| {
+            if let (Some(shell), Some(page)) = (&shell, page.upgrade()) {
+                let (machine, launch) = (machine.clone(), launch.clone());
                 shell
                     .update(cx, |shell, cx| {
-                        shell.open_elsewhere(machine.clone(), agent.clone(), window, cx)
+                        shell.show_launch(&page, machine, launch, cx)
                     })
                     .ok();
             }
@@ -8015,8 +10139,20 @@ fn remote_row(
             "{} on {}",
             remote.title, remote.machine
         )))
+        .when(branch.is_some(), |d| d.flex_1().min_w_0())
         .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
         .test_support();
+    let named = match branch {
+        Some((tie, depth)) => {
+            // A machine's icon is drawn at 13 px, below.
+            let turn = Turn {
+                second: 1.,
+                glyph: REMOTE_MARK,
+            };
+            tied(&remote.key, depth, Some(turn), tie, p, named, cx).into_any_element()
+        }
+        None => named.into_any_element(),
+    };
     presence(
         ElementId::Name(format!("{id}-block").into()),
         present,
@@ -8028,9 +10164,73 @@ fn remote_row(
 impl Render for SessionRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::shown_once_drawn("panel", window, cx);
         let p = palette(cx);
-        // A folding "ended" row still has its children until the fold ends.
+        // The sessions and children this tree started on other machines. A child among them that
+        // reported has ended: it leaves the panel, as one of this machine (#1537).
+        let remote = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).remote(cx))
+            .unwrap_or_default();
         let now = cx.background_executor().now();
+        // The live sessions and children this tree started on other machines: a row each, with
+        // its machine's icon. One that is gone, or ended among its parent's, folds away with its
+        // words, and is forgotten, with the lines it was in, once it has.
+        let live: Vec<&crate::model::RemoteAgent> = remote.iter().collect();
+        // One that comes unfolds its row into the panel (#1537); the first frame of the rail
+        // draws what it holds as it is.
+        for found in &live {
+            let new = self
+                .remote_seen
+                .insert(found.key.clone(), (*found).clone())
+                .is_none();
+            if new && self.renders > 1 {
+                self.arriving.insert(found.key.clone());
+            }
+            self.remote_left.remove(&found.key);
+        }
+        let reduce = cx.reduce_motion();
+        let gone: Vec<String> = self
+            .remote_seen
+            .keys()
+            .filter(|key| !live.iter().any(|found| &found.key == *key))
+            .cloned()
+            .collect();
+        for key in gone {
+            let left = *self.remote_left.entry(key.clone()).or_insert(now);
+            if reduce || now.saturating_duration_since(left) >= PANEL {
+                self.remote_seen.remove(&key);
+                self.remote_left.remove(&key);
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        // An agent that ended keeps its row while it folds away, then leaves the panel.
+        let left: Vec<String> = self
+            .leaving
+            .iter()
+            .filter(|(_, at)| reduce || now.saturating_duration_since(**at) >= PANEL)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in left {
+            self.leaving.remove(&id);
+        }
+        if !self.leaving.is_empty() {
+            window.request_animation_frame();
+        }
+        // An agent that came unfolds its row: drawn folded until the frame that drew it so has
+        // passed, however many times the rail is built meanwhile, then unfolding from nothing.
+        for id in std::mem::take(&mut self.arriving) {
+            if self.coming.insert(id.clone()) {
+                cx.on_next_frame(window, move |rail, _, cx| {
+                    rail.coming.remove(&id);
+                    cx.notify();
+                });
+            }
+        }
+        let arriving = self.coming.clone();
+        // A folding row still has what is under it until the fold ends.
         let open_now = self.open_keys();
         let mut drawn_open = open_now.clone();
         for (parent, fold) in &mut self.ended_folds {
@@ -8057,37 +10257,107 @@ impl Render for SessionRail {
                 )
         });
         let listed = self.rows_among(&drawn_open);
+        // The sessions it leads come last, as its children: those of this machine, then the
+        // launches on other machines of the sessions it leads, then what its tree launched
+        // there that no agent of the tree started.
+        let in_tree: Vec<crate::model::RemoteAgent> = self.remote_children().cloned().collect();
+        let mut seen: Vec<_> = self
+            .remote_seen
+            .values()
+            .filter(|found| !in_tree.iter().any(|tree| tree.key == found.key))
+            .cloned()
+            .collect();
+        seen.sort_by(|a, b| (a.kind != "led", &a.key).cmp(&(b.kind != "led", &b.key)));
+        // A led session its tree holds is a row of that tree; one launched on another machine is
+        // its launch's row.
+        let held: HashMap<String, ()> = self
+            .remote_seen
+            .keys()
+            .chain(self.agents.iter().map(|a| &a.id))
+            .map(|key| (key.clone(), ()))
+            .collect();
+        self.led.sync(&held, cx);
         // The lines that tie each child to its parent, from the order the rows are drawn in.
-        let keys: Vec<String> = listed
+        let mut keys: Vec<String> = listed
             .iter()
             .map(|row| match row {
-                RailRow::Agent(id) => id.clone(),
-                RailRow::Ended { parent, .. } => format!("ended-{parent}"),
-                RailRow::Review { pilot, .. } => pilot.clone(),
+                RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => id.clone(),
             })
             .collect();
-        let tied: Vec<Option<(&str, u64)>> = listed
+        let pilot = self.agents.iter().find(|a| a.depth == 0).map(|a| &a.id);
+        let mut parents: Vec<Option<(&str, u64)>> = listed
             .iter()
             .map(|row| match row {
-                RailRow::Agent(id) | RailRow::Review { pilot: id, .. } => self
+                RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => self
                     .agents
                     .iter()
                     .find(|a| &a.id == id)
                     .and_then(|a| (a.depth > 0).then_some((a.parent.as_deref()?, a.depth))),
-                RailRow::Ended { .. } => None,
             })
             .collect();
-        let lines: HashMap<String, Lines> = keys.into_iter().zip(rail_lines(&tied)).collect();
+        // A child of another machine is a child of its caller, one level under it.
+        for (row, parent) in listed.iter().zip(&mut parents) {
+            if let (RailRow::Agent(id), None) = (row, &*parent)
+                && let Some(found) = in_tree.iter().find(|found| &found.key == id)
+            {
+                *parent = self
+                    .agents
+                    .iter()
+                    .find(|a| a.id == found.caller)
+                    .map(|caller| (caller.id.as_str(), caller.depth + 1));
+            }
+        }
+        for key in self.led.keys().chain(
+            seen.iter()
+                .filter(|found| found.kind == "led")
+                .map(|found| found.key.as_str()),
+        ) {
+            keys.push(key.to_owned());
+            parents.push(pilot.map(|pilot| (pilot.as_str(), 1)));
+        }
+        // A parent's icon is on the first of its two lines; the root's second line, what it
+        // waits for, unfolds and folds away, and its icon moves with it.
+        let root_second = self
+            .agents
+            .iter()
+            .find(|a| a.depth == 0)
+            .map_or(0., |root| {
+                let id = format!("rail-waiting-{}-lines", root.id);
+                fade(id, says_what_it_waits_for(root), PANEL, window, cx)
+            });
+        let second_line_of = |parent: &str| match self.agents.iter().find(|a| a.id == parent) {
+            Some(a) if a.depth == 0 => root_second,
+            _ => 1.,
+        };
+        // A parent's icon as drawn in this frame, swaps included. Every agent of the rail has
+        // its icon; a parent the rail does not list has none drawn, and no row of its own for a
+        // line to leave from.
+        let glyph_of = |id: &str| {
+            self.marks
+                .get(id)
+                .map_or(0., |mark| mark.read(cx).drawn(cx))
+        };
+        let lines: HashMap<String, Lines> = keys
+            .into_iter()
+            .zip(
+                rail_lines(&parents)
+                    .into_iter()
+                    .zip(&parents)
+                    .map(|(mut lines, parent)| {
+                        lines.parent_second_line =
+                            parent.map_or(0., |(parent, _)| second_line_of(parent));
+                        lines.parent_glyph = parent.map_or(MARK, |(parent, _)| glyph_of(parent));
+                        lines
+                    }),
+            )
+            .collect();
         let lines_of = |key: &str| lines.get(key).cloned().unwrap_or_default();
-        // The chevrons of the "ended" rows turn as their level folds.
+        // The chevrons of the rows that fold turn as what is under them folds.
         let turns: HashMap<String, f32> = listed
             .iter()
             .filter_map(|row| match row {
-                RailRow::Ended { parent, .. } => {
-                    Some((parent.clone(), format!("rail-ended-{parent}")))
-                }
-                RailRow::Review { pilot, .. } => {
-                    Some((review_key(pilot), format!("rail-review-{pilot}")))
+                RailRow::Fold { holder, .. } => {
+                    Some((fold_key(holder), format!("rail-review-{holder}")))
                 }
                 RailRow::Agent(_) => None,
             })
@@ -8141,6 +10411,30 @@ impl Render for SessionRail {
                 (agent.id.clone(), fade(id, on, PANEL, window, cx))
             })
             .collect();
+        let shell = self.page.upgrade().map(|page| page.read(cx).shell.clone());
+        // A child of another machine, live or among the ended, drawn one level under its caller
+        // with its branch line, as a child of this machine is.
+        let remote_child_row = |id: &str, window: &mut Window, cx: &mut App| {
+            let found = in_tree.iter().find(|found| found.key == id)?;
+            let depth = self
+                .agents
+                .iter()
+                .find(|a| a.id == found.caller)
+                .map_or(1, |a| a.depth + 1);
+            // One that ended and is not folding away in the tree is gathered as it is.
+            let here = (live.iter().any(|now| now.key == found.key)
+                || !self.remote_seen.contains_key(&found.key))
+                && !arriving.contains(&found.key);
+            Some(remote_row(
+                found,
+                here,
+                None,
+                Some((&lines_of(&found.key), depth)),
+                (shell.clone(), self.page.clone()),
+                window,
+                cx,
+            ))
+        };
         let rail = cx.entity().downgrade();
         // `fold` is `Some((open, turned))` on a review's row, which folds what is under it.
         let agent_row = |agent: &RailAgent,
@@ -8152,38 +10446,39 @@ impl Render for SessionRail {
             let page = self.page.clone();
             let target = agent.id.clone();
             let kid = agent.depth > 0;
-            let indent = space::LG * agent.depth as f32;
             let runs = agent.runs_on.clone();
             // The root has no name on screen: what it runs on says it, alone on its row.
             let top_id = match kid {
                 false => format!("rail-runs-on-{}", agent.id),
                 true => format!("rail-name-{}", agent.id),
             };
+            let review = agent.extensions["review"]["kind"] == "pilot";
             let (name, said) = match kid {
                 false => (runs, None),
-                true if fold.is_some() => {
-                    (agent.name.clone(), Some(review_said(&agent.extensions)))
-                }
+                true if review => (agent.name.clone(), Some(review_said(&agent.extensions))),
+                // A session it leads is named by its own title, as the sidebar would.
                 true => (
-                    agent.name.clone(),
-                    Some(match agent.doing.as_str() {
-                        "" => agent.model_effort.clone(),
-                        doing => format!("{} · {doing}", agent.model_effort),
-                    }),
+                    match agent.lasting {
+                        true => self
+                            .led
+                            .title_of(&agent.id)
+                            .unwrap_or(&agent.name)
+                            .to_owned(),
+                        false => agent.name.clone(),
+                    },
+                    Some(second_line(agent)),
                 ),
             };
-            let waiting_line =
-                (agent.waits_on_subscription || agent.compacting || agent.out_of_quota.is_some())
-                    .then(|| {
-                        SharedString::from(match wakes.get(&agent.id) {
-                            _ if agent.compacting => COMPACTING.to_owned(),
-                            _ if agent.out_of_quota.is_some() => {
-                                agent.out_of_quota.clone().unwrap_or_default()
-                            }
-                            Some(at) => format!("waiting: wake at {}", clock(*at)),
-                            None => agent.doing.clone(),
-                        })
-                    });
+            let waiting_line = says_what_it_waits_for(agent).then(|| {
+                SharedString::from(match wakes.get(&agent.id) {
+                    _ if agent.compacting => COMPACTING.to_owned(),
+                    _ if agent.out_of_quota.is_some() => {
+                        agent.out_of_quota.clone().unwrap_or_default()
+                    }
+                    Some(at) => format!("waiting: wake at {}", clock(*at)),
+                    None => agent.doing.clone(),
+                })
+            });
             // A child with task runs going says how many; a click opens it with its Runs section.
             let chip_t = counts.get(&agent.id).copied().unwrap_or_default();
             let runs_chip = (kid && chip_t > 0.).then(|| {
@@ -8305,91 +10600,110 @@ impl Render for SessionRail {
                 .cursor_pointer()
                 .child(
                     div()
-                        .id(ElementId::Name(format!("rail-mark-{}", agent.id).into()))
-                        .w(px(16.))
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .child(mark)
-                        .test_support(),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        // The gauge sits at the right of the first line, so that the second says
-                        // its words whole with all the row's width.
+                        // The icon sits on the first line, where the turn of a child meets it
+                        // (#1641), and the gauge at its right, so that the second line says its
+                        // words whole with all the row's width but the icon's column. Each line
+                        // clips its own words, and the icon's pulse is not clipped.
                         .child(
                             div()
+                                .h(px(FIRST_LINE))
                                 .flex()
                                 .items_center()
-                                .gap(space::XS)
-                                .child(tipped_when_cut(
+                                .child(
+                                    mark_column(mark)
+                                        .id(ElementId::Name(
+                                            format!("rail-mark-{}", agent.id).into(),
+                                        ))
+                                        .test_support(),
+                                )
+                                .child(
                                     div()
-                                        .id(ElementId::Name(top_id.into()))
-                                        .medium()
-                                        .text_size(px(13.))
-                                        .text_ellipsis()
-                                        .overflow_hidden()
-                                        .aria_label(SharedString::from(name.clone()))
                                         .flex_1()
                                         .min_w_0()
-                                        .child(SharedString::from(name.clone())),
-                                    SharedString::from(name),
-                                    window,
-                                    cx,
-                                ))
-                                .children(runs_chip)
-                                .child(
-                                    div().w(GAUGE).flex_none().flex().justify_end().child(gauge),
+                                        .flex()
+                                        .items_center()
+                                        .gap(space::XS)
+                                        .child(tipped_when_cut(
+                                            div()
+                                                .id(ElementId::Name(top_id.into()))
+                                                .medium()
+                                                .text_size(px(13.))
+                                                .text_ellipsis()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .aria_label(SharedString::from(name.clone()))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(SharedString::from(name.clone())),
+                                            SharedString::from(name),
+                                            window,
+                                            cx,
+                                        ))
+                                        .children(runs_chip)
+                                        .child(
+                                            div()
+                                                .w(GAUGE)
+                                                .flex_none()
+                                                .whitespace_nowrap()
+                                                .flex()
+                                                .justify_end()
+                                                .child(gauge),
+                                        ),
                                 ),
                         )
-                        .children(said.map(|said| {
-                            let said = SharedString::from(said);
-                            let id = ElementId::Name(format!("rail-runs-on-{}", agent.id).into());
-                            // A new state fades in as it changes.
-                            let shown = changed(&id, &said, window, cx);
-                            tipped_when_cut(
-                                div()
-                                    .id(id)
-                                    .mono(11.)
-                                    .text_color(p.faint)
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .opacity(shown)
-                                    .aria_label(said.clone())
-                                    .child(said.clone()),
-                                said,
-                                window,
-                                cx,
-                            )
-                        }))
-                        // What the root waits for between turns, folding in and away with it.
-                        .when(!kid, |d| {
-                            d.child(presence_of(
-                                ElementId::Name(format!("rail-waiting-{}-block", agent.id).into()),
-                                waiting_line.clone(),
-                                {
-                                    let (id, p) = (agent.id.clone(), p);
-                                    move |line| {
+                        .child(second_line_column(
+                            div()
+                                .children(said.map(|said| {
+                                    let said = SharedString::from(said);
+                                    let id = ElementId::Name(
+                                        format!("rail-runs-on-{}", agent.id).into(),
+                                    );
+                                    // A new state fades in as it changes.
+                                    let shown = changed(&id, &said, window, cx);
+                                    tipped_when_cut(
                                         div()
-                                            .id(ElementId::Name(
-                                                format!("rail-waiting-{id}").into(),
-                                            ))
+                                            .id(id)
                                             .mono(11.)
                                             .text_color(p.faint)
                                             .text_ellipsis()
                                             .overflow_hidden()
-                                            .aria_label(line.clone())
-                                            .child(line)
-                                            .test_support()
-                                            .into_any_element()
-                                    }
-                                },
-                            ))
-                        }),
+                                            .opacity(shown)
+                                            .aria_label(said.clone())
+                                            .child(said.clone()),
+                                        said,
+                                        window,
+                                        cx,
+                                    )
+                                }))
+                                // What the root waits for between turns, folding in and away with it.
+                                .when(!kid, |d| {
+                                    d.child(presence_of(
+                                        ElementId::Name(
+                                            format!("rail-waiting-{}-block", agent.id).into(),
+                                        ),
+                                        waiting_line.clone(),
+                                        {
+                                            let (id, p) = (agent.id.clone(), p);
+                                            move |line| {
+                                                div()
+                                                    .id(ElementId::Name(
+                                                        format!("rail-waiting-{id}").into(),
+                                                    ))
+                                                    .mono(11.)
+                                                    .text_color(p.faint)
+                                                    .text_ellipsis()
+                                                    .overflow_hidden()
+                                                    .aria_label(line.clone())
+                                                    .child(line)
+                                                    .test_support()
+                                                    .into_any_element()
+                                            }
+                                        },
+                                    ))
+                                }),
+                        )),
                 )
                 .map(|d| match (fold, !kid && endable) {
                     (Some((open, turn)), _) => {
@@ -8424,9 +10738,11 @@ impl Render for SessionRail {
                                 .flex_none()
                                 .cursor_pointer()
                                 .aria_expanded(open)
-                                .aria_label(match open {
-                                    true => "Fold the review",
-                                    false => "Unfold the review",
+                                .aria_label(match (open, review) {
+                                    (true, true) => "Fold the review",
+                                    (false, true) => "Unfold the review",
+                                    (true, false) => "Fold its agents",
+                                    (false, false) => "Unfold its agents",
                                 })
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -8437,190 +10753,121 @@ impl Render for SessionRail {
                                 .test_support(),
                         )
                     }
-                    (None, true) => d.child(agent_menu.clone()),
-                    (None, false) => d.child(div().w(px(28.)).flex_none()),
+                    // Its menu opens with a right click or from the keyboard: no button.
+                    (None, _) => d.child(div().w(px(28.)).flex_none()),
                 })
                 .on_click(move |_, _, cx| {
                     if let Some(page) = page.upgrade() {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
-            div()
-                .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
-                .relative()
-                .flex()
-                .items_center()
-                .pl(indent)
-                .when(kid || !tie.through.is_empty(), |d| {
-                    // The lines come in over the row's own entrance, over its whole height.
-                    d.child(div().absolute().top_0().left_0().w_full().child(enter(
-                        ElementId::Name(format!("elbow-{}", agent.id).into()),
-                        0,
-                        rail_tie(
-                            &agent.id,
-                            tie,
-                            kid.then_some(agent.depth),
-                            RAIL_ROW / 2.,
-                            Some(px(RAIL_ROW)),
-                            p.line2,
-                        ),
-                    )))
-                })
-                .child(selectable(
-                    row,
-                    agent.id == self.selected,
-                    move |d, hover, chosen| d.bg(mix(p.hover.opacity(hover), p.card2, chosen)),
-                ))
-                .test_support()
-        };
-        let ended_row =
-            |parent: &str, count: usize, open: bool, turn: f32, tie: &Lines, cx: &Context<Self>| {
-                let depth = self
-                    .agents
-                    .iter()
-                    .find(|a| a.id == parent)
-                    .map_or(1, |a| a.depth + 1);
-                let indent = space::LG * depth as f32;
-                let target = parent.to_owned();
-                let said = SharedString::from(format!("{count} ended"));
-                div()
-                    .relative()
-                    .pl(indent)
-                    .when(!tie.through.is_empty(), |d| {
-                        d.child(rail_tie(
-                            &format!("ended-{parent}"),
-                            tie,
-                            None,
-                            0.,
-                            None,
-                            p.line2,
-                        ))
-                    })
-                    .child(ended_row(
-                        ElementId::Name(format!("rail-ended-{parent}").into()),
-                        said.clone(),
-                        said,
-                        open,
-                        turn,
-                        p,
-                        cx.listener(move |this, _, _, cx| this.toggle_ended(&target, cx)),
-                    ))
+            let (row, lit) = match fold.is_none() && !kid && endable {
+                true => with_menu(row, &agent_menu, window, cx),
+                false => (row, 0.),
             };
+            let drawn = tied(
+                &agent.id,
+                agent.depth,
+                // A child's row always has its second line.
+                kid.then(|| Turn {
+                    second: 1.,
+                    glyph: self.marks[&agent.id].read(cx).drawn(cx),
+                }),
+                tie,
+                p,
+                selectable(row, agent.id == self.selected, move |d, hover, chosen| {
+                    d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
+                }),
+                cx,
+            )
+            .id(ElementId::Name(format!("rail-agent-{}", agent.id).into()))
+            .test_support();
+            // It unfolds as it comes and folds away as it ends (#1537).
+            let present = !self.leaving.contains_key(&agent.id) && !arriving.contains(&agent.id);
+            presence(
+                ElementId::Name(format!("rail-agent-item-{}", agent.id).into()),
+                present,
+                drawn,
+            )
+            .into_any_element()
+        };
+        /// A fold open in the walk: the rows under its holder, gathered until it has them all.
+        struct Open {
+            holder: String,
+            left: usize,
+            children: Vec<AnyElement>,
+            last: String,
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut listed = listed.into_iter();
-        while let Some(row) = listed.next() {
-            match row {
-                RailRow::Agent(id) => {
-                    rows.extend(self.agents.iter().find(|a| a.id == id).map(|agent| {
-                        agent_row(agent, &lines_of(&id), None, window, cx).into_any_element()
-                    }));
-                }
-                RailRow::Ended {
-                    parent,
+        let mut opened: Vec<Open> = Vec::new();
+        for row in listed {
+            let (id, fold) = match &row {
+                RailRow::Agent(id) => (id.clone(), None),
+                RailRow::Fold {
+                    holder,
                     count,
                     open,
-                } => {
-                    rows.push(
-                        ended_row(
-                            &parent,
-                            count,
-                            self.open_ended.contains(&parent),
-                            turns.get(&parent).copied().unwrap_or(0.0),
-                            &lines_of(&format!("ended-{parent}")),
-                            cx,
+                } => (holder.clone(), Some((*count, *open))),
+            };
+            let drawn = match self.agents.iter().find(|a| a.id == id) {
+                Some(agent) => {
+                    let chevron = fold.map(|_| {
+                        (
+                            self.review_open(agent),
+                            turns.get(&fold_key(&id)).copied().unwrap_or(0.0),
                         )
-                        .into_any_element(),
-                    );
-                    if !open {
-                        continue;
-                    }
-                    // The children behind the row follow it, and fold with it.
-                    let children: Vec<AnyElement> = listed
-                        .by_ref()
-                        .take(count)
-                        .filter_map(|row| match row {
-                            RailRow::Agent(id) => {
-                                let agent = self.agents.iter().find(|a| a.id == id)?;
-                                Some(
-                                    agent_row(agent, &lines_of(&id), None, window, cx)
-                                        .into_any_element(),
-                                )
-                            }
-                            RailRow::Ended { .. } | RailRow::Review { .. } => None,
-                        })
-                        .collect();
-                    let Some(fold) = self.ended_folds.get(&parent) else {
-                        continue;
-                    };
-                    rows.push(
-                        fold_frame(
-                            ElementId::Name(format!("rail-ended-children-{parent}").into()),
-                            self.open_ended.contains(&parent),
-                            fold.motion.is_running(now),
-                            fold.motion.value(now),
-                            &fold.height,
-                            div().flex().flex_col().children(children),
-                        )
-                        .into_any_element(),
-                    );
+                    });
+                    Some(agent_row(agent, &lines_of(&id), chevron, window, cx))
                 }
-                RailRow::Review { pilot, count, open } => {
-                    let key = review_key(&pilot);
-                    let Some(pilot_agent) = self.agents.iter().find(|a| a.id == pilot) else {
-                        continue;
-                    };
-                    // The review's own row, with its chevron at the end.
-                    rows.push(
-                        agent_row(
-                            pilot_agent,
-                            &lines_of(&pilot),
-                            Some((
-                                self.review_open(pilot_agent),
-                                turns.get(&key).copied().unwrap_or(0.0),
-                            )),
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                    if !open {
-                        continue;
-                    }
-                    // Its checks behind the row follow it, and fold with it, then the findings.
-                    let mut last = pilot.clone();
-                    let mut children: Vec<AnyElement> = listed
-                        .by_ref()
-                        .take(count)
-                        .filter_map(|row| match row {
-                            RailRow::Agent(id) => {
-                                let agent = self.agents.iter().find(|a| a.id == id)?;
-                                last = id.clone();
-                                Some(
-                                    agent_row(agent, &lines_of(&id), None, window, cx)
-                                        .into_any_element(),
-                                )
-                            }
-                            RailRow::Ended { .. } | RailRow::Review { .. } => None,
-                        })
-                        .collect();
-                    let indent = space::LG * (pilot_agent.depth as f32 + 1.0);
-                    // The lines of the levels above go on past the findings.
-                    let through = lines_of(&last).through;
-                    let findings = review_findings(&pilot, &pilot_agent.extensions, p);
+                None => remote_child_row(&id, window, cx),
+            };
+            // The row is one of what the open folds hold.
+            for open in &mut opened {
+                open.left = open.left.saturating_sub(1);
+                open.last = id.clone();
+            }
+            match opened.last_mut() {
+                Some(open) => open.children.extend(drawn),
+                None => rows.extend(drawn),
+            }
+            if let Some((count, open)) = fold
+                && open
+                && self.ended_folds.contains_key(&fold_key(&id))
+            {
+                opened.push(Open {
+                    holder: id.clone(),
+                    left: count,
+                    children: Vec::new(),
+                    last: id.clone(),
+                });
+            }
+            // A fold that has all its rows closes, and those around it that do too.
+            while opened.last().is_some_and(|open| open.left == 0) {
+                let Some(mut open) = opened.pop() else {
+                    break;
+                };
+                let key = fold_key(&open.holder);
+                if let Some(holder) = self.agents.iter().find(|a| a.id == open.holder) {
+                    // A review's findings close what is under it; the lines above go on past.
+                    let findings = review_findings(&open.holder, &holder.extensions, p);
                     if !findings.is_empty() {
-                        children.push(
+                        let indent = space::LG * (holder.depth as f32 + 1.0);
+                        let through = lines_of(&open.last).through;
+                        let levels = through.iter().copied().max().unwrap_or_default();
+                        open.children.push(
                             div()
                                 .relative()
-                                .child(rail_tie(
-                                    &format!("findings-{pilot}"),
-                                    &Lines {
-                                        through,
-                                        ..Lines::default()
-                                    },
-                                    None,
-                                    0.,
-                                    None,
-                                    p.line2,
+                                .child(tree_through(
+                                    ElementId::Name(format!("findings-{}", open.holder).into()),
+                                    &through_of(
+                                        &Lines {
+                                            through,
+                                            ..Lines::default()
+                                        },
+                                        levels,
+                                    ),
+                                    &tie_at(&Lines::default(), MARK, p),
+                                    cx,
                                 ))
                                 .children(
                                     findings
@@ -8630,47 +10877,72 @@ impl Render for SessionRail {
                                 .into_any_element(),
                         );
                     }
-                    let Some(fold) = self.ended_folds.get(&key) else {
-                        continue;
-                    };
-                    rows.push(
-                        fold_frame(
-                            ElementId::Name(format!("rail-review-children-{pilot}").into()),
-                            open_now.contains(&key),
-                            fold.motion.is_running(now),
-                            fold.motion.value(now),
-                            &fold.height,
-                            div().flex().flex_col().children(children),
-                        )
-                        .into_any_element(),
-                    );
+                }
+                let Some(fold) = self.ended_folds.get(&key) else {
+                    continue;
+                };
+                let frame = fold_frame(
+                    ElementId::Name(format!("rail-review-children-{}", open.holder).into()),
+                    open_now.contains(&key),
+                    fold.motion.is_running(now),
+                    fold.motion.value(now),
+                    &fold.height,
+                    div().flex().flex_col().children(open.children),
+                )
+                .into_any_element();
+                match opened.last_mut() {
+                    Some(around) => around.children.push(frame),
+                    None => rows.push(frame),
                 }
             }
         }
-        // The sessions and children this tree started on other machines: a row each, with its
-        // machine's icon. One that is gone folds away with its words.
-        let remote = self
-            .page
-            .upgrade()
-            .map(|page| page.read(cx).remote(cx))
-            .unwrap_or_default();
-        let shell = self.page.upgrade().map(|page| page.read(cx).shell.clone());
-        for found in &remote {
-            self.remote_seen.insert(found.key.clone(), found.clone());
-        }
-        let mut seen: Vec<_> = self.remote_seen.values().cloned().collect();
-        seen.sort_by(|a, b| a.key.cmp(&b.key));
+        // The sessions it leads that have no such row (those of this machine, and every one of a
+        // session of another machine) and the launches on other machines of the sessions it
+        // leads sit under it as its children do, after its own.
+        rows.extend(
+            self.led
+                .draw(&lines, shell.clone(), self.page.clone(), window, cx),
+        );
         for found in seen {
-            let here = remote.iter().any(|now| now.key == found.key);
-            rows.push(remote_row(&found, here, shell.clone(), window, cx));
+            let here =
+                live.iter().any(|now| now.key == found.key) && !arriving.contains(&found.key);
+            let led = self.led.facts(&found.key);
+            let tie = (found.kind == "led").then(|| (lines_of(&found.key), 1));
+            rows.push(remote_row(
+                &found,
+                here,
+                Some(led),
+                tie.as_ref().map(|(lines, depth)| (lines, *depth)),
+                (shell.clone(), self.page.clone()),
+                window,
+                cx,
+            ));
         }
+        // The list scrolls within about half the window's height: it never pushes the sections
+        // under it out of sight (#1537).
         let agents = div()
             .id("rail-agents")
             .flex()
             .flex_col()
             .pb(space::MD)
-            .child(rail_label("Agents", None, cx))
-            .children(rows)
+            .child(
+                rail_section("rail-agents-heading", "Agents", self.agents_open, {
+                    rail_fold(rail.clone(), |rail: &mut Self, open| {
+                        rail.agents_open = open
+                    })
+                })
+                .child(
+                    div()
+                        .id(AGENTS_LIST)
+                        .flex()
+                        .flex_col()
+                        .max_h(window.viewport_size().height * AGENTS_SHARE)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.agents_scroll)
+                        .children(rows)
+                        .test_support(),
+                ),
+            )
             .test_support();
 
         // The workspace: one labelled line each, as its place on the project page.
@@ -8703,6 +10975,257 @@ impl Render for SessionRail {
             .collect();
         let several = repositories.len() > 1;
         let forge_pending = self.place.as_ref().is_some_and(|place| place.forge_pending);
+        // What the session is about, when the section does not say it already: a ticket or a pull
+        // request, its key, its title and a button that opens it. The ticket the workspace links
+        // and a pull request that has its own line say it above.
+        let about_now = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).about_now())
+            .unwrap_or_default();
+        let about_last = about_now.about.clone();
+        let linked_reference = self
+            .place
+            .as_ref()
+            .and_then(|place| place.ticket.as_ref())
+            .map(|ticket| ticket.reference.clone());
+        let said_above = |about: &About| match about.pull {
+            true => pull_number(&about.key).is_some_and(|number| {
+                self.place
+                    .iter()
+                    .flat_map(|place| place.pulls.iter())
+                    .any(|pull| {
+                        is_that_pull(
+                            about.repository.as_deref(),
+                            number,
+                            Some(&pull.repository),
+                            pull.number,
+                        )
+                    })
+            }),
+            false => linked_reference
+                .as_deref()
+                .is_some_and(|linked| same_ticket(linked, &about.key)),
+        };
+        let about_shown =
+            about_now.present && about_last.as_ref().is_some_and(|about| !said_above(about));
+        let about_content = match about_last.clone() {
+            Some(about) => {
+                let said = SharedString::from(match &about.title {
+                    Some(title) => format!("{} {title}", about.key),
+                    None => about.key.to_string(),
+                });
+                let key = about.key.clone();
+                let open = about.url.clone().map(|url| {
+                    let page = self.page.clone();
+                    Button::icon("rail-about-open", Icon::OpenInEditor, format!("Open {key}"))
+                        .on_click(move |_, _, cx| {
+                            page.update(cx, |page, _| page.open_link(&url)).ok();
+                        })
+                });
+                let row = div()
+                    .id("rail-about-line")
+                    .px(space::XS)
+                    .min_h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(FACT_LABEL_SIZE))
+                    .child(
+                        div().w(px(FACT_ICON)).flex_none().child(
+                            icon(match about.pull {
+                                true => glyphs::PULL_REQUEST,
+                                false => glyphs::TICKET,
+                            })
+                            .size(px(FACT_ICON))
+                            .text_color(p.faint),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(space::XS)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(FACT_SIZE)
+                            .child(div().flex_none().child(key))
+                            .children(about.title.clone().map(|title| {
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(title))
+                            })),
+                    )
+                    .children(open);
+                div()
+                    .id(match about.pull {
+                        true => "rail-about-pull",
+                        false => "rail-about-ticket",
+                    })
+                    .aria_label(said)
+                    .child(tipped(
+                        row,
+                        format!("What it is about, from {}.", about.from),
+                        24.,
+                        window,
+                        cx,
+                    ))
+                    .test_support()
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        let about_line = presence("rail-about-block", about_shown, about_content);
+        // What a free session last held, under the line of what it was about.
+        let held_content = match &about_now.held {
+            Some(held) => {
+                let said = SharedString::from(held.clone());
+                let row = div()
+                    .id("rail-about-last-row")
+                    .px(space::XS)
+                    .min_h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(FACT_LABEL_SIZE))
+                    .child(div().w(px(FACT_ICON)).flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(FACT_SIZE)
+                            .text_color(p.faint)
+                            .child(said.clone()),
+                    );
+                div()
+                    .id("rail-about-last")
+                    .aria_label(said)
+                    .child(tipped(
+                        row,
+                        "What it is about, from what it last held.",
+                        24.,
+                        window,
+                        cx,
+                    ))
+                    .test_support()
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        let held_line = presence(
+            "rail-about-last-block",
+            about_now.held_present,
+            held_content,
+        );
+        // What it waits on, said under the line of what it waits on: the ticket's, or the pull
+        // request's. It comes back by itself when they answer; anywhere else it says what for.
+        let (waiting, waited) = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).wait_now())
+            .unwrap_or_default();
+        let wait_on = waiting
+            .as_ref()
+            .or(waited.as_ref())
+            .and_then(|blocked| blocked.on.clone());
+        // Under the line of the ticket or the pull request it waits on, when the section says it
+        // just above: the workspace's ticket, or the session's subject.
+        let under_subject = match &wait_on {
+            Some(crate::model::WaitOn::Ticket(key)) => {
+                linked_reference
+                    .as_deref()
+                    .is_some_and(|linked| same_ticket(linked, key))
+                    || (about_shown
+                        && about_last
+                            .as_ref()
+                            .is_some_and(|about| !about.pull && same_ticket(&about.key, key)))
+            }
+            Some(crate::model::WaitOn::PullRequest { repository, number }) => {
+                about_shown
+                    && about_last.as_ref().is_some_and(|about| {
+                        about.pull
+                            && pull_number(&about.key).is_some_and(|said| {
+                                is_that_pull(
+                                    repository.as_deref(),
+                                    *number,
+                                    about.repository.as_deref(),
+                                    said,
+                                )
+                            })
+                    })
+            }
+            None => false,
+        };
+        // One instance of the line each place it can be in: it folds away where it was and
+        // unfolds where it comes, never jumping from one to the other.
+        let make_wait = {
+            let present = waiting.is_some();
+            let shown = waiting.clone().or(waited.clone());
+            move |window: &mut Window,
+                  cx: &mut App,
+                  block: ElementId,
+                  here: bool,
+                  what: bool|
+                  -> AnyElement {
+                let content = match &shown {
+                    Some(blocked) => {
+                        let said = SharedString::from(blocked_line(blocked, what));
+                        let row =
+                            div()
+                                .id("rail-wait-line")
+                                .px(space::XS)
+                                .min_h(px(24.))
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .text_size(px(FACT_LABEL_SIZE))
+                                .text_color(p.away)
+                                .child(div().w(px(FACT_ICON)).flex_none().child(
+                                    icon(glyphs::PERSON).size(px(FACT_ICON)).text_color(p.away),
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(said.clone()),
+                                );
+                        div()
+                            .id("rail-wait")
+                            .aria_label(said)
+                            .child(tipped(row, blocked_tip(blocked), 24., window, cx))
+                            .test_support()
+                            .into_any_element()
+                    }
+                    None => div().into_any_element(),
+                };
+                presence(block, present && here, content).into_any_element()
+            }
+        };
+        // Under the line of the pull request it waits on when the section draws that line (the
+        // first of its repository, the one `pull_of` gives): the repository's path. Else at the
+        // top.
+        let wait_under_pull: Option<String> = match &wait_on {
+            Some(crate::model::WaitOn::PullRequest { repository, number }) => repositories
+                .iter()
+                .map(|(path, ..)| path)
+                .find(|path| {
+                    pull_of(path).is_some_and(|pull| {
+                        is_that_pull(
+                            repository.as_deref(),
+                            *number,
+                            Some(&pull.repository),
+                            pull.number,
+                        )
+                    })
+                })
+                .cloned(),
+            _ => None,
+        };
         let mut lines: Vec<AnyElement> = Vec::new();
         // The icon before each repository says where the session works, as the sidebar's does.
         let (place_icon, place_said) = match &self.workspace {
@@ -8780,7 +11303,7 @@ impl Render for SessionRail {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(px(13.))
+                            .text_size(px(REPOSITORY_SIZE))
                             .medium()
                             .child(tipped(
                                 div()
@@ -8840,7 +11363,7 @@ impl Render for SessionRail {
                                     div()
                                         .id(ElementId::Name(format!("rail-status-{name}").into()))
                                         .pl(space::XL)
-                                        .mono(11.5)
+                                        .mono(STATUS_SIZE)
                                         .text_color(p.faint)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -8911,7 +11434,25 @@ impl Render for SessionRail {
                 ),
                 false => lines.extend(pull_line),
             }
+            // Built for each repository on every frame: the line unfolds where the wait comes
+            // and folds away where it was, a block present at its first frame would pop in.
+            lines.push(make_wait(
+                window,
+                cx,
+                ElementId::Name(format!("rail-wait-pull-block-{name}").into()),
+                wait_under_pull.as_deref() == Some(path.as_str()),
+                false,
+            ));
         }
+        // On top, under the ticket's line, when it waits on a ticket or on a pull request the
+        // section does not show.
+        let wait_top = make_wait(
+            window,
+            cx,
+            ElementId::Name("rail-wait-block".into()),
+            wait_under_pull.is_none(),
+            !under_subject,
+        );
         let forge_problem = self.place.as_ref().and_then(|p| p.forge_problem.clone());
         // The forge is the project's setting, not a line of the workspace: the section only says
         // which repositories have none, once, since their pull requests cannot show.
@@ -9070,6 +11611,29 @@ impl Render for SessionRail {
         {
             facts.push(("From", place.bases.join(", ")));
         }
+        // What the window knows of the section before the daemon answers: its repositories and
+        // the base they started from, and whether the session is about a ticket.
+        let (skeleton_repositories, skeleton_ticket, skeleton_from) = match self.page.upgrade() {
+            Some(page) => {
+                let page = page.read(cx);
+                let ticket = page.subject().and_then(ticket_key).is_some();
+                let (repositories, from) = page.shell().upgrade().map_or((0, false), |shell| {
+                    let snapshot = shell.read(cx).snapshot();
+                    match &self.workspace {
+                        Some(name) => snapshot
+                            .workspace(&self.project, name)
+                            .map_or((0, false), |w| (w.repositories.len(), !w.bases.is_empty())),
+                        None => snapshot
+                            .projects
+                            .iter()
+                            .find(|p| p.name == self.project)
+                            .map_or((0, false), |p| (p.repositories.len(), false)),
+                    }
+                });
+                (repositories, ticket, from)
+            }
+            None => (0, false, false),
+        };
         let workspace = div()
             .id("rail-workspace")
             .flex()
@@ -9078,131 +11642,142 @@ impl Render for SessionRail {
             .border_color(p.line)
             .pt(space::SM)
             .pb(space::MD)
-            .child(rail_label(
-                "Workspace",
-                Some(self.menu.clone().into_any_element()),
-                cx,
-            ))
-            // Before the daemon's first answer the section is a skeleton; its lines replace it.
-            .child(awaiting(
-                "rail-workspace-wait",
-                !self.place_known,
-                workspace_skeleton(),
-                div()
-                    .id("rail-workspace-read")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .child(presence(
-                        "rail-removing-block",
-                        self.removing,
-                        div()
-                            .id("rail-removing")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .child("Removing the workspace…")
-                            .aria_label("Removing the workspace…")
-                            .test_support(),
-                    ))
-                    .child(ticket_line)
-                    .child(spec_line)
-                    .children(lines)
-                    .child(presence(
-                        "rail-no-forge-block",
-                        no_forge.is_some(),
-                        div()
-                            .id("rail-no-forge")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .children(no_forge.clone())
-                            .aria_label(no_forge.unwrap_or_default())
-                            .test_support(),
-                    ))
-                    .children(forge_problem.map(|problem| {
-                        div()
-                            .id("rail-forge-problem")
-                            .px(space::XS)
-                            .py(space::XS)
-                            .text_size(px(11.5))
-                            .text_color(p.faint)
-                            .child(SharedString::from(problem))
-                            .test_support()
-                    }))
-                    .child(presence(
-                        "rail-ticket-field-block",
-                        self.linking && ticket_field.is_some(),
-                        div()
-                            .id("rail-ticket-field")
-                            .h(px(30.))
-                            .mx(space::XS)
-                            .my(space::XS)
-                            .px(space::SM)
-                            .rounded(px(7.))
-                            .bg(p.field)
-                            .border_1()
-                            .border_color(p.line2)
-                            .flex()
-                            .items_center()
-                            .mono(11.5)
-                            .children(ticket_field.map(|field| Input::new(&field)))
-                            .test_support(),
-                    ))
-                    .child(presence_of(
-                        "rail-ticket-error-block",
-                        ticket_error,
-                        move |error| {
+            .child(
+                rail_section(
+                    "rail-workspace-heading",
+                    "Workspace",
+                    self.workspace_open,
+                    {
+                        rail_fold(rail.clone(), |rail: &mut Self, open| {
+                            rail.workspace_open = open
+                        })
+                    },
+                )
+                .trailing(self.menu.clone())
+                // Before the daemon's first answer the section is a skeleton; its lines replace it.
+                .child(awaiting(
+                    "rail-workspace-wait",
+                    !self.place_known,
+                    workspace_skeleton(skeleton_repositories, skeleton_ticket, skeleton_from),
+                    div()
+                        .id("rail-workspace-read")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .child(presence(
+                            "rail-removing-block",
+                            self.removing,
                             div()
-                                .id("rail-ticket-error")
+                                .id("rail-removing")
                                 .px(space::XS)
                                 .py(space::XS)
                                 .text_size(px(11.5))
-                                .text_color(p.fail)
-                                .child(error)
+                                .text_color(p.faint)
+                                .child("Removing the workspace…")
+                                .aria_label("Removing the workspace…")
+                                .test_support(),
+                        ))
+                        .child(ticket_line)
+                        .child(about_line)
+                        .child(held_line)
+                        .child(wait_top)
+                        .child(spec_line)
+                        .children(lines)
+                        .child(presence(
+                            "rail-no-forge-block",
+                            no_forge.is_some(),
+                            div()
+                                .id("rail-no-forge")
+                                .px(space::XS)
+                                .py(space::XS)
+                                .text_size(px(11.5))
+                                .text_color(p.faint)
+                                .children(no_forge.clone())
+                                .aria_label(no_forge.unwrap_or_default())
+                                .test_support(),
+                        ))
+                        .children(forge_problem.map(|problem| {
+                            div()
+                                .id("rail-forge-problem")
+                                .px(space::XS)
+                                .py(space::XS)
+                                .text_size(px(11.5))
+                                .text_color(p.faint)
+                                .child(SharedString::from(problem))
                                 .test_support()
-                                .into_any_element()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("rail-facts")
-                            .pt(space::SM)
-                            .flex()
-                            .flex_col()
-                            .children(facts.into_iter().map(|(key, value)| {
-                                let said = SharedString::from(value.clone());
-                                let value = tipped_when_cut(
-                                    div()
-                                        .id(ElementId::Name(
-                                            format!("rail-fact-{key}-value").into(),
-                                        ))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .mono(FACT_SIZE)
-                                        .child(SharedString::from(value)),
-                                    said.clone(),
-                                    window,
-                                    cx,
-                                );
-                                fact_line(format!("rail-fact-{key}"), None, key, said, value, p)
-                            }))
-                            .test_support(),
-                    ),
-            ))
+                        }))
+                        .child(presence(
+                            "rail-ticket-field-block",
+                            self.linking && ticket_field.is_some(),
+                            div()
+                                .id("rail-ticket-field")
+                                .h(px(30.))
+                                .mx(space::XS)
+                                .my(space::XS)
+                                .px(space::SM)
+                                .rounded(px(7.))
+                                .bg(p.field)
+                                .border_1()
+                                .border_color(p.line2)
+                                .flex()
+                                .items_center()
+                                .mono(11.5)
+                                .children(ticket_field.map(|field| Input::new(&field)))
+                                .test_support(),
+                        ))
+                        .child(presence_of(
+                            "rail-ticket-error-block",
+                            ticket_error,
+                            move |error| {
+                                div()
+                                    .id("rail-ticket-error")
+                                    .px(space::XS)
+                                    .py(space::XS)
+                                    .text_size(px(11.5))
+                                    .text_color(p.fail)
+                                    .child(error)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .id("rail-facts")
+                                .pt(space::SM)
+                                .flex()
+                                .flex_col()
+                                .children(facts.into_iter().map(|(key, value)| {
+                                    let said = SharedString::from(value.clone());
+                                    let value = tipped_when_cut(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("rail-fact-{key}-value").into(),
+                                            ))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .mono(FACT_SIZE)
+                                            .child(SharedString::from(value)),
+                                        said.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                    fact_line(format!("rail-fact-{key}"), None, key, said, value, p)
+                                }))
+                                .test_support(),
+                        ),
+                )),
+            )
             .test_support();
         // Removed, the whole section folds away; the page and the rest of the rail stay.
         let workspace = presence("rail-workspace-block", !self.removed, workspace);
-        let confirm = self.workspace.clone().map(|name| {
-            let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-            Confirm::new(
+        let confirm =
+            self.workspace.clone().map(|name| {
+                let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::dialogs::confirm(
                 "rail-workspace-removal",
-                format!("Remove the workspace {name}?"),
-            )
+                format!("Remove the workspace {name}?"), self.confirming, cx)
             .sentence(
                 "Its folder goes, and each repository's branch that holds no commit of its own. \
                  Flottille removes it only once all its work is committed and pushed.",
@@ -9216,7 +11791,6 @@ impl Render for SessionRail {
                 let statuses = self.place.as_ref().map(|place| &place.statuses[..]);
                 removal_refused(&self.project, statuses.unwrap_or_default(), &living)
             })
-            .open(self.confirming)
             .on_confirm(move |_, cx| {
                 this.update(cx, |rail, cx| rail.remove_workspace(cx)).ok();
             })
@@ -9228,7 +11802,7 @@ impl Render for SessionRail {
                     })
                     .ok();
             })
-        });
+            });
         div()
             .id("rail")
             .size_full()
@@ -9248,6 +11822,7 @@ impl Render for SessionRail {
                     .flex()
                     .flex_col()
                     .child(agents)
+                    .child(self.browsers.clone())
                     .child(workspace)
                     .child(self.subscriptions.clone())
                     .child(self.leaves.clone())
@@ -9287,21 +11862,72 @@ fn skeleton_line(id: String, value: f32) -> impl IntoElement {
                 .w(px(FACT_ICON))
                 .h(px(FACT_ICON)),
         )
-        .child(Skeleton::new(part("label")).w(px(72.)).h(px(10.)))
+        .child(
+            Skeleton::new(part("label"))
+                .w(px(72.))
+                .h(px(FACT_LABEL_SIZE)),
+        )
         .child(div().flex_1())
-        .child(Skeleton::new(part("value")).w(px(value)).h(px(10.)))
+        .child(Skeleton::new(part("value")).w(px(value)).h(px(FACT_SIZE)))
         .test_support()
 }
 
-/// The Workspace section before the daemon first answered: a line for each of its facts.
-fn workspace_skeleton() -> impl IntoElement {
+/// The size of a fact's label.
+const FACT_LABEL_SIZE: f32 = 12.5;
+
+/// The size of a repository's name in the Workspace section, and of its status under it.
+const REPOSITORY_SIZE: f32 = 13.;
+const STATUS_SIZE: f32 = 11.5;
+
+/// The Workspace section before the daemon first answered, shaped as what replaces it: the
+/// ticket's line when the session is about one, then each repository's, its name over its status,
+/// one when the window does not know them yet, then the base they started from when they have
+/// one. Each bar is of its text's size, in a line of its height.
+fn workspace_skeleton(repositories: usize, ticket: bool, from: bool) -> impl IntoElement {
+    let bar = |id: String, width: f32, size: f32| {
+        Skeleton::new(ElementId::Name(id.into()))
+            .w(px(width))
+            .h(px(size))
+    };
     div()
         .id("rail-workspace-skeleton")
         .flex()
         .flex_col()
-        .child(skeleton_line("rail-skeleton-repository".to_owned(), 80.))
-        .child(skeleton_line("rail-skeleton-ticket".to_owned(), 150.))
-        .child(skeleton_line("rail-skeleton-from".to_owned(), 60.))
+        .children(ticket.then(|| skeleton_line("rail-skeleton-ticket".to_owned(), 150.)))
+        .children((0..repositories.max(1)).map(|n| {
+            let id = |part: &str| format!("rail-skeleton-repository-{n}-{part}");
+            div()
+                .id(ElementId::Name(id("line").into()))
+                .flex()
+                .flex_col()
+                .px(space::XS)
+                .py(space::XS)
+                .child(
+                    div()
+                        .h(px(BODY * 1.5))
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(bar(id("icon"), FACT_ICON, FACT_ICON))
+                        .child(bar(id("name"), 96., REPOSITORY_SIZE)),
+                )
+                .child(
+                    div()
+                        .mt(space::XS)
+                        .pl(space::XL)
+                        .h(px((STATUS_SIZE * 1.4).round()))
+                        .flex()
+                        .items_center()
+                        .child(bar(id("status"), 140., STATUS_SIZE)),
+                )
+                .test_support()
+        }))
+        // The facts sit under the lines after a space of their own, whether there is one or not.
+        .child(
+            div()
+                .pt(space::SM)
+                .children(from.then(|| skeleton_line("rail-skeleton-from".to_owned(), 60.))),
+        )
         .test_support()
 }
 
@@ -9331,7 +11957,7 @@ fn fact_line(
         .flex()
         .items_center()
         .gap(space::SM)
-        .text_size(px(12.5))
+        .text_size(px(FACT_LABEL_SIZE))
         .child(slot)
         .child(
             div()
@@ -9355,8 +11981,9 @@ fn fact_line(
         .test_support()
 }
 
-/// The "⋯" menu of the root's row in the rail: each action has its own icon, and Detach is
-/// there while an agent that started the session (`detach`) still has it, as in the sidebar.
+/// The menu of the root's row in the rail, opened with a right click or from the keyboard: each
+/// action has its own icon, and Detach is there while an agent that started the session
+/// (`detach`) still has it, as in the sidebar.
 fn agent_menu(
     page: &WeakEntity<SessionPage>,
     detach: Option<&str>,
@@ -9365,6 +11992,7 @@ fn agent_menu(
     let (reloader, compactor, detacher, ender) =
         (page.clone(), page.clone(), page.clone(), page.clone());
     let mut menu = Menu::new("rail-agent-menu", "Session actions", cx)
+        .context()
         .entry(
             "rail-agent-reload-tools",
             RELOAD_TOOLS,
@@ -9788,6 +12416,39 @@ impl Reply {
     /// The agent it writes to: the session's root.
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    /// The composer of a session being started: nothing is sent from it, there is no agent yet
+    /// to take it. The session's own composer takes its place once it started.
+    pub fn hold_sends(&mut self) {
+        self.sending = true;
+    }
+
+    /// Takes what was typed in `other`, the composer of the page that stood in for its session
+    /// while it started: its words and its pictures, and the focus if it had it.
+    pub fn take_from(
+        &mut self,
+        other: &Entity<Reply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Whether the window has the caret in it, not what its events said last.
+        let (draft, focused) = {
+            let other = other.read(cx);
+            let focused = other.field.read(cx).focus_handle(cx).is_focused(window);
+            (other.draft_now(cx), focused)
+        };
+        if draft.is_empty() {
+            // Nothing typed, the caret still goes where the user put it.
+            if focused {
+                let focus = self.field.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            return;
+        }
+        let Draft { text, pictures } = draft;
+        self.restore_all(&text, pictures, Vec::new(), focused, window, cx);
+        self.draft_changed(cx);
     }
 
     pub fn field(&self) -> &Entity<TextareaState> {
@@ -11074,6 +13735,23 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_a_launch_that_needs_the_user_take_the_ink_of_its_mark() {
+        let p = Palette::base();
+        // Held for the user there: nothing here names what it needs, its mark says it.
+        assert_eq!(
+            launch_ink(&p, None, AgentState::NeedsYou),
+            AgentState::NeedsYou.colors(&p).0
+        );
+        // What it waits for takes the ink of its own mark.
+        assert_eq!(
+            launch_ink(&p, Some(AgentState::Blocked), AgentState::Blocked),
+            AgentState::Blocked.colors(&p).0
+        );
+        // A launch that only runs keeps the muted ink.
+        assert_eq!(launch_ink(&p, None, AgentState::Running), p.faint);
+    }
+
+    #[test]
     fn the_folded_steps_say_who_allowed_them_the_judge_or_full_mode() {
         let line = |by: &[Option<&str>]| {
             allowed_said(&by.iter().map(|by| call_allowed_by(*by)).collect::<Vec<_>>())
@@ -11185,6 +13863,13 @@ mod tests {
             extensions: serde_json::Value::Null,
             compacting: false,
             quota: None,
+            led_by: None,
+            lasting: false,
+            asks: None,
+            launcher_questions: Vec::new(),
+            attention: None,
+            workspace: None,
+            project: String::new(),
         }
     }
 
@@ -11202,6 +13887,44 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_is_the_same_whatever_its_spelling() {
+        assert!(same_ticket("#5", "#5"));
+        assert!(same_ticket("#5", "5"));
+        assert!(same_ticket(" 5 ", "#5"));
+        assert!(same_ticket("abc-1", "ABC-1"));
+        assert!(same_ticket("#ABC-1", "abc-1"));
+        assert!(!same_ticket("#5", "#6"));
+        assert!(!same_ticket("ABC-1", "ABC-11"));
+        assert!(!same_ticket("#5", "ABC-5"));
+    }
+
+    #[test]
+    fn a_wait_says_who_since_when_and_that_it_comes_back_by_itself() {
+        let blocked = |by: &[&str]| crate::model::Blocked {
+            by: by.iter().map(|name| name.to_string()).collect(),
+            why: "ticket ATL-48".into(),
+            on: None,
+            since: 0,
+        };
+        let line = blocked_line(&blocked(&["Maya"]), false);
+        assert!(line.starts_with("Waits for Maya · since "), "{line}");
+        // Away from the line of what it waits on, it says what for.
+        let line = blocked_line(&blocked(&["Maya"]), true);
+        assert!(
+            line.starts_with("Waits for Maya: ticket ATL-48 · since "),
+            "{line}"
+        );
+        assert_eq!(
+            blocked_tip(&blocked(&["Maya"])),
+            "It comes back by itself when Maya answers."
+        );
+        assert_eq!(
+            blocked_tip(&blocked(&["Maya", "Noor"])),
+            "It comes back by itself when they answer."
+        );
+    }
+
+    #[test]
     fn only_a_root_needs_the_user_and_a_child_waiting_on_its_parent_waits() {
         let mut root = agent(None, "working");
         root.needs_user = true;
@@ -11212,6 +13935,40 @@ mod tests {
         assert_eq!(state_of(&child), AgentState::Waiting);
         child.waiting_on = None;
         assert_eq!(state_of(&child), AgentState::Running);
+    }
+
+    #[test]
+    fn a_lasting_launch_needs_the_user_and_waits_on_its_launcher() {
+        // A session an agent leads is its launcher's child in the tree, and a root of its own.
+        let mut led = agent(Some("r"), "idle");
+        led.lasting = true;
+        led.needs_user = true;
+        led.waiting_on = Some("user".into());
+        assert_eq!(state_of(&led), AgentState::NeedsYou);
+        led.needs_user = false;
+        led.waiting_on = Some("pilot".into());
+        assert_eq!(state_of(&led), AgentState::Waiting);
+    }
+
+    #[test]
+    fn a_launch_s_own_launches_are_folded_by_default_and_a_child_s_agents_are_not() {
+        let row = |lasting: bool, review: Option<bool>| {
+            let mut extensions = serde_json::json!({});
+            if let Some(runs) = review {
+                extensions = serde_json::json!({"review": {"kind": "pilot",
+                    "state": if runs { "running" } else { "done" }}});
+            }
+            (lasting, extensions)
+        };
+        let (lasting, extensions) = row(true, None);
+        assert!(!opens_by_default(lasting, &extensions));
+        let (lasting, extensions) = row(false, None);
+        assert!(opens_by_default(lasting, &extensions));
+        let (lasting, extensions) = row(false, Some(false));
+        assert!(
+            !opens_by_default(lasting, &extensions),
+            "a review that ended"
+        );
     }
 
     #[test]
@@ -11255,20 +14012,20 @@ mod tests {
             rail_rows(&nodes, &HashSet::new()),
             [
                 agent_row("lead"),
-                RailRow::Review {
-                    pilot: "pilot".into(),
+                RailRow::Fold {
+                    holder: "pilot".into(),
                     count: 2,
                     open: false
                 },
                 agent_row("helper"),
             ]
         );
-        let open: HashSet<String> = [review_key("pilot")].into();
+        let open: HashSet<String> = [fold_key("pilot")].into();
         assert_eq!(
             rail_rows(&nodes, &open)[1..4],
             [
-                RailRow::Review {
-                    pilot: "pilot".into(),
+                RailRow::Fold {
+                    holder: "pilot".into(),
                     count: 2,
                     open: true
                 },
@@ -11341,42 +14098,57 @@ mod tests {
         RailRow::Agent(id.to_owned())
     }
 
-    fn ended_row(parent: &str, count: usize, open: bool) -> RailRow {
-        RailRow::Ended {
-            parent: parent.to_owned(),
+    fn fold_row(holder: &str, count: usize, open: bool) -> RailRow {
+        RailRow::Fold {
+            holder: holder.to_owned(),
             count,
             open,
         }
     }
 
     #[test]
-    fn a_running_child_with_ended_children_of_its_own_gathers_them_under_it() {
+    fn an_agent_that_ended_leaves_the_panel() {
+        let nodes = [
+            node("lead", None, false),
+            node("live", Some("lead"), false),
+            node("old", Some("lead"), true),
+            node("older", Some("old"), true),
+        ];
+        assert_eq!(
+            rail_rows(&nodes, &HashSet::new()),
+            [agent_row("lead"), agent_row("live")],
+            "no row of the ended, and no `N ended`"
+        );
+    }
+
+    #[test]
+    fn a_launch_s_own_launches_fold_under_it_folded_by_default() {
+        // lead launched mid (a lasting launch), which launched a and b; a launched deep.
         let nodes = [
             node("lead", None, false),
             node("mid", Some("lead"), false),
-            node("a", Some("mid"), true),
+            node("a", Some("mid"), false),
+            node("deep", Some("a"), false),
             node("b", Some("mid"), true),
-            node("live", Some("mid"), false),
-            node("old", Some("lead"), true),
+            node("other", Some("lead"), false),
         ];
         assert_eq!(
             rail_rows(&nodes, &HashSet::new()),
             [
                 agent_row("lead"),
-                agent_row("mid"),
-                agent_row("live"),
-                ended_row("mid", 2, false),
-                ended_row("lead", 1, false),
+                fold_row("mid", 1, false),
+                agent_row("other")
             ]
         );
-        let open: HashSet<String> = ["mid".to_owned()].into();
+        let open: HashSet<String> = [fold_key("mid"), fold_key("a")].into();
         assert_eq!(
-            rail_rows(&nodes, &open)[3..],
+            rail_rows(&nodes, &open),
             [
-                ended_row("mid", 2, true),
-                agent_row("a"),
-                agent_row("b"),
-                ended_row("lead", 1, false)
+                agent_row("lead"),
+                fold_row("mid", 2, true),
+                fold_row("a", 1, true),
+                agent_row("deep"),
+                agent_row("other")
             ]
         );
     }
@@ -11390,13 +14162,13 @@ mod tests {
             node("old", Some("lead"), true),
             node("older", Some("old"), true),
         ];
+        let open: HashSet<String> = [fold_key("gone")].into();
         assert_eq!(
-            rail_rows(&nodes, &HashSet::new()),
+            rail_rows(&nodes, &open),
             [
                 agent_row("lead"),
-                agent_row("gone"),
-                agent_row("deep"),
-                ended_row("lead", 2, false),
+                fold_row("gone", 1, true),
+                agent_row("deep")
             ]
         );
     }
@@ -11413,6 +14185,7 @@ mod tests {
     #[test]
     fn a_decided_card_folds_into_one_line() {
         let card = ApprovalCard {
+            key: RequestKey::page(4),
             number: 4,
             tool: "fs_read".into(),
             base: false,
@@ -11425,6 +14198,7 @@ mod tests {
             source: None,
             asker: Some("lead".into()),
             needs: None,
+            shares_about: None,
             shared: None,
             decision: Some("once".into()),
         };
@@ -11459,6 +14233,23 @@ mod tests {
         assert_eq!(said_at_offset(1_709_251_140_000, 0), "29 Feb 2024, 23:59");
         assert_eq!(said_at_offset(1_709_251_140_000, 60), "1 Mar 2024, 00:00");
         assert_eq!(said_at_offset(0, -60), "31 Dec 1969, 23:59");
+    }
+
+    #[test]
+    fn a_banner_s_since_says_the_day_when_it_is_not_today() {
+        let at = 1_793_455_500_000;
+        // The same day: its time alone.
+        assert_eq!(since_at_offset(at, at + 3_600_000, 0), "14:05");
+        // Three days later: its day too.
+        assert_eq!(
+            since_at_offset(at, at + 3 * 86_400_000, 0),
+            "31 Oct 2026, 14:05"
+        );
+        // Past midnight in the local zone, though not in UTC.
+        assert_eq!(
+            since_at_offset(at, at + 9 * 3_600_000, 3600),
+            "31 Oct 2026, 15:05"
+        );
     }
 
     #[test]
@@ -11504,6 +14295,84 @@ mod tests {
             ["**a**\n\n- b\n- c\n"]
         );
         assert_eq!(markdown_pieces(""), [""]);
+    }
+
+    /// A reply with `before`, then a block of code too long for one piece, holding `inside`:
+    /// the block comes whole in one piece, and what follows it is still cut.
+    fn keeps_the_block_whole(before: &str, inside: &str) {
+        let block = format!(
+            "```sh\n{inside}{}```\n",
+            "make all\n\necho done\n\n".repeat(300)
+        );
+        let after = format!("{}\n\n", "word ".repeat(200)).repeat(10);
+        let text = format!("{before}{block}\n{after}");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(pieces.concat(), text);
+        assert!(
+            pieces.iter().any(|piece| piece.contains(&block)),
+            "cut inside the block, after {before:?} with {inside:?} in it"
+        );
+        assert!(
+            pieces.last().is_some_and(|last| last.len() < after.len()),
+            "nothing cut after the block, after {before:?} with {inside:?} in it"
+        );
+    }
+
+    #[test]
+    fn a_line_starting_with_an_inline_code_span_opens_no_fence() {
+        keeps_the_block_whole("```make``` is the command.\n\n", "");
+    }
+
+    #[test]
+    fn a_shorter_fence_inside_a_longer_one_closes_nothing() {
+        let code = "make all\n\necho done\n\n".repeat(300);
+        let block = format!("````md\n```sh\n{code}```\n{code}````\n");
+        let text = format!("{block}\nAfter.\n");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(pieces, [format!("{block}\n"), "After.\n".to_owned()]);
+    }
+
+    #[test]
+    fn a_fence_less_indented_than_its_item_s_text_is_not_the_item_s() {
+        // The text of a `1. ` item starts three columns in.
+        let code = "def f():\n    x\n\nmore_code()\n\n".repeat(300);
+        let block = format!("  ```py\n{code}  ```\n");
+        let text = format!("1. Step\n\n{block}\nAfter.\n");
+
+        let pieces = markdown_pieces(&text);
+
+        assert_eq!(
+            pieces,
+            [format!("1. Step\n\n{block}\n"), "After.\n".to_owned()]
+        );
+        // The outer item's text, not that of one nested in it, is what a fence is held to.
+        keeps_the_block_whole("1. Step\n   - then\n\n   ```\n   never closed\n\n", "");
+    }
+
+    #[test]
+    fn a_long_reply_is_never_cut_inside_a_code_block() {
+        for before in [
+            "~~~\n```\n~~~\n\n",
+            "- ```sh\n  make\n  ```\n\n",
+            "1. Run:\n\n    ```sh\n    make\n    ```\n\n",
+            "Open a block with:\n\n    ```sh\n\n",
+            "> ```\n> quoted, never closed\n\n",
+            "- ```\n  in an item, never closed\n\n",
+        ] {
+            keeps_the_block_whole(before, "");
+        }
+        for inside in [
+            "    ```\n\n",
+            "> ```\n\n",
+            "- ```\n\n",
+            "``` not a close\n\n",
+        ] {
+            keeps_the_block_whole("", inside);
+        }
     }
 
     #[test]

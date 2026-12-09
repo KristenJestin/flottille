@@ -23,12 +23,16 @@ mod cross_project;
 mod inactive;
 #[path = "../items.rs"]
 mod items;
+#[path = "../launched_tree.rs"]
+mod launched_tree;
 #[path = "../led_sessions.rs"]
 mod led_sessions;
 #[path = "../new_session.rs"]
 mod new_session;
 #[path = "../pilot.rs"]
 mod pilot;
+#[path = "../pilot_wakes.rs"]
+mod pilot_wakes;
 #[path = "../questions.rs"]
 mod questions;
 #[path = "../restart.rs"]
@@ -45,6 +49,8 @@ mod routine_tool;
 mod routines;
 #[path = "../runs.rs"]
 mod runs;
+#[path = "../session_blocked.rs"]
+mod session_blocked;
 #[path = "../session_end.rs"]
 mod session_end;
 #[path = "../session_follow.rs"]
@@ -55,12 +61,16 @@ mod session_leave;
 mod session_options;
 #[path = "../session_read.rs"]
 mod session_read;
+#[path = "../session_subject.rs"]
+mod session_subject;
 #[path = "../session_title.rs"]
 mod session_title;
 #[path = "../session_titles.rs"]
 mod session_titles;
 #[path = "../task_copy.rs"]
 mod task_copy;
+#[path = "../task_history.rs"]
+mod task_history;
 #[path = "../tasks.rs"]
 mod tasks;
 #[path = "../tree.rs"]

@@ -207,7 +207,7 @@ fn height_of(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
     })
 }
 
-fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
         s.toasts()
             .read(cx)
@@ -224,6 +224,26 @@ fn settings(shell: &Entity<Shell>, tab: &str, cx: &mut VisualTestContext) {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     click(shell, &format!("settings-tabs-{tab}"), cx);
+}
+
+/// The Settings page has the daemon's answer about what a control changes. Before it the control
+/// is drawn, found and disabled, and a click on it is dropped for good: a wait for the control to
+/// be there is not a wait for it to take a click (the answer of another machine comes through the
+/// hub, later than the settle).
+fn read_by_settings(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    read: impl Fn(&flottille_window::settings::SettingsPage) -> bool,
+) {
+    until(shell, cx, what, |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .is_some_and(|page| read(page.read(cx)))
+        })
+    });
 }
 
 /// The chooser at the top of Settings, on `machine` (`here`: this one): the window then shows it.
@@ -332,6 +352,12 @@ fn settings_show_and_change_another_machine_s(cx: &mut TestAppContext) {
     until(&shell, cx, "the server's developer mode is read", |cx| {
         present(cx, "developer-switch")
     });
+    read_by_settings(
+        &shell,
+        cx,
+        "the server's developer mode is answered",
+        |page| page.developer().is_some(),
+    );
     click(&shell, "developer-switch", cx);
     eventually("the server's developer mode is on", || {
         developer_on(&server.user)
@@ -403,6 +429,9 @@ fn the_window_s_own_settings_stay_this_machine_s_and_say_so(cx: &mut TestAppCont
     // server's Settings read the window's appearance of this machine for themselves.
     until(&shell, cx, "the appearance is drawn", |cx| {
         present(cx, "appearance-shade-light")
+    });
+    read_by_settings(&shell, cx, "the appearance is answered", |page| {
+        page.appearance_known()
     });
     click(&shell, "appearance-shade-light", cx);
     until(&shell, cx, "this machine keeps the appearance", |_| {
@@ -509,17 +538,12 @@ fn two_machines_put_the_settings_picker_on_the_title_s_line(cx: &mut TestAppCont
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "agents", cx);
 
-    let row = bounds_of(cx, "settings-header-line").expect("the header's row");
-    let title = bounds_of(cx, "settings-header-title").expect("the title");
+    // Settings is a modal: its title and the picker are its header (#1145).
+    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
     let picker = bounds_of(cx, "settings-machine").expect("the picker");
-    // On the title's line: within the header's row, level with the title, after it.
+    // On the title's line: level with the title, after it.
     assert!(
-        picker.top() >= row.top() && picker.bottom() <= row.bottom(),
-        "{picker:?} in {row:?}"
-    );
-    assert!(
-        picker.top() >= title.top() - gpui_kit::px(1.)
-            && picker.bottom() <= title.bottom() + gpui_kit::px(1.),
+        picker.top() < title.bottom() && picker.bottom() > title.top(),
         "{picker:?} level with {title:?}"
     );
     assert!(picker.left() > title.right(), "{picker:?} after {title:?}");
@@ -533,7 +557,7 @@ fn two_machines_put_the_settings_picker_on_the_title_s_line(cx: &mut TestAppCont
         "no words \"Settings of\" drawn"
     );
     let tabs = bounds_of(cx, "settings-tabs").expect("the tabs");
-    assert!(tabs.top() >= row.bottom(), "the tabs under the header");
+    assert!(tabs.top() >= picker.bottom(), "the tabs under the header");
 }
 
 #[gpui_kit::test]
@@ -541,7 +565,7 @@ fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestApp
     let (hub, pc, _server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "agents", cx);
-    let title = bounds_of(cx, "settings-header-title").expect("the title");
+    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
     assert!(
         present(cx, "settings-machine-fold"),
         "the picker, in the header"
@@ -555,7 +579,11 @@ fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestApp
     settle(&shell, cx);
     assert!(!present(cx, "settings-machine"));
     assert!(!present(cx, "settings-machine-field"));
-    assert_eq!(bounds_of(cx, "settings-header-title"), Some(title));
+    // The title stays where it starts; it widens into the picker's place.
+    assert_eq!(
+        bounds_of(cx, "settings-dialog-title").map(|bounds| bounds.origin),
+        Some(title.origin)
+    );
 }
 
 #[gpui_kit::test]
@@ -824,6 +852,71 @@ fn another_machine_s_vault_and_connections_are_managed_from_here(cx: &mut TestAp
     until(&shell, cx, "the server's connections are read", |cx| {
         server.log().contains("connection.list asked by pc")
             && connections.read_with(cx, |s, _| s.servers().is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    // An agent of the server reports a finding there: this machine holds none.
+    assert!(server.user.run(&["developer", "on"]).status.success());
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(&server.user, opened);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    crate::window_developer_reports::report(&mcp, "Tickets list answers empty");
+
+    let (shell, cx) = window(&pc, cx);
+    // Tall enough for the end of General (Developer mode, its findings) in Settings' modal.
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    settings(&shell, "general", cx);
+    settings_of(&shell, "server", cx);
+    click(&shell, "settings-tabs-general", cx);
+    until(&shell, cx, "the server's finding is listed", |cx| {
+        present(cx, "finding-1")
+    });
+    click(&shell, "finding-1-more", cx);
+    click(&shell, "finding-1-mark-filed", cx);
+    until(&shell, cx, "the dialog opens", |cx| {
+        present(cx, "finding-filed-modal")
+    });
+    let address = shell
+        .read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).filing().read(cx).address().clone())
+        })
+        .unwrap();
+    cx.update(|window, cx| {
+        address.update(cx, |field, cx| {
+            field.set_value("https://github.com/acme/flottille/issues/1540", window, cx)
+        })
+    });
+    click(&shell, "finding-filed-save", cx);
+
+    // Marked there, through the same method, asked by this machine; nothing of it here.
+    let filed = |user: &User| -> Value {
+        user.call("developer.reports", json!({})).unwrap()["findings"]
+            .as_array()
+            .unwrap()
+            .first()
+            .map_or(Value::Null, |finding| finding["filed"].clone())
+    };
+    eventually("the server's finding is filed", || {
+        filed(&server.user) == "https://github.com/acme/flottille/issues/1540"
+    });
+    assert!(server.log().contains("developer.report_filed asked by pc"));
+    assert_eq!(
+        filed(&pc.user),
+        Value::Null,
+        "this machine holds no finding"
+    );
+    until(&shell, cx, "the row says where it went", |cx| {
+        label(cx, "finding-1-filed").as_deref() == Some("Filed as #1540")
     });
 }
 
@@ -1264,7 +1357,21 @@ fn scroll_clear_of_the_own_line(shell: &Entity<Shell>, cx: &mut VisualTestContex
                 "machines",
                 "general",
             ] {
-                click(shell, &format!("settings-tabs-{tab}"), cx);
+                // Chosen through the page: in a narrow window the last tabs (General) are
+                // scrolled out of the row's view, and a click needs them in sight.
+                let entry = flottille_window::settings::SECTIONS
+                    .iter()
+                    .position(|(key, _)| *key == tab)
+                    .expect("a tab of Settings");
+                shell.update(cx, |s, cx| {
+                    let page = s
+                        .main()
+                        .read(cx)
+                        .settings_page()
+                        .cloned()
+                        .expect("Settings");
+                    page.update(cx, |page, cx| page.choose(entry, cx));
+                });
                 settle(shell, cx);
                 let at = bounds_of(cx, "settings-page").expect("the page").center();
                 let before = content_top(cx);
@@ -1304,4 +1411,30 @@ fn content_top(cx: &mut VisualTestContext) -> gpui_kit::Pixels {
             .map(|element| element.bounds().origin.y)
             .fold(px(f32::MAX), |least, y| least.min(y))
     })
+}
+
+/// #1541: the folder is a path of this computer's file system: another machine's page has no
+/// button that would open nothing, or worse a folder of this one that is not its own.
+#[gpui_kit::test]
+fn another_machines_developer_mode_has_no_open_folder_button(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    assert!(server.user.run(&["developer", "on"]).status.success());
+    assert!(pc.user.run(&["developer", "on"]).status.success());
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "general", cx);
+    until(&shell, cx, "this machine's folder button shows", |cx| {
+        present(cx, "developer-open-folder")
+    });
+
+    settings_of(&shell, "server", cx);
+    until(&shell, cx, "the server's log path shows", |cx| {
+        present(cx, "developer-file")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "developer-open-folder"));
+
+    settings_of(&shell, "here", cx);
+    until(&shell, cx, "this machine's folder button is back", |cx| {
+        present(cx, "developer-open-folder")
+    });
 }

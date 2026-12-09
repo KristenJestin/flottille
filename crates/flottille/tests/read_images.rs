@@ -73,13 +73,35 @@ fn read(mcp: &Mcp, path: &str) -> (String, Vec<(String, String)>) {
 }
 
 #[test]
-fn an_image_file_is_read_as_an_image() {
+fn the_description_of_fs_read_says_it_shows_images() {
+    let user = user();
+    project(&user);
+    let mcp = session(&user);
+
+    let tools = mcp.tools();
+    let fs_read = tools.iter().find(|t| t["name"] == "fs_read").unwrap();
+    let said = fs_read["description"].as_str().unwrap();
+    for word in ["PNG, JPEG, GIF or WebP", "as the image", "scaled down"] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+}
+
+#[test]
+fn an_image_file_is_given_as_an_image() {
     let user = user();
     let folder = project(&user);
     let png = picture(40, 30, image::ImageFormat::Png);
     let jpeg = picture(64, 48, image::ImageFormat::Jpeg);
     std::fs::write(folder.join("piano.png"), &png).unwrap();
     std::fs::write(folder.join("piano.jpg"), &jpeg).unwrap();
+    // Neither name says what the file is.
+    let others = [
+        ("mockup", image::ImageFormat::Gif, "image/gif"),
+        ("screen.txt", image::ImageFormat::WebP, "image/webp"),
+    ];
+    for (path, format, _) in others {
+        std::fs::write(folder.join(path), picture(32, 24, format)).unwrap();
+    }
     let mcp = session(&user);
 
     let (text, images) = read(&mcp, "piano.png");
@@ -105,10 +127,17 @@ fn an_image_file_is_read_as_an_image() {
         text.contains("piano.jpg") && text.contains("64×48"),
         "{text}"
     );
+
+    for (path, _, mime) in others {
+        let (text, images) = read(&mcp, path);
+        assert_eq!(images.len(), 1, "{path}: {text}");
+        assert_eq!(images[0].0, mime, "{path}");
+        assert!(text.contains("32×24"), "{path}: {text}");
+    }
 }
 
 #[test]
-fn a_large_image_is_scaled_down_before_it_is_sent() {
+fn a_large_image_is_scaled_down_and_says_so() {
     let user = user();
     let folder = project(&user);
     // A phone photo's shape: well over the long side an image is shown at.
@@ -238,28 +267,113 @@ fn a_truncated_image_is_left_out() {
     }
 }
 
+/// A GIF of `width` by `height` of two frames, a dark red one then a light one.
+fn animation(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+        for red in [10u8, 200] {
+            let frame = image::RgbaImage::from_pixel(width, height, image::Rgba([red, 0, 0, 255]));
+            encoder.encode_frame(image::Frame::new(frame)).unwrap();
+        }
+    }
+    out.into_inner()
+}
+
+#[test]
+fn a_truncated_gif_is_never_sent_as_an_image() {
+    let user = user();
+    let folder = project(&user);
+    for (path, format) in [
+        ("cut.gif", image::ImageFormat::Gif),
+        ("cut.webp", image::ImageFormat::WebP),
+    ] {
+        let whole = picture(300, 200, format);
+        std::fs::write(folder.join(path), &whole[..whole.len() / 2]).unwrap();
+    }
+    let mcp = session(&user);
+
+    for path in ["cut.gif", "cut.webp"] {
+        let text = left_out(&mcp, path);
+        assert!(text.contains("cannot be decoded"), "{path}: {text}");
+    }
+}
+
+#[test]
+fn a_large_webp_is_scaled_down_and_says_so() {
+    let user = user();
+    let folder = project(&user);
+    let large = picture(3000, 2000, image::ImageFormat::WebP);
+    std::fs::write(folder.join("large.webp"), &large).unwrap();
+    let mcp = session(&user);
+
+    let (text, images) = read(&mcp, "large.webp");
+    assert_eq!(images.len(), 1, "{text}");
+    assert_ne!(images[0].0, "image/webp", "re-encoded: {text}");
+    assert_eq!(size_of(&images[0].1), (2000, 1333), "scaled to 2000 px");
+    assert!(text.contains("3000×2000; scaled to"), "{text}");
+    assert!(text.contains("2000×1333, is attached"), "{text}");
+}
+
+#[test]
+fn an_animated_gif_is_shown_by_its_first_frame() {
+    let user = user();
+    let folder = project(&user);
+    std::fs::write(folder.join("small.gif"), animation(40, 30)).unwrap();
+    std::fs::write(folder.join("wide.gif"), animation(2400, 120)).unwrap();
+    let mcp = session(&user);
+
+    for (path, size, said) in [
+        ("small.gif", (40, 30), "its first frame, as"),
+        ("wide.gif", (2000, 100), "its first frame, scaled to"),
+    ] {
+        let (text, images) = read(&mcp, path);
+        assert_eq!(images.len(), 1, "{path}: {text}");
+        assert_eq!(images[0].0, "image/png", "{path}: {text}");
+        assert_eq!(size_of(&images[0].1), size, "{path}");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&images[0].1)
+            .unwrap();
+        let shown = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert!(
+            shown.get_pixel(size.0 / 2, size.1 / 2)[0] < 100,
+            "{path}: the first frame, not the second"
+        );
+        assert!(text.contains(said), "{path}: {text}");
+    }
+}
+
 #[test]
 fn a_binary_file_that_is_not_an_image_is_read_as_before() {
     let user = user();
     let folder = project(&user);
     std::fs::write(folder.join("data.bin"), b"\x00\x01\x02 words\nmore\n").unwrap();
-    // Named as a picture, it is not one: its bytes say what a file is.
-    std::fs::write(folder.join("notes.png"), "just words\n").unwrap();
     let mcp = session(&user);
 
-    for (path, expect) in [("data.bin", "words"), ("notes.png", "just words")] {
-        let (text, images) = read(&mcp, path);
-        assert!(images.is_empty(), "{path}: no image goes");
-        assert!(text.contains(expect), "{path}: {text}");
-        assert!(
-            text.contains("(bytes 0-"),
-            "{path}: a page, as before: {text}"
-        );
-    }
+    let (text, images) = read(&mcp, "data.bin");
+    assert!(images.is_empty(), "no image goes");
+    assert!(text.contains("words"), "{text}");
+    assert!(text.contains("(bytes 0-"), "a page, as before: {text}");
 }
 
 #[test]
-fn an_agent_whose_provider_reads_no_image_is_told_so() {
+fn a_file_named_png_that_is_text_is_read_as_text() {
+    let user = user();
+    let folder = project(&user);
+    std::fs::write(folder.join("notes.png"), "just words\n").unwrap();
+    let mcp = session(&user);
+
+    let (text, images) = read(&mcp, "notes.png");
+    assert!(images.is_empty(), "no image goes");
+    assert!(
+        text.contains("     1\tjust words"),
+        "numbered lines: {text}"
+    );
+    assert!(text.contains("(bytes 0-"), "a page: {text}");
+}
+
+#[test]
+fn an_image_is_refused_when_the_provider_takes_none() {
     let user = User::with_fake_providers();
     user.provider_script(
         "opencode",

@@ -15,7 +15,8 @@
 //! (600), written whole under a temporary name and renamed over the old one:
 //!
 //! ```json
-//! {"version": 1, "members": [/* the list's changes */], "devices": [/* `Facts` */]}
+//! {"version": 1, "members": [/* the list's changes */], "devices": [/* `Facts` */],
+//!  "shared": [/* `Sealed`: the values of all machines, opaque */]}
 //! ```
 //!
 //! A `hub.json` of before pair mode may hold a `setup_code`: it is read, and dropped at the next
@@ -29,8 +30,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use flottille_link::{
-    Action, Change, Facts, HubKey, ListError, Member, MemberList, Members, PairCode, PairSecret,
-    Proposed, PublicKey, Role,
+    Action, Change, Facts, HubKey, ListError, MOST_VALUES, Member, MemberList, Members, PairCode,
+    PairSecret, Proposed, PublicKey, REQUEST_WINDOW, Role, Sealed,
 };
 
 mod qr;
@@ -145,6 +146,16 @@ struct Stored {
     /// What the hub knows of each member's device, by its key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     devices: Vec<Facts>,
+    /// The values of all machines, sealed by the machines for each other: the latest of each
+    /// name, which the hub cannot read (`flottille_link::Sealed`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<Sealed>,
+    /// The copies a machine found void and the hub dropped, a name and the copy's time, one per
+    /// name: a machine whose list is behind still counts the device inside and gives the copy
+    /// again, which the hub keeps no more, so that two machines do not drop and give it in turn.
+    /// A newer value of the name clears it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<(String, u64)>,
 }
 
 pub struct Hub<C: Clock = SystemClock> {
@@ -164,6 +175,9 @@ pub struct Hub<C: Clock = SystemClock> {
     presence: Vec<(PublicKey, Presence)>,
     /// The changes stored within the last hour, by their signer, with their time.
     recent: Vec<(PublicKey, u64)>,
+    /// The only values of all machines kept, as a hub of a version before the others did, which
+    /// names none in its welcome: the tests of a machine that meets one.
+    before: Option<&'static [&'static str]>,
 }
 
 impl<C: Clock> Hub<C> {
@@ -202,6 +216,7 @@ impl<C: Clock> Hub<C> {
             pairings: 0,
             presence: Vec::new(),
             recent: Vec::new(),
+            before: None,
         })
     }
 
@@ -532,6 +547,133 @@ impl<C: Clock> Hub<C> {
         self.write_facts()
     }
 
+    /// Keeps only the values `names` from now on, and names none in its welcome, as a hub of a
+    /// version before the others: the tests of a machine that meets one (a v0.4.4 hub keeps
+    /// [`flottille_link::SHARED_NAMES_BEFORE`]).
+    pub fn keep_as_before(&mut self, names: &'static [&'static str]) {
+        self.before = Some(names);
+    }
+
+    /// The names of the values of all machines this hub's welcome says it keeps: none for a hub
+    /// kept as one of before.
+    pub fn names_said(&self) -> Option<&'static [&'static str]> {
+        match self.before {
+            Some(_) => None,
+            None => Some(flottille_link::SHARED_NAMES),
+        }
+    }
+
+    /// A value of all machines sealed by a member's machine, kept when it is the latest of its
+    /// name (a copy of the same time replaces it when it is sealed for a machine more: a machine
+    /// sealed it again for a machine added since), newer than a copy of its name the hub dropped
+    /// (`unshare`), of a known name (`SHARED_NAMES`) and no later than the hub's clock allows. The hub reads its name, its time and its signature, never the
+    /// value.
+    pub fn share(&mut self, sealed: Sealed) -> Result<bool, HubError> {
+        let members = self
+            .checked
+            .as_ref()
+            .ok_or_else(|| refused("the hub has no member yet"))?;
+        sealed.check_for_hub(members).map_err(refused)?;
+        if self
+            .before
+            .is_some_and(|names| !names.contains(&sealed.name.as_str()))
+        {
+            return Err(refused(format!(
+                "{} is no value of all machines",
+                sealed.name
+            )));
+        }
+        // A time past the hub's clock would hold the name for ever: a device's clock may be ahead
+        // by the window a signed request is taken in, no more.
+        let latest = self
+            .clock
+            .now()
+            .saturating_mul(1000)
+            .saturating_add(REQUEST_WINDOW.as_millis() as u64);
+        if sealed.at > latest {
+            return Err(refused(
+                "this value is dated later than the hub's clock allows",
+            ));
+        }
+        let name = sealed.name.clone();
+        let dropped = &self.stored.dropped;
+        if dropped
+            .iter()
+            .any(|(kept, at)| *kept == name && *at >= sealed.at)
+        {
+            // Refused, not ignored: a machine whose clock is behind the dropped copy's would
+            // otherwise keep its value alone, and the user who set it would never be told.
+            return Err(refused(
+                "a newer copy of this value was dropped: change it again to share it",
+            ));
+        }
+        let shared = &mut self.stored.shared;
+        match shared.iter().position(|kept| kept.name == sealed.name) {
+            Some(at) if shared[at].at > sealed.at => return Ok(false),
+            // A copy of the same time is the same value sealed again: kept only when it is
+            // sealed for every machine the kept one is and one more, a machine paired since.
+            // While two machines see different member lists, a copy that drops a machine would
+            // swing between them before it settles.
+            Some(at)
+                if shared[at].at == sealed.at
+                    && !(shared[at]
+                        .recipients()
+                        .all(|kept| sealed.recipients().any(|to| to == kept))
+                        && sealed
+                            .recipients()
+                            .any(|to| shared[at].recipients().all(|kept| kept != to))) =>
+            {
+                return Ok(false);
+            }
+            Some(at) => shared[at] = sealed,
+            None if shared.len() >= MOST_VALUES => {
+                return Err(refused(format!(
+                    "the hub keeps {MOST_VALUES} values of all machines at most"
+                )));
+            }
+            None => shared.push(sealed),
+        }
+        self.stored.dropped.retain(|(kept, _)| *kept != name);
+        self.stored.setup_code = None;
+        write(&self.file, &self.stored)?;
+        Ok(true)
+    }
+
+    /// The copy of `name` sealed at `at` dropped, as `machine` asks: it found it void, the device
+    /// that signed the change inside having left the members or become a viewer. The hub, which
+    /// cannot open it, takes a member's machine at its word, as it takes the copies it seals; a
+    /// viewer's is refused. The hub remembers the drop, and keeps that copy, or an older one, no
+    /// more. Whether a copy was dropped: none when the hub keeps another by then.
+    pub fn unshare(&mut self, machine: &PublicKey, name: &str, at: u64) -> Result<bool, HubError> {
+        let member = self
+            .checked
+            .as_ref()
+            .and_then(|members| members.by_machine(machine))
+            .ok_or_else(|| refused("only a member's machine drops a value of all machines"))?;
+        if member.role == Role::Viewer {
+            return Err(refused(format!("{} may only view", member.name)));
+        }
+        let shared = &mut self.stored.shared;
+        let Some(kept) = shared
+            .iter()
+            .position(|kept| kept.name == name && kept.at == at)
+        else {
+            return Ok(false);
+        };
+        shared.remove(kept);
+        let dropped = &mut self.stored.dropped;
+        dropped.retain(|(kept, _)| kept != name);
+        dropped.push((name.to_owned(), at));
+        self.stored.setup_code = None;
+        write(&self.file, &self.stored)?;
+        Ok(true)
+    }
+
+    /// The values of all machines, as the machines sealed them.
+    pub fn shared(&self) -> &[Sealed] {
+        &self.stored.shared
+    }
+
     /// What the hub knows of each member's device.
     pub fn facts(&self) -> &[Facts] {
         &self.stored.devices
@@ -576,6 +718,8 @@ impl<C: Clock> Hub<C> {
                 .filter(|facts| checked.get(&facts.key).is_some())
                 .cloned()
                 .collect(),
+            shared: self.stored.shared.clone(),
+            dropped: self.stored.dropped.clone(),
             members,
         };
         write(&self.file, &stored)?;

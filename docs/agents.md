@@ -111,7 +111,12 @@ handler of the machine the window runs on when it is an `http://` or `https://` 
 the code with a copy button. A code the browser shows for the user to paste back is typed
 in the dialog's hidden field and sent once (`signin.code`): written to the program's input with a
 line's end, which then closes, and kept nowhere. When the program ends, its own status says
-whether it is signed in now; `signin.changed` says the program and the state only. A sign-in is
+whether it is signed in now; `signin.changed` says the program and the state, and for a sign-in that
+ended with an error code the last three lines the program said on its error output, masked, without
+a line that holds an address, a one-time code or the code the user pasted, a token said after its
+name masked and an email address masked as an account is (the toast says them: #1529). **A sign-in run never
+stops on a question**: it has no terminal, so each program is given everything it would ask (the
+host, the site) on its command line, or the row says the line to type in a terminal. A sign-in is
 cut after 15 minutes (a device code lasts that long); Cancel kills its process group.
 
 | Program | Signed in | Sign-in run | It asks for | Sign-out | Source |
@@ -121,8 +126,8 @@ cut after 15 minutes (a device code lasts that long); Cancel kills its process g
 | `codex` | `codex login status` (exit 0) | `codex login --device-auth` | the address and the device code | `codex logout` | OpenAI's Codex authentication page (device code for remote or headless machines) |
 | `gh` | `gh auth status --hostname <host>` (exit 0; the account is the word after `account` on the host's line) | `gh auth login --web --hostname <host> --git-protocol https`, with `GH_PROMPT_DISABLED=1` | the address and the device code (`internal/authflow/flow.go`: without a terminal it prints both and waits) | `gh auth logout --hostname <host>` | `gh auth login --help`, `gh auth status --help` |
 | `glab` | `glab auth status --hostname <host>` (exit 0) | `glab auth login --hostname <host> --device` | the address and the device code (`internal/oauth2/device.go`); GitLab 17.9 or later | `glab auth logout --hostname <host>` | glab's `docs/source/auth/login.md` (`--device`, "for headless environments") |
-| `acli` | `acli jira auth status` (exit 0; its `Site:` line, as the tickets read it) | `acli jira auth login --web` | the address when it prints one; its browser must be on the machine signing in (Atlassian's CLOUD-13014 asks for a device flow) | `acli jira auth logout` | Atlassian's `acli jira auth login` reference |
-| `bkt`, Bitbucket Cloud | a context for the host (`docs/forges.md`), never `bkt auth` | `bkt auth login https://bitbucket.org --kind cloud --web` | the address it prints when it cannot open a browser itself; it waits on `127.0.0.1` of the machine signing in, so its browser must be there | `bkt auth logout api.bitbucket.org` (it removes the host's contexts too) | `bkt`'s README, `pkg/cmd/auth/auth.go`, `pkg/oauth/flow.go` and `server.go` |
+| `acli` | `acli jira auth status` (exit 0; its `Site:` line, as the tickets read it) | `acli jira auth login --web --site <site>` | the address when it prints one; its browser must be on the machine signing in (Atlassian's CLOUD-13014 asks for a device flow) | `acli jira auth logout` | Atlassian's `acli jira auth login` reference (developer.atlassian.com/cloud/acli/reference/commands/jira-auth-login/, last updated Oct 3, 2024: `-s, --site`, `-e, --email`, `--token`, `-w, --web`); on `acli` 1.3.39 a terminal's run asks "Select the site to login", the question `--site` answers; with no project naming a site, `--web` alone |
+| `bkt`, Bitbucket Cloud | a context for the host (`docs/forges.md`), never `bkt auth` | `bkt auth login https://bitbucket.org --kind cloud --web` (its host is the one positional word of `login [host]`: without it `bkt` asks "Bitbucket base URL" and, with no terminal, ends "host is required when not running in a TTY") | the address it prints when it cannot open a browser itself; it waits on `127.0.0.1` of the machine signing in, so its browser must be there | `bkt auth logout api.bitbucket.org` (it removes the host's contexts too) | `bkt`'s README, `pkg/cmd/auth/auth.go`, `pkg/oauth/flow.go` and `server.go` |
 | `bkt`, Data Center | the same | none: its token is asked in a terminal ("token is required when not running in a TTY"); the row says `bkt auth login https://<host> --web-token` | | `bkt auth logout <host>` | the same |
 
 What each program prints is read once in a temporary `HOME` and XDG folders, the command stopped
@@ -230,7 +235,11 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   `models-manager/src/manager.rs`) and needs no thread: the daemon starts `codex app-server` bare,
   as for a thread's deletion, sends `initialize`, `account/read` (a Codex not signed in is a
   failure saying what a session's refused login says, "Codex's login expired: sign in again") and
-  `model/list`, and ends it; no thread is started. Claude and
+  `model/list`, and ends it; no thread is started. A listing refused for no login is said to the
+  user: its sign-in line is one of the provider's `warnings` in `provider.list` (the Providers
+  page says it under the row, the composer under its pickers: it picks the `sign_in` kind among
+  `warning_kinds`, and never says a version drift, which the Providers page says alone) while its
+  program, its keys and its sign-in file are those it was refused in, and goes once a listing is read. Claude and
   OpenCode go through their ACP agent started as a session's is, the judge's way
   (`docs/design.md` §7): bare, in Flottille's own empty folder `<state>/models`, no tool and no MCP
   server, `initialize` and one `session/new`, its options kept as a session's are, and no user
@@ -928,6 +937,8 @@ history Flottille already holds, as it happened: it is not stored again, and it 
 activity (`docs/reference/hemera.md` §8.7). The agent's `active_at` is the time of its last
 update outside a replay. Texts are cut at 64 KiB and say how
 much was cut (`‹+N chars›`); secrets of the daemon's environment are masked in everything kept.
+A text that may hold a secret is masked, then cut, wherever Flottille shortens one: a cut made
+first would leave a part of it too short to be known.
 A reply is kept as it streams, so that `watch` and the window show it as it comes, and it is
 masked whole before it is kept, as a thought and an echo of the user's own message are: a secret
 split over several pieces of the provider (a token, for Codex) never shows in clear, in the
@@ -968,8 +979,15 @@ between reads as two lines.
 
 An agent launches children with `agent_launch` (`docs/tools.md`): each is an agent of its own,
 with a parent, a depth (a root is at 0), a title and a brief, which is all it knows of its task.
-The user writes to and stops roots only: `agent.send` and `agent.stop` on a child are refused,
-naming its root. The tree is one project's: a child works in its parent's place, always. Work that
+The user writes to roots only: `agent.send` on a child is refused, naming its root; a question
+it asks its parent the user may answer too (`agent.answer`), as one a led session asks its pilot,
+on any machine. The pilot was woken with that question and may still answer it: it is told at its
+next wake what the user answered ("the user answered <session>'s question", with the answers), and a
+`session_send` it makes before it has read that is refused at once, saying it, so the session
+gets one answer (#1635). The refusal is once, and says why: it counts as the reading, so the same
+message sent again goes through (the pilot knows now), and nothing is ever held for a wake. A pilot
+on another machine is refused the same way, by its own machine, from the notice it was sent. The user stops any agent of a tree,
+a child with what it launched (#1537): its launcher hears of its end. The tree is one project's: a child works in its parent's place, always. Work that
 belongs in another workspace is a session (`agent_launch` with `kind` `led` or `handed`,
 `docs/tools.md` "Sessions an agent starts"), in an existing workspace or a new one, made and
 prepared before it starts; the agent that started it and the session write to each other with

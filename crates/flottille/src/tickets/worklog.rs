@@ -624,13 +624,13 @@ pub async fn log_time(
         }
         Ok(Ok((status, text))) => Outcome::Failed(format!(
             "Jira on {site} answered {status} and logged nothing: {}",
-            clean(&first_words(&text))
+            first_words(&text, clean)
         )),
     }
 }
 
 /// What Jira said of a failure, as one line: its error messages, or the start of its answer.
-pub(super) fn first_words(text: &str) -> String {
+pub(super) fn first_words(text: &str, clean: impl Fn(&str) -> String) -> String {
     let messages = serde_json::from_str::<Value>(text).ok().map(|answered| {
         let mut said: Vec<String> = answered["errorMessages"]
             .as_array()
@@ -650,9 +650,7 @@ pub(super) fn first_words(text: &str) -> String {
     let said = messages
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| text.to_owned());
-    said.lines()
-        .next()
-        .unwrap_or_default()
+    clean(said.lines().next().unwrap_or_default())
         .chars()
         .take(300)
         .collect()

@@ -1668,3 +1668,85 @@ fn a_judge_cannot_be_picked_when_no_provider_is_ready() {
     assert!(refused.1.contains("signed in"), "{refused:?}");
     assert!(user.call("provider.list", json!({})).unwrap()["judge"].is_null());
 }
+
+#[test]
+fn a_turn_of_the_auto_judge_is_counted_as_judge() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    // The judge says what its turn used, as OpenCode does.
+    std::fs::write(
+        user.path("fake-judge/script.json"),
+        json!({"turns": [{"when": "", "do": says("allow", "It fits the task."),
+            "answer_usage": {"totalTokens": 710, "inputTokens": 700, "outputTokens": 10}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let (id, mcp, _) = session(&user, false);
+
+    done(mcp.call("run", json!({"line": "touch made.txt"})));
+
+    let rows =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap();
+    let judged: Vec<_> = rows
+        .iter()
+        .filter(|row| row.purpose.as_deref() == Some("judge"))
+        .collect();
+    assert_eq!(judged.len(), 1, "{rows:?}");
+    let row = judged[0];
+    assert_eq!((row.used.input, row.used.output), (Some(700), Some(10)));
+    // Counted in the session whose call it judged, in its place, never as the session's own turn.
+    assert_eq!(
+        (
+            row.session.as_str(),
+            row.project.as_str(),
+            row.workspace.as_deref()
+        ),
+        (id.as_str(), "app", Some("w"))
+    );
+    assert_eq!((row.agent.as_str(), row.role.as_str()), ("judge", "judge"));
+    assert_eq!(row.provider, "opencode");
+    assert_eq!(row.effort.as_deref(), Some(""));
+}
+
+/// `secret` placed so that a cut keeping `kept` characters would keep all but its end.
+fn across(kept: usize, secret: &str) -> String {
+    format!("{} {secret} tail {}", "a".repeat(kept - 15), "b".repeat(60))
+}
+
+#[test]
+fn a_judge_s_prompt_never_holds_part_of_a_secret() {
+    // The judge's reason keeps 500 characters; a message and a `why`, 1,984 of theirs.
+    let token = "ghp_fakefakefakefakefakefakefake0006";
+    let lines = "fake-first-line-of-a-key\nfake-second-line-of-a-key";
+    let user = User::with_fake_agent()
+        .with_judge(says("ask", &across(500, token)))
+        .with_env("DEPLOY_SECRET", lines);
+    let (agent, mcp, _) = session(&user, false);
+    // The place's `.env` value, which only the judge's own masking knows.
+    user.call(
+        "agent.send",
+        json!({"agent": agent, "message": across(1_984, PASSWORD)}),
+    )
+    .unwrap();
+    // A file's content keeps its first 10 lines: the value of two lines lies across the 10th.
+    let content = format!("{}{lines}\n", "line\n".repeat(9));
+
+    let card = held(
+        &user,
+        mcp.call(
+            "fs_write",
+            json!({"path": user.path("elsewhere/a.txt"), "content": content,
+                "why": across(1_984, token)}),
+        ),
+    );
+
+    let prompt = &judge_prompts(&user)[0];
+    assert!(prompt.contains("[masked] tail"), "{prompt}");
+    assert!(!prompt.contains("ghp_"), "{prompt}");
+    assert!(!prompt.contains(&PASSWORD[..8]), "{prompt}");
+    assert!(!prompt.contains("fake-first-line"), "{prompt}");
+    // The reason the card says.
+    assert!(!card.to_string().contains("ghp_"), "{card}");
+}

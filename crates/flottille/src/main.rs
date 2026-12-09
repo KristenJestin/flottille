@@ -9,15 +9,21 @@ mod adf;
 mod agent_command;
 mod agent_folders;
 mod agents;
+mod all_settings;
 mod appearance;
 mod approval_command;
 mod approvals;
+mod blocked;
 mod bridge;
 mod browsers;
 mod changes_command;
 mod chat;
 mod children;
 mod claude;
+/// The rules the unit tests of the tool lists share with the integration tests.
+#[cfg(test)]
+#[path = "../tests/common/claude_drops.rs"]
+mod claude_drops;
 mod claude_import;
 mod client;
 mod codex;
@@ -36,10 +42,13 @@ mod exception_command;
 mod exceptions;
 mod extensions;
 mod files;
+mod finding_issues;
 mod findings;
 mod follow;
 mod forge;
+mod forge_scopes;
 mod gate;
+mod ghost;
 mod git;
 mod hub_session;
 mod import_command;
@@ -62,6 +71,7 @@ mod notification_settings;
 mod notifications;
 mod notifications_command;
 mod opencode;
+mod outline;
 mod people;
 mod phone;
 mod pictures;
@@ -99,6 +109,7 @@ mod services;
 mod session_name;
 mod session_read;
 mod setup;
+mod shared;
 mod show;
 mod sign_in;
 mod skill_command;
@@ -106,12 +117,14 @@ mod skills;
 mod sounds;
 mod ssh_agent;
 mod ssh_owned;
+mod subject;
 mod subscriptions;
 mod sweep;
 mod system_notifications;
 mod tasks;
 mod test_time;
 mod tickets;
+mod timings;
 mod titles;
 mod travel;
 mod travelled;
@@ -123,11 +136,14 @@ mod turn_failures;
 mod update;
 mod updates;
 mod uploads;
+mod usage;
+mod usage_command;
 mod vault;
 mod vault_command;
 mod watchdog;
 mod web;
 mod whatsnew;
+mod who;
 mod workspace_command;
 mod workspaces;
 mod workspaces_folder;
@@ -266,6 +282,14 @@ enum Command {
         #[command(subcommand)]
         action: DeveloperAction,
     },
+    /// Where the time goes: the summary of the timings Developer mode records
+    Timings {
+        /// Only what was recorded in this last while: `90s`, `10m`, `2h`, `1d`
+        #[arg(long, value_parser = timings_since)]
+        since: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Enable or disable a provider in providers.toml
     Provider {
         #[command(subcommand)]
@@ -292,6 +316,21 @@ enum Command {
         #[command(subcommand)]
         action: Option<NotificationsAction>,
     },
+    /// What the agents used, in weighted tokens, and the cost per merged task
+    Usage {
+        /// Only this project's
+        #[arg(long, value_name = "P")]
+        project: Option<String>,
+        /// From this many days back (7d) or this day (2026-11-01); the last 30 days without
+        #[arg(long, value_name = "D")]
+        since: Option<String>,
+        /// Split by day, model, provider, role, tuning, effort, purpose or session; two joined
+        /// by a comma (purpose,effort) split each part of the first by the second
+        #[arg(long, value_name = "B", default_value = "day")]
+        by: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the pilot MCP door on standard input and output, for an agent outside Flottille
     Mcp,
     /// Speak ACP on standard input and output in front of an agent CLI: what the daemon starts
@@ -305,16 +344,15 @@ enum Command {
     /// daemon set: what it holds, as JSON
     #[command(name = "read-page", hide = true)]
     ReadPage { kind: String, url: String },
-    /// Hold the network namespace of a connection's browser, which the daemon started it in,
-    /// until the daemon ends it
-    #[command(name = "browser-network", hide = true)]
-    BrowserNetwork,
     /// Open the window: your projects, where their work happens, their sessions, and what waits
     /// for you
     Window {
         /// The page to open, as a window that started again from a new build names it
         #[arg(long, hide = true)]
         open: Option<String>,
+        /// Started again from a new build: the window says the update once it is in
+        #[arg(long, hide = true)]
+        updated: bool,
     },
     /// Bring the window forward on an agent's session, or start it there
     Open {
@@ -341,6 +379,18 @@ enum Command {
         /// what runs
         #[arg(long)]
         stage: bool,
+        /// Stage it, and have the daemon restart to apply it once no agent works, this once
+        #[arg(long, conflicts_with = "force")]
+        when_idle: bool,
+        /// What the daemon does of updates by itself: install them once idle, check only, or
+        /// never check
+        #[arg(
+            long,
+            value_name = "WHAT",
+            value_parser = ["install", "check", "never"],
+            conflicts_with_all = ["channel", "branch", "version", "force", "stage", "when_idle"]
+        )]
+        auto: Option<String>,
     },
     /// What changed since the version you last ran, or since one you name
     Changes {
@@ -435,6 +485,22 @@ enum ProviderAction {
     },
 }
 
+/// `10m` and the like, in milliseconds.
+fn timings_since(text: &str) -> Result<u64, String> {
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number: u64 = text[..text.len() - unit.len()]
+        .parse()
+        .map_err(|_| format!("{text}: a number then s, m, h or d, as 10m"))?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(format!("{text}: a number then s, m, h or d, as 10m")),
+    };
+    Ok(number * seconds * 1000)
+}
+
 #[derive(Subcommand)]
 enum DeveloperAction {
     /// Whether it is on, and where its log is
@@ -515,11 +581,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Remote { .. } => Some("remote"),
         // These check this machine alone (its `claude`, its keyring's login, its page reader).
         Command::Doctor { .. } => Some("doctor"),
-        Command::Vault {
-            action: VaultAction::Provide { .. },
-        } => Some("vault provide"),
         Command::ReadPage { .. } => Some("read-page"),
-        Command::BrowserNetwork => Some("browser-network"),
         _ => None,
     };
     let flagged = cli.machine.clone().filter(|name| !name.is_empty());
@@ -544,21 +606,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         )
         .into());
     }
-    // Started by the daemon with no environment, in the namespace it holds.
-    if let Command::BrowserNetwork = &cli.command {
-        extensions::browser_network();
-    }
     // The page's reader runs with no environment: it needs no folder of Flottille's.
     if let Command::ReadPage { kind, url } = &cli.command {
         return Ok(web::read_page(kind, url));
-    }
-    // agent-browser runs it with the environment of a connection's server, which names no socket
-    // of the daemon's: it reaches the login that runs at the socket it is given.
-    if let Command::Vault {
-        action: VaultAction::Provide { socket },
-    } = &cli.command
-    {
-        return Ok(extensions::vault_provide(socket));
     }
     let paths = Paths::from_env()?;
     let machine = flagged.or_else(|| {
@@ -727,6 +777,18 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 );
             }
         }
+        Command::Timings { since, json } => {
+            let mut client = Client::connect_or_start(&paths)?;
+            let answer = client.request("developer.timings", json!({"since": since}))?;
+            if json {
+                println!("{answer}");
+            } else {
+                for line in answer["text"].as_array().into_iter().flatten() {
+                    println!("{}", line.as_str().unwrap_or_default());
+                }
+                println!("The file: {}", answer["file"].as_str().unwrap_or_default());
+            }
+        }
         Command::Runs { action } => runs_command::run(&paths, action)?,
         Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
@@ -770,6 +832,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             )?,
             None => notifications_command::list(&paths, unread, json)?,
         },
+        Command::Usage {
+            project,
+            since,
+            by,
+            json,
+        } => usage_command::run(&paths, project, since, by, json)?,
         Command::Mcp => pilot::run(&paths)?,
         Command::Extensions(command) => return extensions::run(&paths, command),
         Command::Changes { since, json } => changes_command::run(&paths, since, json)?,
@@ -779,7 +847,14 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             version,
             force,
             stage,
-        } => return update::run(&paths, channel, branch, version, force, stage),
+            when_idle,
+            auto,
+        } => {
+            return match auto {
+                Some(auto) => update::set_auto(&paths, &auto),
+                None => update::run(&paths, channel, branch, version, force, stage, when_idle),
+            };
+        }
         Command::Bridge {
             agent: BridgeAgent::Claude,
         } => return bridge::run(&paths),
@@ -787,8 +862,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             agent: BridgeAgent::Codex,
         } => return codex_bridge::run(&paths),
         Command::ReadPage { .. } => unreachable!("the page's reader returns before the paths"),
-        Command::BrowserNetwork => unreachable!("the namespace's holder never returns"),
-        Command::Window { open } => {
+        Command::Window { open, updated } => {
             // One window: a second command brings the open one to the front and leaves. When
             // that cannot be told (no runtime folder to hold the place), another window is
             // better than none.
@@ -821,19 +895,35 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
                 serde_json::to_value(signed).map_err(std::io::Error::other)
             }));
+            // The hold on the update connects only: it never starts a daemon that was stopped.
+            let socket = paths.socket();
             let paths = paths.clone();
             flottille_window::run(
+                // A daemon that migrates its store is not waited for here: the window says it,
+                // and tries again.
                 std::sync::Arc::new(move || {
-                    Client::connect_or_start(&paths)
-                        .map(Client::into_stream)
-                        .map_err(|error| std::io::Error::other(error.to_string()))
+                    Client::connect_or_start_while(&paths, || {
+                        Err(flottille_window::link::StoreUpdating.into())
+                    })
+                    .map(Client::into_stream)
+                    .map_err(|error| {
+                        match error.downcast::<flottille_window::link::StoreUpdating>() {
+                            Ok(updating) => std::io::Error::other(*updating),
+                            Err(error) => std::io::Error::other(error.to_string()),
+                        }
+                    })
                 }),
                 Some(device),
                 instance,
                 flottille_window::Build {
                     full: VERSION.to_owned(),
                     reexec: std::sync::Arc::new(window_again),
+                    program: std::sync::Arc::new(|| program::own(program::Started::Here)),
                     open,
+                    updated,
+                    hold: std::sync::Arc::new(move || {
+                        std::os::unix::net::UnixStream::connect(&socket)
+                    }),
                 },
             );
         }
@@ -880,7 +970,7 @@ fn window_again(page: Option<String>) -> bool {
         return false;
     }
     let mut command = std::process::Command::new(&new);
-    command.arg("window");
+    command.args(["window", "--updated"]);
     if let Some(page) = page {
         command.args(["--open", &page]);
     }

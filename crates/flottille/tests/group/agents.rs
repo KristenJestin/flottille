@@ -27,8 +27,12 @@ mod claude_import;
 mod codex;
 #[path = "../codex_bridge.rs"]
 mod codex_bridge;
+#[path = "../command_filters.rs"]
+mod command_filters;
 #[path = "../expired_login.rs"]
 mod expired_login;
+#[path = "../fs_outline.rs"]
+mod fs_outline;
 #[path = "../full_mode.rs"]
 mod full_mode;
 #[path = "../full_runs.rs"]
@@ -49,6 +53,8 @@ mod quota;
 mod real_programs;
 #[path = "../reload_tools.rs"]
 mod reload_tools;
+#[path = "../replaced_binary.rs"]
+mod replaced_binary;
 #[path = "../rules.rs"]
 mod rules;
 #[path = "../sign_in.rs"]
@@ -59,3 +65,5 @@ mod tool_results;
 mod turn_usage;
 #[path = "../unchanged_file.rs"]
 mod unchanged_file;
+#[path = "../usage_stats.rs"]
+mod usage_stats;

@@ -1,0 +1,62 @@
+---
+import Wordmark from './Wordmark.astro';
+import Label from './ui/Label.astro';
+import ThemeToggle from './ui/ThemeToggle.astro';
+import { content } from '@/data/content';
+import { homeLink, homePath, type Locale } from '@/data/i18n';
+import { isExternal } from '@/data/links';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].footer;
+const year = new Date().getFullYear();
+---
+
+<footer class="border-t border-border bg-surface-2/40">
+  <div class="container-page grid gap-12 py-14 lg:grid-cols-[1.4fr_2fr]">
+    <div class="flex flex-col gap-4">
+      <a href={homePath(locale)} class="w-fit" aria-label="Flottille">
+        <Wordmark />
+      </a>
+      <p class="max-w-xs text-ui leading-relaxed text-muted-foreground">{copy.tagline}</p>
+      <div class="flex items-center gap-3">
+        <ThemeToggle label={copy.theme} hover="surface" />
+      </div>
+    </div>
+
+    <div class="grid gap-8 sm:grid-cols-3">
+      {
+        copy.columns.map((column) => (
+          <div class="flex flex-col gap-3">
+            <Label as="h2">{column.title}</Label>
+            <ul class="flex flex-col gap-2">
+              {column.links.map((link) => (
+                <li>
+                  <a
+                    href={homeLink(locale, link.href)}
+                    rel={isExternal(link.href) ? 'noreferrer noopener' : undefined}
+                    class="text-ui text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    {link.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+
+  <div class="border-t border-border">
+    <div
+      class="container-page flex flex-col gap-2 py-5 font-mono text-2xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
+    >
+      <span>© {year} Flottille · {copy.license}</span>
+      <span>{copy.status}</span>
+    </div>
+  </div>
+</footer>

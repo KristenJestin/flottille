@@ -192,7 +192,7 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
         // A child of another machine's agent reports and fails to that agent; only its question to
         // the user, while its parent's machine is off, is the user's.
         let Some(agent) = agent.filter(|agent| {
-            daemon_s || (agent.parent.is_none() && (!agent.is_child() || kind == "question"))
+            daemon_s || (agent.parent_here().is_none() && (!agent.is_child() || kind == "question"))
         }) else {
             if daemon_s {
                 entries.push(json!({

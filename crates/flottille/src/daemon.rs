@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use flottille_core::paths::{Paths, ensure_private_dir};
@@ -164,7 +164,18 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
-    let mut store = Store::open(&paths.database())?;
+    // A store a former build wrote may take a while to migrate: the clients waiting for the
+    // daemon to listen are told, and wait.
+    let opened = Store::open_saying(&paths.database(), || {
+        if let Err(error) = std::fs::write(paths.updating(), format!("{}\n", std::process::id())) {
+            eprintln!("flottille daemon: cannot say the store is being updated: {error}");
+        }
+        eprintln!("flottille daemon: updating the store");
+        playing_slow_migration();
+    });
+    // Removed whatever came of it, and so is one a daemon that died while it migrated left.
+    let _ = std::fs::remove_file(paths.updating());
+    let mut store = opened?;
     extensions::migrate(&mut store)?;
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
     agents::kill_orphans(&store);
@@ -172,19 +183,37 @@ pub fn run(paths: &Paths) -> Result<()> {
     let projects = Projects::open(paths)?;
     // Before anything runs: what a push reads, which every run has read-only, never a folder runs
     // work in.
-    crate::pushed::find(true, &work_folders(&projects, Some(&store)));
+    crate::pushed::find(
+        true,
+        &work_folders(&projects, Some(&store)),
+        Some(&paths.runtime.join("git-settings")),
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let served = runtime.block_on(serve(paths, store, projects, machine_key));
     // Everything it held is let go before another daemon takes its place.
     drop(runtime);
+    // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
+    // daemon that no longer runs needs, the next one copies them again.
+    let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));
     if served.is_ok() && crate::updates::restart_asked() {
         drop(_store_lock);
         drop(_lock);
         return Err(start_again(&crate::update::binary()?));
     }
     served
+}
+
+/// Plays a store whose migrations take longer than a command waits for a daemon to start (10 s):
+/// in a test build, when the file `FLOTTILLE_TEST_SLOW_MIGRATION_FILE` names exists.
+fn playing_slow_migration() {
+    if cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_MIGRATION_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+    {
+        std::thread::sleep(std::time::Duration::from_secs(12));
+    }
 }
 
 /// The folders runs work in, as the configuration and the store have them: each project's folder
@@ -250,6 +279,24 @@ fn take_lock(paths: &Paths) -> Result<File> {
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
     Ok(lock)
+}
+
+/// The daemon's lock, held so that no daemon starts while it is: `None` when one holds it already,
+/// one that does not listen yet included. What replaces the binary holds it.
+pub fn keep_from_starting(paths: &Paths) -> Result<Option<File>> {
+    ensure_private_dir(&paths.runtime)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(paths.lock())?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 /// The runtime lock does not see a daemon whose runtime folder was removed: it may still be
@@ -324,6 +371,9 @@ pub struct Daemon {
     pub judge_chose_none: Lock<Option<bool>>,
     /// Where each agent's compaction by Flottille stands.
     pub compactions: crate::compaction::Live,
+    /// The connections of all machines as last given to agents
+    /// (`extensions::shared_connections_changed`).
+    pub shared_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The slots launches took in each project's children cap, before their child exists.
     pub launching: Lock<HashMap<String, usize>>,
     /// The children whose launch waits for their session to open (`tree::launch`).
@@ -337,8 +387,15 @@ pub struct Daemon {
     pub kept_searches: crate::reads::Kept<crate::tickets::Found>,
     /// The rounds of the items, the windows connected (`docs/items.md`).
     pub items: items::Items,
+    /// The state of the issues of the filed findings, read in the last 30 s.
+    pub kept_issues: crate::reads::Kept<crate::finding_issues::State>,
+    /// Whether a release's tag holds a commit (`<repository> <commit> <tag>`): it never changes,
+    /// so what the forge said is kept for good.
+    pub kept_contains: crate::finding_issues::Contained,
     /// The developer mode's log (`docs/developer.md`).
     pub developer: developer::Log,
+    /// The timings Developer mode records (`docs/developer.md`, "Timings").
+    pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
@@ -371,6 +428,33 @@ pub struct Daemon {
     stopping: watch::Sender<bool>,
 }
 
+/// The store held, and since when when the request holding it is measured.
+struct Stored<'a> {
+    guard: Guard<'a, Events>,
+    since: Option<Instant>,
+}
+
+impl Drop for Stored<'_> {
+    fn drop(&mut self) {
+        if let Some(since) = self.since {
+            crate::timings::add(crate::timings::Part::LockHeld, since.elapsed());
+        }
+    }
+}
+
+impl std::ops::Deref for Stored<'_> {
+    type Target = Events;
+    fn deref(&self) -> &Events {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for Stored<'_> {
+    fn deref_mut(&mut self) -> &mut Events {
+        &mut self.guard
+    }
+}
+
 struct Events {
     store: Store,
     /// Gone once the daemon stops: subscribers then end after the last event.
@@ -396,9 +480,23 @@ pub(crate) fn start_link(
     // Held weakly: the daemon holds the link, which must not hold the daemon.
     let emitting = Arc::downgrade(daemon);
     let emit: crate::link::Emit = Arc::new(move |name: &str, data: Value| {
-        if let Some(daemon) = emitting.upgrade()
-            && let Err(error) = daemon.emit(name, data)
-        {
+        let Some(daemon) = emitting.upgrade() else {
+            return;
+        };
+        // Values of all machines taken from the hub: each setting says its own change too.
+        if name == "settings.shared_changed" {
+            let changed: Vec<String> =
+                serde_json::from_value(data["names"].clone()).unwrap_or_default();
+            crate::all_settings::applied(&daemon, &changed);
+            return;
+        }
+        // Values of all machines the hub does not keep: this machine's own from now on.
+        if name == crate::hub_session::KEPT_HERE {
+            let values = serde_json::from_value(data["values"].clone()).unwrap_or_default();
+            crate::all_settings::kept_here(&daemon, values);
+            return;
+        }
+        if let Err(error) = daemon.emit(name, data) {
             eprintln!("flottille daemon: the event {name} was not stored: {error}");
         }
     });
@@ -462,13 +560,17 @@ impl Daemon {
             waiting_provider: Lock::named("waiting_provider", HashSet::new()),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
+            shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
             launching: Lock::named("launching", HashMap::new()),
             opening: Lock::named("opening", HashSet::new()),
             forges: forge::Forges::default(),
             kept_tickets: crate::reads::Kept::default(),
             kept_searches: crate::reads::Kept::default(),
             items: items::Items::default(),
+            kept_issues: crate::reads::Kept::default(),
+            kept_contains: std::sync::Mutex::default(),
             developer: developer::Log::open(paths),
+            timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             phone: crate::phone::Phone::default(),
@@ -504,7 +606,7 @@ impl Daemon {
             Err(_) => data,
         };
         let events = self.stored();
-        let event = events.store.append_event(name, data)?;
+        let event = self.in_store(|| events.store.append_event(name, data))?;
         self.developer.event(&event);
         if let Some(bus) = &events.bus {
             let _ = bus.send(event.clone());
@@ -524,11 +626,15 @@ impl Daemon {
         &self,
         read: impl FnOnce(&Store) -> flottille_core::Result<T>,
     ) -> flottille_core::Result<T> {
-        read(&self.stored().store)
+        let events = self.stored();
+        self.in_store(|| read(&events.store))
     }
 
-    /// Writes the store, the change and its event (when it has one) in one transaction of
-    /// `write`'s own, then hands the event to the subscribers, under the same lock as `emit`.
+    /// Writes the store, the change and its event (when it has one), then hands the event to the
+    /// subscribers, under the same lock as `emit`: no other read or write of the daemon comes
+    /// between what `write` reads and what it writes. The lock is not an SQL transaction: each
+    /// statement is committed as it runs, and several are whole only in a store method that opens
+    /// a transaction of its own.
     #[track_caller]
     pub fn write<T, E: Into<Option<Event>>>(
         &self,
@@ -554,7 +660,7 @@ impl Daemon {
         write: impl FnOnce(&mut Store) -> flottille_core::Result<(T, E)>,
     ) -> flottille_core::Result<T> {
         let mut events = self.stored();
-        let (value, event) = write(&mut events.store)?;
+        let (value, event) = self.in_store(|| write(&mut events.store))?;
         if let Some(event) = event.into() {
             if logged {
                 self.developer.event(&event);
@@ -573,7 +679,7 @@ impl Daemon {
         write: impl FnOnce(&mut Store) -> flottille_core::Result<(T, Vec<Event>)>,
     ) -> flottille_core::Result<T> {
         let mut events = self.stored();
-        let (value, written) = write(&mut events.store)?;
+        let (value, written) = self.in_store(|| write(&mut events.store))?;
         for event in &written {
             self.developer.event(event);
         }
@@ -614,10 +720,42 @@ impl Daemon {
     /// The store, what the sessions said written first: nothing reads or writes it before what
     /// was said before.
     #[track_caller]
-    fn stored(&self) -> Guard<'_, Events> {
+    fn stored(&self) -> Stored<'_> {
+        // Measured for a request being served while timings are recorded: what it waited for the
+        // lock, and how long it held it.
+        let asked = (self.timings.on() && crate::timings::measuring()).then(Instant::now);
         let mut events = self.events.lock().unwrap();
+        let since = asked.map(|asked| {
+            let taken = Instant::now();
+            crate::timings::add(crate::timings::Part::LockWait, taken - asked);
+            taken
+        });
         self.write_said(&mut events);
-        events
+        Stored {
+            guard: events,
+            since,
+        }
+    }
+
+    /// `query`, its time added to the store's of the request being served.
+    fn in_store<T>(&self, query: impl FnOnce() -> T) -> T {
+        if !self.timings.on() {
+            return query();
+        }
+        let began = Instant::now();
+        let value = query();
+        crate::timings::add(crate::timings::Part::Store, began.elapsed());
+        value
+    }
+
+    /// The lengths of the queues: what the sessions said not written yet, and the events not
+    /// read yet by the slowest subscriber.
+    pub fn queues(&self) -> (usize, usize) {
+        let events = self.events.lock().unwrap();
+        (
+            events.said.len(),
+            events.bus.as_ref().map_or(0, |bus| bus.len()),
+        )
     }
 
     fn write_said(&self, events: &mut Events) {
@@ -661,6 +799,13 @@ impl Daemon {
     /// `daemon stop` (`sweep::call`, `test.hold`).
     pub fn hold_store(&self, held: Duration) {
         let _store = self.events.lock().unwrap();
+        std::thread::sleep(held);
+    }
+
+    /// `hold_store`, saying on `holding` once the lock is held.
+    pub fn hold_store_then(&self, held: Duration, holding: tokio::sync::oneshot::Sender<()>) {
+        let _store = self.events.lock().unwrap();
+        let _ = holding.send(());
         std::thread::sleep(held);
     }
 
@@ -789,7 +934,16 @@ async fn serve(
         daemon.stopping.subscribe(),
     ));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
+    tokio::spawn(crate::timings::sample(daemon.clone()));
     tokio::spawn(crate::notifications::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
+    tokio::spawn(crate::blocked::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
+    tokio::spawn(crate::subject::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
     ));
@@ -918,15 +1072,29 @@ pub(crate) fn served_for(
 
 async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let asked_by = ASKED_BY.try_with(Arc::clone).ok();
+    // Which client this is, read once timings are recorded (`timings::client_of`).
+    let peer = stream
+        .peer_cred()
+        .ok()
+        .and_then(|credentials| credentials.pid())
+        .and_then(|pid| u32::try_from(pid).ok());
+    let mut client: Option<&'static str> = None;
+    daemon.timings.connections.fetch_add(1, Ordering::Relaxed);
     // A watch carried to another machine whose link dropped ends the connection: its client
     // resumes it after the last event it saw.
     let (dropped, mut watch_dropped) = mpsc::channel::<()>(1);
     let (read, mut write) = stream.into_split();
     let (out, mut outgoing) = mpsc::channel::<Message>(256);
+    let timed = daemon.clone();
     let writer = tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             let mut line = serde_json::to_vec(&message).expect("a message is always JSON");
             line.push(b'\n');
+            if let Some(event) = &message.event
+                && timed.timings.on()
+            {
+                timed.timings.event(&event.name, line.len());
+            }
             if write.write_all(&line).await.is_err() {
                 break;
             }
@@ -946,6 +1114,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let mut window: Option<items::Window> = None;
     // This connection's presence, once it said it: dropped with the connection.
     let mut presence: Option<crate::presence::Hold> = None;
+    // This connection's hold on the update (`update.hold`): let go with it.
+    let mut update_hold: Option<crate::updates::Hold> = None;
     let client_left = loop {
         let line = tokio::select! {
             line = lines.next_line() => line,
@@ -962,9 +1132,24 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             && let Ok(Value::Object(request)) = serde_json::from_str::<Value>(&line)
             && request.contains_key("machine")
         {
+            let request = Value::Object(request);
+            let timed = (daemon.timings.on() && request["signed"]["method"] != "events.watch")
+                .then(|| {
+                    let method = request["signed"]["method"].as_str().unwrap_or_default();
+                    let client =
+                        *client.get_or_insert_with(|| crate::timings::client_of(peer, false));
+                    crate::timings::Request::begin(method, client, crate::timings::hop_of(&request))
+                });
             let (daemon, out, dropped) = (daemon.clone(), out.clone(), dropped.clone());
             carried.spawn(async move {
-                if crate::link::forward(daemon, Value::Object(request), out).await {
+                let timings = daemon.clone();
+                let carried = crate::link::forward(daemon, request, out).await;
+                if let Some(timed) = timed {
+                    timings
+                        .timings
+                        .request(timed.carried(), &Message::default());
+                }
+                if carried {
                     // Full: it is said already.
                     let _ = dropped.try_send(());
                 }
@@ -1005,6 +1190,23 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 break true;
             }
             continue;
+        }
+        let timed = daemon.timings.on().then(|| {
+            let client =
+                *client.get_or_insert_with(|| crate::timings::client_of(peer, asked_by.is_some()));
+            let hop = asked_by.as_ref().and_then(|asked| {
+                crate::timings::hop_of(&serde_json::from_str(&asked.signed).unwrap_or_default())
+            });
+            crate::timings::Request::begin(&request.method, client, hop)
+        });
+        match request.method.as_str() {
+            // A `local` method, which a request carried from another machine is refused: such a
+            // request takes no hold.
+            "update.hold" if update_hold.is_none() && asked_by.is_none() => {
+                update_hold = Some(crate::updates::Hold::take(&daemon));
+            }
+            "update.release" => update_hold = None,
+            _ => {}
         }
         if request.method == "workspace.forge"
             && let Ok(asked) = serde_json::from_value::<WorkspaceForge>(request.params.clone())
@@ -1070,78 +1272,88 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.set_commit_checks",
                 "project.progress",
                 "task.run",
+                "developer.report_issues",
             ]
             .contains(&request.method.as_str())
             || extensions::answers(&request.method)
         {
             let (daemon, out) = (daemon.clone(), out.clone());
             tokio::spawn(as_asked_by(asked_by.clone(), async move {
-                let answer = if request.method.starts_with("agent.") {
-                    agents::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("approval.") {
-                    approvals::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("draft.") {
-                    crate::drafts::answer(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("run.") {
-                    run_methods::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("service.") {
-                    crate::services::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("vault.") {
-                    crate::vault::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("remote.") {
-                    crate::link::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("tunnel.") {
-                    crate::tunnel::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("signin.") {
-                    crate::sign_in::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("whatsnew.") {
-                    crate::whatsnew::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("items.") {
-                    items::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("provider.") {
-                    providers::call(daemon, &request.method, request.params).await
-                } else if request.method.starts_with("client.") {
-                    crate::phone::call(&daemon, &request.method, request.params)
-                } else if request.method.starts_with("test.") {
-                    sweep::call(daemon, &request.method, request.params).await
-                } else if request.method == "project.show" {
-                    projects::show(daemon, request.params).await
-                } else if request.method == "project.remove" {
-                    projects::remove(daemon, request.params).await
-                } else if request.method == "project.removal" {
-                    projects::removal(daemon, request.params).await
-                } else if request.method == "project.repositories" {
-                    projects::repositories(daemon, request.params).await
-                } else if request.method == "project.add_repository" {
-                    projects::add_repository(daemon, request.params).await
-                } else if request.method == "project.remove_repository" {
-                    projects::remove_repository(daemon, request.params).await
-                } else if request.method == "project.settings" {
-                    projects::settings(daemon, request.params).await
-                } else if request.method == "project.programs" {
-                    projects::programs(daemon, request.params).await
-                } else if request.method == "project.set_settings" {
-                    projects::set_settings(daemon, request.params).await
-                } else if request.method == "project.ticket" {
-                    tickets::preview(daemon, request.params).await
-                } else if request.method == "project.commit_checks" {
-                    // It reads files of the repositories, which may be slow to read.
-                    projects::commit_checks(&daemon, request.params)
-                } else if request.method == "project.set_commit_checks" {
-                    projects::set_commit_checks(&daemon, request.params)
-                } else if request.method == "project.progress" {
-                    tickets::progress::call(daemon, request.params).await
-                } else if request.method == "task.run" {
-                    tasks::run(&daemon, request.params).await
-                } else if extensions::answers(&request.method) {
-                    extensions::call(daemon, &request.method, request.params).await
-                } else {
-                    workspaces::call(daemon, &request.method, request.params).await
-                };
-                let answer = match answer {
-                    Ok(result) => Message::result(request.id, result),
-                    Err(failure) => failure.answer(Some(request.id)),
-                };
+                let timings = daemon.clone();
+                let serving = crate::timings::Request::scope(timed.as_ref(), async move {
+                    let answer = if request.method.starts_with("agent.") {
+                        agents::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("approval.") {
+                        approvals::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("draft.") {
+                        crate::drafts::answer(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("run.") {
+                        run_methods::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("service.") {
+                        crate::services::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("vault.") {
+                        crate::vault::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("remote.") {
+                        crate::link::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("tunnel.") {
+                        crate::tunnel::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("signin.") {
+                        crate::sign_in::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("whatsnew.") {
+                        crate::whatsnew::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("items.") {
+                        items::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("provider.") {
+                        providers::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("client.") {
+                        crate::phone::call(&daemon, &request.method, request.params)
+                    } else if request.method.starts_with("test.") {
+                        sweep::call(daemon, &request.method, request.params).await
+                    } else if request.method == "project.show" {
+                        projects::show(daemon, request.params).await
+                    } else if request.method == "project.remove" {
+                        projects::remove(daemon, request.params).await
+                    } else if request.method == "project.removal" {
+                        projects::removal(daemon, request.params).await
+                    } else if request.method == "project.repositories" {
+                        projects::repositories(daemon, request.params).await
+                    } else if request.method == "project.add_repository" {
+                        projects::add_repository(daemon, request.params).await
+                    } else if request.method == "project.remove_repository" {
+                        projects::remove_repository(daemon, request.params).await
+                    } else if request.method == "project.settings" {
+                        projects::settings(daemon, request.params).await
+                    } else if request.method == "project.programs" {
+                        projects::programs(daemon, request.params).await
+                    } else if request.method == "project.set_settings" {
+                        projects::set_settings(daemon, request.params).await
+                    } else if request.method == "project.ticket" {
+                        tickets::preview(daemon, request.params).await
+                    } else if request.method == "project.commit_checks" {
+                        // It reads files of the repositories, which may be slow to read.
+                        projects::commit_checks(&daemon, request.params)
+                    } else if request.method == "project.set_commit_checks" {
+                        projects::set_commit_checks(&daemon, request.params)
+                    } else if request.method == "project.progress" {
+                        tickets::progress::call(daemon, request.params).await
+                    } else if request.method == "task.run" {
+                        tasks::run(&daemon, request.params).await
+                    } else if request.method == "developer.report_issues" {
+                        crate::finding_issues::call(daemon, request.params).await
+                    } else if extensions::answers(&request.method) {
+                        extensions::call(daemon, &request.method, request.params).await
+                    } else {
+                        workspaces::call(daemon, &request.method, request.params).await
+                    };
+                    match answer {
+                        Ok(result) => Message::result(request.id, result),
+                        Err(failure) => failure.answer(Some(request.id)),
+                    }
+                });
+                let answer = serving.await;
+                if let Some(timed) = timed {
+                    timings.timings.request(timed, &answer);
+                }
                 let _ = out.send(answer).await;
             }));
             continue;
@@ -1149,7 +1361,11 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         // Only these count for the watchdog: one answered by a task of its own may wait on work
         // outside (git, a setup step, an agent) for as long as it takes.
         let waiting = daemon.watch.asked();
-        let (answer, subscription) = handle(&daemon, request);
+        let (answer, subscription) =
+            crate::timings::Request::sync_scope(timed.as_ref(), || handle(&daemon, request));
+        if let Some(timed) = timed {
+            daemon.timings.request(timed, &answer);
+        }
         let sent = out.send(answer).await;
         drop(waiting);
         if sent.is_err() {
@@ -1171,6 +1387,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     drop(presence);
     drop(out);
     let _ = writer.await;
+    daemon.timings.connections.fetch_sub(1, Ordering::Relaxed);
 }
 
 fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscription>) {
@@ -1244,6 +1461,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             },
             None,
         ),
+        method if method.starts_with("usage.") => (
+            match crate::usage::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
         method if method.starts_with("inbox.") => (
             match inbox::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
@@ -1267,6 +1491,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
         ),
         method if method.starts_with("routine.") => (
             match crate::routines::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
+        method if method.starts_with("settings.") => (
+            match crate::all_settings::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
                 Err(failure) => failure.answer(Some(id)),
             },
@@ -1363,6 +1594,14 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             },
             None,
         ),
+        // The window's own state of this machine, kept beside the sidebar's: no project file.
+        method if matches!(method, "project.hide" | "project.unhide" | "project.hidden") => (
+            match crate::drafts::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
         method if method.starts_with("project.") => (
             match projects::call(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
@@ -1427,7 +1666,13 @@ fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
     }))
 }
 
-async fn forward(daemon: Arc<Daemon>, mut subscription: Subscription, out: mpsc::Sender<Message>) {
+async fn forward(daemon: Arc<Daemon>, subscription: Subscription, out: mpsc::Sender<Message>) {
+    daemon.timings.subscriptions.fetch_add(1, Ordering::Relaxed);
+    send_events(&daemon, subscription, out).await;
+    daemon.timings.subscriptions.fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn send_events(daemon: &Daemon, mut subscription: Subscription, out: mpsc::Sender<Message>) {
     loop {
         loop {
             let page = match daemon.events_after(subscription.last) {

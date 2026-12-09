@@ -422,7 +422,7 @@ fn main() {
                         let page = shell.read(cx).main().read(cx).session_page().cloned();
                         if let Some(page) = &page {
                             let waiting = page.read(cx).waiting(cx);
-                            let first = waiting.read(cx).cards().first().map(|c| c.number);
+                            let first = waiting.read(cx).cards().first().map(|c| c.key.clone());
                             if let (true, Some(number)) = (details, first) {
                                 waiting.update(cx, |w, cx| w.toggle_details(number, cx));
                             }

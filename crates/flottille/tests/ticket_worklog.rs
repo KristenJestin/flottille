@@ -520,6 +520,10 @@ fn turn(session: &str, agent: &str, started: u64, lasted: u64, models: &[&str]) 
                 model: Some((*model).into()),
                 ..Used::default()
             },
+            tuning: String::new(),
+            effort: Some(String::new()),
+            purpose: Some("session".into()),
+            review: None,
         })
         .collect()
 }

@@ -9,6 +9,8 @@ mod common;
 #[path = "../remote/mod.rs"]
 mod remote;
 
+#[path = "../about_all_machines.rs"]
+mod about_all_machines;
 #[path = "../connection_requests.rs"]
 mod connection_requests;
 #[path = "../connection_secrets.rs"]
@@ -21,14 +23,20 @@ mod connections;
 mod mcp;
 #[path = "../remote_asks.rs"]
 mod remote_asks;
+#[path = "../remote_browser_upload.rs"]
+mod remote_browser_upload;
 #[path = "../remote_child.rs"]
 mod remote_child;
+#[path = "../remote_close.rs"]
+mod remote_close;
 #[path = "../remote_code.rs"]
 mod remote_code;
 #[path = "../remote_deliveries.rs"]
 mod remote_deliveries;
 #[path = "../remote_files.rs"]
 mod remote_files;
+#[path = "../remote_ghosts.rs"]
+mod remote_ghosts;
 #[path = "../remote_hub.rs"]
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
@@ -61,10 +69,18 @@ mod remote_session_tools;
 mod remote_sessions;
 #[path = "../remote_settings.rs"]
 mod remote_settings;
+#[path = "../remote_stand_in_deliveries.rs"]
+mod remote_stand_in_deliveries;
 #[path = "../remote_tunnels.rs"]
 mod remote_tunnels;
 #[path = "../remote_uploads.rs"]
 mod remote_uploads;
+#[path = "../shared_settings.rs"]
+mod shared_settings;
+#[path = "../shared_settings_often.rs"]
+mod shared_settings_often;
+#[path = "../shared_values.rs"]
+mod shared_values;
 #[path = "../ssh_agent.rs"]
 mod ssh_agent;
 #[path = "../ssh_files.rs"]

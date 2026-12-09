@@ -583,7 +583,7 @@ fn the_window_regaining_focus_reads_the_programs_again(cx: &mut TestAppContext) 
     assert!(checks.read_with(cx, |checks, _| checks.last_request()) > first);
     assert_eq!(
         label_of("repository-forge-api", cx).as_deref(),
-        Some("GitHub · gh, ready")
+        Some("GitHub · gh · s***, ready")
     );
     assert!(!has("repository-program-api-state", cx));
     assert_eq!(pending_frames(cx), 0, "nothing moves at rest");
@@ -703,7 +703,7 @@ fn the_forge_and_its_program_are_one_value(cx: &mut TestAppContext) {
     // One value: the forge, its program, and the program's state; no line of its own.
     assert_eq!(
         label_of("repository-forge-api", cx).as_deref(),
-        Some("GitHub · gh, ready")
+        Some("GitHub · gh · s***, ready")
     );
     assert!(
         !has("repository-program-api-state", cx),
@@ -751,7 +751,7 @@ fn a_forge_whose_program_is_not_ready_has_no_check_mark(cx: &mut TestAppContext)
     assert_eq!(pending_frames(cx), 0);
     assert_eq!(
         label_of("repository-forge-api", cx).as_deref(),
-        Some("GitHub · gh, ready")
+        Some("GitHub · gh · s***, ready")
     );
 }
 
@@ -936,4 +936,64 @@ fn acli_signed_in_to_another_site_says_so_with_the_switch_command(cx: &mut TestA
         label_of("tracker-program-sign-in-0", cx).as_deref(),
         Some("acli jira auth switch --site example.atlassian.net")
     );
+}
+
+#[gpui_kit::test]
+fn the_forge_row_says_the_gh_account_it_is_signed_in_with(cx: &mut TestAppContext) {
+    let user = user_with(&["gh"]);
+    desk(&user, Some(GITHUB), None);
+    remote_of_api(&user);
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo", "workflow"]}));
+    let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
+    let (_, _) = open_settings(&shell, "desk", cx);
+
+    // The account as every sign-in says it, masked to its first letter, in the one value.
+    assert_eq!(
+        label_of("repository-forge-api", cx).as_deref(),
+        Some("GitHub · gh · o***, ready")
+    );
+    assert!(
+        !has("repository-program-api-state", cx),
+        "nothing is missing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_forge_row_warns_when_gh_lacks_a_scope_its_repository_needs(cx: &mut TestAppContext) {
+    let user = user_with(&["gh"]);
+    desk(&user, Some(GITHUB), None);
+    remote_of_api(&user);
+    // The repository has workflows, whose push needs the `workflow` scope.
+    std::fs::create_dir_all(user.path("work/desk/api/.github/workflows")).unwrap();
+    std::fs::write(
+        user.path("work/desk/api/.github/workflows/ci.yml"),
+        "name: ci\n",
+    )
+    .unwrap();
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo"]}));
+    let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
+    let (_, checks) = open_settings(&shell, "desk", cx);
+
+    let said = label_of("repository-program-api-state", cx).unwrap();
+    assert!(
+        said.contains("lacks the workflow scope: run `gh auth refresh -s workflow` there"),
+        "{said}"
+    );
+    assert!(said.starts_with("gh on "), "{said}");
+    assert_eq!(pending_frames(cx), 0, "at rest, nothing moves");
+
+    // The scope is granted: the warning folds away, moving, and nothing is left to say.
+    user.gh_script(json!({"user": {"login": "octocat"}, "scopes": ["repo", "workflow"]}));
+    cx.update(|window, cx| window.click("repository-program-api-check-again", cx));
+    until(&shell, cx, "the scope is held", |cx| {
+        checks.read_with(cx, |checks, _| {
+            checks
+                .repository("api")
+                .is_some_and(|state| state.lacks().is_none())
+        })
+    });
+    assert!(pending_frames(cx) > 0, "the warning jumped away");
+    settle(cx);
+    assert_eq!(pending_frames(cx), 0);
+    assert!(!has("repository-program-api-state", cx));
 }

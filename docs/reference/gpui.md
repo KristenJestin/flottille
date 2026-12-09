@@ -108,7 +108,7 @@ The kit has one helper for each thing that moves; a screen uses them and invents
 | a chip whose label changes while it stays in the text (a picture renumbered when one before it is removed) | `TokenField::relabel(id, look, cx)`: no undo step and no `Change`, the caret stays, the chip's ink fades out and back in over `HOVER`; never re-insert the chip to rename it |
 | a block whose height follows its content (a field that wraps its text and grows by a line) | `growing(id, element)`: it eases to the new height over `PANEL`, also when it shrinks; build it on every frame; `<id>` is the animated frame, so its bounds are the height drawn |
 | the rows of a list that comes from elsewhere | `Listing::sync` on each render, each row drawn inside an `Item`: it unfolds when it arrives, folds away when it leaves (it stays drawn until then), slides when it moves |
-| the sessions a session leads, under its row | the sidebar's `Level` draws them as `Item`s that unfold from nothing and fold away (`framed` leaves `.rising()` to the rows that arrive at full size); each is tied to the row above by `tree_tie(row, &Tie, first_line, shown, cx)`, a thin line in `p.line` that comes down and turns right into the row (├ with a line going on below, └ for the last one, a line past it for each ancestor with a sibling below), drawn inside the row so it folds and fades with it; `<row>-tie` says `Branch` or `Last branch` |
+| the agents a session launched, under its row in its Agents panel | each is tied to the row above by `tree_tie(row, &Tie, first_line, shown, cx)`, a thin line in `p.line` that comes down and turns right into the row (├ with a line going on below, └ for the last one, a line past it for each ancestor with a sibling below), drawn inside the row so it folds and fades with it; `<row>-tie` says `Branch` or `Last branch`. The Agents panel draws it with `tree_tie_at(.., &TieAt, cx)` from where its rows put their icon (`session.rs`, `mark_at`, `tied`): each level's line under the middle of its parent's icon, the turn ending against the left side of the child's drawn icon at its middle (the icon on the row's first line), a first child's line leaving from under its parent's drawn icon a row up (`TieAt::from`), in `p.line2`; `tree_through` carries the lines past a block between the rows (a review's findings) |
 | how far a download or a transfer has come | `Progress::new(id, share)` (`indeterminate(id)` when the size is not known): the fill eases to each reading over `PANEL`, never back; shown and hidden in a `presence`, the bar filling before it folds away |
 | a level that folds | `Fold` (a view) or `fold_frame` |
 | a part that waits for a slow read, then shows it | `awaiting(id, pending, Skeleton, content)`: the skeleton fades out and the content in at the same place, the height easing from one to the other (to nothing when nothing came); build it on every frame |
@@ -166,6 +166,13 @@ the wrong code first).
    with the same one; the destructive entry's is the bin), the labels start at one x, and an entry
    offers only what applies (a second, fainter line may say what it acts on, never wrapped).
    **[test]** the kit's `tests/menus.rs`.
+   A row's menu (the sidebar's sessions, projects and group headings, the Agents panel's rows)
+   has no button: nothing appears on a row under the pointer but its own fill. A right click
+   opens it at the pointer, the Menu key or Shift+F10 on the focused row below the row
+   (`Menu::context()` with `TreeRow::menu`, `ReorderGroup::menu` or `with_menu`), and the row's
+   accessible description says it has one. A "⋯" stays where it is the only way into a section's
+   menu, always shown: the Projects header, Workspace in the rail.
+   **[test]** the kit's `tests/context_menus.rs`, `window_row_menus.rs`.
 2. **One confirmation: a modal dialog.** Its title is the question with the object's name, then
    one sentence of consequence, Cancel and the danger button; Escape and the scrim cancel; when
    the action cannot be done, the dialog says why and its button is disabled. Never a button that
@@ -194,10 +201,10 @@ the wrong code first).
 4. **Every control has a visible label.** A text field has its label above it (a placeholder is
    only an example); a switch draws its label beside it. **[test]** `Field` takes a label;
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
-   on or off; a segmented control only for two or three short words that switch a mode or a view
-   at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
-   in a form that each need a line; a select for a list that may grow, more than three options or
-   long labels. **[test]** `Segmented` takes at most three choices and a scan refuses it in a
+   on or off; a segmented control only for two to four short words that switch a mode, a view or
+   a level at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
+   in a form that each need a line; a select for a list that may grow, more than four options or
+   long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
    dialog. A switch's label names what it turns on, with a verb or a name ("Review changes",
    "Claude"), never its state ("On", "Enabled", "Use"): the switch already draws whether it is
    on. A setting that only means something for one choice (a switch on, a radio chosen) unfolds
@@ -268,15 +275,28 @@ the wrong code first).
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
     their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
     px window), `window_rules.rs`.
-13. **Tabs by subject; a part gets a tab of its own when it fits.** A tab holds one subject,
-    the one the user goes to on its own, with several sections of its own: Machines (Remote:
-    whether it is on, the hub, the devices, the addresses) is one,
-    Notifications (what rings, the sound, the quiet hours) is another, and Usage will be.
-    Settings has seven tabs (Agents, Approvals, Features, Vault, Machines, General,
-    Notifications), Usage later; a project's settings have seven (Repositories, Workspaces,
-    Tasks, Instructions, Features, Vault, Notifications); the project page has Work, Pull requests,
-    Tickets, Specs while it is on, Progress for a project with a tracker, and Routines in every
-    project, after Progress (#1123). The limit is the mess, not a number: the
+13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
+    the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
+    its close button and a click outside close it, and the window is where it was; an edit inside
+    opens its own dialog above it, which Escape closes first. A project's settings are the same
+    modal. Settings' tabs are these eight, across the top, in this order: Agents, Approvals, Features, Notifications, Vault,
+    Machines, Usage, General (layout A, #1145; Notifications comes with 0.5, the seven others are
+    there). **A new part is a section of one of them until it grows sections of its own**: then
+    it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
+    whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
+    for what is on or off, a segmented choice for two to four values that exclude each other (a
+    mode, a level), a select beyond four: never a switch for a choice that is not yes or no
+    (the compaction's choices of four values are segmented, #1650). Every edit is a dialog,
+    never a form typed on the page: a section says the state and holds the buttons, a value on
+    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format, pull
+    request template, message checks and commit checks too, #1650). **The one exception is a
+    document edited in place**, the rules editors: Settings' rules, the Auto judge's and a part's
+    guidance, and a project's Instructions, whose Save unfolds once the text changes. **[test]**
+    `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
+    project's settings. A project's settings have seven tabs (Repositories,
+    Workspaces, Tasks, Instructions, Features, Vault, Notifications); the project page has Work,
+    Pull requests, Tickets, Specs while it is on, Progress for a project with a tracker, and
+    Routines in every project, after Progress (#1123). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
     reviewed (#1145). A smaller part stays a row of the Features tab, which opens its page in
     place of the list (`Subpage`), when the user turns it on or off (Specs, Review, the
@@ -331,6 +351,7 @@ The components that hold them:
 | `PageHeader::new(id, title)` | `.path(p)`, `.crumb(el)`, `.below(el)`, `.action(id, label, Option<Icon>, f)` twice at most, `.more(Entity<Menu>)` |
 | `Section::new(id, title)` | `.count(c)`, `.sentence(s)`, `.action(Button)`, then its children |
 | `Menu::new(..).entry(..).danger(id, label, f)` | a "⋯" menu; danger entries come last, after a line; `.disabled(reason)` makes the entry before it inert while something it needs is missing: its ink fades to the faint one, its second line says why |
+| `Menu::new(..).context()` | a row's menu, with no button: `TreeRow::menu(menu)`, `ReorderGroup::menu(menu)` or `with_menu(row, &menu, ..)` open it with a right click at the pointer, or the Menu key or Shift+F10 below the focused row |
 | `Swatches::new(id, label).swatch(Swatch::new(key, title, colour))`, `.chosen(i)`, `.on_choose(f)` | a few colours to choose among (a device's): round buttons `<id>-<key>`, the chosen one ringed, the ring moving over `PANEL`; in a `Field` |
 | `Confirm::new(id, question)` | `.sentence(s)`, `.action(label)`, `.refused(Option<why>)`, `.open(bool)`, `.on_confirm(f)`, `.on_cancel(f)`; ids `<id>-action`, `<id>-cancel`, `<id>-scrim` |
 | `Modal::new(id, title)` | a form dialog: `.sentence(s)`, `.wide()`, `.action(Button)`, `.on_close(f)`; its body scrolls between the title and the buttons when the window is too small, and `.kept(el)` stays in sight under it (a refusal). `.large()` makes it nearly the whole window (a 32 px margin) for looking at something at length: the title and sentence left in the header, `.action(..)`s and a close button (`<id>-close`) on its right, no Cancel and no footer, and the body takes the height left (its owner scrolls it); `.fitting()` is that header around a body of its owner's size: the dialog wraps it (at least `space::DIALOG_FIT_MIN`, 400 px, wide so that the header fits; at most the window less its margin), and its owner keeps the body within the window and animates its size (the picture viewer); `.takes_focus()` so that Escape reaches it. `.search()` makes it a search over the page (the quick switcher): near the top, 640 px, no title drawn (it is its label) and no Cancel, `.above(field)` over the results, `.scroll(&handle)` for the body, `.on_key(f)` for the arrows. While a dialog or a list is open, `keys_held(cx)` says so and the window's shortcuts wait |
@@ -339,7 +360,7 @@ The components that hold them:
 | `Switch::new(id, on, label)` | `.hint(h)`, `.on_click(f)`; the whole row toggles |
 | `Tag::new(id, text)` | the small bordered mono word after a title (a state, a kind): the element `<id>`, cut at 160 px with its whole text as a tooltip, fading in when its text changes. `ListRow::tag` and `Section::tag` draw theirs through it; a tag anywhere else (the Changed / New mark of a block of a review) is a `Tag`, never a styled div |
 | `ChipPicker::new(id, label, &input, options, chosen)` | a list that grows with the data (a service's or a task's needs, a repository's dependencies) is never a switch per item: it is this multi-select of keys. `ChipOption::new(key, label).detail(line)`, `.placeholder(p)`, `.on_change(f)` (given the whole list, in the order added); chips (`RemovableChip`, each its label, a detail and a remove button) unfold in and fold away, a count after the label, a line when none, a field that opens a menu of what is not chosen yet (searched with `fuzzy`, arrows and Enter add, Backspace removes the last); ids `<id>-chip-<key>`, `<id>-chip-<key>-remove`, `<id>-search`, `<id>-menu`, `<id>-item-<key>`, `<id>-count`, `<id>-none` |
-| `Segmented::new(id, label, choices, chosen)` | at most three choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
+| `Segmented::new(id, label, choices, chosen)` | at most four choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
 | `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
 | `ModelPicker::new(id, chosen)` | provider, model and effort in one menu, one label (`Provider · Model · effort`): `.models(entries)`, `.effort(e)`, `.on_choose(f)`; ids `<id>-provider-<key>`, `<id>-model-<provider>-<model>`, `<id>-effort-<level>`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
@@ -392,6 +413,26 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
+- A reply's ` ```mermaid ` fence (any case) is drawn as a diagram (#1731), in the conversation
+  only. gpui-base parses a full replacement of 4 KiB or less on the main thread, plugins
+  included, so the `MarkdownPlugin` (`drawn_blocks.rs`) only notes the block: its source, and
+  whether its fence ended (its marks, or its list item or quote). The drawing is made where the
+  block is drawn, on a background task, and kept by source and colours (`Diagrams`, a global of
+  the last 64 sources): a parse, a frame or another session with the same diagram reads it, and a
+  theme that changes keeps the old drawing in sight until the new one comes. The plugin's parser
+  revision never changes, and only a piece whose text holds a mermaid fence is given the plugin,
+  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer, merman
+  (`svg`, `layout-dagre` and the flowchart, sequence, state, class, ER and pie kinds; no ELK, no
+  export, no system font): Mermaid's `base` theme with the window's colours as its variables (the
+  target palette), the `resvg_safe` pipeline (no `<foreignObject>`), the labels measured with the
+  window's Geist as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
+  size since GPUI rasterises an SVG at its own, drawn by `img()` through the resvg GPUI already
+  has. merman writes and reads no file. A source over 12 KB or 400 lines stays its source with the
+  reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
+  work) and a deadline of 3 s, which cancels the drawing, give theirs. The
+  block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn); a
+  chart is another `Kind` of the same plugin.
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.

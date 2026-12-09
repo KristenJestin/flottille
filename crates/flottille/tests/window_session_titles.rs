@@ -13,7 +13,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::LED_NOTE;
-use flottille_window::tree::{session_id, session_menu_id, session_rename_id};
+use flottille_window::tree::{session_id, session_rename_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::space;
 use gpui_kit::test::TestWindowExt;
@@ -218,7 +218,7 @@ fn the_window_renames_a_session_from_its_rows_menu(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     assert!(
         cx.update(|window, _| window.try_find(session_rename_id(&id)).is_some()),
@@ -256,7 +256,7 @@ fn an_empty_title_is_refused_in_a_line_under_the_field(cx: &mut TestAppContext) 
     settle(cx);
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_rename_id(&id), cx));
     settle(cx);
@@ -332,12 +332,11 @@ fn the_led_sessions_note_does_not_quote_the_leads_title(cx: &mut TestAppContext)
     let user = user();
     let (_, led) = lead_and_led(&user, "begin the docs session");
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    // It has no row of the sidebar (#1537): its page opens as a link opens it.
+    until(&shell, cx, "the led session known", |cx| {
+        common::known(&shell, &led, cx)
     });
-    // The row unfolds as it comes: it is clicked once it is there in full.
-    settle(cx);
-    cx.update(|window, cx| window.click(session_id(&led), cx));
+    common::open_here(&shell, &led, cx);
     until(&shell, cx, "the note", |cx| {
         label(cx, "session-led-note").is_some()
     });
@@ -355,12 +354,11 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
     let user = user();
     let (_, led) = lead_and_led(&user, LONG);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the led session's row", |cx| {
-        label(cx, session_id(&led)).is_some()
+    // It has no row of the sidebar (#1537): its page opens as a link opens it.
+    until(&shell, cx, "the led session known", |cx| {
+        common::known(&shell, &led, cx)
     });
-    // The row unfolds as it comes: it is clicked once it is there in full.
-    settle(cx);
-    cx.update(|window, cx| window.click(session_id(&led), cx));
+    common::open_here(&shell, &led, cx);
     until(&shell, cx, "the line that says who leads it", |cx| {
         label(cx, "session-led-by").is_some()
     });
@@ -385,11 +383,13 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
     assert_eq!(title, sentence, "the title on the sentence's one line");
 
     // A toast says the whole title and draws it on its one line, cut to the room it has.
-    cx.update(|window, cx| window.hover(session_id(&led), cx));
+    until(&shell, cx, "its rail's menu", |cx| {
+        common::rail_menu_offered(cx)
+    });
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&led), cx));
+    common::open_rail_menu(cx);
     settle(cx);
-    cx.update(|window, cx| window.click(flottille_window::tree::session_detach_id(&led), cx));
+    cx.update(|window, cx| window.click("rail-agent-detach", cx));
     until(&shell, cx, "the detached toast", |cx| {
         !toasts(&shell, cx).is_empty()
     });

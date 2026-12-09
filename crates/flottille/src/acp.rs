@@ -26,6 +26,7 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, ErrorCode, Lines};
 use flottille_core::agent::{Agent, Choices, Used};
 use flottille_core::provider;
+use flottille_core::secrets::Secrets;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -140,6 +141,9 @@ pub trait Events: Send + Sync + 'static {
     fn image(&self, name: &str) -> Option<(&'static str, String)>;
     /// `typed`: the prompt's `Prompt::typed`.
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]);
+    /// The message being said ends: the checks of the pictures of the turn's messages still
+    /// running, which end before the turn's end is told.
+    fn settle(&self) -> Vec<tokio::task::JoinHandle<()>>;
     /// The end of a turn, with what it used, one entry per model. A turn ended `failed` gives
     /// its deliveries back.
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>);
@@ -151,7 +155,7 @@ pub trait Events: Send + Sync + 'static {
 /// What a turn used, from the prompt's answer (`docs/reference/acp.md`, "What a turn used"):
 /// Flottille's bridges say it per model in `_meta.flottille.usage`, another agent may give ACP's
 /// `usage`, and an agent that says nothing gives one entry without counts.
-fn used(answer: &Value) -> Vec<Used> {
+pub fn used(answer: &Value) -> Vec<Used> {
     let of = |usage: &Value| Used {
         model: usage["model"].as_str().map(str::to_owned),
         input: usage["inputTokens"].as_u64(),
@@ -612,6 +616,9 @@ async fn drive(
                             ) {
                                 Some(said) => {
                                     turns.running = false;
+                                    for check in events.settle() {
+                                        let _ = check.await;
+                                    }
                                     events.turn_ended("failed", Value::Null, Vec::new());
                                     Ok(Exit::TurnFailed(said))
                                 }
@@ -621,6 +628,10 @@ async fn drive(
                     }
                 };
                 turns.running = false;
+                // What its messages showed is said before its end.
+                for check in events.settle() {
+                    let _ = check.await;
+                }
                 let answer = serde_json::to_value(&answer).unwrap_or_default();
                 let stop = answer["stopReason"].as_str().unwrap_or("end_turn");
                 events.turn_ended(
@@ -935,7 +946,8 @@ fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
         if content["type"] != "text" {
             return None;
         }
-        Some(json!({"text": cut(content["text"].as_str()?)}))
+        // Whole: what records it masks it before it cuts it (`cut`).
+        Some(json!({"text": content["text"].as_str()?}))
     };
     let (name, data) = match update["sessionUpdate"].as_str()? {
         "user_message_chunk" => ("agent.user_message", text()?),
@@ -1035,10 +1047,15 @@ fn without_picture_bytes(value: &mut Value) {
     }
 }
 
-/// A text cut at the limit, saying how much was left out.
-fn cut(text: &str) -> String {
+/// A piece of a text cut at the limit, saying how much was left out; one that is cut is masked
+/// whole first, as a cut inside a secret would leave a part no mask knows.
+pub(crate) fn cut(text: &str, secrets: &Secrets) -> String {
     if text.len() <= TEXT_LIMIT {
         return text.to_owned();
+    }
+    let text = secrets.mask(text);
+    if text.len() <= TEXT_LIMIT {
+        return text;
     }
     let mut end = TEXT_LIMIT;
     while !text.is_char_boundary(end) {
@@ -1136,8 +1153,9 @@ mod tests {
     #[test]
     fn a_long_text_is_cut_and_says_how_much() {
         let text = "é".repeat(TEXT_LIMIT);
-        let kept = cut(&text);
+        let secrets = Secrets::new(&Default::default(), &[]);
+        let kept = cut(&text, &secrets);
         assert!(kept.ends_with(&format!("‹+{} chars›", TEXT_LIMIT / 2)));
-        assert_eq!(cut("short"), "short");
+        assert_eq!(cut("short", &secrets), "short");
     }
 }

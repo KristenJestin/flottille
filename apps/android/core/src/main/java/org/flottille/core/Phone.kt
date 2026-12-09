@@ -11,7 +11,8 @@ data class Machine(val name: String, val state: MachineState, val since: Long, v
 /**
  * A session of a machine, tagged with it; [waiting] when it needs the user (a request or a question
  * is open). [created] orders the list, never [last]; [pilot] is the session of the agent that leads
- * it on the same machine, empty when no agent does.
+ * it (an agent that launched it), on [pilotMachine], which is another machine when that agent runs
+ * elsewhere; both are empty when no agent leads it: it is the user's own or was handed to them.
  */
 data class SessionRow(
     val machine: String,
@@ -22,7 +23,26 @@ data class SessionRow(
     val waiting: Boolean = false,
     val created: Long = 0,
     val pilot: String = "",
+    val pilotMachine: String = "",
+    /** What it is about, as its machine derives it; none while it never held anything. */
+    val subject: Subject? = null,
+    /** The user named it: their title keeps the first line, the key goes to the second. */
+    val renamed: Boolean = false,
+    /** At rest, it waits on someone else, as its machine derives it; none otherwise. */
+    val blocked: Blocked? = null,
 )
+
+/**
+ * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
+ */
+data class Blocked(val by: List<String>, val why: String, val since: Long)
+
+/**
+ * What a session is about, as its row says it: [key] (`SHOP-60`, `#12`; empty when free) and
+ * [line], the words of the first line; [free] once it holds nothing in hand.
+ */
+data class Subject(val key: String, val line: String, val free: Boolean = false)
 
 /**
  * One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link` or `delivery`. [seq] orders and names
@@ -100,10 +120,17 @@ data class Request(
     val session: String = agent,
     /** The child that asked, by its title; empty when the session asked itself. */
     val child: String = "",
+    /** The machine [session] lives on: where the request waits for a caller of another machine's. */
+    val sessionMachine: String = machine,
+    /** The call laid out, one entry per argument of the tool, as text: never the call's JSON. */
+    val arguments: List<Argument> = emptyList(),
 ) {
     /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
     val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
 }
+
+/** One argument of a call, laid out: its [name] and its [value] as text, line breaks kept. */
+data class Argument(val name: String, val value: String)
 
 data class AskOption(val label: String, val description: String)
 

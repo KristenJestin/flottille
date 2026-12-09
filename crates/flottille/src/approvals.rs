@@ -54,8 +54,9 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        // A child an agent of another machine launched: that agent holds it, whose machine is
-        // told, or gives it to the user while it is off.
+        // A child an agent of another machine launched: that agent, stood in for here, holds it,
+        // whose machine is told, or gives it to the user while it is off. One stored before it had
+        // its parent here is held by that agent's id.
         .and_then(|agent| {
             agent
                 .parent
@@ -99,7 +100,16 @@ pub fn ask(
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
         arguments: args.clone(),
-        shown: mcp::record_of(args, &grant.place),
+        shown: {
+            let mut shown = mcp::record_of(args, &grant.place);
+            // What the window signs on Allow is the card's, whole.
+            if actions::sets_about_for_all(tool, args) {
+                for (key, text) in actions::about_fields(args) {
+                    shown[key] = mcp::masked(&text, &grant.place).into();
+                }
+            }
+            shown
+        },
         reasons: ask
             .reasons
             .iter()
@@ -268,7 +278,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     let found = daemon.read(|store| store.agent(&agent))?.ok_or_else(|| {
                         Failure::new("not-found", format!("there is no agent {agent}"))
                     })?;
-                    let ids = tree::ids(&daemon, &tree::root_of(&daemon, &found.id))?;
+                    // The sessions its tree launched are its tree's, as `agent.tree` shows them:
+                    // what they ask the user is asked on its page (#1696).
+                    let root = tree::root_of(&daemon, &found.id);
+                    let ids = tree::ids_with_launches(&daemon, &root)?;
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };
@@ -332,6 +345,12 @@ async fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: 
             .unwrap_or(request);
         return Err(already(&request));
     };
+    // Another machine's launch: its answer is for no agent of this machine.
+    if let Some(launch) = crate::launches::held_by_request(daemon, number) {
+        crate::launches::decided(daemon, launch, &request, decision != Decision::Deny);
+        return Ok(json!({"request": request.to_json()}));
+    }
+    // After a launch: its caller there is told by the launch's answer, never as a lead.
     crate::subscriptions::request_answered(
         daemon,
         &request.agent,
@@ -343,11 +362,6 @@ async fn decide(daemon: &Arc<Daemon>, number: u64, decision: Decision, discard: 
             _ => "allowed it",
         },
     );
-    // Another machine's launch: its answer is for no agent of this machine.
-    if let Some(launch) = crate::launches::held_by_request(daemon, number) {
-        crate::launches::decided(daemon, launch, &request, decision != Decision::Deny);
-        return Ok(json!({"request": request.to_json()}));
-    }
     if decision == Decision::Deny {
         let body = format!(
             "Request #{number} ({}) was refused by the user. Nothing was done.",
@@ -447,15 +461,15 @@ async fn performed(
         Ok(agent) => agent,
         Err(why) => return not_executed(why),
     };
-    // A caller of another machine removes only the workspace made for the launch it asked the
-    // removal for, in that workspace's project: the grant its removal was asked with.
-    let grant = match crate::across::is_stand_in(&agent.id) && tool == "workspace" {
-        true => crate::across::removal_grant(
+    // A caller of another machine is given the grant its call was played with.
+    let grant = match crate::across::is_stand_in(&agent.id) {
+        true => Ok(crate::across::stand_in_grant_for(
             daemon,
             &agent,
-            &request.arguments,
             crate::across::removal_launch(request.call_key.as_deref()),
-        ),
+            tool,
+            &request.arguments,
+        )),
         false => mcp::grant_of(daemon, &agent),
     };
     let grant = match grant {
@@ -510,7 +524,14 @@ async fn performed(
     // A reply goes out with the quote its card showed, not with the comment as edited since.
     // A worklog is changed or deleted as its card showed it, not as it became since.
     let review = gate::decides_a_review(tool, &request.arguments);
-    if request.kind == Kind::Action
+    // A change of all machines' About you stands only once the values carry it: the daemon's
+    // approval alone shares nothing (the user's device signs it), and a change signed after it
+    // stands instead.
+    if actions::sets_about_for_all(tool, &request.arguments) {
+        if let Err(why) = actions::about_carried(daemon, &request.arguments) {
+            return not_executed(why);
+        }
+    } else if request.kind == Kind::Action
         || review
         || gate::creates_in_a_milestone(tool, &request.arguments)
         || gate::replies_to_a_comment(tool, &request.arguments)
@@ -589,6 +610,7 @@ async fn performed(
         request.arguments.clone(),
         number,
         class,
+        &gate::pinned(request.digest.as_deref()),
         &first,
         discarding,
     ))

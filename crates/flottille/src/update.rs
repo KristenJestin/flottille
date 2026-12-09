@@ -1,7 +1,8 @@
 //! `flottille update` (`docs/releases.md`): replaces this binary with the latest build of a
 //! channel, its SHA-256 sum checked first. Never while the daemon runs: it would go on from a
-//! file that is gone (`/proc/self/exe` then names `… (deleted)`), and its next start of an
-//! agent's process, which is this binary too, would fail.
+//! file that is gone (`/proc/self/exe` then names `… (deleted)`), on its old version, and so would
+//! what it starts from itself (`program::own`) until it restarts. A daemon started while the build
+//! downloads (an open window reconnects at once) gets it staged instead.
 //!
 //! The releases are read from GitHub's API with the user's own `curl` and unpacked with their
 //! own `tar`, both spawned without a shell, as git is.
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::Client;
+use crate::daemon;
 use crate::desktop;
 use crate::files::sha256;
 use crate::program;
@@ -102,7 +104,10 @@ pub fn run(
     version: Option<String>,
     force: bool,
     stage: bool,
+    when_idle: bool,
 ) -> Result<ExitCode> {
+    // Restarting once idle applies a build staged.
+    let stage = stage || when_idle;
     if branch.is_some() && channel.as_deref() != Some("alpha") {
         return Err("--branch names an alpha: give it with --channel alpha".into());
     }
@@ -184,6 +189,10 @@ pub fn run(
         if chosen {
             remember_choice(paths, &channel, branch.as_deref());
         }
+        if when_idle && let Some(mut client) = Client::connect(paths)? {
+            client.request("update.restart", serde_json::json!({"when": "idle"}))?;
+            println!("Flottille restarts to apply it once no agent works.");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let archive = fetch(&url)?;
@@ -195,14 +204,46 @@ pub fn run(
         )
         .into());
     }
-    let binary = std::env::current_exe()?.canonicalize()?;
-    let version = replace(paths, &binary, &name, &archive)?;
-    // What was staged is older than what is installed now, or the same.
-    forget_staged(&binary);
-    println!("{} is now {version}.", binary.display());
+    let binary = binary()?;
+    // Asked again, and the lock held over the rename: the download left time for a daemon to start,
+    // and one still stopping when first asked no longer listens but holds its lock.
+    if let Some(_none_starts) = daemon::keep_from_starting(paths)? {
+        let version = replace(paths, &binary, &name, &archive)?;
+        // What was staged is older than what is installed now, or the same.
+        forget_staged(&binary);
+        println!("{} is now {version}.", binary.display());
+    } else {
+        let staged = stage_instead(&binary, &name, &archive)?;
+        println!(
+            "Flottille is running (its daemon holds its lock): {staged} is staged beside {} \
+             instead, applied at the next start of the daemon (`{} daemon stop` ends one that \
+             runs on).",
+            binary.display(),
+            program::name()
+        );
+    }
     if chosen {
         remember_choice(paths, &channel, branch.as_deref());
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `flottille update --auto install|check|never`: the setting of Settings, General, Version,
+/// written by the daemon, which acts on it at once.
+pub fn set_auto(paths: &Paths, auto: &str) -> Result<ExitCode> {
+    let check = match auto {
+        "check" => "automatically",
+        other => other,
+    };
+    Client::connect_or_start(paths)?.request("update.set", serde_json::json!({"check": check}))?;
+    println!(
+        "{}",
+        match check {
+            "install" => "Flottille installs its updates by itself once no agent works.",
+            "automatically" => "Flottille checks for updates; you download and apply them.",
+            _ => "Flottille never checks for updates by itself.",
+        }
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -410,6 +451,17 @@ pub(crate) fn is_older(new: &Version, this: &Version) -> bool {
     new < this && !merged
 }
 
+/// The archive of the higher version of the two: the beta channel gives what is newest, so a
+/// stable above the latest beta (`0.4.4` over `0.4.4-beta.36`) is taken, and a beta above the
+/// stable is taken back. The channel is the user's choice, the version is what it gives.
+fn highest_of(beta: Option<String>, stable: Option<String>) -> Option<String> {
+    let version = |url: &String| version_of(url.rsplit('/').next()?);
+    match (beta, stable) {
+        (Some(beta), Some(stable)) if version(&stable) > version(&beta) => Some(stable),
+        (beta, stable) => beta.or(stable),
+    }
+}
+
 /// The address of the channel's latest archive for this machine.
 fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
     let found = match channel {
@@ -418,16 +470,22 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
                 .ok_or("there is no stable release yet")?;
             archives(&release).into_iter().next()
         }
-        "beta" => latest_published(
-            &json(&format!("{}/releases?per_page=100", api()))?
-                .unwrap_or_default()
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["tag_name"].as_str().is_some_and(|t| t.contains("-beta.")))
-                .cloned()
-                .collect::<Vec<_>>(),
-        ),
+        "beta" => {
+            let betas = latest_published(
+                &json(&format!("{}/releases?per_page=100", api()))?
+                    .unwrap_or_default()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["tag_name"].as_str().is_some_and(|t| t.contains("-beta.")))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            // Dev's betas fill the page of the list, so the stable is asked for apart.
+            let stable = json(&format!("{}/releases/latest", api()))?
+                .and_then(|release| archives(&release).into_iter().next());
+            highest_of(betas, stable)
+        }
         "alpha" => {
             let branch = branch
                 .or(Some(BRANCH).filter(|b| !b.is_empty()))
@@ -772,35 +830,72 @@ fn stage_from(
             )
             .into());
         }
-        let folder = unpack(&archive, &work, &name)?;
-        let new = folder.join("flottille");
-        if !std::fs::symlink_metadata(&new).is_ok_and(|meta| meta.is_file()) {
-            return Err(format!("{name} holds no binary: nothing was staged").into());
-        }
-        // The binary staged is the archive's, written again from it: its sum in the manifest is
-        // of what was checked, whatever the unpacked file became meanwhile.
-        let program = binary_in(&archive, &name)?;
-        std::fs::remove_file(&new)?;
-        std::io::Write::write_all(
-            &mut std::os::unix::fs::OpenOptionsExt::mode(
-                std::fs::OpenOptions::new().write(true).create_new(true),
-                0o755,
-            )
-            .open(&new)?,
-            &program,
-        )?;
-        let manifest = Manifest {
-            version: version.to_string(),
-            sha256: sha256(&program),
-            channel: CHANNEL.to_owned(),
-            notes: notes(&Version::parse(VERSION)?, &version),
-        };
-        std::fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
-        // What an earlier download staged is replaced.
-        remove_staging(&staging)?;
-        std::fs::rename(&folder, &staging)?;
-        Ok(())
+        put_staged(&staging, &work, &name, &version, &archive)
     })();
+    let _ = std::fs::remove_dir_all(&work);
+    staged.map(|()| version)
+}
+
+/// Unpacks `archive`, named `name`, its sum checked, through `work` into `staging`, with its
+/// manifest.
+fn put_staged(
+    staging: &Path,
+    work: &Path,
+    name: &str,
+    version: &Version,
+    archive: &[u8],
+) -> Result<()> {
+    let folder = unpack(archive, work, name)?;
+    let new = folder.join("flottille");
+    if !std::fs::symlink_metadata(&new).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("{name} holds no binary: nothing was staged").into());
+    }
+    // The binary staged is the archive's, written again from it: its sum in the manifest is of
+    // what was checked, whatever the unpacked file became meanwhile.
+    let program = binary_in(archive, name)?;
+    std::fs::remove_file(&new)?;
+    std::io::Write::write_all(
+        &mut std::os::unix::fs::OpenOptionsExt::mode(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            0o755,
+        )
+        .open(&new)?,
+        &program,
+    )?;
+    let manifest = Manifest {
+        version: version.to_string(),
+        sha256: sha256(&program),
+        channel: CHANNEL.to_owned(),
+        notes: notes(&Version::parse(VERSION)?, version),
+    };
+    std::fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    // What an earlier download staged is replaced.
+    remove_staging(staging)?;
+    std::fs::rename(&folder, staging)?;
+    Ok(())
+}
+
+/// What a plain update does with its checked archive when a daemon holds its lock: stages it, as
+/// `--stage` does. A build that is not newer is applied by no start: it is refused.
+fn stage_instead(binary: &Path, name: &str, archive: &[u8]) -> Result<Version> {
+    let version = version_of(name).ok_or("the release holds no archive of Flottille")?;
+    let this = Version::parse(VERSION)?;
+    if version == this || is_older(&version, &this) {
+        return Err(format!(
+            "Flottille is running (its daemon holds its lock): nothing was replaced, as \
+             {version} is not newer than this {this} and so cannot be staged. An open window \
+             starts Flottille again after `{name} daemon stop`: close its window, stop it with \
+             `{name} daemon stop`, then update again.",
+            name = program::name()
+        )
+        .into());
+    }
+    let staging = staging_of(binary);
+    if is_link(&staging) {
+        return Err(not_followed(&staging));
+    }
+    let work = tempfile_dir(binary.parent().ok_or("the binary has no folder")?)?;
+    let staged = put_staged(&staging, &work, name, &version, archive);
     let _ = std::fs::remove_dir_all(&work);
     staged.map(|()| version)
 }

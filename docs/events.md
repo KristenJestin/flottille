@@ -139,15 +139,16 @@ one for a user who never chose (`"picked": true`), or the user saw the notice of
 
 A program's own sign-in or sign-out, started from the window, moved (`signin.start`,
 `signin.cancel`, `signin.sign_out`; `docs/agents.md`, "Signing in"). It says the program and its
-state only: never the address, the code nor anything the program printed, since every event is
-stored. `signin.list` says the rest.
+state only: never the address nor the code, and of what the program printed only the last lines
+of a failure's error output (`why`), masked, since every event is stored. `signin.list` says the
+rest.
 
 | Field | |
 |---|---|
 | `program` | `claude`, `codex`, `gh`, `glab`, `acli` or `bkt`. |
 | `host` | The host it signs in to, `null` for an agent. |
 | `state` | `started`, `signed_in`, `failed`, `cancelled` or `signed_out`. |
-| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed), never the program's words. |
+| `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed) and, when the program ended with a code, its last three lines of error output, masked, without any line holding an address, a one-time code or the code the user pasted, a token said after its name masked and an email address masked as an account is (#1529). |
 
 ### `judge.changed`
 
@@ -175,7 +176,7 @@ marked filed (`docs/developer.md`, "The findings").
 ### `update.changed`
 
 What the daemon knows of an update of Flottille changed: a check began or ended, a download
-progressed, ended or failed, the check was switched, or a restart was asked once no agent runs
+progressed, ended or failed, the check was switched, or a restart was asked once Flottille is idle
 (`docs/releases.md`, "Updating"). Its fields are what `update.show` answers (`docs/protocol.md`,
 "The update methods").
 
@@ -208,6 +209,34 @@ The user chose the limit above which a tool result is cut (`tool_results.set`,
 | Field | |
 |---|---|
 | `limit` | The limit in characters, or `"off"` for no cut. |
+
+### `settings.shared_changed`
+
+Values of all machines changed on this machine (changed here, taken from the hub, or dropped with
+a device removed), or the machine dropped a value of its own (`docs/remote.md`, "Settings for all
+machines"). Each setting's own change is said too, but the judge's.
+
+| Field | |
+|---|---|
+| `names` | The values' names (`about.name`, `new_session`, `connections`, …). |
+
+### `settings.share_refused`
+
+The hub refused a value of all machines the user changed on this machine, or did not answer in
+time, after `about.share` or `settings.share` answered it `sent` (`docs/remote.md`, "Settings for
+all machines"): the value stays this machine's, and is given again at the next session to the hub.
+The window shows it as a toast: a hub that did not answer is likely to keep it then, a hub that
+refused it is not until what it said is fixed and the value changed again. Emitted too, `answered`,
+`why` `the hub does not keep it` and `kept_here`, for a value this machine shared while the hub was
+out of reach that the hub answering then does not keep (one of before it), once this machine kept
+it: the window says `Saved on this machine only`, or that this machine's own value stays.
+
+| Field | |
+|---|---|
+| `name` | The value's name (`about.name`, `new_session`, …). |
+| `why` | The hub's reason, or why it did not answer. |
+| `answered` | Whether the hub answered (a refusal), rather than not in time or with its session lost. |
+| `kept_here` | For a value the hub does not keep only: `shared` when the value shared became this machine's own (or, emptied, dropped its own), `own` when this machine's own value, changed after it was shared, stays. |
 
 ### `sessions.changed`
 
@@ -248,6 +277,39 @@ or failed to start (`docs/extensions.md`, "Connections"): `connection.list` says
 | `state` | `off`, `awaiting review`, `cut off`, `signed out` or `ready`; `null` once it is removed. |
 | `running` | Whether its server runs. |
 | `why` | Why it failed to start, or what changed when it was cut off; `null` otherwise. |
+
+### `connection.browser`
+
+A browser an agent drives opened, changed (its page, its picture, shown or headless) or closed
+(#1691): `connection.browsers` says what it is now.
+
+| Field | |
+|---|---|
+| `name` | The connection's. |
+| `agent` | One of the agents that used it, as every event of a session names one. |
+| `session` | Always `default`: the connection's one browser. |
+| `open` | `false` once it closed. |
+| `listed` | It opened or closed: how many a session's row counts changed. |
+| `shown` | Whether its window is on the screen; `null` for a session of its own, whose mode the server does not know. |
+| `agents`, `roots` | The agents that used it, and their roots: the sessions it belongs to. |
+
+### `connection.browser_shown`
+
+The browser of a connection was shown or hidden, or its shown window was closed, in the
+conversation of each agent that used it (#1691): the agent is told by a delivery of kind `browser`
+when the user did it.
+
+| Field | |
+|---|---|
+| `agent` | The agent whose conversation says it. |
+| `name` | The connection's. |
+| `session` | Which of its browsers: `default`, its first, or the session an agent named. |
+| `by` | `user` or `agent`. |
+| `asked` | Whether it was asked to be shown (a switch). |
+| `shown` | Whether it is shown now. |
+| `why` | Why it runs headless though it was asked to be shown, else `null`. |
+| `closed` | `true` when its shown window was closed (by the user, or idle past its timeout), which ended it for the agent too, or when a switch could not start it again. |
+| `failed` | `true` when a switch closed it and could not start it again. |
 
 ### `connection.cut_off`
 
@@ -609,9 +671,9 @@ in it, or `workspace.rename_branch`), and the record took it ([`workspaces.md`](
 ### `workspace.base_changed`
 
 The base of one repository of the workspace moved: its pull request was moved onto another
-branch on the forge by the workspace's own `forge edit`, or its base branch was merged and
-deleted on the forge and the workspace goes where it went ([`forges.md`](forges.md), "A
-workspace's base").
+branch on the forge by the workspace's own `forge edit`, or its base branch is gone from the
+forge and the workspace goes where it went, else into the project's base branch
+([`forges.md`](forges.md), "A workspace's base").
 
 | Field | |
 |---|---|
@@ -688,6 +750,13 @@ A pull request's checks ended: none runs now, and one was running, or its head c
 
 The pull request was merged; the pull request, the issue or the work item (its status in the
 done category) was closed.
+
+| Field | |
+|---|---|
+| `actor` | Who did it, when a round read it (`docs/items.md`, "Who did it"): `{name, bot, you}`, `{"agent": "bench", …}` (one of Flottille's agents made it, as its record of what its tools wrote says; the rest is what the tracker said), or `{"unknown": true}`; absent when no one was asked (an item no subscription waits for, a live read). |
+
+`item.changed` carries the same `actor` inside each of its `changes` that someone makes (`state`,
+`status`, `assignees`).
 
 #### `items.forgotten`
 
@@ -891,7 +960,7 @@ activity.
 | `agent` | |
 | `tool` | The tool's name, without the `mcp__flottille__` prefix. |
 | `call_key` | The call's key (`claudecode/toolUseId`), `null` when the call had none. |
-| `arguments` | The arguments, every text cut at 500 characters and masked. |
+| `arguments` | The arguments, every text masked, then cut at 500 characters: no part of a secret is left by the cut. |
 | `gate` | The gate's verdict on the call: `allow` (harmless, or allowed by the user), `judged` (to judge, allowed by the judge in Auto), `full` (to judge or base, allowed by Full mode), `deny` or `ask`; `null` for a call refused before it, because the agent has no such tool. |
 | `judgement` | The judge's verdict when one was asked, `{"by", "verdict", "reason"}` (`docs/protocol.md`, `approval.list`); else `null`. |
 | `outcome` | `ok`, `refused`, `failed`, or `held` for a call the gate held (`docs/tools.md`, "The gate"). |
@@ -919,7 +988,25 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `title` | The few words the agent gave, masked; `null` when it gave none. |
 | `host` | The URL's host; `null` for a file. |
 | `shown` | Only for a file: its path as the place shows it, relative to the place. |
-| `dev`, `ino` | Only for a file: the device and inode it had when shown, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+| `dev`, `ino` | Only for a file: the device and inode of the file the checks were made on, opened without following a link, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+
+#### `agent.picture_shown`
+
+A picture the agent wrote in its message as `![alt](path)` (`docs/tools.md`, "A picture in the
+message"), checked once the message ended and said before the turn's end, one event per file (or
+per source refused; the sources past the 20th of a message share one). The
+window draws it at its place in the text, read with `agent.file`; nothing of the picture is in
+the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src`, `alt` | The first source that leads to it and its alt text, as the message wrote them. |
+| `sources` | Every source of the message that leads to it, `src` first. |
+| `kind` | `file` when it is shown. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown; `dev` and `ino` are read from the file opened for the checks. |
+| `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
+| `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
 
 #### `agent.tools_changed`
 
@@ -1030,6 +1117,28 @@ it was performed for an allowed request.
 | `agent` | |
 | `stop_reason` | `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`, `interrupted` when its process died during the turn, or `failed` when the agent failed the prompt for a reason that leaves its session usable (`docs/agents.md`, "A failed turn"). |
 | `usage` | The turn's token counts when the agent gave them, else `null`. |
+
+#### `agent.requests_said`
+
+The requests of the session's tree that wait for the user were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says only those that reached the
+user after that event, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last event that gave one of them to the user: a request made, its last forward to the user, a vault ask or its join. |
+
+#### `agent.questions_said`
+
+The questions the session asked its pilot with `ask` were said to its leads in a wake, up to
+`upto` (`docs/tools.md`, "Following a session"): the next wake says those that still wait and came
+after, whatever ended the turns between. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
 
 #### `agent.released`
 
@@ -1195,6 +1304,34 @@ notifications follow it.
 | `title` | Masked. |
 | `by` | `agent` or `user`. |
 
+#### `agent.blocked`
+
+Whether the session is blocked by someone else changed (`docs/design.md` §10, "Blocked by
+others"): it came to rest with a subscription that waits on a person, or what it waited for came,
+or it took a turn. Derived from the items the daemon keeps, never asked of the forge.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `blocked` | What its line of the tree says now (`agent.tree`, `blocked`): `{"by", "why", "since"}`, or `null`. |
+
+#### `agent.updated`
+
+What the session is about changed (`docs/design.md` §10, "What a session is about"): it took
+another ticket in hand, opened a pull request, or what it held was closed or merged; also when
+only the title of its ticket or pull request changed, or the checks of its pull request. Told once
+per change, against what was last said; a session's first subject is one too. A burst of
+events of the items is one change: each session it concerns is told at most once for it. An
+ended session is told no more: it keeps the subject it had when it ended. It is told too, with
+`run` instead of `subject`, when a run its tree followed ended (`docs/forges.md`, "Following a
+run"): its root is the agent.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `subject` | As `agent.list` gives it (`docs/protocol.md`): `null` when it holds nothing and never did, and when the ticket linked to its workspace, all it had, is unlinked. |
+| `run` | Instead of `subject`: the run that ended, as `agent.list` gives it (`run`). |
+
 #### `agent.detached`
 
 The user detached a session from the agent that started it (`agent.detach`): `launched_by` is
@@ -1298,9 +1435,10 @@ ended.
 | Field | |
 |---|---|
 | `agent`, `run` | |
-| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, or the call that started it stopped), `interrupted` (the daemon stopped, or the one that ran it is gone). |
+| `state` | `exited` (by itself), `stopped` (`run_status` with `action: stop`, `run.stop`, the user's Stop on the turn that waited on it, its session ending, or its workspace removed), `interrupted` (the daemon stopped, or the one that ran it is gone). A call given up never stops its run. |
 | `exit_code` | Its exit code, `null` when it did not exit by itself or a signal ended it. |
-| `signal` | The signal that ended it, `null` otherwise. |
+| `signal` | The signal that ended it, `null` otherwise: one from outside Flottille, whose own stops are `stopped`. |
+| `stopped_by` | Who stopped it: `agent` (the agent that started it), `user` (also the user's Stop on the turn that waited on it), `session` (its session ended), `workspace` (an agent of its tree removed its workspace) or `daemon` (the daemon stopped); `null` for any other end. |
 
 A restart (`run.restart`) is a `run.ended` with state `stopped` for the first run, if it ran, then a
 `run.started` for the new one, of the same `agent`, `project` and `name`.

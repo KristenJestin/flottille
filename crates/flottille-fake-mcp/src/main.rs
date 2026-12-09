@@ -62,9 +62,9 @@
 //! An answer is, in this order of precedence, any of: `sleep_ms` (waits first), `ask`
 //! (`"sampling"`, `"elicitation"` or `"roots"`: sends that request to the client and answers with
 //! what it got back), `reload` (reads the script again and says its tools changed), `env` (the
-//! value of that variable), `echo` (the arguments, as JSON), `text`; `image` adds a picture after
-//! the text, `images` that many pictures of `image_bytes` bytes each (a real 1×1 PNG, or GIF with
-//! `image_mime`, then zeros), `image_data` one picture of those base64 bytes, of the type `image_mime` (png by
+//! value of that variable), `echo` (the arguments, as JSON),
+//! `text`; `image` adds a picture after the text, `images` that many pictures of `image_bytes`
+//! bytes each (a real 1×1 PNG, or GIF with `image_mime`, then zeros), `image_data` one picture of those base64 bytes, of the type `image_mime` (png by
 //! default), `audio` a sound and `resource` a resource link after it, `error` answers that text as
 //! an error. `rpc_error` answers that text as a JSON-RPC
 //! error instead, on stdio. `big` (`{"bytes": 1000, "chunk": 100, "pause_ms": 5}`) answers a text of
@@ -73,60 +73,28 @@
 //! reader is gone before the end; over HTTP, `"sse": true` makes it one event of an event stream
 //! and `"unsized": true` sends no length. With no answer, `ok`.
 //!
-//! With `auth login <name>` among its arguments, it plays agent-browser's command line instead
-//! (`agent-browser auth login <name> --credential-provider <plugin> --item <ref> [--url <url>]`,
-//! with `--config <file>`): it runs the plugin that file declares with `credential.read`, asks it
-//! for the credential over `agent-browser.plugin.v1`, and writes what it got to the file `form`
-//! of the script's `login`, as a page's login form would be filled. As agent-browser 0.43.0 does,
-//! the plugin is run by the browser's daemon and not by the command line: never with the command
-//! line's environment (its `FLOTTILLE_VAULT_TOKEN` included), and its failure said only as
-//! `Plugin '<name>' exited unsuccessfully` (or `returned success=false`), never its own words.
-//! `login` takes `token` (`"drop"`: the run's token file beside the plugin's socket, `vault.token`,
-//! is removed before the plugin is asked; `"wrong"`: another token is written there),
-//! `replay` (the plugin is asked once more, with the same token) and `echo` (the password is
-//! written on its output, as a careless command line would) and `fail` (the password is written
-//! on its error output, and it fails; the form is filled first, as a page that refused it keeps it).
-//! `hold` names a file: before the plugin is asked, the log says `held` (`token_seen`: whether
-//! the run's `vault.token` is there), `<file>.started` is written, and it waits for the file (30 s
-//! at most). `why_planted` makes `vault.why` a link to that path before the plugin is asked;
-//! after it answered, `why_link` replaces it with a link to that path, `why_big` with 1 MiB.
-//! With `open` among its arguments (and no `mcp`), it plays `agent-browser open <url>`: its log line
-//! `open` says its arguments and folder, and it empties the form, as a page loaded afresh does;
-//! `open_fail` in `login` makes it fail instead. It keeps the address of the page it lands on
-//! beside the form (`lands_on` in `login`: a page that redirects there), and `auth login
-//! --no-navigate` checks that page's origin against `--url`'s, as agent-browser does, failing
-//! before the plugin is asked. `asks_for` in `login` asks the plugin for that URL instead of
-//! `--url`'s. `--url` and `--item` are read as `--url <url>` or
-//! `--url=<url>`. Its log line, `login`, says its
-//! arguments, its folder and what the plugin answered, never a password. The lines `start`, `login`
-//! and `open` carry `config`, the JSON of the file `--config` names when the line was written.
-//!
-//! With `AGENT_BROWSER_SOCKET_DIR` set, a login and each tool call reach the browser agent-browser's
-//! daemon runs there, which outlives the command that started it: the file `browser.json` in that
-//! folder, written by the first one with the mode (`headed`: true when it was given a display, `WAYLAND_DISPLAY`
-//! or `DISPLAY`, null without one, as a call of `open` with `headed` is told to show it) and the
-//! `XDG_RUNTIME_DIR` it started in, and found again by the next; the log line `browser` says which
-//! (`by`: `login` or `call`, `started` or not). With `close` among its arguments (and no `mcp`), it
-//! plays `agent-browser close`: the file is removed, and the log line `close` says its arguments.
-//! As the real one's Chrome, the browser it starts makes its profile in the temporary folder
-//! (`$TMPDIR`, else `/tmp`): `agent-browser-chrome-<socket folder's name>`, and the file
-//! `.org.chromium.Chromium.<socket folder's name>`; `close` removes them.
+//! Run with `--user-data-dir` among its arguments, as Flottille starts Playwright MCP, it plays
+//! Playwright MCP 0.0.86 and its browser (`playwright.rs`). Run as `playwright-mcp` with no
+//! `--script` of its own (Flottille refuses any option of the command's but a few), it reads the
+//! script `<connection>-script.json` and logs to `<connection>-log.jsonl` in the folder
+//! `FLOTTILLE_FAKE_MCP_DIR` names, by the name of the folder it runs in (its connection's).
 //!
 //! The log, one JSON line each: `start` (its pid, process group, session, folder and arguments,
-//! the child's pid with `--child`), `initialize` (the client's capabilities), `list` (the cursor
+//! the configuration `--config` names, its display variables, the names of its secrets and of
+//! its Playwright variables, the child's pid with `--child`), `initialize` (the client's capabilities), `list` (the cursor
 //! asked), `call` (the tool, the arguments, when it started and ended, in milliseconds since the
 //! epoch), written once the call is answered; `received` (the tool) is written as a call arrives,
 //! before it sleeps or answers, so a test can wait for a call in progress. Every line carries
-//! `netns`, the inode of the network namespace the process ran in, and `folders`, the variables
-//! that say where Chrome writes outside its profile.
+//! `folders`, the variables that say where Chrome and Playwright write outside the profile.
+
+mod playwright;
 
 use std::io::{BufRead, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-/// The file `--config` names, as JSON, at the moment the command line runs: what agent-browser
-/// would load (and, for its MCP server's tool calls, the only file its child processes load).
+/// The file `--config` names, as JSON, at the moment the server starts.
 fn loaded_config(args: &[String]) -> Value {
     args.iter()
         .position(|arg| arg == "--config")
@@ -134,22 +102,6 @@ fn loaded_config(args: &[String]) -> Value {
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null)
-}
-
-/// Whether the program writes and reads back a file in the profile its configuration names, as a
-/// browser does: null without one.
-fn profile_reached(args: &[String]) -> Value {
-    let Some(profile) = loaded_config(args)["profile"]
-        .as_str()
-        .map(std::path::PathBuf::from)
-    else {
-        return Value::Null;
-    };
-    let file = profile.join("reached");
-    let reached = std::fs::create_dir_all(&profile).is_ok()
-        && std::fs::write(&file, std::process::id().to_string()).is_ok()
-        && std::fs::read_to_string(&file).is_ok_and(|read| read == std::process::id().to_string());
-    json!(reached)
 }
 
 fn main() {
@@ -160,21 +112,26 @@ fn main() {
             .and_then(|at| args.get(at + 1))
             .cloned()
     };
-    let script_path = option("--script").expect("--script <file>");
-    let log = option("--log");
+    if args.first().is_some_and(|arg| arg == "--chrome") {
+        return playwright::chrome(&args[1]);
+    }
+    // Run as `playwright-mcp` by a test, with no option of its own: its script and its log are
+    // named after its connection's folder, in the test's folder.
+    let named = |suffix: &str| {
+        let dir = std::env::var("FLOTTILLE_FAKE_MCP_DIR").ok()?;
+        let cwd = std::env::current_dir().ok()?;
+        // A session's browser runs in `<connection>-<session>`: a connection's name has no `-`.
+        let folder = cwd.file_name()?.to_string_lossy().into_owned();
+        let connection = folder.split('-').next().unwrap_or_default().to_owned();
+        Some(format!("{dir}/{connection}-{suffix}"))
+    };
+    let script_path = option("--script")
+        .or_else(|| named("script.json"))
+        .expect("--script <file>");
+    let log = option("--log").or_else(|| named("log.jsonl"));
     let mut script = read(&script_path);
-    if args
-        .windows(2)
-        .any(|pair| pair[0] == "auth" && pair[1] == "login")
-    {
-        return login(&args, &script, &log);
-    }
-    if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "open") {
-        return open(&args, &script, &log);
-    }
-    if !args.iter().any(|arg| arg == "mcp") && args.iter().any(|arg| arg == "close") {
-        return close(&args, &log);
-    }
+    // As Playwright, its secrets read as it starts.
+    let mut browser = playwright::Playwright::of(&args, &log);
     let child = args.iter().any(|arg| arg == "--child").then(|| {
         std::process::Command::new("sleep")
             .arg("1000")
@@ -201,8 +158,9 @@ fn main() {
         "pgid": fields.get(2).and_then(|f| f.parse::<u32>().ok()),
         "sid": fields.get(3).and_then(|f| f.parse::<u32>().ok()),
         "cwd": std::env::current_dir().ok(), "args": args, "child": child,
-        "config": loaded_config(&args), "profile_reached": profile_reached(&args),
-        "display": display_environment()}),
+        "config": loaded_config(&args), "display": display_environment(),
+        "secrets": browser.as_ref().map(|browser| browser.secret_names()),
+        "playwright_env": playwright_variables()}),
     );
     if let Some(line) = script["stderr"].as_str() {
         eprintln!("{line}");
@@ -307,8 +265,10 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let started = now_ms();
                 write_log(&log, json!({"event": "received", "tool": tool}));
-                browser(&log, "call");
                 let answer = script["answers"][&tool].clone();
+                let played = browser.as_mut().and_then(|browser| {
+                    browser.call(&tool, &params["arguments"], &answer, &script)
+                });
                 if let Some(message) = answer["rpc_error"].as_str() {
                     send(&json!({"jsonrpc": "2.0", "id": id,
                         "error": {"code": -32000, "message": message}}));
@@ -322,7 +282,10 @@ fn main() {
                     slowly(&mut out, &head, &answer["big"], "\"}]}}\n", &log);
                     continue;
                 }
-                let result = call(&answer, &params["arguments"], &mut lines, &mut asked);
+                let result = match played {
+                    Some(result) => result,
+                    None => call(&answer, &params["arguments"], &mut lines, &mut asked),
+                };
                 if answer["reload"] == true {
                     script = read(&script_path);
                     send(&json!({"jsonrpc": "2.0",
@@ -368,14 +331,13 @@ fn send(message: &Value) {
 }
 
 /// The environment a browser's display and sockets come from, for the tests to read: the
-/// display variables, the folders agent-browser puts its sockets in, and what the runtime folder
+/// display variables, the folders Playwright puts its socket in, and what the runtime folder
 /// held.
 fn display_environment() -> Value {
     json!({"WAYLAND_DISPLAY": std::env::var("WAYLAND_DISPLAY").ok(),
     "DISPLAY": std::env::var("DISPLAY").ok(),
     "XDG_RUNTIME_DIR": std::env::var("XDG_RUNTIME_DIR").ok(),
     "DBUS_SESSION_BUS_ADDRESS": std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
-    "AGENT_BROWSER_SOCKET_DIR": std::env::var("AGENT_BROWSER_SOCKET_DIR").ok(),
     "runtime_files": std::env::var("XDG_RUNTIME_DIR").ok().and_then(|dir| {
         let mut names: Vec<String> = std::fs::read_dir(dir).ok()?
             .filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
@@ -384,102 +346,12 @@ fn display_environment() -> Value {
     })})
 }
 
-/// The browser on `AGENT_BROWSER_SOCKET_DIR`, started by this command when none runs there: what
-/// agent-browser's daemon does, which then serves every command of that folder until it is closed.
-fn browser(log: &Option<String>, by: &str) {
-    let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else {
-        return;
-    };
-    let file = std::path::Path::new(&folder).join("browser.json");
-    let running = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let started = running.is_none();
-    let browser = running.unwrap_or_else(|| {
-        let shown =
-            std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-        let browser = json!({"headed": shown.then_some(true),
-            "XDG_RUNTIME_DIR": std::env::var("XDG_RUNTIME_DIR").ok()});
-        std::fs::write(&file, browser.to_string()).unwrap();
-        // As Chrome does, its profile in the temporary folder.
-        let [profile, chromium] = profile_files(&folder);
-        let _ = std::fs::create_dir_all(&profile);
-        let _ = std::fs::write(profile.join("Cookies"), "");
-        let _ = std::fs::write(chromium, "");
-        browser
-    });
-    write_log(
-        log,
-        json!({"event": "browser", "by": by, "started": started, "browser": browser}),
-    );
-}
-
-/// The inode of this process's network namespace.
-fn network_namespace() -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self/ns/net")
-        .ok()
-        .map(|ns| ns.ino())
-}
-
-/// The variables that say where Chrome writes outside its profile (its crash database, its
-/// caches, its default configuration folder), as this process got them: the tests check that each
-/// command of agent-browser's is given folders of the vault's.
-fn chrome_folders() -> Value {
-    let mut folders = serde_json::Map::new();
-    for name in [
-        "AGENT_BROWSER_SOCKET_DIR",
-        "TMPDIR",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_DATA_HOME",
-        "CHROME_CONFIG_HOME",
-        "BREAKPAD_DUMP_LOCATION",
-        "AGENT_BROWSER_SCREENSHOT_DIR",
-        "AGENT_BROWSER_DOWNLOAD_PATH",
-    ] {
-        folders.insert(name.into(), json!(std::env::var(name).ok()));
-    }
-    Value::Object(folders)
-}
-
-/// What Chrome leaves in the temporary folder (`$TMPDIR`, else `/tmp`) while it runs for the
-/// browser of the socket folder `folder`: agent-browser's profile folder, which holds its cookies,
-/// and Chrome's own `.org.chromium.Chromium.*` file. Named after the socket folder, so that
-/// `close` removes this browser's alone.
-fn profile_files(folder: &std::ffi::OsStr) -> [std::path::PathBuf; 2] {
-    let name = std::path::Path::new(folder)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let temporary = std::env::temp_dir();
-    [
-        temporary.join(format!("agent-browser-chrome-{name}")),
-        temporary.join(format!(".org.chromium.Chromium.{name}")),
-    ]
-}
-
-/// `agent-browser close`: the browser on `AGENT_BROWSER_SOCKET_DIR` ends.
-fn close(args: &[String], log: &Option<String>) {
-    if let Some(folder) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") {
-        let _ = std::fs::remove_file(std::path::Path::new(&folder).join("browser.json"));
-        let [profile, file] = profile_files(&folder);
-        let _ = std::fs::remove_dir_all(profile);
-        let _ = std::fs::remove_file(file);
-    }
-    write_log(log, json!({"event": "close", "args": args}));
-    println!("✓ Browser closed");
-}
-
 fn write_log(log: &Option<String>, mut line: Value) {
     let Some(path) = log else {
         return;
     };
-    // The network namespace each command ran in: the tests check that every command of
-    // agent-browser's runs in the browser's own.
+    // Where the browser writes outside its profile: the tests check each is the vault's.
     if let Some(fields) = line.as_object_mut() {
-        fields.insert("netns".into(), json!(network_namespace()));
         fields.insert("folders".into(), chrome_folders());
     }
     let mut file = std::fs::OpenOptions::new()
@@ -491,6 +363,35 @@ fn write_log(log: &Option<String>, mut line: Value) {
     // request's thread logs at the same time, so their pieces would mix. An append of one write
     // is never interleaved with another's.
     file.write_all(format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// The variables that say where Chrome and Playwright write outside the profile, as this
+/// process got them.
+fn chrome_folders() -> Value {
+    let mut folders = serde_json::Map::new();
+    for name in [
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "CHROME_CONFIG_HOME",
+        "BREAKPAD_DUMP_LOCATION",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    ] {
+        folders.insert(name.into(), json!(std::env::var(name).ok()));
+    }
+    Value::Object(folders)
+}
+
+/// The names of Playwright's variables (`PLAYWRIGHT_…`, `PWTEST_…`) this process got, sorted.
+fn playwright_variables() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("PLAYWRIGHT_") || name.starts_with("PWTEST_"))
+        .collect();
+    names.sort();
+    names
 }
 
 /// What `echo_env` appends: a space and the value of the variable, nothing without it.
@@ -580,8 +481,8 @@ fn call(
     }
     if let Some(count) = answer["images"].as_u64() {
         use base64::Engine as _;
-        // A real picture, as a provider reads it, then zeros up to `image_bytes`: a PNG, which is
-        // scaled down when over the cap, or a GIF (`image_mime`), which is never scaled.
+        // A real picture, as a provider reads it, then zeros up to `image_bytes`: a PNG or a GIF
+        // (`image_mime`), re-encoded when over the cap.
         let mime = answer["image_mime"].as_str().unwrap_or("image/png");
         let picture = match mime {
             "image/gif" => "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -1043,242 +944,4 @@ fn encoded(text: &str) -> String {
             byte => format!("%{byte:02X}"),
         })
         .collect()
-}
-
-/// agent-browser's `auth login` with a credential provider: the plugin asked, the form filled.
-fn login(args: &[String], script: &Value, log: &Option<String>) {
-    let option = |name: &str| {
-        let joined = format!("{name}=");
-        args.iter()
-            .find_map(|arg| arg.strip_prefix(&joined).map(str::to_owned))
-            .or_else(|| {
-                args.iter()
-                    .position(|arg| arg == name)
-                    .and_then(|at| args.get(at + 1))
-                    .cloned()
-            })
-    };
-    let behaviour = &script["login"];
-    let name = args
-        .windows(3)
-        .find(|words| words[0] == "auth" && words[1] == "login")
-        .map(|words| words[2].clone())
-        .unwrap_or_default();
-    // The first `--config <file>`, as agent-browser reads it (never `--config=<file>`).
-    let config = loaded_config(args);
-    let provider = option("--credential-provider").unwrap_or_default();
-    let plugin = config["plugins"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|plugin| {
-            plugin["name"] == provider.as_str()
-                && plugin["capabilities"]
-                    .as_array()
-                    .is_some_and(|c| c.iter().any(|c| c == "credential.read"))
-        })
-        .cloned();
-    // `--no-navigate`, as agent-browser 0.43.0 does it: the page that is open must be of the
-    // origin of `--url`, or nothing is asked nor filled.
-    if args.iter().any(|arg| arg == "--no-navigate") {
-        let page = behaviour["form"]
-            .as_str()
-            .and_then(|form| std::fs::read_to_string(page_file(form)).ok())
-            .unwrap_or_default();
-        let expected = option("--url").unwrap_or_default();
-        if page.is_empty() || origin(&page) != origin(&expected) {
-            write_log(
-                log,
-                json!({"event": "login", "args": args, "config": loaded_config(args),
-                "cwd": std::env::current_dir().ok(), "page": page}),
-            );
-            eprintln!(
-                "✗ Current page origin {} does not match credential origin {}",
-                origin(&page),
-                origin(&expected)
-            );
-            std::process::exit(1);
-        }
-    }
-    // `asks_for`: the plugin is asked for another page than `--url`.
-    let url = behaviour["asks_for"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| option("--url"));
-    let request = json!({"protocol": "agent-browser.plugin.v1", "type": "credential.resolve",
-        "capability": "credential.read", "request": {"profileName": name,
-            "itemRef": option("--item"), "url": url}});
-    let ask = |plugin: &Value| -> Value {
-        let mut command = std::process::Command::new(plugin["command"].as_str().unwrap_or("?"));
-        let args: Vec<&str> = plugin["args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|arg| arg.as_str().unwrap_or_default())
-            .collect();
-        command.args(&args);
-        // The token file of Flottille's run, beside the socket the plugin is given last.
-        let token_file = args
-            .last()
-            .map(|socket| std::path::Path::new(socket).with_file_name("vault.token"));
-        match (behaviour["token"].as_str(), &token_file) {
-            (Some("drop"), Some(file)) => {
-                let _ = std::fs::remove_file(file);
-            }
-            (Some("wrong"), Some(file)) => {
-                let _ = std::fs::write(file, "not-the-token-of-this-run");
-            }
-            _ => {}
-        }
-        // The browser's daemon runs it, with the environment it was started with: never the
-        // command line's.
-        command.env_remove("FLOTTILLE_VAULT_TOKEN");
-        let child = command
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let Ok(mut child) = child else {
-            return json!({"success": false, "error": "the plugin did not start"});
-        };
-        let mut stdin = child.stdin.take().unwrap();
-        writeln!(stdin, "{request}").ok();
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        let mut answer: Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| json!({"success": false, "error": "no JSON on its output"}));
-        answer["exited"] = json!(output.status.success());
-        answer
-    };
-    let Some(plugin) = plugin else {
-        write_log(
-            log,
-            json!({"event": "login", "args": args, "config": loaded_config(args),
-            "cwd": std::env::current_dir().ok(), "plugin": {"success": false,
-                "error": format!("no plugin {provider} with credential.read")}}),
-        );
-        eprintln!("✗ no credential provider {provider}");
-        std::process::exit(1);
-    };
-    browser(log, "login");
-    // Beside the socket the plugin is given last: Flottille's files of the run.
-    let beside = |file: &str| {
-        plugin["args"]
-            .as_array()
-            .and_then(|args| args.last())
-            .and_then(Value::as_str)
-            .map(|socket| std::path::Path::new(socket).with_file_name(file))
-    };
-    if let Some(until) = behaviour["hold"].as_str() {
-        let token_seen = beside("vault.token").is_some_and(|file| file.is_file());
-        write_log(log, json!({"event": "held", "token_seen": token_seen}));
-        std::fs::write(format!("{until}.started"), "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !std::path::Path::new(until).exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-    if let (Some(target), Some(why)) = (behaviour["why_planted"].as_str(), beside("vault.why")) {
-        let _ = std::os::unix::fs::symlink(target, why);
-    }
-    let answer = ask(&plugin);
-    if let Some(why) = beside("vault.why") {
-        if let Some(target) = behaviour["why_link"].as_str() {
-            let _ = std::fs::remove_file(&why);
-            let _ = std::os::unix::fs::symlink(target, &why);
-        }
-        if behaviour["why_big"] == true {
-            std::fs::write(&why, "x".repeat(1 << 20)).unwrap();
-        }
-    }
-    let success = answer["success"] == true && answer["protocol"] == "agent-browser.plugin.v1";
-    let mut line = json!({"event": "login", "args": args, "config": loaded_config(args),
-        "cwd": std::env::current_dir().ok(), "display": display_environment(),
-        "profile_reached": profile_reached(args),
-        "plugin": {"success": success, "error": answer["error"]}});
-    if behaviour["replay"] == true {
-        let again = ask(&plugin);
-        line["replayed"] = json!({"success": again["success"] == true, "error": again["error"]});
-    }
-    write_log(log, line);
-    if !success {
-        // agent-browser 0.43.0's own words: the plugin's are not relayed.
-        if answer["exited"] == false {
-            eprintln!("✗ Plugin '{provider}' exited unsuccessfully");
-        } else {
-            eprintln!("✗ Plugin '{provider}' returned success=false");
-        }
-        std::process::exit(1);
-    }
-    let credential = &answer["credential"];
-    if behaviour["fail"] == true {
-        // Filled, then refused: the secret stays in the form until the page is loaded again.
-        if let Some(form) = behaviour["form"].as_str() {
-            std::fs::write(form, credential.to_string()).unwrap();
-        }
-        eprintln!(
-            "✗ the page refused {}",
-            credential["password"].as_str().unwrap_or_default()
-        );
-        std::process::exit(1);
-    }
-    if let Some(form) = behaviour["form"].as_str() {
-        std::fs::write(form, credential.to_string()).unwrap();
-    }
-    if behaviour["echo"] == true {
-        println!(
-            "typed {}",
-            credential["password"].as_str().unwrap_or_default()
-        );
-    }
-    println!(
-        "✓ Logged in as {}",
-        credential["username"].as_str().unwrap_or_default()
-    );
-}
-
-/// `agent-browser open <url>`: loads the page afresh, which empties the form `login` filled;
-/// `open_fail` in the script's `login` makes it fail instead.
-fn open(args: &[String], script: &Value, log: &Option<String>) {
-    write_log(
-        log,
-        json!({"event": "open", "args": args, "config": loaded_config(args),
-            "cwd": std::env::current_dir().ok(), "display": display_environment(),
-            "profile_reached": profile_reached(args)}),
-    );
-    let behaviour = &script["login"];
-    if behaviour["open_fail"] == true {
-        eprintln!("✗ the browser could not open the page");
-        std::process::exit(1);
-    }
-    if let Some(form) = behaviour["form"].as_str() {
-        let _ = std::fs::remove_file(form);
-        // The page it lands on: `lands_on` when the page redirects elsewhere.
-        let url = behaviour["lands_on"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| {
-                args.iter()
-                    .position(|arg| arg == "open")
-                    .and_then(|at| args.get(at + 1))
-                    .cloned()
-            })
-            .unwrap_or_default();
-        std::fs::write(page_file(form), url).unwrap();
-    }
-    println!("✓ opened");
-}
-
-/// Where the fake browser keeps the address of the page that is open, beside the form.
-fn page_file(form: &str) -> String {
-    format!("{form}.page")
-}
-
-/// The origin of `url`: its scheme, host and port, as agent-browser compares them.
-fn origin(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return String::new();
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    format!("{scheme}://{authority}")
 }

@@ -1,9 +1,11 @@
-//! The settings page, in six tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
+//! The settings page, in eight tabs by subject (`docs/reference/gpui.md`, rule 13): Agents (the
 //! providers, the rules for every project, the long tool results, the sessions), Approvals (the
 //! Auto judge and what it is told), Features (a list of rows, each opening its page: the compaction
-//! here, the others drawn from their declaration, `crate::extensions`), Vault, Machines (Remote:
+//! here, the others drawn from their declaration, `crate::extensions`), Notifications (what rings,
+//! the sound, the quiet hours), Vault, Machines (Remote:
 //! whether it is on, where this machine is reached, the hub, the devices, the addresses) and
-//! General (the appearance, the workspaces folder, the developer mode). Every provider Flottille knows is
+//! General (the appearance, the workspaces folder, the developer mode), then Usage (what the
+//! agents used, and the cost per merged task: `crate::usage`). Every provider Flottille knows is
 //! enabled or not with a switch, as the daemon says it (`provider.list`). The window never writes
 //! `providers.toml` itself: a switch asks the daemon (`provider.enable`, `provider.disable`), and
 //! the page follows what the daemon lists next. The Auto judge is chosen here too
@@ -16,10 +18,9 @@ use std::collections::HashMap;
 use gpui_design_system::appearance::{self, Appearance, Source};
 use gpui_design_system::theme::Shade;
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, PageHeader,
-    Section, Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _,
-    awaiting, enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast,
-    turning,
+    Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, Section,
+    Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting,
+    enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::about::AboutEditor;
 use crate::actions::{Command, SessionsSetting};
+use crate::all_settings::{AllSettings, Scope};
 use crate::commands::{spaced, stack};
 use crate::extensions::Registry;
 use crate::extensions::connections::{self, ConnectionsSection};
@@ -41,17 +43,17 @@ use crate::rules::RulesEditor;
 use crate::vault::VaultSection;
 use crate::workspaces_folder::WorkspacesFolder;
 
-/// The tabs of the page, in order: each one's key and label. A part of Flottille gets a tab of its
-/// own when it fits (rule 13): a subject the user goes to on its own, with several sections of its
-/// own, as Machines; a smaller part is a row of Features or a section of its subject's tab.
-pub const SECTIONS: [(&str, &str); 7] = [
+/// The tabs of the page, in order (layout A, #1145): each one's key and label. A new part of
+/// Flottille is a section of one of them until it grows sections of its own (rule 13).
+pub const SECTIONS: [(&str, &str); 8] = [
     ("agents", "Agents"),
     ("approvals", "Approvals"),
     ("features", "Features"),
+    ("notifications", "Notifications"),
     ("vault", "Vault"),
     ("machines", "Machines"),
+    ("usage", "Usage"),
     ("general", "General"),
-    ("notifications", "Notifications"),
 ];
 
 /// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
@@ -65,20 +67,51 @@ const AGENTS_BLOCKS: [&str; 6] = [
     "sessions",
 ];
 
-/// The blocks of the General tab, top to bottom.
-const GENERAL_BLOCKS: [&str; 7] = [
+/// The blocks of the General tab, top to bottom: About you first, Developer mode last, under the
+/// version and the update (#1145).
+const GENERAL_BLOCKS: [&str; 8] = [
     "about",
     "appearance",
     "workspaces",
+    "hidden",
     "travelled",
-    "developer",
     "check",
     "version",
+    "developer",
 ];
 
 /// What comes before the blocks among the children of what scrolls: the line of another
 /// machine's page (`SettingsPage::own_line`).
 const LEADING_CHILDREN: usize = 1;
+
+/// The blocks of a machine that are its own alone, with a hub: each says it once
+/// (`docs/remote.md`, "Settings for all machines").
+const MACHINE_ONLY: [&str; 7] = [
+    "providers",
+    "forges",
+    "vault",
+    "hidden",
+    "travelled",
+    "developer",
+    "check",
+];
+
+/// What the mark of a block of the machine alone says, beside its heading, while the machine has a
+/// hub.
+pub const MACHINE_ONLY_LINE: &str = "This machine only";
+
+/// Whether Settings shows All machines (`docs/remote.md`, "Settings for all machines"): the values
+/// every machine uses, which this machine's daemon keeps and shares. Chosen in the picker, it
+/// stays chosen while the window runs, until a machine is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SettingsOfAll(pub bool);
+
+impl gpui_kit::Global for SettingsOfAll {}
+
+/// Whether Settings shows All machines now.
+pub fn of_all(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<SettingsOfAll>().is_some_and(|all| all.0)
+}
 
 /// The blocks of the Approvals tab: the Auto judge, then what it is told.
 const APPROVALS_BLOCKS: [&str; 2] = ["judge", "guidance"];
@@ -149,12 +182,33 @@ impl Compaction {
 pub const THRESHOLDS: [u64; 5] = [50, 60, 70, 80, 90];
 /// The maximum sizes it offers, in tokens, after No ceiling.
 pub const MAXIMUMS: [u64; 4] = [100_000, 150_000, 200_000, 400_000];
+/// A value of the compaction offered as a segment: its key, its words and the value.
+type Choice = (&'static str, &'static str, u64);
 /// The margins before a cache's expiry it offers, in minutes; the daemon takes 1 to 30.
-pub const MARGINS: [u64; 4] = [2, 5, 10, 15];
+pub const MARGINS: [Choice; 4] = [
+    ("2", "2 min", 2),
+    ("5", "5 min", 5),
+    ("10", "10 min", 10),
+    ("15", "15 min", 15),
+];
 /// The minimum sizes of the compaction around the cache's expiry it offers, in tokens.
-pub const MINIMUMS: [u64; 4] = [20_000, 50_000, 100_000, 200_000];
+pub const MINIMUMS: [Choice; 4] = [
+    ("20000", "20,000", 20_000),
+    ("50000", "50,000", 50_000),
+    ("100000", "100,000", 100_000),
+    ("200000", "200,000", 200_000),
+];
+/// The labels of the three segmented choices: their unit, which their words leave out.
+const KEPT_LABEL: &str = "Recent messages kept as they are, in tokens";
+const MARGIN_LABEL: &str = "How long before";
+const MINIMUM_LABEL: &str = "Not below, in tokens";
 /// The sizes kept word for word it offers, in tokens.
-pub const KEPTS: [u64; 4] = [5_000, 10_000, 20_000, 40_000];
+pub const KEPTS: [Choice; 4] = [
+    ("5000", "5,000", 5_000),
+    ("10000", "10,000", 10_000),
+    ("20000", "20,000", 20_000),
+    ("40000", "40,000", 40_000),
+];
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
 /// used, ours when this is not an Omarchy desktop.
@@ -223,7 +277,7 @@ pub enum Reveal {
     Vault,
     /// The page of a feature, by its name: its row of Features opened.
     Feature(String),
-    /// This build's version and its update (the sidebar's foot): General, scrolled to it.
+    /// This build's version and its update (the top bar's button): General, scrolled to it.
     Version,
     /// The user's machines: their tab.
     Machines,
@@ -263,6 +317,10 @@ pub struct Developer {
     pub log: bool,
     /// Where.
     pub file: String,
+    /// Whether the daemon and the window record timings (`docs/developer.md`, "Timings").
+    pub timings: bool,
+    /// Where.
+    pub timings_file: String,
 }
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
@@ -277,6 +335,16 @@ const TOOL_RESULTS_SENTENCE: &str = "A longer result reaches the agent as its st
 /// What the switch that says a file is unchanged does, under its label.
 pub const UNCHANGED_HINT: &str = "A file the agent already read and that has not changed \
      since is answered in one line, unless the session was compacted.";
+
+/// What the switch that offers the outline of a file does, under its label.
+pub const OUTLINE_HINT: &str = "An agent can ask for the declarations of a Rust, TypeScript, \
+     JavaScript, Python or Go file instead of reading it; it still reads a file before changing \
+     it.";
+
+/// What the switch that filters the output of commands does, under its label.
+pub const FILTERS_HINT: &str = "The progress a command prints for a person (compiler lines, \
+     downloads, passing tests) is left out of what the agent reads; every line that says an \
+     error, a warning or a place stays, and the agent can read the whole output.";
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
@@ -302,9 +370,13 @@ pub const NOTIFICATIONS_HINT: &str = "What rings is a notification of this deskt
 pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, one JSON line each, \
      secrets masked. For working on Flottille.";
 
+/// What the timings' switch records, under its label.
+pub const TIMINGS_HINT: &str = "Where the time goes when Flottille is slow: methods, counts, sizes \
+     and durations, never a text of yours. To send back.";
+
 /// What the findings say under their title.
-const FINDINGS_HINT: &str = "What agents reported about Flottille itself, one finding per bug. \
-     Export them for the agent that files the issues.";
+const FINDINGS_HINT: &str = "What agents reported about Flottille itself: bugs, frictions and \
+     ideas. Export them for the agent that files the issues.";
 
 pub struct SettingsPage {
     shell: crate::commands::ShellOf,
@@ -325,6 +397,9 @@ pub struct SettingsPage {
     rules: Entity<RulesEditor>,
     /// What the user says of themselves, edited on this page.
     about: Entity<AboutEditor>,
+    /// The settings of all machines a machine often overrides: chosen on All machines, marked on
+    /// a machine.
+    all_settings: Entity<AllSettings>,
     /// The Auto judge's guidance, edited on this page.
     judge_guidance: Entity<RulesEditor>,
     /// The compactor's guidance, edited on this page.
@@ -346,6 +421,8 @@ pub struct SettingsPage {
     version: Entity<crate::version::VersionSection>,
     /// What `flottille doctor` checks.
     check: Entity<crate::check::CheckSection>,
+    /// The Usage tab: what the agents used.
+    usage: Entity<crate::usage::UsageSection>,
     /// A judge chosen, until the daemon lists it.
     judge_pending: bool,
     /// The judge's switch flipped, until the daemon answers: what it was asked to become.
@@ -362,9 +439,16 @@ pub struct SettingsPage {
     developer_pending: Option<bool>,
     /// Why the desktop shows none of Flottille's notifications, `None` while it does.
     desktop_why: Option<String>,
+    /// The timings' switch flipped, until the daemon answers: what it was asked to become.
+    timings_pending: Option<bool>,
+    /// The summary of the timings, once the daemon said it.
+    timings_said: Option<Vec<String>>,
     /// The findings agents filed about Flottille itself, once the daemon said them.
     findings: Option<Vec<crate::findings::Finding>>,
     finding_rows: Listing<crate::findings::Finding>,
+    /// What the forge said of each filed finding's issue (`open`, `closed`, `fixed in 0.4.5`),
+    /// once it was read: a forge that could not be reached says nothing.
+    finding_states: HashMap<u64, SharedString>,
     /// The dialog that marks a finding filed, and the "⋯" of each open finding.
     filing: Entity<crate::findings::Filing>,
     finding_menus: HashMap<u64, Entity<Menu>>,
@@ -378,6 +462,13 @@ pub struct SettingsPage {
     /// asked it to become while the daemon has not answered.
     unchanged: Option<bool>,
     unchanged_pending: Option<bool>,
+    /// The same for whether `fs_read` gives the outline of a source file when asked.
+    outline: Option<bool>,
+    outline_pending: Option<bool>,
+    /// Whether the output of a command is filtered before the agent reads it, as the daemon last
+    /// said it, and what the user asked it to become while the daemon has not answered.
+    filters: Option<bool>,
+    filters_pending: Option<bool>,
     /// After how many days an inactive session is ended, once the daemon said it (`Some(None)` is
     /// off).
     sessions: Option<Option<u64>>,
@@ -394,6 +485,8 @@ pub struct SettingsPage {
     appearance_unread: Option<String>,
     /// The programs' sign-ins: the forges' section, and what each provider's row offers.
     sign_in: Entity<crate::sign_in::SignInSection>,
+    /// The projects this machine hides: this machine's own, whichever machine's page this is.
+    hidden: Entity<crate::hidden_projects::HiddenProjects>,
     /// The tab chosen: the index of its section in [`SECTIONS`].
     tab: usize,
     /// The row of Features whose page is open, by its key: kept while another tab is shown.
@@ -468,13 +561,19 @@ impl SettingsPage {
         machines: Entity<crate::machines_page::MachinesSection>,
         version: Entity<crate::version::VersionSection>,
         sign_in: Entity<crate::sign_in::SignInSection>,
+        hidden: Entity<crate::hidden_projects::HiddenProjects>,
         filing: Entity<crate::findings::Filing>,
         check: Entity<crate::check::CheckSection>,
+        usage: Entity<crate::usage::UsageSection>,
+        all_settings: Entity<AllSettings>,
     ) -> Self {
         Self {
+            all_settings,
             of: None,
             sign_in,
+            hidden,
             check,
+            usage,
             machines,
             version,
             rules,
@@ -502,8 +601,11 @@ impl SettingsPage {
             developer: None,
             developer_pending: None,
             desktop_why: None,
+            timings_pending: None,
+            timings_said: None,
             findings: None,
             finding_rows: Listing::default(),
+            finding_states: HashMap::new(),
             filing,
             finding_menus: HashMap::new(),
             exporting: false,
@@ -511,6 +613,10 @@ impl SettingsPage {
             tool_results_pending: None,
             unchanged: None,
             unchanged_pending: None,
+            outline: None,
+            outline_pending: None,
+            filters: None,
+            filters_pending: None,
             sessions: None,
             sessions_pending: None,
             resume: None,
@@ -597,6 +703,10 @@ impl SettingsPage {
 
     pub fn about(&self) -> &Entity<AboutEditor> {
         &self.about
+    }
+
+    pub fn all_settings(&self) -> &Entity<AllSettings> {
+        &self.all_settings
     }
 
     pub fn judge_guidance(&self) -> &Entity<RulesEditor> {
@@ -853,6 +963,40 @@ impl SettingsPage {
         }
     }
 
+    /// A setting of the compaction among four values: a segmented choice (rule 13), its highlight
+    /// sliding to the one clicked. A value a file edited by hand holds outside the four is offered
+    /// in a select beside them, as the others are.
+    #[allow(clippy::too_many_arguments)]
+    fn compaction_choice(
+        off: bool,
+        this: WeakEntity<Self>,
+        id: &'static str,
+        label: &'static str,
+        choices: &'static [Choice; 4],
+        now: u64,
+        said: fn(Option<u64>) -> String,
+        key: &'static str,
+    ) -> AnyElement {
+        let Some(at) = choices.iter().position(|(_, _, value)| *value == now) else {
+            let values = choices.iter().map(|(_, _, value)| Some(*value)).collect();
+            return Self::compaction_select(off, this)(id, values, Some(now), said, key)
+                .into_any_element();
+        };
+        Segmented::new(
+            id,
+            label,
+            choices.iter().map(|(key, words, _)| (*key, *words)),
+            at,
+        )
+        .disabled(off)
+        .on_choose(move |index, _, cx| {
+            let value = choices[index].2;
+            this.update(cx, |this, cx| this.set_compaction(json!({key: value}), cx))
+                .ok();
+        })
+        .into_any_element()
+    }
+
     /// "More settings": a header with a turning chevron, and under it, folded, what is rarely
     /// set.
     fn more_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -932,11 +1076,16 @@ impl SettingsPage {
             },
             "maximum",
         );
-        let kept = select(
+        let this = cx.entity().downgrade();
+        let tokens = |v: Option<u64>| format!("{} tokens", grouped(v.unwrap_or(0) as usize));
+        let kept = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-kept",
-            KEPTS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.kept),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            KEPT_LABEL,
+            &KEPTS,
+            shown.kept,
+            tokens,
             "kept",
         );
         let before_expiry = Switch::new(
@@ -949,10 +1098,13 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.before_expiry);
             this.set_compaction(json!({"before_expiry": !on}), cx)
         }));
-        let margin = select(
+        let margin = Self::compaction_choice(
+            off,
+            this.clone(),
             "compaction-margin",
-            MARGINS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.margin),
+            MARGIN_LABEL,
+            &MARGINS,
+            shown.margin,
             |v| format!("{} minutes before", v.unwrap_or(0)),
             "margin",
         );
@@ -966,11 +1118,14 @@ impl SettingsPage {
             let on = this.compaction.as_ref().is_some_and(|c| c.after_expiry);
             this.set_compaction(json!({"after_expiry": !on}), cx)
         }));
-        let minimum = select(
+        let minimum = Self::compaction_choice(
+            off,
+            this,
             "compaction-minimum",
-            MINIMUMS.iter().map(|v| Some(*v)).collect(),
-            Some(shown.minimum),
-            |v| format!("{} tokens", grouped(v.unwrap_or(0) as usize)),
+            MINIMUM_LABEL,
+            &MINIMUMS,
+            shown.minimum,
+            tokens,
             "minimum",
         );
         let lifetimes = shown
@@ -998,18 +1153,14 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(Field::new("compaction-maximum-field", "Or above", maximum))
-                    .child(Field::new(
-                        "compaction-kept-field",
-                        "Recent messages kept as they are",
-                        kept,
-                    ))
+                    .child(Field::new("compaction-kept-field", KEPT_LABEL, kept))
                     .child(before_expiry),
             )
             .child(
                 presence(
                     "compaction-margin-block",
                     shown.before_expiry,
-                    Field::new("compaction-margin-field", "How long before", margin),
+                    Field::new("compaction-margin-field", MARGIN_LABEL, margin),
                 )
                 .space(space::MD),
             )
@@ -1020,7 +1171,11 @@ impl SettingsPage {
                     .flex_col()
                     .gap(space::MD)
                     .child(after_expiry)
-                    .child(Field::new("compaction-minimum-field", "Not below", minimum))
+                    .child(Field::new(
+                        "compaction-minimum-field",
+                        MINIMUM_LABEL,
+                        minimum,
+                    ))
                     .child(
                         div()
                             .id("compaction-lifetimes")
@@ -1051,6 +1206,11 @@ impl SettingsPage {
 
     pub fn sign_in(&self) -> &Entity<crate::sign_in::SignInSection> {
         &self.sign_in
+    }
+
+    /// The section of the projects this machine hides.
+    pub fn hidden(&self) -> &Entity<crate::hidden_projects::HiddenProjects> {
+        &self.hidden
     }
 
     pub fn vault(&self) -> &Entity<VaultSection> {
@@ -1364,6 +1524,53 @@ impl SettingsPage {
             .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.log))
     }
 
+    /// Whether the timings' switch shows them recorded.
+    pub fn timings_on(&self) -> bool {
+        self.timings_pending
+            .unwrap_or_else(|| self.developer.as_ref().is_some_and(|d| d.timings))
+    }
+
+    /// The summary of the timings as the daemon last said it.
+    pub fn timings_said(&self) -> Option<&[String]> {
+        self.timings_said.as_deref()
+    }
+
+    fn flip_timings(&mut self, cx: &mut Context<Self>) {
+        if self.timings_pending.is_some() || self.developer.is_none() {
+            return;
+        }
+        let on = !self.timings_on();
+        self.timings_pending = Some(on);
+        self.shell.perform(Command::TimingsSet { on }, cx);
+        cx.notify();
+    }
+
+    /// The daemon's summary of the timings; asked by Copy summary, it goes to the clipboard and a
+    /// toast says so.
+    pub fn timings_answered(
+        &mut self,
+        copy: bool,
+        said: Result<Vec<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match said {
+            Ok(lines) => {
+                if copy {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
+                    toast(
+                        Toast::success("Summary copied")
+                            .detail("Paste it in a message: it holds no text of yours."),
+                        cx,
+                    );
+                }
+                self.timings_said = Some(lines);
+            }
+            Err(why) if copy => toast(Toast::failure("Summary not copied").detail(why), cx),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
     fn flip_developer(&mut self, cx: &mut Context<Self>) {
         if self.developer_pending.is_some() || self.developer.is_none() {
             return;
@@ -1384,6 +1591,7 @@ impl SettingsPage {
     ) {
         if written {
             self.developer_pending = None;
+            self.timings_pending = None;
         }
         match shown {
             Ok(developer) => self.developer = Some(developer),
@@ -1466,6 +1674,31 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// The forge's word on the issues of the filed findings: each state fades in beside its row.
+    pub fn finding_states_answered(
+        &mut self,
+        states: Result<Vec<(u64, String)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // A forge that could not be reached says nothing, and the rows keep the address alone.
+        let Ok(states) = states else { return };
+        self.finding_states = states
+            .into_iter()
+            .map(|(id, state)| (id, SharedString::from(state)))
+            .collect();
+        cx.notify();
+    }
+
+    /// The word on the issue of finding `id`, once read.
+    pub fn finding_state(&self, id: u64) -> Option<&str> {
+        self.finding_states.get(&id).map(SharedString::as_ref)
+    }
+
+    /// The Usage tab.
+    pub fn usage(&self) -> &Entity<crate::usage::UsageSection> {
+        &self.usage
+    }
+
     /// The Check Flottille section.
     pub fn check(&self) -> &Entity<crate::check::CheckSection> {
         &self.check
@@ -1495,11 +1728,34 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Opens the folder that holds `file` with the system's default handler: Flottille's state
+    /// folder, whose `developer.log` and `findings.json` the daemon said the path of.
+    fn open_folder_of(&self, file: &str, cx: &mut Context<Self>) {
+        let Some(folder) = std::path::Path::new(file).parent() else {
+            return;
+        };
+        let folder = folder.to_owned();
+        self.shell
+            .update(cx, |shell, _| shell.open_local(&folder))
+            .ok();
+    }
+
     /// Where the findings were written, or why they were not: a toast says it.
     pub fn findings_exported(&mut self, done: Result<String, String>, cx: &mut Context<Self>) {
         self.exporting = false;
         match done {
-            Ok(file) => toast(Toast::success("Findings exported").detail(file), cx),
+            Ok(file) => {
+                let mut said = Toast::success("Findings exported").detail(file.clone());
+                // The file is on the machine shown: only this machine's folder opens here.
+                if self.of.is_none() {
+                    let this = cx.entity().downgrade();
+                    said = said.action("Open folder", move |_, cx| {
+                        this.update(cx, |this, cx| this.open_folder_of(&file, cx))
+                            .ok();
+                    });
+                }
+                toast(said, cx)
+            }
             Err(why) => toast(Toast::failure("Findings were not exported").detail(why), cx),
         }
         cx.notify();
@@ -1529,7 +1785,8 @@ impl SettingsPage {
         }
         for (key, placement, finding) in drawn {
             let menu = self.finding_menus.get(&finding.id).cloned();
-            let row = crate::findings::row(&finding, menu, cx);
+            let state = self.finding_states.get(&finding.id).cloned();
+            let row = crate::findings::row(&finding, state, menu, cx);
             list = list.item(
                 ElementId::Name(format!("findings-item-{key}").into()),
                 placement,
@@ -1537,6 +1794,14 @@ impl SettingsPage {
             );
         }
         let count = self.finding_rows.len();
+        // The export is the open ones: the agent that files the issues has nothing to do with
+        // the others.
+        let open = self
+            .findings
+            .iter()
+            .flatten()
+            .filter(|finding| finding.filed.is_none())
+            .count();
         let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
         div()
             .id("findings")
@@ -1556,8 +1821,18 @@ impl SettingsPage {
                             .min_w_0()
                             .child(
                                 div()
+                                    .flex()
+                                    .gap(space::SM)
                                     .text_size(px(13.))
-                                    .child(format!("Findings · {count}")),
+                                    .child(format!("Findings · {count}"))
+                                    .child(
+                                        div()
+                                            .id("findings-open")
+                                            .aria_label(SharedString::from(format!("{open} open")))
+                                            .text_color(p.mute)
+                                            .child(format!("{open} open"))
+                                            .test_support(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1570,7 +1845,7 @@ impl SettingsPage {
                         div().flex_none().child(
                             Button::secondary("findings-export", "Export findings")
                                 .leading(Icon::File)
-                                .disabled(count == 0 || self.exporting)
+                                .disabled(open == 0 || self.exporting)
                                 .on_click(cx.listener(|this, _, _, cx| this.export_findings(cx))),
                         ),
                     ),
@@ -1584,8 +1859,8 @@ impl SettingsPage {
                     EmptyLine::new(
                         "no-findings",
                         Icon::Warning,
-                        "No finding yet. An agent files one when Flottille itself got \
-                         something wrong.",
+                        "No finding yet. An agent files one when Flottille got something \
+                         wrong, cost it too much, or lacked something.",
                     ),
                 )
                 .space(space::MD),
@@ -1602,12 +1877,21 @@ impl SettingsPage {
         .hint(DEVELOPER_HINT)
         .disabled(self.developer.is_none() || self.developer_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.flip_developer(cx)));
+        let timings = Switch::new("timings-switch", self.timings_on(), "Record timings")
+            .hint(TIMINGS_HINT)
+            .disabled(self.developer.is_none() || self.timings_pending.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
         // The path is the log's: it comes with the switch, folds away with it.
         let file = self
             .developer
             .as_ref()
             .filter(|_| self.developer_on())
             .map(|d| SharedString::from(d.file.clone()));
+        // The folder is a path of this computer's file system: another machine's path opens
+        // nothing here, so only this machine's own Developer mode has the button, as the path
+        // line of this machine is the one that can be opened.
+        let own = self.of.is_none();
+        let this = cx.entity().downgrade();
         let card = div()
             .id("developer")
             .p(space::LG)
@@ -1620,20 +1904,34 @@ impl SettingsPage {
             .child(switch)
             .child(
                 presence_of("developer-file-line", file, move |file| {
+                    let open = file.clone();
+                    let this = this.clone();
                     div()
                         .id("developer-file")
                         .aria_label(file.clone())
                         .flex()
+                        .items_center()
                         .gap(space::SM)
                         .text_size(px(12.5))
                         .child(div().flex_none().text_color(p.mute).child("Log"))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .font_family(gpui_design_system::typography::MONO)
                                 .text_color(p.faint)
                                 .child(file),
                         )
+                        .children(own.then(|| {
+                            div().flex_none().child(
+                                Button::secondary("developer-open-folder", "Open folder")
+                                    .leading(Icon::Folder)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.open_folder_of(&open, cx))
+                                            .ok();
+                                    }),
+                            )
+                        }))
                         .test_support()
                         .into_any_element()
                 })
@@ -1647,8 +1945,68 @@ impl SettingsPage {
                 )
                 .space(space::MD),
             )
+            .child(div().pt(space::MD).child(timings))
+            .child(
+                presence("timings-block", self.timings_on(), self.timings_block(cx))
+                    .space(space::MD),
+            )
             .test_support();
-        Section::new("developer", "Developer mode").child(card)
+        self.scoped(Section::new("developer", "Developer mode"), "developer", cx)
+            .child(card)
+    }
+
+    /// What comes under the timings' switch: the summary, where the file is, and Copy summary.
+    fn timings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let file = self
+            .developer
+            .as_ref()
+            .map(|d| d.timings_file.clone())
+            .unwrap_or_default();
+        let lines = self.timings_said.clone().unwrap_or_default();
+        div()
+            .id("timings-summary")
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .id("timings-summary-lines")
+                    .flex()
+                    .flex_col()
+                    .font_family(gpui_design_system::typography::MONO)
+                    .text_color(p.faint)
+                    .children(lines.into_iter().map(|line| div().child(line)))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("timings-file")
+                    .aria_label(SharedString::from(file.clone()))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(div().flex_none().text_color(p.mute).child("File"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(gpui_design_system::typography::MONO)
+                            .text_color(p.faint)
+                            .child(file),
+                    )
+                    .child(div().flex_none().child(
+                        Button::secondary("timings-copy", "Copy summary").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.shell
+                                    .perform(Command::TimingsSummary { copy: true }, cx);
+                            },
+                        )),
+                    ))
+                    .test_support(),
+            )
+            .test_support()
     }
 
     /// Whether the daemon said the limit of tool results.
@@ -1675,8 +2033,55 @@ impl SettingsPage {
         self.unchanged
     }
 
+    /// Whether the daemon last said `fs_read` gives the outline of a file when asked (`None`
+    /// before it said), whatever was asked since.
+    pub fn outline_said(&self) -> Option<bool> {
+        self.outline
+    }
+
+    /// Whether the daemon last said the output of commands is filtered (`None` before it said),
+    /// whatever was asked since.
+    pub fn filters_said(&self) -> Option<bool> {
+        self.filters
+    }
+
     fn asked_tool_results(&self) -> bool {
-        self.tool_results_pending.is_some() || self.unchanged_pending.is_some()
+        self.tool_results_pending.is_some()
+            || self.unchanged_pending.is_some()
+            || self.outline_pending.is_some()
+            || self.filters_pending.is_some()
+    }
+
+    fn choose_filters(&mut self, cx: &mut Context<Self>) {
+        let Some(filters) = self.filters else {
+            return;
+        };
+        if self.asked_tool_results() {
+            return;
+        }
+        self.filters_pending = Some(!filters);
+        self.shell
+            .update(cx, |shell, _| {
+                shell.perform(Command::FiltersSet { filters: !filters })
+            })
+            .ok();
+        cx.notify();
+    }
+
+    fn choose_outline(&mut self, cx: &mut Context<Self>) {
+        let Some(outline) = self.outline else {
+            return;
+        };
+        if self.asked_tool_results() {
+            return;
+        }
+        self.outline_pending = Some(!outline);
+        self.shell
+            .update(cx, |shell, _| {
+                shell.perform(Command::OutlineSet { outline: !outline })
+            })
+            .ok();
+        cx.notify();
     }
 
     fn choose_unchanged(&mut self, cx: &mut Context<Self>) {
@@ -1709,23 +2114,33 @@ impl SettingsPage {
     /// why.
     pub fn tool_results_answered(
         &mut self,
-        shown: Result<(Option<usize>, bool), String>,
+        shown: Result<(Option<usize>, bool, bool, bool), String>,
         written: bool,
         cx: &mut Context<Self>,
     ) {
         let asked_unchanged = self.unchanged_pending.is_some();
+        let asked_outline = self.outline_pending.is_some();
+        let asked_filters = self.filters_pending.is_some();
         if written {
             self.tool_results_pending = None;
             self.unchanged_pending = None;
+            self.outline_pending = None;
+            self.filters_pending = None;
         }
         match shown {
-            Ok((limit, unchanged)) => {
+            Ok((limit, unchanged, outline, filters)) => {
                 self.tool_results = Some(limit);
                 self.unchanged = Some(unchanged);
+                self.outline = Some(outline);
+                self.filters = Some(filters);
             }
             Err(why) if written => toast(
                 Toast::failure(if asked_unchanged {
                     "The switch for unchanged files was not kept"
+                } else if asked_outline {
+                    "The switch for outlines was not kept"
+                } else if asked_filters {
+                    "The switch for filtering command output was not kept"
                 } else {
                     "The limit of tool results was not kept"
                 })
@@ -1782,16 +2197,56 @@ impl SettingsPage {
             .border_color(p.line)
             .child(unchanged)
             .test_support();
-        Section::new("tool-results", "Long tool results")
-            .sentence(TOOL_RESULTS_SENTENCE)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(Field::new("tool-results-field", "Cut above", select))
-                    .child(unchanged_card),
-            )
+        let filters = Switch::new(
+            "tool-results-filters-switch",
+            self.filters_pending.or(self.filters).unwrap_or(true),
+            "Filter command output",
+        )
+        .hint(FILTERS_HINT)
+        .disabled(self.filters.is_none() || self.asked_tool_results())
+        .on_click(cx.listener(|this, _, _, cx| this.choose_filters(cx)));
+        let filters_card = div()
+            .id("tool-results-filters")
+            .p(space::LG)
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .child(filters)
+            .test_support();
+        let outline = Switch::new(
+            "tool-results-outline-switch",
+            self.outline_pending.or(self.outline).unwrap_or(true),
+            "Offer the outline of a file",
+        )
+        .hint(OUTLINE_HINT)
+        .disabled(self.outline.is_none() || self.asked_tool_results())
+        .on_click(cx.listener(|this, _, _, cx| this.choose_outline(cx)));
+        let outline_card = div()
+            .id("tool-results-outline")
+            .p(space::LG)
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .child(outline)
+            .test_support();
+        self.scoped(
+            Section::new("tool-results", "Long tool results"),
+            "tool-results",
+            cx,
+        )
+        .sentence(TOOL_RESULTS_SENTENCE)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(Field::new("tool-results-field", "Cut above", select))
+                .child(unchanged_card)
+                .child(outline_card)
+                .child(filters_card),
+        )
     }
 
     /// Whether the daemon said the setting of inactive sessions.
@@ -1947,14 +2402,15 @@ impl SettingsPage {
             .border_color(p.line)
             .child(resume)
             .test_support();
-        Section::new("sessions", "Sessions").child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(card)
-                .child(resume_card),
-        )
+        self.scoped(Section::new("sessions", "Sessions"), "sessions", cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::MD)
+                    .child(card)
+                    .child(resume_card),
+            )
     }
 
     /// Whether the daemon answered about the window's appearance, with it or with why it cannot
@@ -1968,11 +2424,13 @@ impl SettingsPage {
         if !self.appearance_known() || self.appearance.as_ref() == Some(&appearance) {
             return;
         }
-        self.appearance = Some(appearance.clone());
+        let before = self.appearance.replace(appearance.clone());
         appearance::appear(appearance.clone(), cx);
         crate::look::remember(&appearance, cx);
         self.shell
-            .update(cx, |shell, _| shell.ask_appearance(Some(appearance)))
+            .update(cx, |shell, _| {
+                shell.ask_appearance(Some((appearance, before)))
+            })
             .ok();
         cx.notify();
     }
@@ -2140,7 +2598,8 @@ impl SettingsPage {
                 .space(space::MD),
             )
             .test_support();
-        Section::new("appearance", "Appearance").child(card)
+        self.scoped(Section::new("appearance", "Appearance"), "appearance", cx)
+            .child(card)
     }
 
     fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2201,12 +2660,13 @@ impl SettingsPage {
             ))
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        Section::new("judge", "Auto judge").child(awaiting(
-            "judge-waiting",
-            !self.providers.known,
-            Skeleton::new("judge-skeleton").h(px(96.)),
-            card,
-        ))
+        self.scoped(Section::new("judge", "Auto judge"), "judge", cx)
+            .child(awaiting(
+                "judge-waiting",
+                !self.providers.known,
+                Skeleton::new("judge-skeleton").h(px(96.)),
+                card,
+            ))
     }
 
     /// "New sessions": the provider, model and effort a session starts on, from the same model
@@ -2338,14 +2798,18 @@ impl SettingsPage {
             .child(full_note)
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        Section::new("new-sessions", "New sessions")
-            .sentence(NEW_SESSIONS_SENTENCE)
-            .child(awaiting(
-                "new-sessions-waiting",
-                !self.providers.known,
-                Skeleton::new("new-sessions-skeleton").h(px(96.)),
-                card,
-            ))
+        self.scoped(
+            Section::new("new-sessions", "New sessions"),
+            "new-sessions",
+            cx,
+        )
+        .sentence(NEW_SESSIONS_SENTENCE)
+        .child(awaiting(
+            "new-sessions-waiting",
+            !self.providers.known,
+            Skeleton::new("new-sessions-skeleton").h(px(96.)),
+            card,
+        ))
     }
 
     /// A provider's row: its switch carries its name, its version is a tag (its program's path in
@@ -2446,6 +2910,27 @@ impl SettingsPage {
             },
         )
         .space(space::SM);
+        // What may stop its agents that the daemon cannot tell for sure, once, under its line:
+        // not where the sign-in command is already said.
+        let warning = presence_of(
+            format!("provider-warning-{}-block", provider.name),
+            (!provider.needs_sign_in() && !provider.warnings.is_empty())
+                .then(|| SharedString::from(provider.warnings.join(" · "))),
+            {
+                let id = format!("provider-warning-{}", provider.name);
+                move |warnings| {
+                    div()
+                        .id(ElementId::Name(id.clone().into()))
+                        .aria_label(warnings.clone())
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .child(warnings)
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        )
+        .space(space::SM);
         let install = presence_of(
             format!("provider-install-{}-block", provider.name),
             provider
@@ -2495,6 +2980,7 @@ impl SettingsPage {
             )
             .child(state.mt(space::SM))
             .child(sign_in)
+            .child(warning)
             .child(install)
             .child(controls.mt(space::SM))
             .into_any_element()
@@ -2531,7 +3017,7 @@ impl SettingsPage {
         ));
         // What is in use, not how many rows there are: three rows with one switched on count one.
         let count = self.providers.offered().count();
-        Section::new("providers", "Providers")
+        self.scoped(Section::new("providers", "Providers"), "providers", cx)
             .when(known, |section| section.count(count.to_string()))
             .sentence("The agent programs Flottille can start. Each signs in with its own login.")
             .action(check)
@@ -2690,6 +3176,34 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let drawn = self.drawn_part(part, window, cx);
+        // A feature whose settings all machines may share is marked where this machine changed
+        // them.
+        let marked = match part {
+            Part::Feature(key) if key == COMPACTION => "compaction",
+            Part::Feature(key) if key == connections::NAME => "connections",
+            Part::Feature(key) if key == "review" => "review",
+            Part::Feature(key) if key == "specs" => "specs",
+            Part::Feature(key) if key == "autosubscriptions" => "autosubscriptions",
+            _ => return drawn,
+        };
+        let hub = self.has_hub(cx);
+        crate::all_settings::around(
+            &self.all_settings,
+            marked,
+            hub,
+            self.of.as_deref(),
+            drawn,
+            cx,
+        )
+    }
+
+    fn drawn_part(
+        &mut self,
+        part: &Part,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match part {
             Part::CompactionMore => self.compaction_more(cx),
             Part::Feature(key) if key == COMPACTION => self.compaction_page(window, cx),
@@ -2726,15 +3240,81 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timings::frame("settings", cx);
+        // Its content is what the daemon was asked: drawn once Developer mode, the last section
+        // it reads, answered.
+        if self.developer.is_some() {
+            crate::timings::shown_once_drawn("settings", window, cx);
+        }
         let p = palette(cx);
-        let pad = if self.narrow { space::LG } else { space::XXL };
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);
-        let header = PageHeader::new("settings-header", "Settings");
+        // All machines is shown on this machine's page: it is what this machine's daemon keeps.
+        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
+        // All machines shares General's sections only: its tab, whichever was shown.
+        let general = SECTIONS
+            .iter()
+            .position(|(key, _)| *key == "general")
+            .expect("Settings has a General tab");
+        let tab = if all { general } else { tab };
         if SECTIONS[tab].0 == "general" {
             self.check.update(cx, |check, cx| check.ensure(cx));
         }
+        if SECTIONS[tab].0 == "usage" {
+            self.usage.update(cx, |usage, cx| usage.ensure(cx));
+        }
+        let hub = self.has_hub(cx);
+        self.about.update(cx, |about, cx| {
+            about.place(all, hub, self.of.clone(), window, cx)
+        });
+        // The sections its views draw say their scope themselves, beside their heading.
+        let scopes = (
+            self.scope("workspaces", cx),
+            self.scope("rules", cx),
+            self.scope("guidance", cx),
+            self.scope("version", cx),
+        );
+        self.workspaces
+            .update(cx, |view, cx| view.scope.set(scopes.0, cx));
+        self.rules
+            .update(cx, |view, cx| view.scope.set(scopes.1, cx));
+        self.judge_guidance
+            .update(cx, |view, cx| view.scope.set(scopes.2, cx));
+        self.version
+            .update(cx, |view, cx| view.scope.set(scopes.3, cx));
+        let only = (
+            self.scope("forges", cx),
+            self.scope("vault", cx),
+            self.scope("hidden", cx),
+            self.scope("travelled", cx),
+            self.scope("check", cx),
+        );
+        self.sign_in
+            .update(cx, |view, cx| view.scope.set(only.0, cx));
+        self.vault.update(cx, |view, cx| view.scope.set(only.1, cx));
+        self.hidden
+            .update(cx, |view, cx| view.scope.set(only.2, cx));
+        self.travelled
+            .update(cx, |view, cx| view.scope.set(only.3, cx));
+        self.check.update(cx, |view, cx| view.scope.set(only.4, cx));
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
+            // Only what every machine may share.
+            _ if all => {
+                let models = self.providers.model_entries();
+                let offered: Vec<crate::extensions::Listed> = self
+                    .registry(cx)
+                    .map(|registry| registry.read(cx).list().to_vec())
+                    .unwrap_or_default();
+                let mut blocks = vec![("about", self.about.clone().into_any_element())];
+                blocks.extend(crate::all_settings::SECTIONS.map(|section| {
+                    let models = models.clone();
+                    let drawn = self.all_settings.update(cx, |all, cx| {
+                        all.section(section, models, &offered, window, cx)
+                    });
+                    (section, drawn)
+                }));
+                blocks
+            }
             "agents" => vec![
                 ("providers", self.providers_section(window, cx)),
                 ("forges", self.sign_in.clone().into_any_element()),
@@ -2782,22 +3362,40 @@ impl Render for SettingsPage {
             }
             // Remote (#814, #1144): whether it is on, the hub, the devices.
             "machines" => vec![("machines", self.machines.clone().into_any_element())],
+            // What the agents used, and what a merged task cost (#547).
+            "usage" => vec![("usage", self.usage.clone().into_any_element())],
             _ => vec![
                 ("about", self.about.clone().into_any_element()),
                 ("appearance", self.appearance_section(cx).into_any_element()),
                 ("workspaces", self.workspaces.clone().into_any_element()),
+                ("hidden", self.hidden.clone().into_any_element()),
                 ("travelled", self.travelled.clone().into_any_element()),
-                ("developer", self.developer_section(cx).into_any_element()),
                 ("check", self.check.clone().into_any_element()),
                 ("version", self.version.clone().into_any_element()),
+                ("developer", self.developer_section(cx).into_any_element()),
             ],
         };
+        // What this machine hides is its own: another machine's page does not draw it.
+        let blocks: Vec<(&str, AnyElement)> = blocks
+            .into_iter()
+            .filter(|(part, _)| *part != "hidden" || self.of.is_none())
+            .collect();
         let vault = self.vault.read(cx).entries().map(<[_]>::len);
         let this = cx.entity().downgrade();
-        let tabs = SECTIONS
+        // All machines has the tabs that hold a section every machine may share: General.
+        let shown_tabs: Vec<(&str, &str)> = SECTIONS
+            .iter()
+            .filter(|(key, _)| !all || *key == "general")
+            .copied()
+            .collect();
+        let at = shown_tabs
+            .iter()
+            .position(|(key, _)| *key == SECTIONS[tab].0)
+            .unwrap_or(0);
+        let tabs = shown_tabs
             .iter()
             .fold(
-                Tabs::new("settings-tabs", "Sections", tab),
+                Tabs::new("settings-tabs", "Sections", at),
                 |tabs, (key, label)| match *key {
                     "vault" if let Some(entries) = vault => {
                         tabs.counted(*key, *label, entries.to_string())
@@ -2806,20 +3404,18 @@ impl Render for SettingsPage {
                 },
             )
             .on_choose(move |at, _, cx| {
-                this.update(cx, |this, cx| this.choose(at, cx)).ok();
+                let Some(key) = shown_tabs.get(at).map(|(key, _)| *key) else {
+                    return;
+                };
+                let entry = SECTIONS
+                    .iter()
+                    .position(|(section, _)| *section == key)
+                    .unwrap_or(0);
+                this.update(cx, |this, cx| this.choose(entry, cx)).ok();
             });
-        // The machine's picker sits on the title's line, at the header's right: the title is its
-        // label. The kit's header has no place right after the title; beside it, the picker
-        // stays level with the title whether or not the path line is above it.
-        let header = div()
-            .id("settings-header-line")
-            .flex()
-            .items_end()
-            .child(div().flex_1().min_w_0().child(header))
-            .children(self.machine_chooser(window, cx))
-            .test_support();
-        // Each machine's parts have their own: chosen, another machine's page enters.
+        // Each machine's parts have their own, and All machines its own: chosen, its page enters.
         let key = |part: &str| match &self.of {
+            None if all => ElementId::Name(format!("enter-settings-all-{part}").into()),
             None => ElementId::Name(format!("enter-settings-{part}").into()),
             Some(machine) => ElementId::Name(format!("enter-settings-{machine}-{part}").into()),
         };
@@ -2830,18 +3426,14 @@ impl Render for SettingsPage {
                 .flex_none()
                 .child(element)
         };
-        // The header and the tabs stay in place; the section under them scrolls.
+        // Settings is a modal (#1145): its title and the machine's picker are the modal's
+        // header. The tabs stay in place; the section under them scrolls.
         let top = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
-            .pt(space::XXL)
-            .child(column(
-                enter(key("header"), 0, div().pb(space::LG).child(header)).into_any_element(),
-            ))
             .child(column(enter(key("tabs"), 1, tabs).into_any_element()));
         // Each section enters as it is shown (its state is dropped while it is not drawn, so it
         // plays again), after the tabs.
@@ -2855,7 +3447,6 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .items_center()
-            .px(pad)
             .pt(space::XL)
             .pb(space::XXXL)
             // The sentence of another machine's page is the first line of what scrolls: it goes
@@ -2877,12 +3468,69 @@ impl Render for SettingsPage {
     }
 }
 
+/// The key a block is marked under, when all machines have to do with it.
+fn part_of(block: &str) -> &'static str {
+    match block {
+        "new-sessions" => "new-sessions",
+        "judge" => "judge",
+        "sessions" => "sessions",
+        "workspaces" => "workspaces",
+        "appearance" => "appearance",
+        "rules" => "rules",
+        "guidance" => "guidance",
+        "tool-results" => "tool-results",
+        "version" => "version",
+        _ => "",
+    }
+}
+
 impl SettingsPage {
+    /// What all machines have to do with the section `part` of this page: none on All machines,
+    /// nor for the version section of another machine's page (it is this window's machine's).
+    fn scope(&self, part: &'static str, cx: &gpui_kit::App) -> Option<Scope> {
+        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
+        if all || (part == "version" && self.of.is_some()) {
+            return None;
+        }
+        if MACHINE_ONLY.contains(&part) {
+            return Some(Scope::machine_only(
+                &self.all_settings,
+                part,
+                self.has_hub(cx),
+            ));
+        }
+        Scope::of_part(
+            &self.all_settings,
+            part_of(part),
+            self.has_hub(cx),
+            self.of.as_deref(),
+        )
+    }
+
+    /// `section`, the section `part`, with its scope beside its heading and under it.
+    fn scoped(&self, section: Section, part: &'static str, cx: &gpui_kit::App) -> Section {
+        crate::all_settings::scoped(section, self.scope(part, cx).as_ref(), cx)
+    }
+
+    /// Whether this machine has a hub, the member of a list with another machine: the picker
+    /// offers All machines, and a machine's own blocks say so.
+    fn has_hub(&self, cx: &gpui_kit::App) -> bool {
+        self.machines
+            .read(cx)
+            .machines()
+            .is_some_and(|read| crate::machines::choices(read).len() >= 2)
+    }
+
     /// Whose settings these are, on the title's line: this machine, then the other machines
     /// that run agents, each with its state; choosing one shows it (`Shell::choose_machine`), as
     /// opening one of its sessions does. None while this machine is in no member list or knows no
     /// other runner.
-    fn machine_chooser(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The machine's picker, in the modal's header beside its title, which is its label.
+    pub fn machine_chooser(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (choices, present) = crate::machines::kept(
             "settings-machine-kept",
             self.machines
@@ -2900,12 +3548,31 @@ impl SettingsPage {
             .unwrap_or(0);
         let (page, shell) = (cx.entity().downgrade(), self.shell.clone());
         let toggle = page.clone();
+        let (all_page, all_shell) = (page.clone(), shell.clone());
+        let all = crate::machines::AllMachines {
+            chosen: of_all(cx),
+            on_choose: Box::new(move |window, cx| {
+                all_page
+                    .update(cx, |page, cx| {
+                        page.machine_menu = false;
+                        cx.notify();
+                    })
+                    .ok();
+                // This machine is brought at once (`Shell::reach_then`), which chooses no All
+                // machines: chosen after it.
+                all_shell
+                    .update(cx, |shell, cx| shell.choose_machine(None, window, cx))
+                    .ok();
+                cx.set_global(SettingsOfAll(true));
+            }),
+        };
         let picker = (!choices.is_empty()).then(|| {
-            crate::machines::picker(
+            crate::machines::picker_of(
                 "settings-machine",
                 "settings-machine",
                 &choices,
                 chosen,
+                Some(all),
                 self.machine_menu,
                 move |_, cx| {
                     toggle
@@ -2916,6 +3583,7 @@ impl SettingsPage {
                         .ok();
                 },
                 move |name, window, cx| {
+                    cx.set_global(SettingsOfAll(false));
                     page.update(cx, |page, cx| {
                         page.machine_menu = false;
                         cx.notify();
@@ -2998,13 +3666,15 @@ pub(crate) fn grouped(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPACTION_HINT, COMPACTION_LINE, COMPACTION_USAGE, COMPACTOR_COST, TOOL_RESULTS_SENTENCE,
-        UNCHANGED_HINT, grouped,
+        COMPACTION_HINT, COMPACTION_LINE, COMPACTION_USAGE, COMPACTOR_COST, FILTERS_HINT,
+        OUTLINE_HINT, TOOL_RESULTS_SENTENCE, UNCHANGED_HINT, grouped,
     };
 
     #[test]
     fn the_sentence_of_the_tool_results_section_has_no_run_of_spaces() {
         assert!(!UNCHANGED_HINT.contains("  "), "{UNCHANGED_HINT}");
+        assert!(!OUTLINE_HINT.contains("  "), "{OUTLINE_HINT}");
+        assert!(!FILTERS_HINT.contains("  "), "{FILTERS_HINT}");
         assert!(
             !TOOL_RESULTS_SENTENCE.contains("  "),
             "{TOOL_RESULTS_SENTENCE}"

@@ -1,0 +1,439 @@
+//! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
+//! machine used over a period, split by day, model, provider, role, tuning, effort, purpose or
+//! session, or by two of them, and the tasks they went to, with the cost per merged task and the
+//! cost of a review.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use flottille_core::agent::TurnUsage;
+use flottille_core::store::now_ms;
+use flottille_core::usage::{self, CACHE_READ, CACHE_WRITE, INPUT, OUTPUT, UNKNOWN};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::daemon::Daemon;
+use crate::projects::Failure;
+
+/// The period read when none is asked: the last 30 days.
+const DEFAULT_SPAN: u64 = 30 * 24 * 3_600_000;
+
+/// The costliest sessions a split by session names; the rest is summed in one part.
+const SESSIONS: usize = 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum By {
+    #[default]
+    Day,
+    Model,
+    Provider,
+    Role,
+    Tuning,
+    Effort,
+    Purpose,
+    Session,
+}
+
+const BYS: [By; 8] = [
+    By::Day,
+    By::Model,
+    By::Provider,
+    By::Role,
+    By::Tuning,
+    By::Effort,
+    By::Purpose,
+    By::Session,
+];
+
+/// A split: by one key, or each part of the first split again by a second (`purpose,effort`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+struct Split(By, Option<By>);
+
+impl TryFrom<String> for Split {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Split, String> {
+        let one = |name: &str| {
+            BYS.into_iter()
+                .find(|by| by_name(*by) == name)
+                .ok_or_else(|| {
+                    format!(
+                        "no split `{name}`: day, model, provider, role, tuning, effort, purpose \
+                         or session"
+                    )
+                })
+        };
+        match text.split_once(',') {
+            None => Ok(Split(one(&text)?, None)),
+            Some((first, second)) => {
+                let (first, second) = (one(first.trim())?, one(second.trim())?);
+                if first == second {
+                    return Err(format!("`{text}` splits twice by the same"));
+                }
+                Ok(Split(first, Some(second)))
+            }
+        }
+    }
+}
+
+impl Split {
+    fn name(self) -> String {
+        match self.1 {
+            None => by_name(self.0).to_owned(),
+            Some(second) => format!("{},{}", by_name(self.0), by_name(second)),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    project: Option<String>,
+    since: Option<u64>,
+    until: Option<u64>,
+    #[serde(default)]
+    by: Split,
+    /// Other splits of the same rows, answered beside `groups` (`also` in the answer).
+    #[serde(default)]
+    also: Vec<Split>,
+}
+
+/// How a task ended, as far as its project's forge says (`docs/usage.md`, "One task").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Merged,
+    Failed,
+    InProgress,
+    /// Its project has no forge: no outcome is known.
+    Unknown,
+}
+
+pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
+    match method {
+        "usage.stats" => stats(
+            daemon,
+            match params {
+                Value::Null => Asked::default(),
+                params => serde_json::from_value(params)?,
+            },
+        ),
+        method => Err(Failure::new(
+            "unknown-method",
+            format!("unknown method `{method}`"),
+        )),
+    }
+}
+
+fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
+    let until = asked.until.unwrap_or_else(now_ms);
+    let since = asked
+        .since
+        .unwrap_or_else(|| until.saturating_sub(DEFAULT_SPAN));
+    if since > until {
+        return Err(Failure::new(
+            "invalid-params",
+            "the period starts after it ends",
+        ));
+    }
+    let rows =
+        daemon.read(|store| store.turn_usage_between(asked.project.as_deref(), since, until))?;
+    // The workspaces' branches and the merged pull requests are read once for the whole answer.
+    let (branches, merged) = daemon.read(|store| {
+        Ok((
+            store.workspace_branches(asked.project.as_deref())?,
+            store.merged_branches(asked.project.as_deref())?,
+        ))
+    })?;
+    // Each project's forge is read once: whether it declares one.
+    let mut forged: HashMap<&str, bool> = HashMap::new();
+    let mut outcomes: HashMap<(String, String), Outcome> = HashMap::new();
+    for row in &rows {
+        let Some(workspace) = &row.workspace else {
+            continue;
+        };
+        let task = (row.project.clone(), workspace.clone());
+        if outcomes.contains_key(&task) {
+            continue;
+        }
+        let has_forge = *forged.entry(&row.project).or_insert_with(|| {
+            crate::projects::load_project(daemon, &row.project)
+                .is_ok_and(|project| project.repositories.iter().any(|r| r.forge.is_some()))
+        });
+        let outcome = match (has_forge, branches.get(&task)) {
+            (false, _) => Outcome::Unknown,
+            (true, Some((branch, _)))
+                if merged.contains(&(row.project.clone(), branch.clone())) =>
+            {
+                Outcome::Merged
+            }
+            (true, Some((_, true))) => Outcome::InProgress,
+            (true, _) => Outcome::Failed,
+        };
+        outcomes.insert(task, outcome);
+    }
+    let unserved = daemon
+        .read(|store| store.unserved_calls_between(asked.project.as_deref(), since, until))?;
+    let all: Vec<&TurnUsage> = rows.iter().collect();
+    let tasks = tasks(&all, &outcomes);
+    // A session is named by its root's title now, or the title its turns were recorded under.
+    let titles: HashMap<String, Option<String>> = {
+        // One pass: each session's last title recorded on its root's own turns.
+        let mut then: HashMap<&str, Option<&str>> = HashMap::new();
+        for row in &rows {
+            let title = then.entry(row.session.as_str()).or_default();
+            if row.agent == row.session && row.title.is_some() {
+                *title = row.title.as_deref();
+            }
+        }
+        then.into_iter()
+            .map(|(session, then)| {
+                let now = daemon
+                    .read(|store| store.agent(session))
+                    .ok()
+                    .flatten()
+                    .and_then(|agent| agent.title);
+                (session.to_owned(), now.or(then.map(str::to_owned)))
+            })
+            .collect()
+    };
+    let read = Read {
+        zone: TimeZone::system(),
+        outcomes,
+        titles,
+    };
+    Ok(json!({
+        "project": asked.project,
+        "since": since,
+        "until": until,
+        "by": asked.by.name(),
+        "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
+            "output": OUTPUT},
+        "total": sum(&all),
+        "reviews": reviews(&all, tasks["cost_per_merged_task"].as_f64()),
+        "tasks": tasks,
+        "groups": groups(&all, asked.by, &read),
+        "also": asked.also.iter().map(|by| (by.name(), json!(groups(&all, *by, &read))))
+            .collect::<serde_json::Map<_, _>>(),
+        "calls": calls(&unserved, &read.zone),
+    }))
+}
+
+/// The tool calls refused and failed, by week, the oldest first: a week is the Monday it starts
+/// on, in the machine's time zone (`docs/protocol.md`, `usage.stats`).
+fn calls(unserved: &[(u64, String)], zone: &TimeZone) -> Vec<Value> {
+    let mut weeks: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for (at, outcome) in unserved {
+        let Ok(at) = Timestamp::from_millisecond(*at as i64) else {
+            continue;
+        };
+        let day = at.to_zoned(zone.clone()).date();
+        let monday = day
+            .checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
+            .unwrap_or(day);
+        let week = weeks.entry(monday.to_string()).or_default();
+        match outcome.as_str() {
+            "refused" => week.0 += 1,
+            _ => week.1 += 1,
+        }
+    }
+    weeks
+        .into_iter()
+        .map(
+            |(week, (refused, failed))| json!({"week": week, "refused": refused, "failed": failed}),
+        )
+        .collect()
+}
+
+/// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the
+/// sessions' titles.
+struct Read {
+    zone: TimeZone,
+    outcomes: HashMap<(String, String), Outcome>,
+    titles: HashMap<String, Option<String>>,
+}
+
+/// `rows` split `by`: each part with its sums and its tasks, in the order of its key, and, split
+/// by two, its own parts by the second. Sessions come the costliest first, the first
+/// [`SESSIONS`] named and the rest summed in one part, its key empty, which says how many it holds.
+fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
+    let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
+    for row in rows {
+        parts
+            .entry(key(row, by.0, &read.zone))
+            .or_default()
+            .push(row);
+    }
+    let mut parts: Vec<(String, Vec<&TurnUsage>, Option<usize>)> = parts
+        .into_iter()
+        .map(|(key, rows)| (key, rows, None))
+        .collect();
+    if by.0 == By::Session {
+        let cost = |rows: &[&TurnUsage]| -> f64 {
+            rows.iter().map(|row| usage::weighted(&row.used)).sum()
+        };
+        parts.sort_by(|a, b| cost(&b.1).total_cmp(&cost(&a.1)).then(a.0.cmp(&b.0)));
+        if parts.len() > SESSIONS {
+            let rest = parts.split_off(SESSIONS);
+            let others = rest.len();
+            let rows = rest.into_iter().flat_map(|(_, rows, _)| rows).collect();
+            parts.push((String::new(), rows, Some(others)));
+        }
+    }
+    parts
+        .iter()
+        .map(|(key, rows, others)| {
+            let mut group = sum(rows);
+            group["key"] = json!(key);
+            group["tasks"] = tasks(rows, &read.outcomes);
+            match others {
+                Some(others) => group["others"] = json!(others),
+                None if by.0 == By::Session => {
+                    group["title"] = json!(read.titles.get(key).cloned().flatten())
+                }
+                None => {}
+            }
+            if let Some(second) = by.1 {
+                group["split"] = json!(groups(rows, Split(second, None), read));
+            }
+            group
+        })
+        .collect()
+}
+
+/// The cost of a review (`docs/usage.md`, "The cost of a review"): the turns of a review, its
+/// agents' and the judgements and compactions done for them, how many reviews they were (a review
+/// is its pilot), their agents and their efforts, the cost of one on average and its share of the
+/// cost per merged task.
+fn reviews(rows: &[&TurnUsage], per_task: Option<f64>) -> Value {
+    let rows: Vec<&TurnUsage> = rows
+        .iter()
+        .copied()
+        .filter(|row| row.review.is_some())
+        .collect();
+    let own: Vec<&TurnUsage> = rows
+        .iter()
+        .copied()
+        .filter(|row| row.purpose.as_deref() == Some(usage::Purpose::Review.as_str()))
+        .collect();
+    let count = rows
+        .iter()
+        .filter_map(|row| row.review.as_deref())
+        .collect::<HashSet<_>>()
+        .len();
+    let agents = own
+        .iter()
+        .map(|row| row.agent.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let efforts: BTreeSet<&str> = own
+        .iter()
+        .filter_map(|row| row.effort.as_deref())
+        .filter(|effort| !effort.is_empty())
+        .collect();
+    let weighted: f64 = rows.iter().map(|row| usage::weighted(&row.used)).sum();
+    let per_review = (count > 0).then(|| weighted / count as f64);
+    json!({
+        "count": count,
+        "weighted": weighted,
+        "per_review": per_review,
+        "agents": agents,
+        "agents_per_review": (count > 0).then(|| agents as f64 / count as f64),
+        "efforts": efforts,
+        "share_of_task": per_review.zip(per_task.filter(|cost| *cost > 0.0))
+            .map(|(review, task)| review / task),
+    })
+}
+
+fn by_name(by: By) -> &'static str {
+    match by {
+        By::Day => "day",
+        By::Model => "model",
+        By::Provider => "provider",
+        By::Role => "role",
+        By::Tuning => "tuning",
+        By::Effort => "effort",
+        By::Purpose => "purpose",
+        By::Session => "session",
+    }
+}
+
+/// The part of a split a row is in: a day is the machine's own (`docs/usage.md`).
+fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
+    match by {
+        By::Day => Timestamp::from_millisecond(row.started_at as i64)
+            .map(|at| at.to_zoned(zone.clone()).date().to_string())
+            .unwrap_or_default(),
+        By::Model => row.used.model.clone().unwrap_or_default(),
+        By::Provider => row.provider.clone(),
+        By::Role => row.role.clone(),
+        By::Tuning => row.tuning.clone(),
+        By::Effort => row.effort.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Purpose => row.purpose.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Session => row.session.clone(),
+    }
+}
+
+/// The weighted tokens of `rows`, with their parts, the rows that lacked a count, and the share
+/// of the weighted tokens that were cache reads (`null` when there are none).
+fn sum(rows: &[&TurnUsage]) -> Value {
+    let (mut input, mut output, mut cache_read, mut cache_write, mut missing) = (0, 0, 0, 0, 0);
+    let mut weighted = 0.0;
+    for row in rows {
+        let used = &row.used;
+        weighted += usage::weighted(used);
+        input += used.input.unwrap_or(0);
+        output += used.output.unwrap_or(0);
+        cache_read += used.cache_read.unwrap_or(0);
+        cache_write += used.cache_write.unwrap_or(0);
+        missing += u64::from(usage::missing(used));
+    }
+    let share = (weighted > 0.0).then(|| CACHE_READ * cache_read as f64 / weighted);
+    json!({
+        "weighted": weighted,
+        "input": input,
+        "output": output,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "missing": missing,
+        "cache_read_share": share,
+    })
+}
+
+/// The tasks `rows` went to, by outcome, and the cost per merged task: the cost of the finished
+/// ones, merged and failed, over the number merged (`null` with none merged). A turn in `main`
+/// is in no task.
+fn tasks(rows: &[&TurnUsage], outcomes: &HashMap<(String, String), Outcome>) -> Value {
+    let mut cost: HashMap<(&str, &str), f64> = HashMap::new();
+    for row in rows {
+        if let Some(workspace) = &row.workspace {
+            *cost.entry((&row.project, workspace)).or_default() += usage::weighted(&row.used);
+        }
+    }
+    let (mut merged, mut failed, mut in_progress, mut unknown) = (0u64, 0u64, 0u64, 0u64);
+    let mut finished = 0.0;
+    for ((project, workspace), spent) in &cost {
+        let task = ((*project).to_owned(), (*workspace).to_owned());
+        match outcomes.get(&task).copied().unwrap_or(Outcome::Unknown) {
+            Outcome::Merged => {
+                merged += 1;
+                finished += spent;
+            }
+            Outcome::Failed => {
+                failed += 1;
+                finished += spent;
+            }
+            Outcome::InProgress => in_progress += 1,
+            Outcome::Unknown => unknown += 1,
+        }
+    }
+    json!({
+        "merged": merged,
+        "failed": failed,
+        "in_progress": in_progress,
+        "unknown": unknown,
+        "finished_cost": finished,
+        "cost_per_merged_task": (merged > 0).then(|| finished / merged as f64),
+    })
+}

@@ -10,10 +10,13 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -100,9 +103,9 @@ class AppScreensTest {
             it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true
         }
 
-    /** The tags of the machines, the project headers and the session rows, from the top of the list down. */
+    /** The tags of the project headers and the session rows, from the top of the list down. */
     private fun listed(): List<String> =
-        rule.onAllNodes(tagged("machine:") or tagged("project:") or tagged("session:"))
+        rule.onAllNodes(tagged("project:") or tagged("session:"))
             .fetchSemanticsNodes()
             .sortedBy { it.positionInRoot.y }
             .map { it.config[SemanticsProperties.TestTag] }
@@ -215,7 +218,7 @@ class AppScreensTest {
     }
 
     @Test
-    fun the_sessions_are_listed_by_machine_then_project() {
+    fun the_sessions_are_listed_by_project_with_their_machine_as_a_mark() {
         val phone = FakePhone(
             joined(
                 machines = listOf(machine("laptop"), machine("server")),
@@ -235,23 +238,19 @@ class AppScreensTest {
         start(phone)
         rule.onNodeWithTag("tab:sessions").performClick()
 
-        // Each machine in the list's order, said once; its projects by name, their sessions newest
-        // first, whatever waits for the user.
+        // Each project said once, its sessions of every machine newest first, whatever waits for the user.
         assertEquals(
             listOf(
-                "machine:laptop",
-                "project:laptop/alpha",
+                "project:alpha",
+                "session:server:a2",
                 "session:laptop:a1",
                 "session:laptop:a3",
-                "machine:server",
-                "project:server/alpha",
-                "session:server:a2",
-                "project:server/beta",
+                "project:beta",
                 "session:server:b1",
             ),
             listed(),
         )
-        rule.onNodeWithTag("machine:laptop").assertTextContains("online", substring = true)
+        rule.onNodeWithTag("on:laptop:a1", useUnmergedTree = true).assert(hasContentDescription("laptop, online", substring = true))
     }
 
     @Test
@@ -267,9 +266,9 @@ class AppScreensTest {
         start(phone)
         rule.onNodeWithTag("tab:sessions").performClick()
 
-        // An offline machine's projects are folded: unfolded, its rows are greyed.
-        rule.onNodeWithTag("machine:laptop").performClick()
+        // An offline machine's rows are greyed, their mark a hollow ring, and are not opened.
         rule.waitForIdle()
+        rule.onNodeWithTag("on:laptop:l1", useUnmergedTree = true).assert(hasContentDescription("laptop, offline", substring = true))
         rule.onNodeWithTag("session:laptop:l1").assertIsNotEnabled()
         rule.onNodeWithTag("session:laptop:l1").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Machine offline"),
@@ -331,7 +330,7 @@ class AppScreensTest {
         val a2After = top("session:server:a2")
         assertTrue("a2 slides up: $a2Before, then $a2During, then $a2After", a2Before > a2During && a2During > a2After)
         assertEquals(
-            listOf("machine:server", "project:server/alpha", "session:server:a0", "session:server:a2"),
+            listOf("project:alpha", "session:server:a0", "session:server:a2"),
             listed(),
         )
     }
@@ -371,5 +370,20 @@ class AppScreensTest {
         rule.onNodeWithText("Connect to your hub").assertIsDisplayed()
         rule.onNodeWithText("this phone was removed from the user's hub: pair it again").assertIsDisplayed()
     }
-}
 
+    @Test
+    fun settings_is_a_gear_and_back_an_icon_each_with_its_description() {
+        start(FakePhone(joined(members = listOf(Member("pixel", "controller", "phone", "blue", you = true, addedBy = "the hub")))))
+
+        // The tab's Settings entry is a gear, not a word; its description is for a screen reader.
+        rule.onNodeWithTag("open-settings").assert(hasContentDescription("Settings"))
+        rule.onAllNodesWithText("Settings").assertCountEquals(0)
+        rule.onNodeWithTag("open-settings").performClick()
+
+        // The page's Back is an arrow, not a word.
+        rule.onNodeWithTag("settings-back").assert(hasContentDescription("Back"))
+        rule.onAllNodesWithText("Back").assertCountEquals(0)
+        rule.onNodeWithTag("settings-back").performClick()
+        rule.onNodeWithTag("this-device").assertDoesNotExist()
+    }
+}

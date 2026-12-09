@@ -9,11 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
-use gpui_design_system::rows::TWO_LINES;
 use gpui_design_system::{
-    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Modal, ReorderGroup,
-    Reorderable, Tie, TreeRow, changed, changing, fade, hoverable, meta, palette, presence,
-    presence_of, section_label, space, tipped, tree_children, tree_tie,
+    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, ReorderGroup, Reorderable,
+    TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence, presence_of,
+    section_label, space, tipped, tipped_when_cut, tree_children,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -29,6 +28,7 @@ use crate::project_removal::ProjectRemoval;
 use crate::session::end_sentence;
 use crate::session_link::PullRequest;
 use crate::shell::{Selection, Shell};
+use flottille_core::leads::{Kind, Part};
 
 /// The levels of Flottille's left tree: what a row stands for, drawn with the parts of the tree
 /// the kit has: a project is a first-level row, a session a plain row.
@@ -106,6 +106,31 @@ pub fn project_remove_id(name: &str) -> ElementId {
     ElementId::Name(format!("project-remove-{name}").into())
 }
 
+/// The menu of the row of a project that has its settings file: Hide on this machine. `key` is
+/// what the row's ids are made from (its name, and its machine in a machine's section); it is
+/// not [`project_menu_id`], the menu of a project with no file, which one of its name may sit
+/// beside.
+pub fn project_options_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-options-{key}").into())
+}
+
+/// Hide on this machine, in the menu of a project's row (`key` is what the row's ids are made
+/// from: its name, and its machine in a machine's section).
+pub fn project_hide_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-hide-{key}").into())
+}
+
+/// What the menu of a project's row says of hiding it.
+pub const HIDE_LABEL: &str = "Hide on this machine";
+
+/// Settings…, first in the menu of a project's row: the project's settings, as a modal (#1145).
+pub fn project_open_settings_id(key: &str) -> ElementId {
+    ElementId::Name(format!("project-open-settings-{key}").into())
+}
+
+/// What the menu of a project's row says of its settings.
+pub const SETTINGS_LABEL: &str = "Settings…";
+
 /// The element id of a machine's section header (Group by machine).
 pub fn machine_id(machine: &str) -> ElementId {
     ElementId::Name(format!("machine-{machine}").into())
@@ -152,7 +177,7 @@ pub fn group_mark_id(group: &str) -> ElementId {
     ElementId::Name(format!("projects-list-group-{group}-mark").into())
 }
 
-/// The element id of the "⋯" menu a group's heading offers.
+/// The element id of the menu a group's heading opens with a right click.
 pub fn group_menu_id(group: &str) -> ElementId {
     ElementId::Name(format!("projects-group-menu-{group}").into())
 }
@@ -203,7 +228,7 @@ pub fn session_machine_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-machine-{id}").into())
 }
 
-/// The element id of the "⋯" menu a session's row offers.
+/// The element id of the menu a session's row opens with a right click.
 pub fn session_menu_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-menu-{id}").into())
 }
@@ -270,6 +295,33 @@ pub fn session_place_icon_id(id: &str) -> ElementId {
 /// its checks.
 pub fn session_pull_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-pull-{id}").into())
+}
+
+/// The element id of the globe on a session's second line while a browser its agents drive is
+/// open (#1691).
+pub fn session_browsers_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-browsers-{id}").into())
+}
+
+/// The globe that says a browser is open.
+pub const GLOBE: gpui_design_system::Icon = gpui_design_system::Icon::Lucide("globe");
+
+/// The width the globe and its count take on the second line, unfolded.
+const BROWSERS_WIDTH: f32 = 36.;
+
+/// What the globe says: `Browser open`, `2 browsers open`; nothing with none.
+pub fn browsers_said(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("Browser open".to_owned()),
+        count => Some(format!("{count} browsers open")),
+    }
+}
+
+/// The element id of the key of what a session is about, on its row's second line: it never goes
+/// on the first, which the title keeps whole.
+pub fn session_key_beside_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-key-beside-{id}").into())
 }
 
 /// The element id of the icon that says a command runs in a project.
@@ -395,8 +447,9 @@ impl Mark {
 /// nothing the group's removal clears.
 struct GroupMark {
     mark: Mark,
-    /// The mark that went is still drawn while it folds away: it is held until then, so that the
-    /// heading keeps its slot.
+    /// The mark that went while the group stays folded is still drawn while it fades out: the kit
+    /// keeps the heading's slot and fades the mark as the group folds and opens, but this fade
+    /// (the icon's own `presence`) is the only one when the mark goes with the group still folded.
     leaving: Option<Task<()>>,
 }
 
@@ -440,7 +493,7 @@ impl GroupMark {
     }
 }
 
-/// A group's heading: its "⋯" menu (Rename…, Remove) and its mark.
+/// A group's heading: its menu (Rename…, Remove) and its mark.
 struct GroupParts {
     menu: Entity<Menu>,
     mark: Entity<GroupMark>,
@@ -454,6 +507,7 @@ impl GroupParts {
             let (renames, removes) = (shell.clone(), shell);
             let (rename, remove) = (id.to_owned(), id.to_owned());
             Menu::new(group_menu_id(id), "Group actions", cx)
+                .context()
                 .entry(
                     group_rename_id(id),
                     crate::rename::RENAME_LABEL,
@@ -507,7 +561,7 @@ pub struct Sidebar {
     by_machine: bool,
     /// The Projects header's "⋯": Group by machine, offered once there are machines to group by.
     arrange: Option<Entity<Menu>>,
-    /// What each group's heading holds, by the group's id: its "⋯" menu and the mark it shows
+    /// What each group's heading holds, by the group's id: its menu and the mark it shows
     /// while folded. They outlive the group while its heading folds away.
     group_parts: HashMap<String, GroupParts>,
     offered: bool,
@@ -528,10 +582,6 @@ pub struct Sidebar {
     /// Whether the daemon has not told yet what the tree shows: a skeleton stands in until then,
     /// but only while there is no row to show.
     loading: bool,
-    /// What the foot says of an update of Flottille, when there is one to act on.
-    version_line: Option<SharedString>,
-    /// The quiet mark of what is new since the version last run, until its page is opened.
-    whats_new: Option<SharedString>,
 }
 
 impl Sidebar {
@@ -556,8 +606,6 @@ impl Sidebar {
             asked: HashSet::new(),
             refused: None,
             loading: true,
-            version_line: None,
-            whats_new: None,
         }
     }
 
@@ -789,15 +837,13 @@ impl Sidebar {
     }
 }
 
-/// The rows of a level inside their frames: one that comes unfolds, one that goes folds away.
+/// The rows of a level inside their frames: one that comes rises, one that goes folds away.
 ///
-/// A row rises into place as it comes, at its full size, unless `unfolds` says it unfolds from
-/// nothing, as a fold opens (the sessions under a session's row): it is then shown as it folds.
+/// A row rises into place as it comes, at its full size.
 fn framed<V: Render>(
     list: &mut Listing<Entity<V>>,
     rows: &[Entity<V>],
     scope: &str,
-    unfolds: impl Fn(&Entity<V>, &App) -> bool,
     cx: &mut App,
 ) -> Vec<gpui_kit::AnyElement> {
     let now = cx.background_executor().now();
@@ -815,38 +861,9 @@ fn framed<V: Render>(
                 row.placement,
                 row.value.clone(),
             );
-            match unfolds(row.value, cx) {
-                true => item,
-                false => item.rising(),
-            }
-            .into_any_element()
+            item.rising().into_any_element()
         })
         .collect()
-}
-
-impl Sidebar {
-    /// What the foot says of an update: it unfolds when there is one, fades when it changes.
-    pub fn set_version_line(&mut self, line: Option<String>, cx: &mut Context<Self>) {
-        let line = line.map(SharedString::from);
-        if self.version_line != line {
-            self.version_line = line;
-            cx.notify();
-        }
-    }
-
-    pub fn version_line(&self) -> Option<&SharedString> {
-        self.version_line.as_ref()
-    }
-
-    /// The mark of what is new: it unfolds and fades in once there is something new that was not
-    /// opened, and folds away and fades out once it was.
-    pub fn set_whats_new(&mut self, mark: Option<String>, cx: &mut Context<Self>) {
-        let mark = mark.map(SharedString::from);
-        if self.whats_new != mark {
-            self.whats_new = mark;
-            cx.notify();
-        }
-    }
 }
 
 /// A group of the user's as the list draws it: its projects' rows, in order.
@@ -989,7 +1006,7 @@ impl Sidebar {
                     let id = group.id.clone();
                     held = held.mark(move |_, cx| mark.read(cx).mark.icon(&id).into_any_element());
                 }
-                held = held.trailing(move |_, _| menu.clone());
+                held = held.menu(menu);
             }
             for (key, place) in &order {
                 if place.as_deref() == Some(group.id.as_str())
@@ -1043,18 +1060,10 @@ impl Render for Sidebar {
             true => &self.sections,
             false => &[],
         };
-        let sections = framed(
-            &mut self.section_list,
-            sectioned,
-            "tree-machine",
-            |_, _| false,
-            cx,
-        );
+        let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();
-        let version = self.shell.clone();
-        let whats_new = self.shell.clone();
         let ended = self.ended.clone().map(|(group, present)| {
             // At the panel's bottom, under a line; its rows scroll inside their own block, and it
             // folds away when its last session leaves.
@@ -1076,24 +1085,28 @@ impl Render for Sidebar {
         });
         let count = self.ending.as_ref().map_or(self.said, |(_, count)| *count);
         let this = cx.entity().downgrade();
-        let modal = Modal::new("sidebar-end-modal", "End the session?")
-            .open(self.ending.is_some())
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.cancel_end(cx)).ok();
-            })
-            .child(
-                div()
-                    .id("sidebar-end-question")
-                    .text_size(px(12.5))
-                    .text_color(p.mute)
-                    .child(SharedString::from(end_sentence(count)))
-                    .test_support(),
-            )
-            .child(end_led::block("sidebar-end", &self.led, cx))
-            .action(
-                Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
-            );
+        let modal = crate::dialogs::modal(
+            "sidebar-end-modal",
+            "End the session?",
+            self.ending.is_some(),
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.cancel_end(cx)).ok();
+        })
+        .child(
+            div()
+                .id("sidebar-end-question")
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .child(SharedString::from(end_sentence(count)))
+                .test_support(),
+        )
+        .child(end_led::block("sidebar-end", &self.led, cx))
+        .action(
+            Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
+        );
         div()
             .id("sidebar")
             .size_full()
@@ -1177,78 +1190,6 @@ impl Render for Sidebar {
                         .into_any_element()
                 },
             ))
-            .child(presence_of(
-                "sidebar-whats-new-line",
-                self.whats_new.clone(),
-                move |mark| {
-                    let opens = whats_new.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Button::quiet("sidebar-whats-new", mark)
-                                    .full_width()
-                                    .on_click(move |_, window, cx| {
-                                        opens
-                                            .update(cx, |shell, cx| {
-                                                shell.open(Selection::WhatsNew, window, cx)
-                                            })
-                                            .ok();
-                                    }),
-                            ),
-                        )
-                        // The dot says it was not opened yet; it goes with the mark.
-                        .child(
-                            div()
-                                .id("sidebar-whats-new-dot")
-                                .flex_none()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(p.acc)
-                                .test_support(),
-                        )
-                        .into_any_element()
-                },
-            ))
-            .child(presence_of(
-                "sidebar-version-line",
-                self.version_line.clone(),
-                move |line| {
-                    let opens = version.clone();
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(p.line)
-                        .px(space::SM)
-                        .py(space::XS)
-                        // Its one change (downloading, then ready) fades.
-                        .child(changing("sidebar-version-label", line, move |line| {
-                            Button::quiet("sidebar-version", line)
-                                .full_width()
-                                .on_click(move |_, window, cx| {
-                                    opens
-                                        .update(cx, |shell, cx| {
-                                            shell.open_settings_at(
-                                                crate::settings::Reveal::Version,
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                })
-                                .into_any_element()
-                        }))
-                        .into_any_element()
-                },
-            ))
             .child(modal)
             .test_support()
     }
@@ -1300,6 +1241,42 @@ impl ProjectNode {
             None => name.clone(),
         };
         let fold = cx.new(|_| Fold::new(format!("fold-project-{key}"), sessions.clone(), open));
+        // Its settings and hiding work on any project of the list, whichever machine has it: the
+        // same entries, the row's (Machines are one).
+        let menu = {
+            let (shell, name, key) = (shell.clone(), name.clone(), key.clone());
+            let (settings_of, settings_name) = (shell.clone(), name.clone());
+            cx.new(|cx| {
+                Menu::new(project_options_id(&key), "Project actions", cx)
+                    .context()
+                    .entry(
+                        project_open_settings_id(&key),
+                        SETTINGS_LABEL,
+                        Some(Icon::Settings),
+                        move |window, cx| {
+                            let name = settings_name.clone();
+                            settings_of
+                                .update(cx, |shell, cx| {
+                                    shell.open_project_settings_of_row(&name, window, cx)
+                                })
+                                .ok();
+                        },
+                    )
+                    .entry(
+                        project_hide_id(&key),
+                        HIDE_LABEL,
+                        Some(glyphs::HIDE),
+                        move |window, cx| {
+                            let name = name.clone();
+                            shell
+                                .update(cx, |shell, cx| shell.hide_project(&name, window, cx))
+                                .ok();
+                        },
+                    )
+            })
+        };
+        // The row keeps the menu in sight while it is open: it draws again as it changes.
+        let watch = cx.observe(&menu, |_, _, cx| cx.notify());
         Self {
             title: name.clone().into(),
             name,
@@ -1312,7 +1289,7 @@ impl ProjectNode {
             commands: 0,
             unconfigured: false,
             removal: None,
-            menu: None,
+            menu: Some((menu, watch)),
             sessions,
             fold,
             shell,
@@ -1335,11 +1312,11 @@ impl ProjectNode {
         node.removal = Some(removal.clone());
         let name = node.name.clone();
         let menu = cx.new(|cx| {
-            Menu::new(project_menu_id(&name), "Project actions", cx).danger(
-                project_remove_id(&name),
-                "Remove…",
-                move |_, cx| removal.update(cx, |removal, cx| removal.ask(cx)),
-            )
+            Menu::new(project_menu_id(&name), "Project actions", cx)
+                .context()
+                .danger(project_remove_id(&name), "Remove…", move |_, cx| {
+                    removal.update(cx, |removal, cx| removal.ask(cx))
+                })
         });
         // The row keeps the menu in sight while it is open: it draws again as it changes.
         let watch = cx.observe(&menu, |_, _, cx| cx.notify());
@@ -1354,6 +1331,11 @@ impl ProjectNode {
     /// The project's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
     }
 
     /// What its ids are made from: its name, and its machine in a machine's section; a row of a
@@ -1602,7 +1584,8 @@ impl Render for ProjectNode {
                 .child(meta(machine, cx))
                 .test_support()
         });
-        // After the name, before the project's own mark, as the approved prototype draws them.
+        // The last thing of the row, after the project's own state mark: a mark that comes or goes
+        // unfolds or folds away to its left, so the machine icons stay in one column (#1697).
         let marks = (!marks.is_empty()).then(|| {
             div()
                 .flex()
@@ -1616,13 +1599,13 @@ impl Render for ProjectNode {
             .items_center()
             .gap(space::SM)
             .children(apart)
-            .children(marks)
             .child(trailing(
                 project_commands_id(&key),
                 self.commands,
                 self.mark.icon(&format!("project-{key}")),
                 cx,
-            ));
+            ))
+            .children(marks);
         // A project with no file has no page: its row folds and unfolds what it holds.
         let unconfigured = self.unconfigured;
         let toggled = cx.entity().downgrade();
@@ -1635,9 +1618,7 @@ impl Render for ProjectNode {
             .foldable(holds)
             .trailing(trailing)
             .on_toggle(cx.listener(|this, _, _, cx| this.toggle(cx)))
-            .when_some(self.menu.as_ref(), |row, (menu, _)| {
-                row.actions(menu.clone(), menu.read(cx).is_open())
-            })
+            .when_some(self.menu.as_ref(), |row, (menu, _)| row.menu(menu.clone()))
             // Not a `cx.listener`: that runs inside this node's update, and opening a page may
             // update this node again (#993).
             .on_click(move |_, window, cx| {
@@ -1743,13 +1724,7 @@ impl Projects {
 
 impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = framed(
-            &mut self.list,
-            &self.rows,
-            "tree-on-machine",
-            |_, _| false,
-            cx,
-        );
+        let rows = framed(&mut self.list, &self.rows, "tree-on-machine", cx);
         match rows.is_empty() {
             true => div().into_any_element(),
             false => tree_children(rows, cx).into_any_element(),
@@ -1858,8 +1833,8 @@ pub struct Level {
     rows: Vec<Entity<SessionRow>>,
     list: Listing<Entity<SessionRow>>,
     /// Takes at most [`ENDED_ROWS`] rows, or [`ENDED_SHARE`] of the window when that is less, and
-    /// scrolls inside itself beyond it.
-    scrolls: bool,
+    /// scrolls inside itself beyond it, in the block it names; `None` for a project's level.
+    scroll: Option<ElementId>,
 }
 
 /// How many rows the "Ended" group shows before it scrolls.
@@ -1875,14 +1850,19 @@ impl Level {
         Self {
             rows: Vec::new(),
             list: Listing::default(),
-            scrolls: false,
+            scroll: None,
         }
     }
 
     /// The level of the "Ended" group, which scrolls inside itself.
     fn scrolling() -> Self {
+        Self::scrolling_as(ended_scroll_id())
+    }
+
+    /// A level of a group pinned at the bottom, which scrolls inside itself in the block `id`.
+    fn scrolling_as(id: ElementId) -> Self {
         Self {
-            scrolls: true,
+            scroll: Some(id),
             ..Self::new()
         }
     }
@@ -1897,23 +1877,17 @@ impl Level {
 
 impl Render for Level {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = framed(
-            &mut self.list,
-            &self.rows,
-            "tree-row",
-            |row, cx| row.read(cx).led_by().is_some(),
-            cx,
-        );
+        let rows = framed(&mut self.list, &self.rows, "tree-row", cx);
         if rows.is_empty() {
             return div().into_any_element();
         }
         let rows = tree_children(rows, cx);
-        if !self.scrolls {
+        let Some(id) = self.scroll.clone() else {
             return rows.into_any_element();
-        }
+        };
         let most = (px(ENDED_ROWS * ROW) + px(4.)).min(window.viewport_size().height * ENDED_SHARE);
         div()
-            .id(ended_scroll_id())
+            .id(id)
             .max_h(most)
             .overflow_y_scroll()
             .child(rows)
@@ -2062,6 +2036,10 @@ pub struct SessionRow {
     mark: Mark,
     /// How many commands its agents run now.
     commands: usize,
+    /// How many browsers its agents drive are open (#1691): a globe on its second line, with the
+    /// count when there are more than one; the last count stays drawn while the globe folds away.
+    browsers: usize,
+    browsers_shown: usize,
     /// What is new in the session since it was last opened, the last of it in words: a small dot
     /// on the row says it until the session is opened, unless a state takes its place.
     unread: Option<SharedString>,
@@ -2086,32 +2064,21 @@ pub struct SessionRow {
     /// The project it belongs to, said in the "Ended" group where projects are mixed; a row with
     /// none is a live one, which says its place on a second line.
     scope: Option<SharedString>,
+    /// Whether it waits for someone else: it says who on its second line.
+    blocked: bool,
     /// Where it works: `main`, or a workspace.
     place: Place,
     /// Its place's pull request, when the window has read it, and the last one it showed, which
     /// stays drawn while it fades out.
     pull: Option<PullRequest>,
     pull_shown: Option<PullRequest>,
-    /// What its "⋯" menu offers: End session while it lives, Resume when it ended and can.
+    /// What its menu offers: End session while it lives, Resume when it ended and can.
     actions: Actions,
     /// The agent that started it, while it is not detached: its menu offers "Detach from …".
     detach: Option<SharedString>,
     menu: Option<(Entity<Menu>, Subscription)>,
-    /// The agent that leads it, while its row sits under its pilot's: the row is indented and tied
-    /// to it.
-    led_by: Option<SharedString>,
-    /// The state of the session itself, which the mark shows unless it hides a led session that
-    /// asks more of the user.
+    /// The state of the session itself, which the mark shows.
     own: Option<AgentState>,
-    /// The most urgent state of the led sessions its folded row hides.
-    hidden: Option<AgentState>,
-    /// How many led sessions sit under its row, and whether they are unfolded.
-    leads: usize,
-    open: bool,
-    /// Where its row sits among the sessions its pilot leads, which the connector to the row
-    /// above draws, and the last one it drew, which stays while it fades out.
-    tie: Option<Tie>,
-    tie_shown: Tie,
     /// It runs on another machine: its second line says which and its state as last known, and
     /// opening it shows that machine.
     elsewhere: Option<crate::model::Elsewhere>,
@@ -2119,6 +2086,16 @@ pub struct SessionRow {
     home: Option<Home>,
     /// The machine it runs on, when it is not this one: its second line says it.
     tag: Option<SharedString>,
+    /// What it is about, as the daemon derives it, and whether the user named it (their title
+    /// keeps the first line, the key goes to the second).
+    subject: Option<crate::model::Subject>,
+    renamed: bool,
+    /// The last key its chip said, which stays drawn while the chip fades out.
+    key_shown: SharedString,
+    /// What it says of the sessions it leads, while it leads one (`flottille_core::leads`), and
+    /// the last it said, which stays drawn while it folds away.
+    summary: Option<Vec<Part>>,
+    summary_shown: Vec<Part>,
     shell: WeakEntity<Shell>,
 }
 
@@ -2142,6 +2119,8 @@ impl SessionRow {
             title: SharedString::default(),
             mark: Mark::new(cx),
             commands: 0,
+            browsers: 0,
+            browsers_shown: 0,
             unread: None,
             draft: false,
             said: SharedString::default(),
@@ -2154,24 +2133,138 @@ impl SessionRow {
             ago: SharedString::default(),
             selected: false,
             scope: None,
+            blocked: false,
             place: None,
             pull: None,
             pull_shown: None,
             actions: Actions::None,
             detach: None,
             menu: None,
-            led_by: None,
             own: None,
-            hidden: None,
-            leads: 0,
-            open: true,
-            tie: None,
-            tie_shown: Tie::default(),
             elsewhere: None,
             home: None,
             tag: None,
+            subject: None,
+            renamed: false,
+            key_shown: SharedString::default(),
+            summary: None,
+            summary_shown: Vec::new(),
             shell,
         }
+    }
+
+    /// What it says of the sessions it leads; `None` while it leads none.
+    pub fn summary(&self) -> Option<&[Part]> {
+        self.summary.as_deref()
+    }
+
+    pub fn set_summary(&mut self, summary: Option<Vec<Part>>, cx: &mut Context<Self>) {
+        if self.summary != summary {
+            if let Some(parts) = &summary {
+                self.summary_shown = parts.clone();
+            }
+            self.summary = summary;
+            cx.notify();
+        }
+    }
+
+    /// Whether the row says this subject already, named or not by the user.
+    pub fn holds_subject(&self, subject: Option<&crate::model::Subject>, renamed: bool) -> bool {
+        self.subject.as_ref() == subject && self.renamed == renamed
+    }
+
+    pub fn set_subject(
+        &mut self,
+        subject: Option<&crate::model::Subject>,
+        renamed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.holds_subject(subject, renamed) {
+            return;
+        }
+        self.subject = subject.cloned();
+        self.renamed = renamed;
+        if let Some(key) = self.key() {
+            self.key_shown = key;
+        }
+        cx.notify();
+    }
+
+    /// What it is about, as the row last read it.
+    pub fn subject(&self) -> Option<&crate::model::Subject> {
+        self.subject.as_ref()
+    }
+
+    /// The key of what it is about: `SHOP-60`, `#12`; none for a free session.
+    fn key(&self) -> Option<SharedString> {
+        // A pilot that leads keeps its own title: its second line sums up what it leads.
+        let subject = self.subject.as_ref().filter(|_| self.summary.is_none())?;
+        subject
+            .key
+            .clone()
+            .filter(|_| subject.kind != "free")
+            .map(SharedString::from)
+    }
+
+    /// The words of its first line: what it is about, unless the user named it.
+    pub fn first_line(&self) -> SharedString {
+        crate::model::first_line(
+            self.subject.as_ref(),
+            self.renamed,
+            self.summary.is_some(),
+            &self.title,
+        )
+        .into()
+    }
+
+    /// The key's mono word on the second line, fading in as it comes and out as it goes over
+    /// `PANEL`. A key never goes on the first line: it would push the title.
+    fn key_chip(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let t = fade(
+            ElementId::Name(format!("session-key-beside-fade-{}", self.id).into()),
+            self.key().is_some(),
+            PANEL,
+            window,
+            cx,
+        );
+        if t <= 0.0 || self.key_shown.is_empty() {
+            return None;
+        }
+        // The second line is 16 px high, a tag is taller: the key is a mono word, which fades to
+        // a new one as the kit's `changing` fades words and says itself whole when cut.
+        let id = session_key_beside_id(&self.id);
+        let opacity = changed(&id, &self.key_shown, window, cx);
+        let key = tipped_when_cut(
+            div()
+                .id(id)
+                .aria_label(self.key_shown.clone())
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .mono(11.)
+                .opacity(opacity)
+                .child(self.key_shown.clone()),
+            self.key_shown.clone(),
+            window,
+            cx,
+        );
+        Some(
+            div()
+                .flex_none()
+                .min_w_0()
+                .overflow_hidden()
+                .max_w(px(KEY_WIDTH * t))
+                // The gap after it comes and goes with it.
+                .mr(-space::SM * (1.0 - t))
+                .opacity(t)
+                .child(key)
+                .into_any_element(),
+        )
     }
 
     /// The machine it runs on, when it is not this one.
@@ -2215,97 +2308,20 @@ impl SessionRow {
         }
     }
 
-    /// Where its row sits among the sessions its pilot leads, `None` for a row that no session
-    /// leads.
-    pub fn tie(&self) -> Option<&Tie> {
-        self.tie.as_ref()
-    }
-
-    pub fn set_tie(&mut self, tie: Option<Tie>, cx: &mut Context<Self>) {
-        if self.tie != tie {
-            if let Some(tie) = &tie {
-                self.tie_shown = tie.clone();
-            }
-            self.tie = tie;
-            cx.notify();
-        }
-    }
-
-    /// The agent that leads it, while its row sits under its pilot's.
-    pub fn led_by(&self) -> Option<&str> {
-        self.led_by.as_deref()
-    }
-
-    pub fn set_led_by(&mut self, led_by: Option<&str>, cx: &mut Context<Self>) {
-        if self.led_by() != led_by {
-            self.led_by = led_by.map(|by| SharedString::from(by.to_owned()));
-            cx.notify();
-        }
-    }
-
-    /// How many led sessions sit under its row.
-    pub fn leads(&self) -> usize {
-        self.leads
-    }
-
-    pub fn set_leads(&mut self, leads: usize, cx: &mut Context<Self>) {
-        if self.leads != leads {
-            self.leads = leads;
-            cx.notify();
-        }
-    }
-
-    /// What its folded row hides.
-    pub fn hidden(&self) -> Option<AgentState> {
-        self.hidden
-    }
-
-    /// The most urgent state among the led sessions its folded row hides: the mark shows it when
-    /// it asks more than the session's own. `None` while the row is unfolded.
-    pub fn set_hidden(&mut self, hidden: Option<AgentState>, cx: &mut Context<Self>) {
-        if self.hidden != hidden {
-            self.hidden = hidden;
-            if self.mark.set(self.shown_mark(), cx) {
-                cx.notify();
-            }
-        }
-    }
-
-    /// What the mark shows: waiting for the user beats running, which beats the session's own.
-    fn shown_mark(&self) -> Option<AgentState> {
-        AgentState::strongest(self.own.into_iter().chain(self.hidden)).or(self.own)
-    }
-
-    /// Whether the led sessions under its row are unfolded.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Makes its led rows folded or unfolded as the user left them, before it is first listed:
-    /// nothing animates.
-    pub fn restore_open(&mut self, open: bool) {
-        self.open = open;
-    }
-
-    /// Folds or unfolds the led sessions under its row: the tree draws its level again.
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        cx.notify();
-        // The level reads this row: it is drawn again once this update is over.
-        let (shell, id) = (self.shell.clone(), self.id.clone());
-        cx.defer(move |cx| {
-            shell
-                .update(cx, |shell, cx| {
-                    shell.relist(&id, cx);
-                    shell.sidebar_changed(cx);
-                })
-                .ok();
-        });
-    }
-
     /// What its meta says of its project (the "Ended" group).
     pub fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.blocked
+    }
+
+    pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if self.blocked != blocked {
+            self.blocked = blocked;
+            cx.notify();
+        }
     }
 
     /// Says its project in its meta (the "Ended" group), or stops.
@@ -2372,7 +2388,7 @@ impl SessionRow {
             offered => {
                 let (shell, id) = (self.shell.clone(), self.id.clone());
                 let menu = cx.new(|cx| {
-                    let mut menu = Menu::new(session_menu_id(&id), "Session actions", cx);
+                    let mut menu = Menu::new(session_menu_id(&id), "Session actions", cx).context();
                     if renamed {
                         let (shell, id) = (shell.clone(), id.clone());
                         menu = menu.entry(
@@ -2442,6 +2458,21 @@ impl SessionRow {
     pub fn set_commands(&mut self, commands: usize, cx: &mut Context<Self>) {
         if self.commands != commands {
             self.commands = commands;
+            cx.notify();
+        }
+    }
+
+    /// How many browsers its agents drive are open.
+    pub fn browsers(&self) -> usize {
+        self.browsers
+    }
+
+    pub fn set_browsers(&mut self, browsers: usize, cx: &mut Context<Self>) {
+        if self.browsers != browsers {
+            self.browsers = browsers;
+            if browsers > 0 {
+                self.browsers_shown = browsers;
+            }
             cx.notify();
         }
     }
@@ -2526,6 +2557,11 @@ impl SessionRow {
         &self.id
     }
 
+    /// The menu its row opens with a right click: what a test reads of it.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
     pub fn renders(&self) -> usize {
         self.renders
     }
@@ -2553,7 +2589,7 @@ impl SessionRow {
         cx: &mut Context<Self>,
     ) {
         self.own = mark;
-        let mut changed = self.mark.set(self.shown_mark(), cx);
+        let mut changed = self.mark.set(self.own, cx);
         if self.title.as_ref() != title {
             self.title = SharedString::from(title.to_owned());
             changed = true;
@@ -2590,6 +2626,10 @@ impl SessionRow {
         changed && self.mark.shown.is_none()
     }
 
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
     pub fn set_selected(&mut self, selected: bool, cx: &mut Context<Self>) {
         if self.selected != selected {
             self.selected = selected;
@@ -2605,30 +2645,25 @@ impl Render for SessionRow {
         let id = self.id.clone();
         let elsewhere = self.elsewhere.clone();
         let mut row = TreeLevel::Session
-            .row(session_id(&self.id), self.title.clone())
+            .row(session_id(&self.id), self.first_line())
+            // Nothing in hand: its words have nothing to say.
+            .faint(self.first_line() == crate::model::FREE)
             .selected(self.selected)
             .on_click(move |_, window, cx| {
                 let session = id.clone();
                 let elsewhere = elsewhere.clone();
                 shell
                     .update(cx, |shell, cx| match elsewhere {
-                        // Its machine is off: nothing of it can be read now.
-                        Some(there) if there.offline => {}
                         // This machine's, listed while another is in front: this one comes back.
                         Some(there) if there.here => shell.open_here(there.agent, window, cx),
-                        // Another machine's: its page is that machine's, on that session.
+                        // Another machine's, on or off: its page is that machine's, on that
+                        // session, shown from its ghost at once.
                         Some(there) => shell.open_elsewhere(there.machine, there.agent, window, cx),
                         None => shell.open(Selection::Session(session), window, cx),
                     })
                     .ok();
             })
-            .when_some(self.menu.as_ref(), |row, (menu, _)| {
-                row.actions(menu.clone(), menu.read(cx).is_open())
-            })
-            .when(self.leads > 0, |row| {
-                row.expanded(self.open)
-                    .on_toggle(cx.listener(|this, _, _, cx| this.toggle(cx)))
-            });
+            .when_some(self.menu.as_ref(), |row, (menu, _)| row.menu(menu.clone()));
         let when = match &self.scope {
             Some(scope) => SharedString::from(format!("{scope} · {}", self.ago)),
             None => self.ago.clone(),
@@ -2690,21 +2725,9 @@ impl Render for SessionRow {
                 meta(when, cx),
             ))
             .into_any_element();
-        if self.scope.is_none() {
+        if self.scope.is_none() || self.blocked_line() {
             row = row.second(self.second_line(window, cx));
         }
-        // The connector to the row above, and the indent it runs into, fade with the row.
-        let tied = fade(
-            ElementId::Name(format!("session-tie-fade-{}", self.id).into()),
-            self.tie.is_some(),
-            PANEL,
-            window,
-            cx,
-        );
-        let first_line = match self.scope {
-            None => (TWO_LINES - (FIRST + LINE)) / 2. + FIRST / 2.,
-            Some(_) => 14.,
-        };
         // A session whose machine is off fades its ink, and takes it back when the machine is.
         let greyed = fade(
             ElementId::Name(format!("session-greyed-fade-{}", self.id).into()),
@@ -2716,16 +2739,6 @@ impl Render for SessionRow {
         div()
             .relative()
             .opacity(1.0 - GREYED * greyed)
-            .pl(space::XL * (self.tie_shown.depth() as f32 * tied))
-            .when(tied > 0.0, |d| {
-                d.child(tree_tie(
-                    session_id(&self.id),
-                    &self.tie_shown,
-                    first_line,
-                    tied,
-                    cx,
-                ))
-            })
             .child(row.trailing(trailing(id, self.commands, last, cx)))
     }
 }
@@ -2771,12 +2784,70 @@ impl SessionRow {
 /// How wide what a session waits for may unfold on its row, more than the sidebar holds: the
 /// row cuts it.
 const WAITS_WIDTH: f32 = 400.;
+/// How wide the key may unfold on the second line.
+const KEY_WIDTH: f32 = 160.;
 /// The height of a session's second line.
 const LINE: f32 = 16.;
-/// The height of a row's first line, above its second.
-const FIRST: f32 = 18.;
+
+/// The element id of what a pilot says of the sessions it leads, on its second line after the
+/// place: labelled `leads 4 · 1 needs you · 1 red check`.
+pub fn session_summary_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-summary-{id}").into())
+}
+
+/// The element id of one part of a pilot's summary, `leads`, `needs`, `red` or `blocked`, drawn
+/// in the ink of what it says.
+pub fn session_summary_part_id(id: &str, part: &str) -> ElementId {
+    ElementId::Name(format!("session-summary-{part}-{id}").into())
+}
 
 impl SessionRow {
+    /// Whether it says on its second line who it waits for: a blocked row, once the daemon has
+    /// said who.
+    fn blocked_line(&self) -> bool {
+        self.blocked && !self.waits.is_empty()
+    }
+
+    /// The second line of a blocked row: `waits for Maya · review of
+    /// #123` in the `away` ink, cut with an ellipsis inside the row and whole in a tooltip; its
+    /// words fade as they change.
+    fn blocked_line_of(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let p = palette(cx);
+        let waits = self.waits.clone();
+        let line = div()
+            .id(session_line_id(&self.id))
+            .flex()
+            .items_center()
+            .h(px(LINE))
+            .overflow_hidden()
+            .text_size(px(11.5))
+            .text_color(p.away)
+            .gap(space::SM)
+            .children(self.key_chip(window, cx))
+            .child(
+                div()
+                    .id(session_waits_id(&self.id))
+                    .aria_label(waits.clone())
+                    .min_w_0()
+                    .h(px(LINE))
+                    .child(changing(
+                        ElementId::Name(format!("session-waits-words-{}", self.id).into()),
+                        waits.clone(),
+                        move |waits| {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(waits)
+                                .into_any_element()
+                        },
+                    ))
+                    .test_support(),
+            );
+        tipped(line, waits, LINE, window, cx).into_any_element()
+    }
+
     /// Under the title, faint: the place's icon and name, then, when there is room, its pull
     /// request and its checks' mark. The line is one line high and wraps: what does not fit goes
     /// under it, out of sight, and the name is cut with an ellipsis. The whole is in a tooltip.
@@ -2785,6 +2856,7 @@ impl SessionRow {
         // lists it after it was drawn), goes, or changes: the new one fades in, as the kit's
         // `changing` fades words.
         let kind = match (&self.elsewhere, &self.tag) {
+            _ if self.blocked_line() => "blocked".to_owned(),
             (Some(there), _) if !there.listed => format!("machine {}", there.machine),
             (_, Some(tag)) => format!("tag {tag}"),
             _ => "place".to_owned(),
@@ -2801,6 +2873,9 @@ impl SessionRow {
 
     /// The line itself, [`SessionRow::second_line`] without its fade.
     fn line_of(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if self.blocked_line() {
+            return self.blocked_line_of(window, cx);
+        }
         let p = palette(cx);
         let (name, icon, said) = match &self.place {
             None => ("main".to_owned(), Icon::Folder, "Project folder"),
@@ -2818,34 +2893,60 @@ impl SessionRow {
             .pull_shown
             .clone()
             .filter(|_| self.pull.is_some() || shown > 0.0);
-        // What it waits for unfolds and fades in after the place, and folds away when it stops.
+        // What it waits for unfolds and fades in after the place, and folds away when it stops
+        // or when a pilot's summary takes its place.
+        let says_waits = !self.waits.is_empty() && self.summary.is_none();
         let waiting = fade(
             ElementId::Name(format!("session-waits-fade-{}", self.id).into()),
-            !self.waits.is_empty(),
+            says_waits,
             PANEL,
             window,
             cx,
         );
         let waits = Some(self.waits_shown.clone())
-            .filter(|waits| !waits.is_empty() && (!self.waits.is_empty() || waiting > 0.0));
+            .filter(|waits| !waits.is_empty() && (says_waits || waiting > 0.0));
+        // What a pilot says of the sessions it leads takes that place: it unfolds and fades in
+        // after the place, its words fading as they change, and folds away once it leads none.
+        let summing = fade(
+            ElementId::Name(format!("session-summary-fade-{}", self.id).into()),
+            self.summary.is_some(),
+            PANEL,
+            window,
+            cx,
+        );
+        let summary = Some(self.summary_shown.clone())
+            .filter(|parts| !parts.is_empty() && (self.summary.is_some() || summing > 0.0));
         // What a led session runs on unfolds and fades in after the place too, its words fading
         // as they change.
         let running = fade(
             ElementId::Name(format!("session-runs-fade-{}", self.id).into()),
-            !self.runs.is_empty(),
+            // The key takes the model's place on this line: the model fades out as it fades in.
+            !self.runs.is_empty() && self.key().is_none(),
             PANEL,
             window,
             cx,
         );
         let runs = Some(self.runs_shown.clone())
             .filter(|runs| !runs.is_empty() && (!self.runs.is_empty() || running > 0.0));
-        let tip = [Some(name.clone()), waits.as_ref().map(|w| w.to_string())]
-            .into_iter()
-            .chain([runs.as_ref().map(|r| r.to_string())])
-            .flatten()
-            .chain(pull.as_ref().map(pull_said))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        // The session's own title stays in the tooltip when what it is about took its line.
+        let own = (self.first_line() != self.title).then(|| self.title.to_string());
+        // What a pilot waits for stays said in the tooltip once its summary takes the line.
+        let waited = (!self.waits.is_empty()).then(|| self.waits.to_string());
+        let tip = [
+            own,
+            Some(name.clone()),
+            summary
+                .as_ref()
+                .map(|parts| flottille_core::leads::words(parts)),
+            waited,
+        ]
+        .into_iter()
+        .chain([runs.as_ref().map(|r| r.to_string())])
+        .flatten()
+        .chain(pull.as_ref().map(pull_said))
+        .chain(browsers_said(self.browsers))
+        .collect::<Vec<_>>()
+        .join(" · ");
         if let Some(there) = self.elsewhere.clone().filter(|there| !there.listed) {
             return self.machine_line(there, window, cx);
         }
@@ -2902,7 +3003,9 @@ impl SessionRow {
                     .min_w_0()
                     .max_w_full()
                     .h(px(LINE))
+                    .children(self.key_chip(window, cx))
                     .child(place)
+                    .children(self.browser_mark(window, cx))
                     .children(waits.map(|waits| {
                         div()
                             .id(session_waits_id(&self.id))
@@ -2931,7 +3034,8 @@ impl SessionRow {
                             ))
                             .test_support()
                     }))
-                    .children(runs.map(|runs| {
+                    .children(summary.map(|parts| self.summary_line(parts, summing, &p)))
+                    .children(runs.filter(|_| running > 0.0).map(|runs| {
                         div()
                             .id(session_runs_id(&self.id))
                             .aria_label(runs.clone())
@@ -2980,6 +3084,112 @@ impl SessionRow {
                     .test_support()
             }));
         tipped(line, SharedString::from(tip), LINE, window, cx).into_any_element()
+    }
+
+    /// The globe of the browsers its agents drive, after its place: it unfolds in width and fades
+    /// in when one opens, and folds away when the last closes, so the row's height never changes;
+    /// the count says itself when there are more than one.
+    fn browser_mark(&self, window: &mut Window, cx: &mut App) -> Option<gpui_kit::AnyElement> {
+        let p = palette(cx);
+        let open = fade(
+            ElementId::Name(format!("session-browsers-fade-{}", self.id).into()),
+            self.browsers > 0,
+            PANEL,
+            window,
+            cx,
+        );
+        // Folded away, it is not there: no gap of the line's for it on a row without a browser.
+        if self.browsers == 0 && open <= 0.0 {
+            return None;
+        }
+        let count = self.browsers_shown;
+        // Said while one is open: a globe folding away says nothing more.
+        let said = browsers_said(self.browsers).unwrap_or_default();
+        let mark = div()
+            .id(session_browsers_id(&self.id))
+            .aria_label(SharedString::from(said))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::XS)
+            .h(px(LINE))
+            .overflow_hidden()
+            .max_w(px(BROWSERS_WIDTH * open))
+            .opacity(open)
+            .child(div().flex_none().child("·"))
+            .child(
+                gpui_design_system::icon(GLOBE)
+                    .size(px(11.))
+                    .text_color(p.faint),
+            )
+            .children((count > 1).then(|| SharedString::from(count.to_string())))
+            .test_support()
+            .into_any_element();
+        Some(mark)
+    }
+
+    /// A pilot's summary on its second line, `shown` as far as it unfolded: each part in the ink
+    /// of what it says, the whole fading as its words change.
+    fn summary_line(
+        &self,
+        parts: Vec<Part>,
+        shown: f32,
+        p: &gpui_design_system::Palette,
+    ) -> gpui_kit::AnyElement {
+        let words = SharedString::from(flottille_core::leads::words(&parts));
+        let id = self.id.clone();
+        let p = *p;
+        div()
+            .id(session_summary_id(&self.id))
+            .aria_label(words.clone())
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .min_w_0()
+            .h(px(LINE))
+            .overflow_hidden()
+            .max_w(px(WAITS_WIDTH * shown))
+            .opacity(shown)
+            .child(div().flex_none().child("·"))
+            .child(changing(
+                ElementId::Name(format!("session-summary-words-{}", self.id).into()),
+                words,
+                move |_| {
+                    let mut line = div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap();
+                    for (at, part) in parts.into_iter().enumerate() {
+                        if at > 0 {
+                            line = line.child(div().flex_none().child("·"));
+                        }
+                        let (name, ink) = match part.kind {
+                            Kind::Leads => ("leads", p.faint),
+                            Kind::NeedsYou => ("needs", AgentState::NeedsYou.colors(&p).0),
+                            Kind::Red => ("red", p.fail),
+                            Kind::Blocked => ("blocked", p.mute),
+                        };
+                        let words = SharedString::from(part.words);
+                        line = line.child(
+                            div()
+                                .id(session_summary_part_id(&id, name))
+                                .aria_label(words.clone())
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_color(ink)
+                                .child(words)
+                                .test_support(),
+                        );
+                    }
+                    line.into_any_element()
+                },
+            ))
+            .test_support()
+            .into_any_element()
     }
 
     /// The mark of the machine a session runs on (the kit's `MachineMark`, at its small size): its

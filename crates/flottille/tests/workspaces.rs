@@ -4328,3 +4328,28 @@ fn the_daemon_runs_no_git_a_run_planted_in_its_path() {
         "the planted git ran"
     );
 }
+
+#[test]
+fn a_failed_setup_step_s_output_never_holds_part_of_a_secret() {
+    let fixture = Fixture::new(false);
+    // The failure keeps the last 8,000 characters: they start 20 characters into the token.
+    let token = "ghp_fakefakefakefakefakefakefake0012";
+    let script = fixture.script(
+        "fail.sh",
+        &format!(
+            "echo 'start {token} {}'\nexit 3\n",
+            "a".repeat(8_000 - (token.len() - 20) - 1)
+        ),
+    );
+    fixture.configure(&format!("[[setup]]\nrun = \"sh {}\"\n", script.display()));
+    fixture.create(json!({})).unwrap();
+
+    let workspace = fixture.settled("login");
+
+    assert_eq!(workspace["state"], "failed");
+    assert!(
+        !workspace.to_string().contains(&token[20..]),
+        "{}",
+        &workspace.to_string()[..600]
+    );
+}

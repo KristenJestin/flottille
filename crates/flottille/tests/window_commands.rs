@@ -13,7 +13,7 @@ use common::User;
 use common::mcp::{Answer, Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::actions::{RunAct, RunAnswer};
-use flottille_window::conversation::{Block, Ending};
+use flottille_window::conversation::{Block, Ending, Stopper};
 use flottille_window::runs::CommandRow;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::{project_commands_id, session_commands_id, session_id};
@@ -363,7 +363,7 @@ fn stop_stops_the_command_and_it_stays_listed_greyed_with_its_end(cx: &mut TestA
     assert_eq!(rows[0].state, "stopped");
     assert_eq!(
         label(cx, &format!("command-mark-{run}")).unwrap(),
-        "stopped"
+        "stopped by you"
     );
     assert!(
         cx.update(|window, _| window.try_find(format!("command-stop-{run}")).is_none()),
@@ -515,6 +515,17 @@ fn a_run_in_the_conversation_is_one_compact_line_and_its_output_is_in_the_panel_
     until(&shell, cx, "the line is in the conversation", |cx| {
         card_of(&page, cx).is_some()
     });
+    // What the agent read of the output is filtered, and is never the card's: its lines are the
+    // program's, from the daemon's list, and the first it ever holds already has the bytes.
+    let first_lines = std::cell::RefCell::new(None);
+    until(&shell, cx, "the card holds the program's lines", |cx| {
+        if let Some((_, Block::Command(card))) = card_of(&page, cx)
+            && !card.lines.is_empty()
+        {
+            first_lines.borrow_mut().get_or_insert(card.lines);
+        }
+        first_lines.borrow().is_some()
+    });
     settle(cx);
 
     let (at, Block::Command(card)) = card_of(&page, cx).unwrap() else {
@@ -527,6 +538,10 @@ fn a_run_in_the_conversation_is_one_compact_line_and_its_output_is_in_the_panel_
     assert!(
         card.lines[0].contains('\u{1b}'),
         "the model keeps the bytes"
+    );
+    assert!(
+        first_lines.borrow().as_ref().unwrap()[0].contains('\u{1b}'),
+        "the first output drawn already holds the program's bytes"
     );
     // The line says the command, how it ended and for how long; no output is drawn in the chat.
     assert_eq!(
@@ -746,13 +761,16 @@ fn a_card_whose_command_the_agent_stopped_itself_shows_it_stopped(cx: &mut TestA
     // No delivery tells the agent its own stop: the list of commands does.
     ok(mcp.call("run_status", json!({"run": card.run, "action": "stop"})));
     until(&shell, cx, "the card shows the stop", |cx| {
-        ending_of_card(&page, cx) == Some(Ending::Stopped)
+        ending_of_card(&page, cx) == Some(Ending::Stopped(Stopper::Agent))
     });
     settle(cx);
 
     let (at, _) = card_of(&page, cx).unwrap();
     unfold(&page, at, cx);
-    assert_eq!(label(cx, &format!("command-exit-{at}")).unwrap(), "stopped");
+    assert_eq!(
+        label(cx, &format!("command-exit-{at}")).unwrap(),
+        "stopped by the agent"
+    );
 }
 
 #[gpui_kit::test]
@@ -1760,6 +1778,7 @@ fn run_of(run: &str, agent: &str, task: Option<&str>, running: bool, at: u64) ->
         url: None,
         service: false,
         needs_stopped: Vec::new(),
+        stopped_by: None,
     }
 }
 
@@ -1905,14 +1924,15 @@ fn run_a_task_is_an_icon_button_at_the_end_of_the_runs_heading(cx: &mut TestAppC
     settle(cx);
 
     let button = bounds_of(cx, "rail-run-task").expect("the button is drawn");
-    let title = bounds_of(cx, "rail-runs-title").expect("the heading row is drawn");
+    let title = bounds_of(cx, "rail-runs-heading").expect("the heading row is drawn");
     assert_eq!(
         (f32::from(button.size.width), f32::from(button.size.height)),
         (28., 28.),
         "an icon button is a 28 px square, not a select that fills the row"
     );
     assert!(
-        (f32::from(title.right()) - f32::from(button.right())).abs() < 1.,
+        // Within the heading's padding, as every heading of the rail has it (#1690).
+        (f32::from(title.right()) - f32::from(button.right()) - 8.).abs() < 1.,
         "it ends the heading row: {button:?} in {title:?}"
     );
     assert!(

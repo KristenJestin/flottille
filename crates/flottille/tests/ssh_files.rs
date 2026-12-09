@@ -714,6 +714,106 @@ fn a_run_fetches_from_an_ssh_remote_with_a_root_owned_system_config() {
     assert_eq!(out["fetch"], "unresolved", "{out}");
 }
 
+/// A fake `ssh`, as a Python program: it judges each file it is given after `--` as `ssh` judges a
+/// file its configuration includes (owned by root or the user, written by no one else), then runs
+/// the command git asks for on the "remote", a local repository: no network, no key.
+const FAKE_SSH: &str = "import os, shlex, sys\n\
+     at = sys.argv.index('--')\n\
+     for path in sys.argv[at + 1:at + 2]:\n\
+     \x20   st = os.stat(path)\n\
+     \x20   if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o022:\n\
+     \x20       sys.stderr.write('Bad owner or permissions on %s\\n' % path)\n\
+     \x20       sys.exit(255)\n\
+     words = shlex.split(sys.argv[-1])\n\
+     os.execvp(words[0], words)\n";
+
+#[test]
+fn ssh_in_the_run_sandbox_sees_its_system_config_owned_by_root() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    // The machine's configuration includes a file root owns (`/etc/ssh/ssh_config` plays it):
+    // in the run, the fake ssh finds it owned by root or the user, as outside (#1542).
+    let Some((user, _)) = with_root_owned_include(User::with_fake_agent().with_allowing_judge())
+    else {
+        return;
+    };
+    let (mcp, place) = session_with_empty_ssh(&user);
+    std::fs::write(place.join("fake_ssh.py"), FAKE_SSH).unwrap();
+
+    let out = ran(
+        &mcp,
+        &place,
+        "import subprocess\n\
+         said = subprocess.run(['python3', 'fake_ssh.py', '--', '/etc/ssh/ssh_config', 'true'],\n\
+         \x20   capture_output=True, text=True)\n\
+         out['ssh'] = [said.returncode, said.stderr]\n",
+    );
+
+    assert_eq!(out["ssh"], json!([0, ""]), "{out}");
+}
+
+#[test]
+fn a_fetch_in_a_workspace_reaches_the_remote_as_a_push_does() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    // A push the gate let through runs outside the sandbox, where root's files are root's; a
+    // fetch is a run's own, in it. From the workspace as from the main checkout, the fetch passes
+    // the configuration ssh judges and reaches the remote (#1542).
+    let Some((user, _)) = with_root_owned_include(User::with_fake_agent().with_allowing_judge())
+    else {
+        return;
+    };
+    let (mcp, place) = session_with_empty_ssh(&user);
+    let main = user.path("work/app");
+    let remote = user.path("remote.git");
+    user.git(
+        &main,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(
+        &main,
+        &[
+            "push",
+            "--quiet",
+            remote.to_str().unwrap(),
+            "HEAD:refs/heads/shared",
+        ],
+    );
+    let pushed = user.git_output(&main, &["rev-parse", "HEAD"]);
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "in main"}))
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    assert!(user.run(&["agent", "mode", id, "auto"]).status.success());
+    let in_main = Mcp::initialize(&url, &authorization);
+    let fetch = format!(
+        "import shlex, subprocess\n\
+         ssh = 'python3 ' + shlex.quote(os.path.abspath('fake_ssh.py')) + ' -- /etc/ssh/ssh_config'\n\
+         env = dict(os.environ, GIT_SSH_COMMAND=ssh, GIT_SSH_VARIANT='simple')\n\
+         said = subprocess.run(['git', 'fetch', 'ssh://example.test' + {remote},\n\
+         \x20   'refs/heads/shared'], capture_output=True, text=True, env=env)\n\
+         out['fetch'] = [said.returncode, said.stderr[-500:]]\n\
+         out['head'] = subprocess.run(['git', 'rev-parse', 'FETCH_HEAD'], capture_output=True,\n\
+         \x20   text=True).stdout.strip()\n",
+        remote = py(&remote),
+    );
+
+    let mut outs = Vec::new();
+    for (mcp, folder) in [(&mcp, &place), (&in_main, &main)] {
+        std::fs::write(folder.join("fake_ssh.py"), FAKE_SSH).unwrap();
+        outs.push(ran(mcp, folder, &fetch));
+    }
+
+    for out in outs {
+        assert_eq!(out["fetch"][0], 0, "{out}");
+        assert_eq!(out["head"], pushed.trim(), "{out}");
+    }
+}
+
 #[test]
 fn a_run_still_cannot_read_an_ssh_setting_it_can_write() {
     if skipped_without_user_namespaces() || !ssh_client() {
@@ -908,4 +1008,135 @@ fn doctor_says_the_root_owned_files_past_those_copied() {
     let (_, warnings) = lent(&user);
 
     assert!(warnings.contains("64 files"), "{warnings}");
+}
+
+/// The version `hash` of a desktop's files, which it keeps as a copy of the home under `config/`:
+/// its git settings, the same in every version.
+fn desktop_version(user: &User, hash: &str) -> PathBuf {
+    let file = user.path(&format!(
+        "home/.local/share/desk/versions/{hash}/config/.config/git/config"
+    ));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[user]\n\tname = Test\n[push]\n\tdefault = simple\n").unwrap();
+    file
+}
+
+/// The user's `~/.config/git/config`, a link to the desktop's version `hash`, as the settings git
+/// reads (`GIT_CONFIG_GLOBAL`: the tests' `XDG_CONFIG_HOME` is not in their home).
+fn desktop_settings(user: User, hash: &str) -> User {
+    let link = user.path("home/.config/git/config");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(desktop_version(&user, hash), &link).unwrap();
+    user.with_env("GIT_CONFIG_GLOBAL", link.to_str().unwrap())
+}
+
+/// What the desktop's update does: the version `to` made, the link moved to it (a new link
+/// renamed over the old), the version `from` removed.
+fn desktop_update(user: &User, from: &str, to: &str) {
+    let target = desktop_version(user, to);
+    let link = user.path("home/.config/git/config");
+    let new = user.path("home/.config/git/config.new");
+    std::os::unix::fs::symlink(&target, &new).unwrap();
+    std::fs::rename(&new, &link).unwrap();
+    std::fs::remove_dir_all(user.path(&format!("home/.local/share/desk/versions/{from}"))).unwrap();
+}
+
+#[test]
+fn a_git_config_symlink_retargeted_by_an_update_does_not_refuse_the_push() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    let (lent_at_start, warnings) = lent(&user);
+    assert!(lent_at_start, "{warnings}");
+
+    desktop_update(&user, "aaa", "bbb");
+
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn the_daemon_s_restart_reads_the_git_config_again() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    desktop_update(&user, "aaa", "bbb");
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    started(&user);
+    let (lent_after_restart, warnings) = lent(&user);
+    assert!(lent_after_restart, "{warnings}");
+    assert!(!warnings.contains("versions/aaa"), "{warnings}");
+
+    // The next update is read again too: the restart started from the version of then.
+    desktop_update(&user, "bbb", "ccc");
+    let (lent, warnings) = lent(&user);
+    assert!(lent, "{warnings}");
+}
+
+#[test]
+fn the_copies_of_the_git_settings_are_removed_at_the_daemon_s_stop() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = desktop_settings(User::with_fake_agent(), "aaa");
+    started(&user);
+    let copies = user.path("runtime/flottille/git-settings");
+    assert!(copies.join("0").is_file());
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // The daemon removes them on its way out, after its socket.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while copies.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!copies.exists(), "{}", copies.display());
+}
+
+#[test]
+fn a_moved_config_with_an_include_changed_since_the_start_is_refused_by_the_daemon() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = User::with_fake_agent();
+    let included = user.path("home/included.gitconfig");
+    std::fs::write(&included, "[user]\n\temail = a@example.invalid\n").unwrap();
+    // The desktop's settings, which include a file of the user's by its place.
+    let text = format!("[include]\n\tpath = {}\n", included.display());
+    let versions = user.path("home/.local/share/desk/versions");
+    let version = |hash: &str| {
+        let file = versions.join(format!("{hash}/config/.config/git/config"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &text).unwrap();
+        file
+    };
+    let link = user.path("home/.config/git/config");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(version("aaa"), &link).unwrap();
+    let user = user.with_env("GIT_CONFIG_GLOBAL", link.to_str().unwrap());
+    started(&user);
+    assert!(lent(&user).0, "{}", lent(&user).1);
+
+    // The update: a new version holding the same, the old removed. The push reads the copy.
+    let new = user.path("home/.config/git/config.new");
+    std::os::unix::fs::symlink(version("bbb"), &new).unwrap();
+    std::fs::rename(&new, &link).unwrap();
+    std::fs::remove_dir_all(versions.join("aaa")).unwrap();
+    let (lent_after_the_update, warnings) = lent(&user);
+    assert!(lent_after_the_update, "{warnings}");
+
+    // The file it includes, replaced as a run that could write it would, with what a push must
+    // not be given: the copy holds the include, not what it names.
+    let replacing = user.path("home/included.new");
+    std::fs::write(&replacing, "[http]\n\tproxy = http://127.0.0.1:9\n").unwrap();
+    std::fs::rename(&replacing, &included).unwrap();
+
+    let (lent, warnings) = lent(&user);
+    assert!(!lent, "{warnings}");
+    assert!(warnings.contains("included.gitconfig"), "{warnings}");
 }

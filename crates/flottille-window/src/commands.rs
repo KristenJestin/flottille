@@ -136,6 +136,29 @@ pub(crate) fn boxed(
     field: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
+    boxed_edged(id, field, palette(cx).line2, cx)
+}
+
+/// [`boxed`] for a short value (a name, a word, a number): as wide as what it holds, at most
+/// `SHORT_FIELD`, where a long text keeps the column's width (#1689).
+pub(crate) fn boxed_short(
+    id: impl Into<ElementId>,
+    field: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .w_full()
+        .max_w(space::SHORT_FIELD)
+        .child(boxed(id, field, cx))
+}
+
+/// [`boxed`], its edge in `edge`: a field whose edge says something of its value.
+pub(crate) fn boxed_edged(
+    id: impl Into<ElementId>,
+    field: impl IntoElement,
+    edge: gpui_kit::Hsla,
+    cx: &App,
+) -> impl IntoElement {
     let p = palette(cx);
     div()
         .id(id)
@@ -145,7 +168,7 @@ pub(crate) fn boxed(
         .rounded(px(8.))
         .bg(p.field)
         .border_1()
-        .border_color(p.line2)
+        .border_color(edge)
         .flex()
         .items_center()
         .mono(12.5)
@@ -697,24 +720,28 @@ impl CommandsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new("command-removal", format!("Remove the command {name}?"))
-            .sentence(format!(
-                "Typing /{name} in a composer sends it as text from now on."
-            ))
-            .action("Remove command")
-            .open(self.confirming.is_some())
-            .on_confirm(move |_, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-            })
-            .on_cancel(move |_, cx| {
-                again
-                    .update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+        crate::dialogs::confirm(
+            "command-removal",
+            format!("Remove the command {name}?"),
+            self.confirming.is_some(),
+            cx,
+        )
+        .sentence(format!(
+            "Typing /{name} in a composer sends it as text from now on."
+        ))
+        .action("Remove command")
+        .on_confirm(move |_, cx| {
+            let name = name.clone();
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        })
+        .on_cancel(move |_, cx| {
+            again
+                .update(cx, |this, cx| {
+                    this.confirming = None;
+                    cx.notify();
+                })
+                .ok();
+        })
     }
 
     fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Modal {
@@ -725,9 +752,8 @@ impl CommandsSection {
             Form::Editing(Some(name)) => format!("Command /{name}"),
             _ => "New command".to_owned(),
         };
-        let modal = Modal::new("command-modal", title)
-            .open(open)
-            .on_close(move |_, cx| {
+        let modal =
+            crate::dialogs::modal("command-modal", title, open, cx).on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
         let error = problem_line("command-error", self.form_error.clone(), space::LG, cx);
@@ -789,7 +815,9 @@ impl CommandsSection {
                         .child(SharedString::from(format!("/{name}")))
                         .test_support()
                         .into_any_element(),
-                    None => boxed("command-name", Input::new(&fields.name), cx).into_any_element(),
+                    None => {
+                        boxed_short("command-name", Input::new(&fields.name), cx).into_any_element()
+                    }
                 };
                 let body = div()
                     .id("command-form")

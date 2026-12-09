@@ -87,7 +87,7 @@ fn forget_runs(daemon: &Daemon) {
             for id in with_runs {
                 let mut at = store.agent(&id)?;
                 while let Some(agent) = at {
-                    match &agent.parent {
+                    match agent.parent_here() {
                         Some(parent) => at = store.agent(parent)?,
                         None => {
                             if agent.state.is_final() && !tree::keeps_session(&agent) {
@@ -215,6 +215,10 @@ fn children_status(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, n
 #[serde(deny_unknown_fields)]
 struct Advance {
     ms: u64,
+    /// `test.hold` only: the store held by a thread of its own, as an agent's holds it, the
+    /// runtime left free: the request answers once the thread holds it.
+    #[serde(default)]
+    aside: bool,
 }
 
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
@@ -227,6 +231,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
     {
         let asked: Advance = serde_json::from_value(params)?;
+        if asked.aside {
+            let (held, holding) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                daemon.hold_store_then(Duration::from_millis(asked.ms), held)
+            });
+            let _ = holding.await;
+            return Ok(json!({}));
+        }
         // Said before it holds, with no await between: once a test reads it, the runtime runs
         // nothing else, not even an accept.
         eprintln!("flottille daemon: test.hold: the runtime is held");

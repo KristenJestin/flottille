@@ -2,7 +2,7 @@
 //! page's header, a dialog with one labelled field. The daemon names it (`agent.rename`), its
 //! agent can no longer change it, and the result is a toast.
 
-use gpui_design_system::{Button, Field, Modal, space};
+use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -23,6 +23,8 @@ pub struct RenameSession {
     /// taken as it opened (#1271).
     session: Option<String>,
     asks: Option<crate::actions::Actions>,
+    /// The words the field opened with: saved unchanged, they name nothing (#1661).
+    held: String,
     field: Entity<InputState>,
     error: Option<SharedString>,
     _subscription: Subscription,
@@ -44,6 +46,7 @@ impl RenameSession {
             shell,
             session: None,
             asks: None,
+            held: String::new(),
             field,
             error: None,
             _subscription: subscription,
@@ -69,6 +72,7 @@ impl RenameSession {
     ) {
         self.session = Some(session.to_owned());
         self.asks = asks;
+        self.held = title.trim().to_owned();
         self.error = None;
         self.field
             .update(cx, |field, cx| field.set_value(title, window, cx));
@@ -92,6 +96,11 @@ impl RenameSession {
             cx.notify();
             return;
         }
+        // The words it showed, left as they were, are not the user's title.
+        if title == self.held {
+            self.close(cx);
+            return;
+        }
         match &self.asks {
             Some(asks) => asks.send(Command::Rename { session, title }),
             None => perform_later(&self.shell, Command::Rename { session, title }, cx),
@@ -103,8 +112,7 @@ impl RenameSession {
 impl Render for RenameSession {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        Modal::new(RENAME, "Rename the session")
-            .open(self.session.is_some())
+        crate::dialogs::modal(RENAME, "Rename the session", self.session.is_some(), cx)
             .sentence("Your title stays: the session's agent no longer changes it.")
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();

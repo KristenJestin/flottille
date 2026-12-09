@@ -186,7 +186,8 @@ fn the_project_s_commit_checks_are_listed_proposed_and_saved(cx: &mut TestAppCon
     let [msg_row, msg_add, _] = ids("msg-lint --edit {message_file}", cx);
     let [_, left_add, left_said] = ids("pre-fail && echo done", cx);
 
-    // Each repository, named, with its two labelled fields; nothing to save at rest.
+    // Each repository, named, with its two labelled rows and their Edit; nothing to save at rest,
+    // and no field typed on the page.
     cx.update(|window, _| {
         assert!(window.find("commit-checks-desk-sentence").visible());
         for path in ["api", "web"] {
@@ -218,7 +219,31 @@ fn the_project_s_commit_checks_are_listed_proposed_and_saved(cx: &mut TestAppCon
                     .is_none(),
                 "no Save at rest"
             );
+            assert!(
+                window
+                    .try_find(ElementId::from(format!(
+                        "commit-checks-pre-commit-text-desk-{path}"
+                    )))
+                    .is_none(),
+                "no field on the page"
+            );
         }
+        // api's hooks propose lines: the page says how many, web's none.
+        assert_eq!(
+            window.find("commit-checks-proposed-desk-api").label(),
+            Some("Its hooks hold 2 lines you can add: Edit to see them.")
+        );
+        assert!(window.try_find("commit-checks-proposed-desk-web").is_none());
+    });
+
+    // Edit opens api's dialog: its fields, and what its hooks propose.
+    cx.update(|window, cx| window.click("commit-checks-pre-commit-edit-desk-api", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("commit-checks-dialog-desk-title").label(),
+            Some("Commit checks of api")
+        );
         // What api's hooks propose, from their file; the line with shell syntax said, no Add.
         assert_eq!(
             window.find(ElementId::from(pre_row.clone())).label(),
@@ -286,9 +311,26 @@ fn the_project_s_commit_checks_are_listed_proposed_and_saved(cx: &mut TestAppCon
     });
     assert!(toasts(&shell, cx).contains(&"Commit checks of api saved".to_owned()));
     settle(cx);
+    // Saved, the dialog closed, and the page says the lines; none is proposed any more.
+    assert_eq!(
+        checks.read_with(cx, |c, _| c.editing().map(str::to_owned)),
+        None
+    );
     cx.update(|window, _| {
         assert!(window.try_find("commit-checks-save-desk-api").is_none());
-        // Saved, they are no longer proposed; the line left out stays said.
+        assert_eq!(
+            window
+                .find("commit-checks-pre-commit-value-desk-api")
+                .label(),
+            Some("pre-lint --staged")
+        );
+        assert!(window.try_find("commit-checks-proposed-desk-api").is_none());
+    });
+    // In the dialog, the line left out stays said.
+    settle(cx);
+    cx.update(|window, cx| window.click("commit-checks-pre-commit-edit-desk-api", cx));
+    settle(cx);
+    cx.update(|window, _| {
         assert!(window.try_find(ElementId::from(msg_row.clone())).is_none());
         assert!(window.find(ElementId::from(left_said.clone())).visible());
     });
@@ -296,8 +338,8 @@ fn the_project_s_commit_checks_are_listed_proposed_and_saved(cx: &mut TestAppCon
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
-/// What the hooks propose is a block of its own, which holds the space above it (#884): it sits
-/// where the gap of the repository's column put it, under the Save slot.
+/// What the hooks propose is a block of its own, which holds the space above it (#884): in the
+/// repository's dialog, it sits that space under the commit-msg field.
 #[gpui_kit::test]
 fn what_the_hooks_propose_sits_where_the_gap_put_it(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
@@ -305,16 +347,19 @@ fn what_the_hooks_propose_sits_where_the_gap_put_it(cx: &mut TestAppContext) {
     desk(&user);
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     open(&shell, cx);
+    cx.update(|window, cx| window.click("commit-checks-pre-commit-edit-desk-api", cx));
+    settle(cx);
 
-    let (repository, proposals) = cx.update(|window, _| {
+    let (hint, proposals) = cx.update(|window, _| {
         (
-            window.find("commit-checks-repository-desk-api").bounds(),
+            window
+                .find("commit-checks-commit-msg-input-field-desk-api-hint")
+                .bounds(),
             window.find("commit-checks-proposals-desk-api").bounds(),
         )
     });
-    let under = f32::from(proposals.top() - repository.top());
-    // Measured on `origin/dev`.
-    assert_eq!(under, 278.0);
+    let under = f32::from(proposals.top() - hint.bottom());
+    assert_eq!(under, f32::from(gpui_design_system::space::MD));
 }
 
 #[gpui_kit::test]
@@ -326,6 +371,8 @@ fn a_refused_pre_commit_line_is_said_under_the_pre_commit_field(cx: &mut TestApp
     let (_, checks) = open(&shell, cx);
 
     // A line with shell syntax is refused under its own field, and nothing is written.
+    cx.update(|window, cx| window.click("commit-checks-pre-commit-edit-desk-web", cx));
+    settle(cx);
     let field = checks
         .read_with(cx, |c, _| c.field("web", "pre-commit"))
         .unwrap();
@@ -341,14 +388,14 @@ fn a_refused_pre_commit_line_is_said_under_the_pre_commit_field(cx: &mut TestApp
     });
     settle(cx);
     cx.update(|window, _| {
-        let error = window.find("commit-checks-pre-commit-field-desk-web-error");
+        let error = window.find("commit-checks-pre-commit-input-field-desk-web-error");
         assert!(error.visible());
         let said = error.label().unwrap();
         assert!(said.contains("the pre-commit check"), "{said}");
         assert!(said.contains("nothing was saved"), "{said}");
         assert!(
             window
-                .try_find("commit-checks-commit-msg-field-desk-web-error")
+                .try_find("commit-checks-commit-msg-input-field-desk-web-error")
                 .is_none_or(|error| !error.visible())
         );
     });

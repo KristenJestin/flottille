@@ -1,0 +1,31 @@
+---
+import Label from './ui/Label.astro';
+import Section from './ui/Section.astro';
+import { content, type Locale } from '@/data/content';
+import { forges, providers } from '@/data/product';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = content[locale].strip;
+---
+
+<Section id="agents" size="band" container="flex flex-col gap-8 lg:flex-row lg:items-center lg:gap-14">
+  <p class="max-w-sm shrink-0 text-sm leading-relaxed text-muted-foreground">
+    {copy.before} <span class="text-foreground">{copy.emphasis}</span> {copy.after}
+  </p>
+
+  <div class="flex min-w-0 flex-1 flex-col gap-5">
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-3">
+      {providers.map((provider) => <span class="text-lead font-medium tracking-tight">{provider}</span>)}
+    </div>
+    <div class="rule-fade"></div>
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <Label>{copy.forgesLabel}</Label>
+      {forges.map((forge) => <span class="font-mono text-compact text-muted-foreground">{forge}</span>)}
+      <span class="font-mono text-2xs text-faint">{copy.forgesNote}</span>
+    </div>
+  </div>
+</Section>

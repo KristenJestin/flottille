@@ -1,0 +1,264 @@
+//! What the window shows of the browsers the agents drive (#1691, `docs/extensions.md`, "The
+//! browser in the window"): one card per browser of a connection that is open, with its page's
+//! title and address, whether it is shown or headless, and a small picture of it. The daemon takes
+//! the picture itself, through the server it already drives (`client::looked`), never through
+//! any port of the browser's (it has none). The cards live in memory: a browser that
+//! closes takes its card with it, and a daemon that starts has none.
+//!
+//! A card belongs to the sessions whose agents used the browser: a session's rail lists its own
+//! (`connection.browsers {tree}`), and each root's summary says how many (`tree::summary`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use crate::daemon::Daemon;
+use crate::place::Place;
+
+/// The width of a card's picture, in pixels: light enough to cross the link after every action
+/// (a JPEG of about 19 KB, `docs/extensions.md`).
+pub const WIDTH: u32 = 480;
+/// The JPEG quality of a card's picture.
+const QUALITY: u8 = 70;
+
+/// One browser open, as the window shows it.
+#[derive(Clone, Debug, Default)]
+pub struct Card {
+    /// The browser of the connection it is: `default`, its first, or a session an agent named
+    /// (`adapters::session_of`).
+    pub session: String,
+    pub title: String,
+    pub url: String,
+    /// Whether its window is on the screen (`headed`), else headless; `None` for a session of
+    /// its own, whose mode the server does not know and which it cannot switch.
+    pub shown: Option<bool>,
+    /// Its picture, a JPEG, base64; none until the first is taken (a session of its own has
+    /// none: the daemon drives the server's alone).
+    pub picture: Option<String>,
+    pub size: Option<(u32, u32)>,
+    /// When its picture last changed, and after what (`after open`).
+    pub changed_at: Option<u64>,
+    pub why: Option<String>,
+    /// The agents that used it, and their roots: the sessions it belongs to.
+    pub agents: BTreeSet<String>,
+    pub roots: BTreeSet<String>,
+    /// Where its last agent worked: what masks its title and its address.
+    pub place: Option<Place>,
+    /// What the last switch between shown and headless did not carry across, said in the view.
+    pub lost: Option<String>,
+    /// Its opening was said (`connection.browser` with `listed`).
+    announced: bool,
+}
+
+impl Card {
+    pub fn json(&self, name: &str) -> Value {
+        json!({
+            "name": name,
+            "session": self.session,
+            "title": self.title,
+            "url": self.url,
+            "shown": self.shown,
+            "picture": self.picture,
+            "width": self.size.map(|(width, _)| width),
+            "height": self.size.map(|(_, height)| height),
+            "changed_at": self.changed_at,
+            "why": self.why,
+            "lost": self.lost,
+            "agents": self.agents,
+            "roots": self.roots,
+        })
+    }
+}
+
+/// The cards of every connection, by connection and session.
+#[derive(Default)]
+pub struct Views {
+    cards: Mutex<BTreeMap<String, BTreeMap<String, Card>>>,
+}
+
+impl Views {
+    /// The card of `session` of the connection `name`, as `change` leaves it, made if there was
+    /// none; whether anything the window shows changed.
+    pub fn change(&self, name: &str, session: &str, change: impl FnOnce(&mut Card)) -> bool {
+        let mut cards = self.cards.lock().unwrap();
+        let of = cards.entry(name.to_owned()).or_default();
+        // A card that was just made is a change: it unfolds in the window.
+        let made = !of.contains_key(session);
+        let card = of.entry(session.to_owned()).or_insert_with(|| Card {
+            session: session.to_owned(),
+            ..Card::default()
+        });
+        let before = card.json(name);
+        change(card);
+        made || before != card.json(name)
+    }
+
+    /// Marks the card said open: whether it was not yet.
+    fn announce(&self, name: &str, session: &str) -> bool {
+        let mut cards = self.cards.lock().unwrap();
+        let Some(card) = cards.get_mut(name).and_then(|cards| cards.get_mut(session)) else {
+            return false;
+        };
+        !std::mem::replace(&mut card.announced, true)
+    }
+
+    pub fn card(&self, name: &str, session: &str) -> Option<Card> {
+        self.cards.lock().unwrap().get(name)?.get(session).cloned()
+    }
+
+    /// Every card, by connection.
+    pub fn all(&self) -> Vec<(String, Card)> {
+        let cards = self.cards.lock().unwrap();
+        cards
+            .iter()
+            .flat_map(|(name, cards)| cards.values().map(|card| (name.clone(), card.clone())))
+            .collect()
+    }
+
+    /// The card of `session` of the connection `name`, removed: that browser closed.
+    pub fn removed(&self, name: &str, session: &str) -> Option<Card> {
+        let mut cards = self.cards.lock().unwrap();
+        let of = cards.get_mut(name)?;
+        let card = of.remove(session);
+        if of.is_empty() {
+            cards.remove(name);
+        }
+        card
+    }
+
+    /// Every card of the connection `name`, removed: its browser closed.
+    pub fn closed(&self, name: &str) -> Vec<Card> {
+        self.cards
+            .lock()
+            .unwrap()
+            .remove(name)
+            .map(|cards| cards.into_values().collect())
+            .unwrap_or_default()
+    }
+
+    /// How many browsers are open for the session of the root `root`.
+    pub fn count_of(&self, root: &str) -> usize {
+        let cards = self.cards.lock().unwrap();
+        cards
+            .values()
+            .flat_map(|cards| cards.values())
+            .filter(|card| card.roots.contains(root))
+            .count()
+    }
+}
+
+/// `connection.browser`: a card of the connection `name` opened, changed or closed (`open`), for
+/// the sessions of its roots; `listed` when it opened or closed, which changes how many a
+/// session's row counts.
+pub fn changed(daemon: &Daemon, name: &str, card: &Card, open: bool) {
+    let listed = !open
+        || daemon
+            .extensions
+            .connections
+            .views
+            .announce(name, &card.session);
+    // An agent of it, as every event of a session names one: the ghost another machine keeps of
+    // its session sends its view again, the count on its row with it.
+    let agent = card.agents.iter().next();
+    let data = json!({"agent": agent, "name": name, "session": card.session, "open": open,
+        "shown": card.shown, "listed": listed, "roots": card.roots, "agents": card.agents});
+    if let Err(error) = daemon.emit("connection.browser", data) {
+        eprintln!("flottille daemon: connection {name}: {error}");
+    }
+}
+
+/// Every card of the connection `name` gone with its browser, each said.
+pub fn all_closed(daemon: &Daemon, name: &str) {
+    for card in daemon.extensions.connections.views.closed(name) {
+        changed(daemon, name, &card, false);
+    }
+}
+
+/// A screenshot (`bytes`, any type the `image` crate reads) made a card's picture: [`WIDTH`]
+/// pixels wide at most, never enlarged, a JPEG in base64, and its size.
+pub fn thumbnail(bytes: &[u8]) -> Option<(String, (u32, u32))> {
+    use base64::Engine as _;
+    let (jpeg, size) = flottille_core::images::small_jpeg(bytes, WIDTH, QUALITY)?;
+    Some((base64::engine::general_purpose::STANDARD.encode(jpeg), size))
+}
+
+/// `connection.browsers {tree?}`: the cards open, those of the session of the root `tree` alone
+/// when it is given.
+pub fn list(daemon: &Daemon, params: &Value) -> Value {
+    let tree = params["tree"].as_str();
+    let browsers: Vec<Value> = daemon
+        .extensions
+        .connections
+        .views
+        .all()
+        .into_iter()
+        .filter(|(_, card)| tree.is_none_or(|root| card.roots.contains(root)))
+        .map(|(name, card)| card.json(&name))
+        .collect();
+    json!({"browsers": browsers})
+}
+
+/// What a switch between shown and headless says it did not carry across: what the page held in
+/// itself, and, when the visit's own state could not be saved, that too.
+pub fn lost(carried: bool) -> String {
+    match carried {
+        true => "Switching started the browser again: a form not sent and the page's history \
+                 did not come across; the sign-ins and this visit's session did."
+            .to_owned(),
+        false => "Switching started the browser again: a form not sent, the page's history and \
+                  this visit's session did not come across; the sign-ins did."
+            .to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 30, 30]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_large_screenshot_becomes_a_small_jpeg_of_its_aspect() {
+        let (picture, size) = thumbnail(&png(1280, 720)).unwrap();
+        assert_eq!(size, (WIDTH, 270));
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(picture)
+            .unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "a JPEG");
+    }
+
+    #[test]
+    fn a_small_screenshot_is_never_enlarged() {
+        assert_eq!(thumbnail(&png(2, 1)).unwrap().1, (2, 1));
+        assert!(thumbnail(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_card_belongs_to_the_sessions_of_its_roots() {
+        let views = Views::default();
+        assert!(views.change("browser", "default", |card| {
+            card.roots.insert("root-1".into());
+        }));
+        assert!(!views.change("browser", "default", |_| {}));
+        assert_eq!(views.count_of("root-1"), 1);
+        assert_eq!(views.count_of("root-2"), 0);
+        views.change("browser", "work", |card| {
+            card.roots.insert("root-1".into());
+        });
+        assert_eq!(views.count_of("root-1"), 2);
+        // A card that closed leaves; the other stays until its browser closes.
+        assert!(views.removed("browser", "work").is_some());
+        assert_eq!(views.count_of("root-1"), 1);
+        assert_eq!(views.closed("browser").len(), 1);
+        assert_eq!(views.count_of("root-1"), 0);
+    }
+}

@@ -1178,7 +1178,7 @@ async fn control(inner: Arc<Inner>, mut session: Session) {
             Pushed::Notice { from, notice } => {
                 tokio::spawn(inner.clone().noticed(from, notice));
             }
-            Pushed::Presence(_) | Pushed::Facts(_) => {}
+            Pushed::Presence(_) | Pushed::Facts(_) | Pushed::Shared(_) => {}
         }
     }
     let why = session.ended();

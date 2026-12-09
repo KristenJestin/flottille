@@ -1,9 +1,15 @@
 # The command line
 
 `flottille` is a client of the daemon's socket (`docs/protocol.md`): every command asks the daemon
-what it needs, and starts it in the background when nobody listens. Nothing here reads Flottille's
-database. A desktop shell, a status bar or a script integrates Flottille through these commands,
-and an agent running outside Flottille drives it through [`flottille mcp`](#the-pilot-door).
+what it needs, and starts it in the background when nobody listens. It waits 10 seconds for the
+daemon to listen, and as long as the daemon migrates its store first (the first start after an
+update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
+the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
+error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
+Past the 5 minutes the command says the update of the store took too long, and where the daemon's
+log is. Nothing here reads Flottille's database. A desktop shell, a status bar or a script
+integrates Flottille through these commands, and an agent running outside Flottille drives it
+through [`flottille mcp`](#the-pilot-door).
 
 - **`--json`**: the commands that take it print the daemon's answer as one JSON object (the shape
   is the method's, in `docs/protocol.md`), and nothing else, on the standard output. Without it
@@ -17,7 +23,7 @@ and an agent running outside Flottille drives it through [`flottille mcp`](#the-
   back as if that machine's daemon were here. A path typed is that machine's
   (`flottille --machine server project add ~/code/app`). A machine that is off is refused at once,
   `flottille: server is offline since 22:14`; nothing is kept for it. `flottille daemon`,
-  `window`, `update`, `mcp`, `bridge`, `remote`, `doctor`, `vault provide`, `read-page` and `browser-network` are this
+  `window`, `update`, `mcp`, `bridge`, `remote`, `doctor` and `read-page` are this
   machine's own and refuse the flag; they ignore the variable, which a shell may have exported for
   the commands it aims, and the daemon a command starts never reads it. `vault share` is this
   machine's too, and takes the flag as the machine the entry is shared with.
@@ -26,7 +32,7 @@ and an agent running outside Flottille drives it through [`flottille mcp`](#the-
   The examples below write `flottille`.
 - The examples below use invented projects and paths.
 - **Each command has its place in the window**, except the few a script alone has a use for
-  (`daemon`, `watch`, `agent run`, `vault provide`, `window`, `bridge`, `read-page`, `browser-network`, `mcp`): the
+  (`daemon`, `watch`, `agent run`, `window`, `bridge`, `read-page`, `mcp`): the
   screen, dialog or menu entry that calls the same daemon method. The table is
   `crates/flottille/tests/window_parity.rs`, and the test `every_cli_command_has_its_place_in_the_window`
   refuses a command heading of this file that is in neither list.
@@ -122,17 +128,28 @@ trackers use only (`gh`, `bkt`, `acli`; `docs/forges.md`, "The programs it needs
 not, its version and whether it is signed in. A missing one or one signed out is a warning that
 says what to do (the installation page, and a command where one fits most systems; the sign-in
 command), never a failure, and `ready` stays the providers'. `--json` adds `"forges_and_trackers":
-[{"program", "host", "found", "path", "version", "signed_in", "install", "sign_in", "problem",
-"used_by", "warning"}]`, a state of `project.programs` (`docs/protocol.md`) with the repositories
-and trackers that use it (`"shop: api"`, `"shop: tracker"`) and its `warning` (`null` when
-nothing is wrong), the warnings also being in `"warnings"`.
+[{"program", "host", "found", "path", "version", "signed_in", "account", "scopes",
+"missing_scopes", "install", "sign_in", "problem", "used_by", "warning"}]`, a state of
+`project.programs` (`docs/protocol.md`) with the repositories and trackers that use it (`"shop:
+api"`, `"shop: tracker"`) and its `warning` (`null` when nothing is wrong), the warnings also being
+in `"warnings"`. For `gh`, `account` is the account it is signed in with, masked to its first
+letter (`o***`), `scopes` the scopes its token lists (`null` when it lists none: a fine-grained
+token, whose scopes are then not known), and `missing_scopes` those a push of the registered
+projects needs and it lacks: `repo`, and `workflow` for a repository that has `.github/workflows/`.
+A missing scope is a warning, never a failure, saying whose `gh` it is and what to run there
+(`gh on server (user flottille) lacks the workflow scope: run `gh auth refresh -s workflow`
+there`): the sign-in of a machine is that machine's and its user's. `workflow` is asked for only
+of a repository pushed over HTTPS: GitHub checks it of a token, and an SSH push has none. For a
+host other than `github.com` the command names it (`gh auth refresh -h <host> -s workflow`).
+Doctor reports the `gh` of **the user who runs it**: a daemon that runs as another user (a
+server's system user) has its own `gh` and its own sign-in, which the project's Settings, Forge
+row, shows.
 
 The sandbox's state is the daemon's, asked of it; doctor starts no daemon (one that will not start
 is what it may be run to find out about). `--json` adds `"sandbox"`, as `daemon.status` gives it
 (`docs/protocol.md`), and each gap it says (no private mount namespace, or a probe of it that
-concluded nothing, the SSH agent lent to no push and why, with how to fix it, a connection's
-browser that cannot run in a network of its own and what to install) is a warning; `"browser_network"`
-says whether it can (`docs/vault.md`, "The browser's network"). With no daemon running, doctor's own process probes what one would find, and
+concluded nothing, the SSH agent lent to no push and why, with how to fix it) is a warning. With
+no daemon running, doctor's own process probes what one would find, and
 `"sandbox"` says so: `"probed": "no daemon running: probed by doctor"`.
 
 ```
@@ -142,7 +159,7 @@ ok   Claude login: ~/.claude/.credentials.json
 Claude agents can run.
 OpenCode agents cannot run: opencode is not enabled (`enabled = true` under [opencode] in providers.toml enables it)
 Forges and trackers:
-ok   gh: 2.60.0 (/usr/bin/gh), signed in to github.com
+ok   gh: 2.60.0 (/usr/bin/gh), signed in to github.com as o***
 warn acli is not on PATH, and example.atlassian.net (shop: tracker) needs it: install it from https://developer.atlassian.com/cloud/acli/guides/install-acli/; the rest of Flottille works without it
 warn claude is 2.1.300, and this Flottille was checked against 2.1.295: its stream-json mode may have changed
 ```
@@ -235,12 +252,14 @@ Turns it off: nothing more is written. The log stays where it is.
 ### `flottille developer reports [--json] [--export]`
 
 The findings agents filed about Flottille itself, with their occurrences (`docs/developer.md`, "The
-findings"): the open ones first, one block each. `--json` prints the export, `{"findings": [...]}`
-(`developer.reports`); `--export` writes it to `findings.json` in the state folder and says where.
+findings"): by kind, bugs first, then frictions, then ideas, the open ones of a kind first, one
+block each. `--json` prints the export, `{"findings": [...]}`
+(`developer.reports`, every finding); `--export` writes the open ones to `findings.json` in the
+state folder (`developer.reports_export`) and says where.
 
 ```
 $ flottille developer reports
-#1 Tickets list answers empty — 2 occurrences, open
+#1 bug: Tickets list answers empty — 2 occurrences, open
   expected: the open tickets
   - 3f2a called tickets {"action": "list"}: an empty answer with no error
 ```
@@ -250,10 +269,32 @@ $ flottille developer reports
 Marks a finding filed, with the address of its issue: it leaves the findings agents search, and the
 list says where it went.
 
+### `flottille timings [--since <duration>] [--json]`
+
+Where the time goes, from the timings Developer mode records (`docs/developer.md`, "Timings"): the
+slowest actions of the window to their first frame and the slowest methods of the daemon (count,
+p50, p95, max), the waits for the store's lock and the time in the store, and the sentence that
+says where the time goes. `--since` keeps what was recorded in the last while (`90s`, `10m`, `2h`,
+`1d`). `--json` prints `developer.timings`' answer. The same summary is under the switch in
+Settings, with **Copy summary**. Nothing of it is a text of the user's: it is made to be sent back.
+
+```
+$ flottille timings --since 10m
+41 lines of timings.
+72 % of the wait to open a session is `agent.tree` waiting for the lock.
+Slowest actions, to their first frame:
+  session: 2 × p50 1000.0 ms · p95 1000.0 ms · max 1000.0 ms
+Slowest methods, by their time in all:
+  agent.tree: 2 × p50 800.0 ms · p95 800.0 ms · max 800.0 ms · lock 1440.0 ms · store 30.0 ms · machines 0.0 ms · forges 0.0 ms
+The lock: waited 1440.0 ms, held 100.0 ms. The store: 90.0 ms over 12 accesses.
+The file: ~/.local/state/flottille/timings.jsonl
+```
+
 ### `flottille update`
 
 Replaces Flottille with the latest build of a channel (`docs/releases.md`): the one published
-last, not the highest version. `--channel stable`, `beta` or `alpha` moves to that channel, and with
+last, not the highest version (the beta channel's is the highest version of its latest beta and
+the latest stable release, which it takes while staying on the beta channel). `--channel stable`, `beta` or `alpha` moves to that channel, and with
 `--channel alpha`, `--branch <name>` names the branch (by default the one last chosen, else the
 one this build came from); the channel last chosen is remembered, so a plain `flottille update`
 stays on it (by default the channel this build is on; a local build takes stable). `--channel`
@@ -263,15 +304,22 @@ by default).
 `--version <X.Y.Z[-pre]>` installs that release exactly, of any channel (not with `--channel`
 or `--branch`), and is refused with the nearest published versions when it does not exist. The
 archive's SHA-256 sum is checked before anything is replaced. It refuses while the daemon runs:
-stop it first with `flottille daemon stop`. The same version is not installed again and an older
-one is refused, unless `--force`, which says that the store is not migrated down.
-`flottille --version` says the channel installed. It also writes the launcher entry and the icon
-again when they changed, and points the entry at the binary it ran from (`docs/releases.md`, "The
-launcher entry").
+stop it first with `flottille daemon stop`. When one holds its lock once the build is downloaded
+(an open window starts Flottille again), the build is staged instead, as with `--stage`. The same
+version is not installed again and an older one is refused, unless `--force`, which says that the
+store is not migrated down. `flottille --version` says the channel installed. It also writes the
+launcher entry and the icon again when they changed, and points the entry at the binary it ran from
+(`docs/releases.md`, "The launcher entry").
 `--stage` downloads the same build and stages it beside the binary instead, while Flottille
 runs: nothing that runs is touched, and the daemon's next start applies it (`docs/releases.md`,
 "Updating"); it stages only a build newer than this one. A plain `flottille update` while a build
 is staged installs the channel's latest and removes the staged one.
+`--when-idle` stages it as `--stage` does and asks the daemon, when it runs, to restart and apply it
+once idle (no agent's turn, no run an agent started, no setup step, no download), this once, as
+the window's **Restart when idle**. `--auto install|check|never` writes what the daemon does of
+updates by itself, the choice of Settings, General, Version: `install` downloads each new build as
+soon as it is seen and installs it once idle, `check` (the default) checks and leaves the rest to
+you, `never` makes no request (`updates.toml`'s `check`: `install`, `automatically`, `never`).
 
 ```
 $ flottille update --channel beta
@@ -284,11 +332,16 @@ $ flottille update --channel alpha --branch feat/specs
 ~/.local/bin/flottille is now 0.3.1-alpha.feat-specs.4.
 $ flottille update --stage
 0.3.1-alpha.feat-specs.5 is staged beside ~/.local/bin/flottille: applied at the next start of the daemon.
+$ flottille update --when-idle
+0.3.1-alpha.feat-specs.6 is staged beside ~/.local/bin/flottille: applied at the next start of the daemon.
+Flottille restarts to apply it once no agent works.
+$ flottille update --auto install
+Flottille installs its updates by itself once no agent works.
 ```
 
 ### `flottille changes [--since <version>] [--json]`
 
-What changed since the version you last ran, the list the window's **What's new** page shows
+What changed since the version you last ran, the list the window's **What's new** dialog shows
 (`docs/releases.md`, "What's new"): what you can do now, in a sentence each, as the release notes
 say it, grouped by area (the **Highlights** of a release when it has some, then Remote, Window,
 Agents, Tools, Projects, Other, the fixes under **Fixed**), each note once and with its pull
@@ -726,6 +779,35 @@ shop  /work/shop  1
 project whose file is gone but whose sessions or workspaces are still there is listed under the
 table, with how many it holds: `flottille project remove <name>` removes them.
 
+`--hidden` lists the projects this machine's window hides instead, one a line (`project.hidden`;
+`--json` prints `{"hidden": [<name>]}`), or says `No project is hidden on this machine.`
+
+### `flottille project hide <name>`
+
+Hides a project on this machine: its row and its sessions leave this machine's window, and it is
+no longer offered where a project is chosen. Nothing else changes: the project stays registered
+where it is, its sessions keep running, nothing is sent to the machine that has it, and another
+machine's window still shows it. A session of a hidden project that needs you is still in the
+notifications and rings as it would. It works on any project, this machine's own included: the
+name is not looked up, so a project of another machine is hidden by the name its row has. Hiding
+twice is hiding once. `--json` prints `project.hide`'s answer, `{"hidden": [<name>]}`.
+
+```
+$ flottille project hide shop
+Hid shop on this machine.
+```
+
+### `flottille project unhide <name>`
+
+Shows a project hidden on this machine again (`project.unhide`; it is `unhide` and not `show`,
+which already prints a project's configuration). In the window it is the Show of Settings,
+General, Hidden projects.
+
+```
+$ flottille project unhide shop
+Showing shop again on this machine.
+```
+
 ### `flottille project show <name>`
 
 One project's configuration, every default filled in. `--json` prints the project.
@@ -956,17 +1038,6 @@ $ flottille vault share jira --machine server
 Shared jira with server: its keyring holds it now.
 ```
 
-### `flottille vault provide <socket>`
-
-Not a command for the user: the credential plugin agent-browser starts during a `login` of its
-connection's adapter (`docs/extensions.md`, "Adapters"), named in the configuration Flottille
-writes for it. It reads one `agent-browser.plugin.v1` request on its standard input, asks the
-daemon's login that runs, at `<socket>`, with the one-time token of that run (the file
-`vault.token` beside the socket, in the connection's vault folder under the runtime folder,
-out of every run's reach), and writes the answer on its standard output; why it failed is
-also written beside the socket, in `vault.why`, for the login to say. Without that token, it is
-refused before anything is asked. Hidden from `--help`.
-
 ## Workspaces
 
 A workspace is one git worktree per repository, on one branch, prepared by the project's setup
@@ -1184,7 +1255,7 @@ Sent to agent bd7ed8152969: it plays after the turn that runs, if one does.
 Read what follows with `flottille agent read bd7ed8152969 --after 21`.
 
 $ flottille agent send 1eb211e2dbf2 "Do it differently."
-flottille: agent 1eb211e2dbf2 is a child of agent bd7ed8152969: only its parent writes to it; the user writes to and stops its root, agent bd7ed8152969
+flottille: agent 1eb211e2dbf2 is a child of agent bd7ed8152969: only its parent writes to it; the user writes to its root, agent bd7ed8152969
 ```
 
 **`--follow` (`-f`)** sends, then prints the reply as it streams until the turn ends, exactly as
@@ -1447,7 +1518,8 @@ model, and state. Every
 agent, ended ones and children included, oldest first: a plain listing of the daemon's
 `agent.list`. (The pilot door's `agents_list` and `agent_status` page through the root agents,
 newest first, with `agent.trees`; the command line has no equivalent, it reads `agent list` or
-`agent tree <agent>`.) `--json` prints `agent.list`: `{"agents": [...]}`.
+`agent tree <agent>`.) `--json` prints `agent.list`: `{"agents": [...]}`, each with its
+`subject`, what the session is about (`docs/protocol.md`).
 
 ```
 $ flottille agent list
@@ -1637,6 +1709,34 @@ Quiet hours: 22:00–08:00 on mon, tue, wed, thu, fri, sat, sun
 Do not disturb: off
 ```
 
+### `flottille usage [--project <P>] [--since <D>] [--by <B>] [--json]`
+
+What the agents of this machine used, in weighted tokens (`docs/usage.md`), what a merged task
+cost: the tasks merged, failed and in progress, and the cost of the finished ones over the number
+merged, and what a review cost: how many, one on average, its agents and efforts, and its share of
+a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
+last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
+default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
+`session`, `review`, `judge`, `compaction`, `routine`, `spec`) or `session` (the 20 costliest,
+the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
+by the second. `--json` prints `usage.stats` (`docs/protocol.md`). The window's **Usage** tab of
+Settings shows the same.
+
+```
+$ flottille usage --since 7d --by purpose,effort
+Usage of every project, 2026-11-25 to 2026-12-02
+Weighted tokens: 1,204,310 (cache reads 41%)
+Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
+Reviews: 6, 98,120 each (4 agents each, at xhigh) · 39% of a merged task
+By purpose, effort:
+  judge  12,400
+    (none)  12,400
+  review  588,720 (cache reads 44%)
+    xhigh  588,720 (cache reads 44%)
+  session  603,190 (cache reads 40%)
+    high  603,190 (cache reads 40%)
+```
+
 ### `flottille runs list [project]`
 
 The commands running now, of a project or of all of them: the run, the agent that started it
@@ -1778,7 +1878,8 @@ The exception force-push is withdrawn: the rule stops agent ce034b165403 again.
 Opens the window, one more client of the daemon (`docs/design.md` §10): your projects, where their
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
-when the daemon goes away it connects again and catches up with the events it missed.
+when the daemon goes away it connects again and catches up with the events it missed. While the
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on
@@ -1851,12 +1952,6 @@ Not for you either: the program the daemon starts to read a page for the `web` t
 `--help`. It reads the page on its standard input and writes its text, title and links as JSON,
 under the limits of memory and time the daemon set, so that a page that blows it up never takes
 the daemon with it (`docs/tools.md`, "The web").
-
-### `flottille browser-network`
-
-Not for you either: the process the daemon starts in a network namespace it makes for a
-connection's browser, hidden from `--help`. It holds the namespace, which passt's `pasta` gives a
-way out, until the daemon ends it with the browser (`docs/vault.md`, "The browser's network").
 
 ### `flottille mcp`
 

@@ -24,13 +24,17 @@ use std::time::Duration;
 
 use flottille_link::{
     Action, Ask, Asker, Change, ControlError, Device, Facts, Hello, HubUrl, ListError, MachineKey,
-    MemberList, Members, PairCode, Paired, PresenceOf, Proposed, PublicKey, Pushed, Role, Session,
-    Tls,
+    MemberList, Members, Nonce, PairCode, Paired, PresenceOf, Proposed, PublicKey, Pushed, Request,
+    Role, Sealed, Session, Signature, Signed, Tls,
 };
 use serde_json::{Value, json};
 
 use crate::link::{Emit, Remote};
 
+/// What the session tells the daemon of the values of all machines this machine shared that the
+/// hub open now does not keep (`crate::all_settings::kept_here`): no event of the daemon's, its
+/// name no method's.
+pub const KEPT_HERE: &str = "kept-here";
 /// The machine's hub, as it pinned it.
 pub const HUB_FILE: &str = "hub.json";
 /// The longest a hub that cannot be reached waits before it is tried again.
@@ -81,6 +85,8 @@ pub struct Control {
     /// last input was (the daemon's clock, in milliseconds), told to the hub in each session.
     here: Mutex<Option<(bool, Option<u64>)>>,
     pairing: tokio::sync::Mutex<Option<Pairing>>,
+    /// The values of all machines as the hub last sent them in this session: none before it did.
+    hub_shared: Mutex<Option<Vec<Sealed>>>,
     emit: Emit,
 }
 
@@ -102,7 +108,211 @@ impl Control {
             presence: Mutex::new(Vec::new()),
             here: Mutex::new(None),
             pairing: tokio::sync::Mutex::new(None),
+            hub_shared: Mutex::new(None),
             emit,
+        }
+    }
+
+    /// The values of all machines this machine last checked (`crate::shared`), while it is a
+    /// member of the user's: none without a hub.
+    pub(crate) fn shared(&self) -> Option<crate::shared::Values> {
+        self.checked().ok()?;
+        Some(crate::shared::read(&self.folder))
+    }
+
+    /// The user's change of values of all machines made on this machine, checked already: kept,
+    /// then given to the hub now, or once a session to it is open again. Refused when a value
+    /// sealed would be larger than the hub keeps. Where it went: `sent` to a hub open now, whose
+    /// refusal is said later (`settings.share_refused`), `later` with none open, `old-hub` to a
+    /// hub of before the values of all machines, which keeps none, or of before one of these
+    /// values, which is never asked to keep it (so never refuses it). Beside it, the names of
+    /// those it does not keep: the caller keeps them as this machine's own, as decided here once.
+    pub(crate) fn share(&self, text: &str) -> Result<(&'static str, Vec<String>), String> {
+        let (_, members) = self.checked()?;
+        // A value the hub open now does not keep (one of a version before it) is no value of
+        // all machines: it stays this machine's own (`crate::all_settings`), never given.
+        let (changes, lacked): (Vec<_>, Vec<_>) = crate::shared::from_request(text, &members)?
+            .into_iter()
+            .partition(|(name, _)| self.keeps(name));
+        for (name, kept) in &changes {
+            let sealed = crate::shared::seal(name, kept, &self.key, &members)
+                .ok_or_else(|| format!("{name} cannot be sealed"))?;
+            fits(name, &sealed)?;
+        }
+        let changed = crate::shared::keep(&self.folder, changes);
+        let delivery = match self.asker.borrow().as_ref() {
+            None => "later",
+            Some(asker) if !asker.takes_shared() => "old-hub",
+            Some(_) if !lacked.is_empty() => "old-hub",
+            Some(_) => "sent",
+        };
+        self.give(&members, &changed, true);
+        Ok((delivery, lacked.into_iter().map(|(name, _)| name).collect()))
+    }
+
+    /// Why `share` would refuse the value `name` of `params` for its size, sealed for every
+    /// machine in a request of its own shaped as the user's device signs it: checked before a
+    /// change of several values shares any. Nothing to check without a hub (`share` refuses).
+    pub(crate) fn fits(&self, name: &str, params: &Value) -> Result<(), String> {
+        let Ok((_, members)) = self.checked() else {
+            return Ok(());
+        };
+        // A request of the same shape as the device's: a signature and a nonce are as long
+        // whoever makes them, and the names are as long as the longest a window gives. Nothing
+        // is signed: the daemon never holds the device key.
+        let long = "x".repeat(64);
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let request = Request {
+            id: long.clone(),
+            machine: long,
+            signed: Signed {
+                device: self.key.public(),
+                nonce: Nonce([0; 16]),
+                at,
+                method: crate::all_settings::SHARE.to_owned(),
+                params: params.to_string(),
+            },
+            sig: Signature([0; 64]),
+        };
+        let plain = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+        let sealed = Sealed::seal(
+            name,
+            request.signed.at,
+            &plain,
+            &crate::shared::machines(&members),
+            &self.key,
+        )
+        .map_err(|error| format!("{name} cannot be sealed: {error}"))?;
+        fits(name, &sealed)
+    }
+
+    /// Whether the value `name` may be given to the hub: one the hub open now keeps, or any while
+    /// none is open (the next session's hub decides), or while it keeps none at all (said
+    /// `old-hub`, and given once it does).
+    pub(crate) fn keeps(&self, name: &str) -> bool {
+        self.asker
+            .borrow()
+            .as_ref()
+            .is_none_or(|asker| !asker.takes_shared() || asker.keeps(name))
+    }
+
+    /// The values `names`, sealed for every machine of `members`, given to the hub while a session
+    /// to one that keeps them is open; otherwise the next session gives them (`took_shared`).
+    /// `said`: the user's own change, whose refusal by the hub is said to them.
+    fn give(&self, members: &Members, names: &[String], said: bool) {
+        let Some(asker) = self.asker.borrow().clone().filter(Asker::takes_shared) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let values = crate::shared::read(&self.folder);
+        for name in names.iter().filter(|name| asker.keeps(name)) {
+            let Some(sealed) = values
+                .get(name)
+                .and_then(|kept| crate::shared::seal(name, kept, &self.key, members))
+            else {
+                continue;
+            };
+            let asker = asker.clone();
+            let name = name.clone();
+            let emit = self.emit.clone();
+            runtime.spawn(async move {
+                // Whether the hub answered, and why it kept nothing.
+                let (answered, why) =
+                    match tokio::time::timeout(ASK_WAIT, asker.ask(Ask::Share { sealed })).await {
+                        Ok(Ok(())) => return,
+                        Ok(Err(ControlError::Refused { reason, .. })) => (true, reason),
+                        Ok(Err(error)) => (false, error.to_string()),
+                        Err(_) => (false, "the hub did not answer in time".to_owned()),
+                    };
+                eprintln!("flottille daemon: the hub did not keep {name}: {why}");
+                if said {
+                    emit(
+                        "settings.share_refused",
+                        json!({"name": name, "why": why, "answered": answered}),
+                    );
+                }
+            });
+        }
+    }
+
+    /// What the hub holds of the values of all machines, taken: what is newer is kept, said as
+    /// `settings.shared_changed` (and as each setting's own change, `crate::all_settings`), and
+    /// what the hub lacks is given to it. `hub` is none to look again at what
+    /// it last sent in this session, once the members changed.
+    fn took_shared(&self, hub: Option<Vec<Sealed>>, members: &Members) {
+        let hub = {
+            let mut kept = self.hub_shared.lock().unwrap();
+            if let Some(hub) = hub {
+                *kept = Some(hub);
+            }
+            match kept.clone() {
+                Some(hub) => hub,
+                None => return,
+            }
+        };
+        let (changed, again) = crate::shared::took(&self.folder, &hub, &self.key, members);
+        if !changed.is_empty() {
+            (self.emit)("settings.shared_changed", json!({"names": changed}));
+        }
+        self.lacked_by_hub(members);
+        self.give(members, &again, false);
+        self.unshare(crate::shared::void(&hub, &self.key, members));
+    }
+
+    /// The values this machine shared for all machines that the hub open now does not keep
+    /// (shared while the hub was out of reach, one of before them answering): never given, each is
+    /// handed to the daemon, which keeps it as this machine's own (`crate::all_settings::kept_here`)
+    /// and only then takes it out of the values of all machines (`taken_here`). A value another
+    /// machine shared is that machine's to keep: left as it is.
+    fn lacked_by_hub(&self, members: &Members) {
+        let Some(asker) = self.asker.borrow().clone().filter(Asker::takes_shared) else {
+            return;
+        };
+        let Some(here) = members.by_machine(&self.key.public()) else {
+            return;
+        };
+        let lacked: crate::shared::Values = crate::shared::read(&self.folder)
+            .into_iter()
+            .filter(|(name, kept)| !asker.keeps(name) && kept.request["machine"] == here.name)
+            .collect();
+        if !lacked.is_empty() {
+            (self.emit)(KEPT_HERE, json!({"values": lacked}));
+        }
+    }
+
+    /// Takes the values `kept` (each a name and the time of the change kept) out of the values of
+    /// all machines, once this machine kept them as its own: a newer change of one stays.
+    pub(crate) fn taken_here(&self, kept: &[(String, u64)]) {
+        crate::shared::take_out(&self.folder, |name, value| {
+            kept.iter()
+                .any(|(kept, at)| kept == name && *at == value.at)
+        });
+    }
+
+    /// The hub's copies `void` dropped, as this machine asks a hub that takes it: a hub of before
+    /// it keeps them, refused by every machine, until a newer value replaces them.
+    fn unshare(&self, void: Vec<(String, u64)>) {
+        let Some(asker) = self.asker.borrow().clone().filter(Asker::takes_unshare) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for (name, at) in void {
+            let asker = asker.clone();
+            runtime.spawn(async move {
+                let unshare = Ask::Unshare {
+                    name: name.clone(),
+                    at,
+                };
+                if let Ok(Err(error)) = tokio::time::timeout(ASK_WAIT, asker.ask(unshare)).await {
+                    eprintln!("flottille daemon: the hub did not drop {name}: {error}");
+                }
+            });
         }
     }
 
@@ -509,6 +719,19 @@ impl Control {
     }
 }
 
+/// Why the hub would not keep `sealed`, the value `name`: larger than it keeps.
+fn fits(name: &str, sealed: &Sealed) -> Result<(), String> {
+    match sealed.size() > flottille_link::SEALED_LIMIT {
+        true => Err(format!(
+            "{name} is too large to share: sealed for every machine it holds {} bytes, and the \
+             hub keeps {} at most; shorten it",
+            sealed.size(),
+            flottille_link::SEALED_LIMIT
+        )),
+        false => Ok(()),
+    }
+}
+
 const NOT_SET_UP: &str = "this machine is paired with no hub: flottille remote pair, with the code \
                           flottille-hub pair prints on the hub's host";
 
@@ -811,6 +1034,7 @@ async fn keep_session(
         }
     }
     let _forget = Forget(control);
+    *control.hub_shared.lock().unwrap() = None;
     // The asks on their way: dropped with the session.
     let mut telling = tokio::task::JoinSet::new();
     // The links to the other machines go through this session while it lasts.
@@ -829,6 +1053,14 @@ async fn keep_session(
         });
         let _ = tokio::time::timeout(ASK_WAIT, asked).await;
     });
+    // The values of all machines, asked once a session of a hub that keeps them: it sends them at
+    // once, and at each change.
+    if asker.takes_shared() {
+        let shared = asker.clone();
+        telling.spawn(async move {
+            let _ = tokio::time::timeout(ASK_WAIT, shared.ask(Ask::Shared {})).await;
+        });
+    }
     // What this machine's clients said, told again to each session.
     let here = *control.here.lock().unwrap();
     if let Some((focused, last)) = here {
@@ -853,6 +1085,8 @@ async fn keep_session(
                             }
                             control.set("connected", None);
                             control.took(members.as_ref(), &device.list);
+                            // A machine paired since is given the values sealed for it too.
+                            control.took_shared(None, &checked);
                             members = Some(checked);
                         }
                         Err(refused) => {
@@ -874,6 +1108,12 @@ async fn keep_session(
                     Pushed::Notice { .. } => continue,
                     Pushed::Facts(facts) => {
                         control.told_facts(facts);
+                        continue;
+                    }
+                    Pushed::Shared(hub) => {
+                        if let Some(members) = &members {
+                            control.took_shared(Some(hub), members);
+                        }
                         continue;
                     }
                 }

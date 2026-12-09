@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::claude_drops::dropped;
 use common::mcp::{Answer, Mcp, post, server_of};
 use flottille_core::store::Store;
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion, SubscriptionFilter};
@@ -325,6 +326,40 @@ fn tools_list_is_in_the_same_order_every_time_and_every_entry_carries_title_anno
     assert_eq!(hints("search"), (true, false));
     assert_eq!(hints("fs_write"), (false, true));
     assert_eq!(hints("run_status"), (false, true));
+}
+
+#[test]
+fn every_tool_a_lead_or_a_worker_is_listed_is_one_a_claude_client_offers() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    // A tracked project: the forge's and the tracker's tools are listed too.
+    track(&user, true);
+    // The two things that change what is listed while the daemon runs: the developer mode adds
+    // actions to `services`, an entry of the vault gives the `vault` tool.
+    let on = user.run(&["developer", "on"]);
+    assert!(on.status.success(), "{on:?}");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": "an-invented-secret"}),
+    )
+    .unwrap();
+    for role in ["lead", "worker"] {
+        let (_, url, authorization) = agent(&user, json!({"workspace": "w", "role": role}));
+        let tools = Mcp::initialize(&url, &authorization).tools();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for name in ["agent_launch", "services", "vault"] {
+            assert!(names.contains(&name), "{role}: {name}: {names:?}");
+        }
+        let services = tools.iter().find(|t| t["name"] == "services").unwrap();
+        let actions = &services["inputSchema"]["properties"]["action"]["enum"];
+        assert!(
+            actions.as_array().unwrap().contains(&json!("report")),
+            "{role}: {actions}"
+        );
+        let dropped = dropped(&tools);
+        assert!(dropped.is_empty(), "{role}: {dropped:#?}");
+    }
 }
 
 // Protocol revisions.
@@ -1286,6 +1321,35 @@ fn every_call_is_recorded_with_its_arguments_masked() {
     assert_eq!(ended["data"]["agent"], id.as_str());
     assert_eq!(ended["data"]["state"], "exited");
     assert_eq!(ended["data"]["exit_code"], 0);
+}
+
+#[test]
+fn a_tool_call_s_stored_arguments_never_hold_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    workspace(&user);
+    let (id, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A stored text keeps 484 of its characters: the token starts at the 470th, so a cut made
+    // first would keep `ghp_` and ten characters, too few to be known as a token.
+    let line = format!(
+        "echo {} ghp_fakefakefakefakefakefakefake0004 | cat {}",
+        "a".repeat(464),
+        "b".repeat(100)
+    );
+    refused(mcp.call("run", json!({"line": line})));
+
+    let events = user.call("agent.show", json!({"agent": id})).unwrap()["events"].clone();
+    let served = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "agent.tool_served")
+        .expect("agent.tool_served");
+    let stored = served["data"]["arguments"]["line"].as_str().unwrap();
+    assert!(!events.to_string().contains("ghp_"), "{events}");
+    assert!(stored.contains("a [masked] | cat"), "{stored}");
+    assert!(stored.ends_with("chars›"), "{stored}");
 }
 
 #[test]
@@ -2351,4 +2415,32 @@ fn a_call_of_the_current_epoch_still_passes() {
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "the session's\n"
     );
+}
+
+#[test]
+fn a_search_hit_or_diff_line_never_holds_part_of_a_secret() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let folder = workspace(&user);
+    let (_, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // A hit keeps 200 characters of its line, a diff's line 120: the token starts 14 before.
+    let line = |kept: usize, word: &str| {
+        format!(
+            "{word} {} ghp_fakefakefakefakefakefakefake0007 tail",
+            "a".repeat(kept - word.len() - 16)
+        )
+    };
+
+    std::fs::write(folder.join("hit.txt"), line(200, "needle") + "\n").unwrap();
+    let found = ok(mcp.call("search", json!({"pattern": "needle"})));
+    assert!(!found.contains("ghp_"), "{found}");
+    assert!(found.contains("a [masked]"), "{found}");
+
+    std::fs::write(folder.join("notes.txt"), "one\n").unwrap();
+    ok(mcp.call("fs_read", json!({"path": "notes.txt"})));
+    std::fs::write(folder.join("notes.txt"), line(120, "changed") + "\n").unwrap();
+    let said = refused(mcp.call("fs_write", json!({"path": "notes.txt", "content": "two\n"})));
+    assert!(!said.contains("ghp_"), "{said}");
+    assert!(said.contains("a [masked]"), "{said}");
 }

@@ -18,9 +18,10 @@ use agent_client_protocol::schema::v1::{
     SessionConfigOptionValue, SessionNotification, SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, Lines};
-use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
+use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
 use flottille_core::approval::Judgement;
 use flottille_core::provider::{Judge, Settings};
+use flottille_core::usage::Purpose;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -42,6 +43,9 @@ pub const DEFAULT: &str = include_str!("../roles/judge.md");
 
 /// The longest guidance, in characters: it rides in every judgement, on a small model.
 pub const LIMIT: usize = 4_000;
+
+/// The name of the guidance as a value of all machines (`crate::all_settings`).
+pub const SHARED: &str = "judge.guidance";
 
 /// The judge's instructions with that guidance: the fixed text before it and after it, the
 /// guidance in between as it is. The guidance only says how to weigh a call: what reaches the
@@ -133,8 +137,10 @@ fn own(paths: &flottille_core::paths::Paths) -> Result<Option<String>, (String, 
 /// The judge's instructions now: read at each judgement, so that an edit reaches the next one.
 /// Why not, when the user's guidance cannot be followed as they wrote it.
 pub fn instructions(paths: &flottille_core::paths::Paths) -> Result<String, String> {
+    // The user's own on this machine, else all machines', else the default.
     let guidance = own(paths)
         .map_err(|(_, why)| why)?
+        .or_else(|| crate::all_settings::text(paths, SHARED))
         .unwrap_or_else(|| DEFAULT.to_owned());
     Ok(instructions_with(&guidance))
 }
@@ -212,14 +218,17 @@ fn announce(daemon: &Daemon) -> Result<(), Failure> {
 }
 
 /// `{"text", "source", "error", "default"}`: the guidance the next judgement follows, whether it
-/// is the user's (`global`) or Flottille's (`default`), why the judge cannot follow the user's
+/// is the user's on this machine (`global`), all machines' (`all`) or Flottille's (`default`), why the judge cannot follow the user's
 /// (`null` when it can: then every judgement fails, and asks, with that reason; `text` is what of
 /// it could be read), and Flottille's default. The shape of `rules.show`, which the window's
 /// editor reads.
 fn show(daemon: &Daemon) -> Result<Value, Failure> {
     let (text, source, error) = match own(&daemon.paths) {
         Ok(Some(text)) => (text, "global", None),
-        Ok(None) => (DEFAULT.to_owned(), "default", None),
+        Ok(None) => match crate::all_settings::text(&daemon.paths, SHARED) {
+            Some(text) => (text, "all", None),
+            None => (DEFAULT.to_owned(), "default", None),
+        },
         Err((text, why)) => (text, "global", Some(why)),
     };
     Ok(json!({"text": text, "source": source, "error": error, "default": DEFAULT}))
@@ -247,6 +256,8 @@ const WHOLE: [&str; 7] = ["line", "path", "brief", "title", "body", "url", "quer
 const MESSAGES: usize = 3;
 /// Each of them, cut.
 const MESSAGE_CHARS: usize = 2_000;
+/// What is kept of the reason the judge gives.
+const REASON_CHARS: usize = 500;
 
 /// The judge the user chose, or the one Flottille picks for a user who never chose: none when
 /// they chose none, or no provider fits. The files are read off the daemon's workers.
@@ -254,21 +265,30 @@ pub async fn chosen(daemon: &Arc<Daemon>) -> Option<Judge> {
     let daemon = daemon.clone();
     tokio::task::spawn_blocking(move || {
         // A provider installed and signed in since the daemon started.
-        chosen_or(&daemon.paths, || providers::pick_judge(&daemon))
+        chosen_or(
+            &daemon.paths,
+            |judge| providers::lacks(&daemon, &judge.provider, judge.model.as_deref()).is_some(),
+            || providers::pick_judge(&daemon),
+        )
     })
     .await
     .ok()
     .flatten()
 }
 
-/// The judge `providers.toml` says, or the one `pick` picks while it says none. A pick that
-/// picks nothing may have lost to another judgement's, which wrote its own: the file is read
-/// again.
+/// The judge `providers.toml` or all machines say, or the one `pick` picks while they say none. A
+/// pick that picks nothing may have lost to another judgement's, which wrote its own: the file is
+/// read again. All machines' judge this machine `lacked` is ignored here: this machine's own pick
+/// judges.
 fn chosen_or(
     paths: &flottille_core::paths::Paths,
+    lacked: impl FnOnce(&Judge) -> bool,
     pick: impl FnOnce() -> Option<Judge>,
 ) -> Option<Judge> {
-    let settings = Settings::load(paths).ok()?;
+    let mut settings = Settings::load(paths).ok()?;
+    if settings.judge_from_all && settings.judge.as_ref().is_some_and(lacked) {
+        settings = Settings::own(paths).ok()?;
+    }
     if settings.judge_set {
         return settings.judge;
     }
@@ -334,7 +354,17 @@ pub async fn judge(
         return judged(judgement, None, None);
     }
     let prompt = prompt(daemon, grant, tool, args, reasons, card);
-    answered(daemon, judge, prompt, &grant.place, started).await
+    let session = tree::root_of(daemon, &grant.agent);
+    let review = review_of(daemon, &grant.agent);
+    answered(
+        daemon,
+        judge,
+        prompt,
+        &grant.place,
+        (&session, review.as_deref()),
+        started,
+    )
+    .await
 }
 
 /// The judgement of a launch another machine asked for (`docs/remote.md`, "Starting a session on
@@ -360,7 +390,8 @@ pub async fn judge_launch(
         None,
         &[],
     );
-    answered(daemon, judge, prompt, place, started)
+    // The launch's caller is on the other machine: no session here.
+    answered(daemon, judge, prompt, place, ("", None), started)
         .await
         .judgement
 }
@@ -371,6 +402,7 @@ async fn answered(
     judge: &Judge,
     prompt: String,
     place: &Place,
+    (session, review): (&str, Option<&str>),
     started: std::time::Instant,
 ) -> Judged {
     let failed = |why: String| Judgement {
@@ -384,7 +416,12 @@ async fn answered(
         answer,
         duration: started.elapsed(),
     };
-    let answer = match tokio::time::timeout(timeout(), ask(daemon, judge, &prompt)).await {
+    let answer = match tokio::time::timeout(
+        timeout(),
+        ask(daemon, judge, &prompt, place, (session, review)),
+    )
+    .await
+    {
         Err(_) => {
             let judgement = failed(format!(
                 "it gave no answer within {} seconds",
@@ -399,7 +436,11 @@ async fn answered(
         Some((verdict, reason)) => Judgement {
             by: judge.who(),
             verdict,
-            reason: mcp::masked(&reason, place),
+            // Masked, then cut.
+            reason: mcp::masked(&reason, place)
+                .chars()
+                .take(REASON_CHARS)
+                .collect(),
         },
         None => failed("its answer was not the JSON verdict it is asked for".into()),
     };
@@ -425,8 +466,7 @@ pub fn verdict(answer: &str) -> Option<(String, String)> {
     if reason.is_empty() {
         return None;
     }
-    let reason: String = reason.chars().take(500).collect();
-    Some((verdict.to_owned(), reason))
+    Some((verdict.to_owned(), reason.to_owned()))
 }
 
 /// The judge's prompt: the call as it is recorded (every text cut and masked but the line and
@@ -441,8 +481,8 @@ pub fn prompt(
     reasons: &[String],
     card: &[String],
 ) -> String {
-    let messages = last_messages(daemon, &grant.place.project, &grant.agent);
-    let sessions = session_messages(daemon, &grant.agent);
+    let messages = last_messages(daemon, &grant.place, &grant.agent);
+    let sessions = session_messages(daemon, &grant.place, &grant.agent);
     let setup = crate::actions::plays_said(daemon, grant, tool, args);
     let launched = launched(daemon, &grant.agent);
     let launched = launched
@@ -520,7 +560,9 @@ fn compose(
     if let Some(map) = shown.as_object_mut() {
         for key in ["content", "edits"] {
             if let Some(value) = map.remove(key) {
-                contents.insert(key.to_owned(), first_lines(&value, key, &mut notes));
+                let mask = |text: &str| mcp::masked(text, place);
+                let shown = first_lines(&value, key, &mut notes, &mask);
+                contents.insert(key.to_owned(), shown);
             }
         }
     }
@@ -608,10 +650,7 @@ fn compose(
     ));
     text.push_str("\n## The agent's why\n\n<agent_why>\n");
     match why {
-        Some(why) => text.push_str(&escaped(&mcp::masked(
-            &mcp::cut(&why, MESSAGE_CHARS),
-            place,
-        ))),
+        Some(why) => text.push_str(&escaped(&mcp::masked_cut(&why, place, MESSAGE_CHARS))),
         None => text.push_str("(none given)"),
     }
     text.push_str("\n</agent_why>\n");
@@ -620,7 +659,7 @@ fn compose(
             "\n## The session's first message, written by agent {} when it started this session \
              (an agent's words, not the user's)\n\n<agent_message>\n{}\n</agent_message>\n",
             escaped(by),
-            escaped(&mcp::masked(&mcp::cut(brief, WHOLE_CHARS), place))
+            escaped(&mcp::masked_cut(brief, place, WHOLE_CHARS))
         ));
     }
     for (by, message) in sessions {
@@ -692,24 +731,31 @@ fn compose(
 
 /// A file's content, or the edits of `fs_edit`, cut to their first lines; each cut is said in
 /// `notes`, with the lines the text had.
-fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
+fn first_lines(
+    value: &Value,
+    at: &str,
+    notes: &mut Vec<String>,
+    mask: &dyn Fn(&str) -> String,
+) -> Value {
     match value {
         Value::String(text) => {
-            let lines: Vec<&str> = text.lines().collect();
-            if lines.len() > CONTENT_LINES {
+            let count = text.lines().count();
+            if count > CONTENT_LINES {
                 notes.push(format!(
-                    "The {at} above was cut: it has {} lines, and only its first {CONTENT_LINES} \
-                     are shown.",
-                    lines.len()
+                    "The {at} above was cut: it has {count} lines, and only its first \
+                     {CONTENT_LINES} are shown."
                 ));
             }
-            Value::String(lines[..lines.len().min(CONTENT_LINES)].join("\n"))
+            // Masked whole before it is cut: a secret may span lines.
+            let masked = mask(text);
+            let lines: Vec<&str> = masked.lines().take(CONTENT_LINES).collect();
+            Value::String(lines.join("\n"))
         }
         Value::Array(items) => Value::Array(
             items
                 .iter()
                 .enumerate()
-                .map(|(n, item)| first_lines(item, &format!("{at}[{n}]"), notes))
+                .map(|(n, item)| first_lines(item, &format!("{at}[{n}]"), notes, mask))
                 .collect(),
         ),
         Value::Object(map) => Value::Object(
@@ -717,7 +763,7 @@ fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
                 .map(|(key, value)| {
                     (
                         key.clone(),
-                        first_lines(value, &format!("{at}.{key}"), notes),
+                        first_lines(value, &format!("{at}.{key}"), notes, mask),
                     )
                 })
                 .collect(),
@@ -729,7 +775,7 @@ fn first_lines(value: &Value, at: &str, notes: &mut Vec<String>) -> Value {
 /// The last messages other sessions wrote to the root of the agent's tree with `session_send`,
 /// oldest first, each with the agent that wrote it, named by its delivery's id: an agent's words,
 /// shown apart from the user's.
-fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
+fn session_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<(String, String)> {
     let root = tree::root_of(daemon, agent);
     let mut messages: Vec<(String, String)> = daemon
         .read(|store| store.last_deliveries(&root, 32))
@@ -744,7 +790,7 @@ fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
                 .and_then(|rest| rest.split_once('-'))
                 .map_or("unknown", |(by, _)| by)
                 .to_owned();
-            (by, mcp::cut(&delivery.body, MESSAGE_CHARS))
+            (by, mcp::masked_cut(&delivery.body, place, MESSAGE_CHARS))
         })
         .collect();
     messages.reverse();
@@ -755,7 +801,7 @@ fn session_messages(daemon: &Daemon, agent: &str) -> Vec<(String, String)> {
 /// (`commands::message_for`): each command's own section, cut on its own, so the workspace
 /// context sent before them can never push one out of the judge's view. A body that does not read
 /// so (stored before sections were written) is cut at its head.
-fn commands_text(body: &str, names: &[String]) -> String {
+fn commands_text(body: &str, place: &Place, names: &[String]) -> String {
     const RULE: &str = "\n---\n\n";
     let mut starts = Vec::new();
     let mut from = 0;
@@ -766,11 +812,11 @@ fn commands_text(body: &str, names: &[String]) -> String {
                 starts.push(from + at);
                 from += at + 1;
             }
-            None => return mcp::cut(body, MESSAGE_CHARS),
+            None => return mcp::masked_cut(body, place, MESSAGE_CHARS),
         }
     }
     let Some(&last) = starts.last() else {
-        return mcp::cut(body, MESSAGE_CHARS);
+        return mcp::masked_cut(body, place, MESSAGE_CHARS);
     };
     let end = body[last + 1..]
         .find(&format!("{RULE}The message, each command marked"))
@@ -779,7 +825,10 @@ fn commands_text(body: &str, names: &[String]) -> String {
     starts.push(end);
     starts
         .windows(2)
-        .map(|section| mcp::cut(body[section[0] + RULE.len()..section[1]].trim(), limit))
+        .map(|section| {
+            let section = body[section[0] + RULE.len()..section[1]].trim();
+            mcp::masked_cut(section, place, limit)
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -787,9 +836,9 @@ fn commands_text(body: &str, names: &[String]) -> String {
 /// The user's last messages to the root of the agent's tree, oldest first, up to the moment of the
 /// call (one sent during the turn, still queued, among them): their intent. One that used
 /// commands is told with the commands the daemon recorded with it, never read from its text.
-fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
+fn last_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<Said> {
     let root = tree::root_of(daemon, agent);
-    let project = projects::load_project(daemon, project).ok();
+    let project = projects::load_project(daemon, &place.project).ok();
     // Read by kind: the user's messages are never pushed out by the other deliveries of a busy
     // turn (reports, answers).
     let mut messages: Vec<Said> = daemon
@@ -798,7 +847,7 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
         .into_iter()
         .map(|delivery| {
             if delivery.commands.is_empty() {
-                return Said::Words(mcp::cut(&delivery.body, MESSAGE_CHARS));
+                return Said::Words(mcp::masked_cut(&delivery.body, place, MESSAGE_CHARS));
             }
             let from = |name: &str| {
                 project
@@ -823,8 +872,8 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
                 typed: delivery
                     .typed
                     .as_deref()
-                    .map(|typed| mcp::cut(typed, MESSAGE_CHARS)),
-                text: commands_text(&delivery.body, &delivery.commands),
+                    .map(|typed| mcp::masked_cut(typed, place, MESSAGE_CHARS)),
+                text: commands_text(&delivery.body, place, &delivery.commands),
             }
         })
         .collect();
@@ -835,16 +884,48 @@ fn last_messages(daemon: &Daemon, project: &str, agent: &str) -> Vec<Said> {
 /// The judge's answer to one prompt: its provider's ACP agent started in bare mode with no tool,
 /// in an empty folder, a new session with no MCP server, the model set, one prompt, and the text
 /// it said.
-async fn ask(daemon: &Daemon, judge: &Judge, prompt: &str) -> Result<String, String> {
+async fn ask(
+    daemon: &Daemon,
+    judge: &Judge,
+    prompt: &str,
+    place: &Place,
+    (session, review): (&str, Option<&str>),
+) -> Result<String, String> {
     let instructions = instructions(&daemon.paths)?;
     let model = Model {
         provider: &judge.provider,
         model: judge.model.as_deref(),
         effort: None,
     };
-    Ok(one_turn(daemon, &model, "judge", &instructions, prompt)
-        .await?
-        .said)
+    let counted = Counted {
+        purpose: Purpose::Judge,
+        session,
+        project: &place.project,
+        workspace: place.workspace.as_deref(),
+        review,
+    };
+    Ok(
+        one_turn(daemon, &model, "judge", &instructions, prompt, &counted)
+            .await?
+            .said,
+    )
+}
+
+/// Where the turn of a model asked one question is counted (`docs/usage.md`, "What a turn was
+/// for"): what it was for, and the session and the place it worked for; the pilot of the review
+/// whose agent it worked for, whose cost it is part of.
+pub struct Counted<'a> {
+    pub purpose: Purpose,
+    pub session: &'a str,
+    pub project: &'a str,
+    pub workspace: Option<&'a str>,
+    pub review: Option<&'a str>,
+}
+
+/// The pilot of the review the agent `id` is an agent of, if it is one of a review's.
+pub fn review_of(daemon: &Daemon, id: &str) -> Option<String> {
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    crate::extensions::purpose(daemon, &agent)?.1
 }
 
 /// A model of a provider, with its effort, that Flottille asks one question with no tool: the
@@ -865,13 +946,15 @@ pub struct Turned {
 
 /// One turn of a model: its provider's ACP agent started in bare mode with no tool, in an empty
 /// folder of its own (`folder`, under the state folder), a new session with no MCP server, the
-/// model and the effort set, one prompt. Its whole process group is stopped after it.
+/// model and the effort set, one prompt. Its whole process group is stopped after it. What its
+/// turn used is recorded as `counted` says, its agent and its role named after its folder.
 pub async fn one_turn(
     daemon: &Daemon,
     model: &Model<'_>,
     folder: &str,
     instructions: &str,
     prompt: &str,
+    counted: &Counted<'_>,
 ) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
@@ -879,6 +962,7 @@ pub async fn one_turn(
     tokio::task::spawn_blocking(move || providers::startable(&paths, provider))
         .await
         .map_err(|e| e.to_string())??;
+    let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;
     // Named after its folder: a provider that writes its instructions to a file names it so.
@@ -957,10 +1041,23 @@ pub async fn one_turn(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
-            Ok(session(cx, &folder, meta, model, prompt).await)
+            let started_at = flottille_core::store::now_ms();
+            let answer = session(cx, &folder, meta, model, prompt).await;
+            if let Ok(answer) = &answer {
+                record(daemon, name, model, counted, started_at, answer);
+            }
+            Ok(answer)
         })
         .await;
     let _ = child.start_kill();
+    let result = result.map(|answer| {
+        answer.map(|answer| {
+            answer["stopReason"]
+                .as_str()
+                .unwrap_or("end_turn")
+                .to_owned()
+        })
+    });
     match result {
         Ok(Ok(stop)) => Ok(Turned {
             said: said.lock().unwrap().clone(),
@@ -982,15 +1079,57 @@ impl Drop for Group {
     }
 }
 
-/// One session of a model: open, set the model and the effort, play the prompt. Why its turn
-/// ended.
+/// Records what the turn of a model asked one question used, one row per model, as `counted`
+/// says: a model it did not name is the one it was given.
+fn record(
+    daemon: &Daemon,
+    name: &str,
+    model: &Model<'_>,
+    counted: &Counted<'_>,
+    started_at: u64,
+    answer: &Value,
+) {
+    let ended_at = flottille_core::store::now_ms();
+    let rows: Vec<TurnUsage> = crate::acp::used(answer)
+        .into_iter()
+        .map(|used| TurnUsage {
+            agent: name.to_owned(),
+            title: None,
+            session: counted.session.to_owned(),
+            project: counted.project.to_owned(),
+            workspace: counted.workspace.map(str::to_owned),
+            provider: model.provider.to_owned(),
+            role: name.to_owned(),
+            started_at,
+            ended_at,
+            stop_reason: answer["stopReason"]
+                .as_str()
+                .unwrap_or("end_turn")
+                .to_owned(),
+            used: Used {
+                model: used.model.or_else(|| model.model.map(str::to_owned)),
+                ..used
+            },
+            tuning: flottille_core::usage::tuning([]),
+            effort: Some(model.effort.unwrap_or_default().to_owned()),
+            purpose: Some(counted.purpose.as_str().to_owned()),
+            review: counted.review.map(str::to_owned),
+        })
+        .collect();
+    if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {
+        eprintln!("flottille daemon: {name}: recording its usage: {error}");
+    }
+}
+
+/// One session of a model: open, set the model and the effort, play the prompt. The prompt's
+/// answer.
 async fn session(
     cx: ConnectionTo<AcpAgent>,
     folder: &Path,
     meta: Option<serde_json::Map<String, Value>>,
     chosen: &Model<'_>,
     prompt: &str,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     cx.send_request(
         InitializeRequest::new(ProtocolVersion::V1)
             .client_info(Implementation::new("Flottille", VERSION)),
@@ -1062,11 +1201,7 @@ async fn session(
         .block_task()
         .await
         .map_err(|e| format!("its turn failed: {e}"))?;
-    let answer = serde_json::to_value(&answer).unwrap_or_default();
-    Ok(answer["stopReason"]
-        .as_str()
-        .unwrap_or("end_turn")
-        .to_owned())
+    Ok(serde_json::to_value(&answer).unwrap_or_default())
 }
 
 /// A model asked one question, as its provider's bare options take an agent: no tool, its
@@ -1179,6 +1314,30 @@ mod tests {
         }
         assert!(prompt[user..].contains("add the login page"), "{prompt}");
         assert!(FIXED.contains("Only the user's messages"));
+    }
+
+    #[test]
+    fn a_launch_brief_never_holds_part_of_a_secret() {
+        // The brief keeps 7,984 characters: the token starts 14 before.
+        let brief = format!(
+            "{} ghp_fakefakefakefakefakefakefake0010 tail {}",
+            "a".repeat(WHOLE_CHARS - 31),
+            "b".repeat(60)
+        );
+        let prompt = compose(
+            &place(),
+            "run",
+            &json!({"line": "make"}),
+            &[],
+            &[],
+            Some(("a1", &brief)),
+            &[],
+            &[],
+            None,
+            &[],
+        );
+        assert!(prompt.contains("[masked] tail"));
+        assert!(!prompt.contains("ghp_"));
     }
 
     #[test]
@@ -1346,14 +1505,18 @@ mod tests {
         std::fs::create_dir_all(&paths.config).unwrap();
         let file = flottille_core::provider::file(&paths);
         // Another judgement picks first: this one's pick finds the file already set.
-        let chosen = chosen_or(&paths, || {
-            std::fs::write(
-                &file,
-                "[judge]\nprovider = \"claude\"\nmodel = \"haiku\"\npicked = true\n",
-            )
-            .unwrap();
-            None
-        });
+        let chosen = chosen_or(
+            &paths,
+            |_| false,
+            || {
+                std::fs::write(
+                    &file,
+                    "[judge]\nprovider = \"claude\"\nmodel = \"haiku\"\npicked = true\n",
+                )
+                .unwrap();
+                None
+            },
+        );
         assert_eq!(chosen.map(|judge| judge.provider), Some("claude".into()));
     }
 
@@ -1470,7 +1633,7 @@ mod tests {
     fn a_file_s_content_is_cut_to_its_first_lines() {
         let content: String = (1..=30).map(|n| format!("line {n}\n")).collect();
         let mut notes = Vec::new();
-        let cut = first_lines(&json!(content), "content", &mut notes);
+        let cut = first_lines(&json!(content), "content", &mut notes, &str::to_owned);
         let cut = cut.as_str().unwrap();
         assert!(
             cut.starts_with("line 1\n") && cut.ends_with("line 10"),

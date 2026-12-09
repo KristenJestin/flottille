@@ -114,8 +114,8 @@ struct Going {
     output: Mutex<Output>,
     end: watch::Sender<Option<End>>,
     stop: Notify,
-    /// Why it was stopped, when it was.
-    stopped_as: Mutex<Option<RunState>>,
+    /// Who stopped it, when someone did.
+    stopped_as: Mutex<Option<StoppedBy>>,
     /// What its output is masked with: its environment and the place's secret files.
     env: BTreeMap<OsString, OsString>,
     secrets: Vec<String>,
@@ -124,11 +124,12 @@ struct Going {
     /// Whether the call that started it still waits for its end, answered with it running, or
     /// is over: only a run that outlived its call wakes the agent when it ends.
     phase: Mutex<Phase>,
-    /// The user stopped it (`run.stop`), which the agent is told.
-    stopped_by_user: AtomicBool,
     /// The user stopped it to start it again (`run.restart`), which tells the agent once, with
     /// the new run's id, and not by its end.
     restarted: AtomicBool,
+    /// Its end is not delivered: its turn was stopped by the user with it, or the agent it would
+    /// be told to is the one that stopped it (#1548).
+    untold: AtomicBool,
     /// Whether it is ready, for a task that says when (`docs/projects.md`, "Tasks").
     readiness: Mutex<Option<Readiness>>,
     /// The text a line of its output holds once it is ready, when that is what its task says.
@@ -189,6 +190,48 @@ struct End {
     state: RunState,
     exit_code: Option<i32>,
     signal: Option<i32>,
+    /// Who stopped it, for a run that was stopped: its result says so, never only "stopped".
+    by: Option<StoppedBy>,
+}
+
+/// Who stops a run: no one else does (#1548). A call given up, its timeout or a turn cancelled
+/// leaves it running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoppedBy {
+    /// The agent that started it (`run_status` with `action: stop`).
+    Agent,
+    /// The user (`run.stop`, a restart, a removal, the Stop on the turn that waits on it).
+    User,
+    /// Its session ended.
+    Session,
+    /// Its workspace was removed by an agent of its tree (`workspace` `remove`).
+    Workspace,
+    /// The daemon stopped: marked interrupted.
+    Daemon,
+}
+
+impl StoppedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            StoppedBy::Agent => "agent",
+            StoppedBy::User => "user",
+            StoppedBy::Session => "session",
+            StoppedBy::Workspace => "workspace",
+            StoppedBy::Daemon => "daemon",
+        }
+    }
+
+    fn parse(text: &str) -> Option<StoppedBy> {
+        [
+            StoppedBy::Agent,
+            StoppedBy::User,
+            StoppedBy::Session,
+            StoppedBy::Workspace,
+            StoppedBy::Daemon,
+        ]
+        .into_iter()
+        .find(|by| by.as_str() == text)
+    }
 }
 
 impl Output {
@@ -201,9 +244,31 @@ impl Output {
                 && newline < OUTPUT_MARGIN
             {
                 drop += newline + 1;
+            } else {
+                // Inside a long line: never inside a word a token could be, whose end alone no
+                // mask would know.
+                let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+                if word(self.kept[drop - 1]) {
+                    drop += self.kept[drop..]
+                        .iter()
+                        .take(OUTPUT_MARGIN)
+                        .take_while(|b| word(**b))
+                        .count();
+                }
             }
             self.kept.drain(..drop);
             self.cut += drop as u64;
+        }
+    }
+
+    /// What is kept, masked of the secrets of `env` and of `values`: once its start was cut, of
+    /// the end of one the cut split too.
+    pub(crate) fn masked(&self, env: &BTreeMap<OsString, OsString>, values: &[String]) -> String {
+        let secrets = secrets::Secrets::new(env, values);
+        let kept = String::from_utf8_lossy(&self.kept);
+        match self.cut {
+            0 => secrets.mask(&kept),
+            _ => secrets.mask(&secrets.mask_cut_start(&kept)),
         }
     }
 }
@@ -319,7 +384,7 @@ async fn readied(
 ) -> Result<(Option<String>, Option<String>, Option<Probe>), String> {
     let (url, url_error) = match url {
         None => (None, None),
-        Some(url) => match ready::address(daemon, url, names, env, folder).await {
+        Some(url) => match ready::address(daemon, url, names, env, secret_values, folder).await {
             Ok(address) => (Some(secrets::mask_also(&address, env, secret_values)), None),
             Err(why) => (None, Some(secrets::mask_also(&why, env, secret_values))),
         },
@@ -426,6 +491,8 @@ pub async fn run(
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
     }
+    let (task, from) = (name.clone(), now_ms());
+    let said_elsewhere = || elsewhere_before(daemon, place, task.as_deref(), from);
     if !approved && let Verdict::Deny(why) = gate::contained(std::slice::from_ref(&folder)) {
         return Outcome::Refused(why);
     }
@@ -453,7 +520,8 @@ pub async fn run(
             going.notify.store(true, Ordering::SeqCst);
         }
         crate::mcp::started_run(&going.run.id);
-        return Outcome::Done(describe(daemon, &going.run.id, None, None, true, false));
+        let described = describe(daemon, &going.run.id, (None, None), false, true);
+        return Outcome::Done(format!("{}{described}", said_elsewhere()));
     }
     // The project's checks of a commit's message, then the commit checks of its repository,
     // before git makes it.
@@ -693,23 +761,43 @@ pub async fn run(
     crate::mcp::started_run(&id);
     if serve {
         detach(daemon, &id);
-        let described = describe(daemon, &id, None, None, true, false);
-        return Outcome::Done(format!("{services_said}{described}"));
+        let described = describe(daemon, &id, (None, None), false, true);
+        return Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()));
     }
     // Held now: once ended, the run is no longer among those going on.
     let going = daemon.mcp.runs.runs.lock().unwrap().get(&id).cloned();
     let ended = wait_for_end(daemon, &id);
+    // What the answer would leave of a result for notes, were it given now. What comes before
+    // the run is measured once: the room is measured at each note, and the line reads the store.
+    let before = std::sync::LazyLock::new(|| {
+        said_elsewhere().chars().count() + services_said.chars().count()
+    });
+    let room = || {
+        let answer = describe(daemon, &id, (None, None), false, true);
+        crate::mcp::RESULT_LIMIT.saturating_sub(*before + answer.chars().count())
+    };
+    // A call given up (its turn cancelled to take a delivery, a message sent at once) leaves its
+    // run going, as its timeout does: its end is delivered (#1548). One given up as its run ended
+    // has no one to answer: that end is delivered too. An urgent note for its agent that fits in
+    // the answer answers the call early, the run detached as at its timeout, and the note goes in
+    // that answer: the turn is kept (#1558).
     tokio::select! {
-        () = ended => {}
+        biased;
+        () = ended => {
+            if cancelled.is_cancelled() && let Some(going) = &going {
+                tell_given_up(daemon, going).await;
+            }
+        }
         () = tokio::time::sleep(Duration::from_secs(wait)) => detach(daemon, &id),
         () = cancelled.cancelled() => {
-            stop(daemon, &id, RunState::Stopped).await;
-            return Outcome::Failed("the call was stopped before it ended".into());
+            if let Some(going) = &going && !detach_going(going) {
+                tell_given_up(daemon, going).await;
+            }
         }
+        () = deliveries::pinned_for(daemon, agent, room) => detach(daemon, &id),
     }
-    let by_user = going.is_some_and(|going| going.stopped_by_user.load(Ordering::SeqCst));
-    let described = describe(daemon, &id, None, None, true, by_user);
-    Outcome::Done(format!("{services_said}{described}"))
+    let described = describe(daemon, &id, (None, None), false, true);
+    Outcome::Done(format!("{services_said}{}{described}", said_elsewhere()))
 }
 
 /// A task the user runs from the window, in the project folder (`main`): a run of no agent's,
@@ -824,11 +912,29 @@ fn user_place(
 fn detach(daemon: &Daemon, id: &str) {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     if let Some(going) = going {
-        let mut phase = going.phase.lock().unwrap();
-        if *phase == Phase::Waited {
-            *phase = Phase::Detached;
-        }
+        detach_going(&going);
     }
+}
+
+/// `detach`, of a run held: false when it ended first, its end left to its call to say.
+fn detach_going(going: &Going) -> bool {
+    let mut phase = going.phase.lock().unwrap();
+    if *phase == Phase::Waited {
+        *phase = Phase::Detached;
+    }
+    *phase == Phase::Detached
+}
+
+/// The end of a run whose call was given up as it ended: no one reads that answer, so the end is
+/// delivered as a detached run's is.
+async fn tell_given_up(daemon: &Arc<Daemon>, going: &Going) {
+    let mut end = going.end.subscribe();
+    let Ok(end) = end.wait_for(Option::is_some).await.map(|end| *end) else {
+        return;
+    };
+    let Some(end) = end else { return };
+    let missed = *going.readiness.lock().unwrap() == Some(Readiness::Missed);
+    tell_end(daemon, going, end, &masked_output(going), missed);
 }
 
 /// Ends when the run has ended.
@@ -1273,8 +1379,8 @@ fn start(
         secrets,
         pid,
         phase: Mutex::new(phase),
-        stopped_by_user: AtomicBool::new(false),
         restarted: AtomicBool::new(false),
+        untold: AtomicBool::new(false),
         readiness: Mutex::new(run_ready),
         ready_line: match &readying.probe {
             Some(Probe::Line(text)) => Some(text.clone()),
@@ -1308,15 +1414,21 @@ fn start(
 }
 
 /// The display of a run of a project that lets its runs open windows (`docs/tools.md`): a
-/// runtime folder of its own, `run-<id>` (a connection's name has no `-`), holding the session's
-/// Wayland socket alone. A display that cannot be shared leaves the run without one, never with
+/// runtime folder of its own, `run-<id>` ([`display_owner`]), holding the session's Wayland
+/// socket alone. A display that cannot be shared leaves the run without one, never with
 /// the real runtime folder.
+/// The name of the display folder of the run `id`: a browser's never takes it
+/// (`adapters::display_owner`).
+pub(crate) fn display_owner(id: &str) -> String {
+    format!("run-{id}")
+}
+
 fn shown(daemon: &Daemon, run: &Run) -> Option<crate::display::Shown> {
     let allowed = crate::projects::load_project(daemon, &run.project).is_ok_and(|p| p.windows);
     if !allowed {
         return None;
     }
-    match crate::display::share(&daemon.paths, &format!("run-{}", run.id)) {
+    match crate::display::share(&daemon.paths, &display_owner(&run.id)) {
         Ok(shown) => Some(shown),
         Err(why) => {
             eprintln!(
@@ -1589,16 +1701,20 @@ async fn follow(
             state: RunState::Exited,
             exit_code: status.code(),
             signal: status.signal(),
+            by: None,
         },
-        None => End {
-            state: going
-                .stopped_as
-                .lock()
-                .unwrap()
-                .unwrap_or(RunState::Stopped),
-            exit_code: None,
-            signal: None,
-        },
+        None => {
+            let by = *going.stopped_as.lock().unwrap();
+            End {
+                state: match by {
+                    Some(StoppedBy::Daemon) => RunState::Interrupted,
+                    _ => RunState::Stopped,
+                },
+                exit_code: None,
+                signal: None,
+                by,
+            }
+        }
     };
     let output = masked_output(&going);
     let missed = {
@@ -1610,10 +1726,15 @@ async fn follow(
         missed
     };
     let run = &going.run;
+    let stopped_by = end.by.map(StoppedBy::as_str);
     let event = json!({"agent": run.agent, "project": run.project, "run": run.id,
-        "state": end.state.as_str(), "exit_code": end.exit_code, "signal": end.signal});
+        "state": end.state.as_str(), "exit_code": end.exit_code, "signal": end.signal,
+        "stopped_by": stopped_by});
     let store = |store: &mut Store| {
         store.remove_run_process(pid)?;
+        if let Some(by) = stopped_by {
+            store.set_run_stopped_by(&run.id, by)?;
+        }
         let event = store.end_run(
             &run.id,
             end.state,
@@ -1642,21 +1763,33 @@ async fn follow(
     }
     let detached =
         std::mem::replace(&mut *going.phase.lock().unwrap(), Phase::Over) == Phase::Detached;
-    let by_user = going.stopped_by_user.load(Ordering::SeqCst);
-    // Told to the agent only when no call was left to answer, and only for an end that is news
-    // to it: not its own stop, nor the daemon's or its own end, nor a restart, which says more.
+    // Told to the agent only when no call was left to answer.
+    if detached {
+        tell_end(&daemon, &going, end, &output, missed);
+    }
+    going.end.send_replace(Some(end));
+}
+
+/// Delivers the end of a run no call answers with, when it is news to its agent: not its own
+/// stop, nor the daemon's or its session's end, nor a restart, which says more, nor an end
+/// `untold`. The user's stop and a removal of its workspace are said.
+fn tell_end(daemon: &Arc<Daemon>, going: &Going, end: End, output: &str, missed: bool) {
     let told = match end.state {
         RunState::Exited => true,
-        RunState::Stopped => by_user && !going.restarted.load(Ordering::SeqCst),
+        RunState::Stopped => {
+            matches!(end.by, Some(StoppedBy::User | StoppedBy::Workspace))
+                && !going.restarted.load(Ordering::SeqCst)
+        }
         RunState::Running | RunState::Interrupted => false,
     };
-    if detached
-        && told
+    let run = &going.run;
+    if told
+        && !going.untold.load(Ordering::SeqCst)
         && let Some(agent) = &run.agent
     {
-        let body = ended_text(&going, end, &output, by_user, missed);
+        let body = ended_text(daemon, going, end, output, missed);
         deliveries::deliver(
-            &daemon,
+            daemon,
             agent,
             "command-ended",
             Some(format!("command-ended-{}", run.id)),
@@ -1664,13 +1797,12 @@ async fn follow(
             approval::URGENT,
         );
     }
-    going.end.send_replace(Some(end));
 }
 
 /// What the agent is told of a run that ended after its call: how it ended, how long it ran and
 /// the end of its output.
-fn ended_text(going: &Going, end: End, output: &str, by_user: bool, missed: bool) -> String {
-    let state = state_text(Some(end), by_user);
+fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bool) -> String {
+    let state = state_text(Some(end));
     let seconds = (now_ms() - going.run.started_at) as f64 / 1000.0;
     let mut text = format!(
         "Your command `{}` (run {}) {state} after {seconds:.1} s.",
@@ -1679,9 +1811,22 @@ fn ended_text(going: &Going, end: End, output: &str, by_user: bool, missed: bool
     if missed {
         text.push_str(" It ended before it was ready.");
     }
-    let lines = display_lines(output);
+    let (output, removed) = agent_output(
+        daemon,
+        &going.run.line,
+        output,
+        false,
+        Some(end),
+        Some(going),
+    );
+    let lines = display_lines(&output);
     if lines.is_empty() {
-        text.push_str("\nIt wrote nothing.");
+        if removed == 0 {
+            text.push_str("\nIt wrote nothing.");
+        } else {
+            text.push_str("\n(no output left)");
+            text.push_str(&filtered_note(&going.run.id, removed));
+        }
         return text;
     }
     let (from, to) = shown_range(&lines, ENDED_TAIL_LINES, None);
@@ -1693,58 +1838,60 @@ fn ended_text(going: &Going, end: End, output: &str, by_user: bool, missed: bool
         going.run.id,
         lines[from..to].join("\n")
     ));
+    text.push_str(&filtered_note(&going.run.id, removed));
     text
 }
 
 fn masked_output(going: &Going) -> String {
     let output = going.output.lock().unwrap();
-    secrets::mask_also(
-        &String::from_utf8_lossy(&output.kept),
-        &going.env,
-        &going.secrets,
-    )
+    output.masked(&going.env, &going.secrets)
 }
 
-/// Asks the run to stop and waits for its end.
-async fn stop(daemon: &Daemon, id: &str, state: RunState) {
+/// Asks the run to stop, as `by` does, and waits for its end.
+async fn stop(daemon: &Daemon, id: &str, by: StoppedBy) {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     let Some(going) = going else { return };
-    *going.stopped_as.lock().unwrap() = Some(state);
+    *going.stopped_as.lock().unwrap() = Some(by);
     let mut end = going.end.subscribe();
     going.stop.notify_one();
     let _ = end.wait_for(Option::is_some).await;
 }
 
-/// How a run is: running, or how it ended; `by_user` when the user stopped it.
-fn state_text(end: Option<End>, by_user: bool) -> String {
-    match end {
-        None => "is running".to_owned(),
-        Some(End {
-            state: RunState::Exited,
-            exit_code: Some(code),
-            ..
-        }) => format!("exited with code {code}"),
-        Some(End {
-            state: RunState::Exited,
-            signal,
-            ..
-        }) => format!("was killed by signal {}", signal.unwrap_or_default()),
-        Some(End {
-            state: RunState::Stopped,
-            ..
-        }) if by_user => "was stopped by the user".to_owned(),
-        Some(End {
-            state: RunState::Stopped,
-            ..
-        }) => "was stopped".to_owned(),
-        Some(End {
-            state: RunState::Interrupted,
-            ..
-        }) => "was interrupted: Flottille stopped while it ran".to_owned(),
-        Some(End {
-            state: RunState::Running,
-            ..
-        }) => "is running".to_owned(),
+/// How a run is: running, or how it ended, and who stopped it or what killed it.
+fn state_text(end: Option<End>) -> String {
+    let Some(end) = end else {
+        return "is running".to_owned();
+    };
+    match (end.state, end.exit_code, end.signal, end.by) {
+        (RunState::Exited, Some(code), _, _) => format!("exited with code {code}"),
+        // Flottille's own stops are said as stops: a signal came from outside it.
+        (RunState::Exited, None, signal, _) => {
+            let signal = signal.unwrap_or_default();
+            let why = match signal {
+                libc::SIGKILL => {
+                    " (SIGKILL) from outside Flottille: the system's out-of-memory killer, or a kill"
+                }
+                libc::SIGTERM => " (SIGTERM) from outside Flottille",
+                _ => " from outside Flottille",
+            };
+            format!("was killed by signal {signal}{why}")
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::Agent)) => {
+            "was stopped by the agent that started it".to_owned()
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::User)) => "was stopped by the user".to_owned(),
+        (RunState::Stopped, _, _, Some(StoppedBy::Session)) => {
+            "was stopped because its session ended".to_owned()
+        }
+        (RunState::Stopped, _, _, Some(StoppedBy::Workspace)) => {
+            "was stopped because its workspace was removed".to_owned()
+        }
+        // A run stopped before who stopped it was kept.
+        (RunState::Stopped, _, _, _) => "was stopped".to_owned(),
+        (RunState::Interrupted, _, _, _) => {
+            "was interrupted: Flottille stopped while it ran".to_owned()
+        }
+        (RunState::Running, _, _, _) => "is running".to_owned(),
     }
 }
 
@@ -1812,11 +1959,52 @@ pub fn view(daemon: &Daemon, id: &str) -> Option<View> {
 /// The user stops the run: its whole group, as the agent's own stop does, and the agent is told
 /// it was the user once it ended.
 pub async fn stop_by_user(daemon: &Daemon, id: &str) {
-    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
-    if let Some(going) = going {
-        going.stopped_by_user.store(true, Ordering::SeqCst);
+    stop(daemon, id, StoppedBy::User).await;
+}
+
+/// The user's Stop on the agent's turn: the runs its calls wait on stop with it, as the user's,
+/// and their ends are not delivered, which would start again the turn the user just stopped
+/// (#1548). Flottille's own cancels of a turn (a delivery, a message sent at once, a compaction)
+/// leave them going. Not waited for: the Stop answers at once.
+pub fn stop_with_turn(daemon: &Daemon, agent: &str) {
+    let going: Vec<Arc<Going>> = daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|going| going.run.agent.as_deref() == Some(agent))
+        .cloned()
+        .collect();
+    for going in going {
+        if *going.phase.lock().unwrap() != Phase::Waited {
+            continue;
+        }
+        going.untold.store(true, Ordering::SeqCst);
+        *going.stopped_as.lock().unwrap() = Some(StoppedBy::User);
+        going.stop.notify_one();
     }
-    stop(daemon, id, RunState::Stopped).await;
+}
+
+/// A run stopped as an agent of its tree removes its workspace: its result says so, and the
+/// agent that removed it is not told of its own act.
+pub async fn stop_by_removal(daemon: &Daemon, id: &str, remover: &str) {
+    let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
+    if let Some(going) = going
+        && going.run.agent.as_deref() == Some(remover)
+    {
+        going.untold.store(true, Ordering::SeqCst);
+    }
+    stop(daemon, id, StoppedBy::Workspace).await;
+}
+
+/// Who stopped a run that ended stopped or interrupted, as the clients read it (`stopped_by`).
+pub fn stopped_by(daemon: &Daemon, run: &Run) -> Option<&'static str> {
+    if run.state == RunState::Running {
+        return None;
+    }
+    stored_end(daemon, run).by.map(StoppedBy::as_str)
 }
 
 /// A run being restarted (`run.restart`), until the guard is dropped.
@@ -2084,6 +2272,9 @@ struct StatusArguments {
     start: Option<usize>,
     /// notify: what to be told of; only `ready`.
     when: Option<String>,
+    /// output: the lines as the command wrote them, no filter applied.
+    #[serde(default)]
+    raw: bool,
 }
 
 /// `run_status`: the state and the output of a run this agent started, or its stop; with no
@@ -2098,9 +2289,10 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
             || args.tail.is_some()
             || args.start.is_some()
             || args.when.is_some()
+            || args.raw
         {
             return Outcome::Refused(
-                "refused: run_status without run lists your commands: action, tail, start and \
+                "refused: run_status without run lists your commands: action, tail, start, raw and \
                  when go with a run"
                     .into(),
             );
@@ -2109,6 +2301,11 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
     };
     // A cut result's id is read the same way a run's output is, by lines.
     if crate::results::is_id(id) {
+        if args.raw {
+            return Outcome::Refused(format!(
+                "refused: {id} is a cut result, already whole: raw is for the output of a run"
+            ));
+        }
         return crate::results::read_kept(
             daemon,
             agent,
@@ -2134,6 +2331,11 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
                         .into(),
                 );
             }
+            if args.raw {
+                return Outcome::Refused(
+                    "refused: raw is for action output; action notify only asks to be told".into(),
+                );
+            }
             if args.when.as_deref() != Some("ready") {
                 return Outcome::Refused(
                     "refused: action notify takes when: \"ready\"; Flottille tells you when a \
@@ -2148,7 +2350,7 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
             if let Some(going) = going {
                 going.notify.store(true, Ordering::SeqCst);
             }
-            Outcome::Done(describe(daemon, &run.id, Some(1), None, false, false))
+            Outcome::Done(describe(daemon, &run.id, (Some(1), None), false, false))
         }
         "output" => {
             let tail = args.tail.unwrap_or(TAIL_LINES);
@@ -2157,7 +2359,13 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
                     "refused: tail must be 1 to {TAIL_LINES_MAX} lines: read on with start"
                 ));
             }
-            Outcome::Done(describe(daemon, id, Some(tail), args.start, false, false))
+            Outcome::Done(describe(
+                daemon,
+                id,
+                (Some(tail), args.start),
+                args.raw,
+                false,
+            ))
         }
         "stop" => {
             if args.tail.is_some() || args.start.is_some() {
@@ -2167,8 +2375,15 @@ pub async fn run_status(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
                         .into(),
                 );
             }
-            stop(daemon, id, RunState::Stopped).await;
-            Outcome::Done(describe(daemon, id, None, None, false, false))
+            if args.raw {
+                return Outcome::Refused(
+                    "refused: raw is for action output; action stop only stops the run and \
+                     answers with the end of its output"
+                        .into(),
+                );
+            }
+            stop(daemon, id, StoppedBy::Agent).await;
+            Outcome::Done(describe(daemon, id, (None, None), false, false))
         }
         other => Outcome::Refused(format!(
             "refused: run_status has no action {other:?}: its actions are output (the default), \
@@ -2210,11 +2425,7 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             continue;
         };
         let run = view.run;
-        let end = (run.state != RunState::Running).then_some(End {
-            state: run.state,
-            exit_code: run.exit_code,
-            signal: run.signal,
-        });
+        let end = end_of_stored(daemon, &run);
         let label = match &run.name {
             Some(name) => format!("{name} (`{}`)", run.line),
             None => format!("`{}`", run.line),
@@ -2223,7 +2434,7 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             "\n- run {}: {label} in {} {}, started {} ago",
             run.id,
             run.folder.display(),
-            state_text(end, false),
+            state_text(end),
             crate::tree::ago(now.saturating_sub(run.started_at)),
         ));
         if let Some(said) = needs_said(&needs_stopped(daemon, &run.id)) {
@@ -2257,15 +2468,260 @@ fn own(daemon: &Daemon, agent: &str, id: &str) -> Result<Run, Outcome> {
     }
 }
 
+/// How a stored run ended, and who stopped it.
+fn stored_end(daemon: &Daemon, run: &Run) -> End {
+    let by = daemon
+        .read(|store| store.run_stopped_by(&run.id))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(StoppedBy::parse);
+    End {
+        state: run.state,
+        exit_code: run.exit_code,
+        signal: run.signal,
+        by,
+    }
+}
+
+/// When a run that failed was refused by the forge for a scope of its token (a push of a workflow
+/// with a `gh` that lacks `workflow`), whose `gh` lacks it and what to run there (#1615): the
+/// machine and the user a run's commands use are the daemon's, and the user's other machines have
+/// their own sign-in.
+fn scope_refusal(daemon: &Daemon, end: Option<End>, output: &str) -> Option<String> {
+    let failed = end.is_some_and(|end| end.exit_code.is_some_and(|code| code != 0));
+    let scope = crate::forge_scopes::refused_for(output).filter(|_| failed)?;
+    // The run's output does not say the host: GitHub's refusal, github.com's.
+    Some(crate::forge_scopes::lacks(
+        crate::across::own_name(daemon),
+        flottille_core::declared::GITHUB,
+        &[scope],
+    ))
+}
+
+/// How a run as the store holds it is: `None` while it runs.
+fn end_of_stored(daemon: &Daemon, run: &Run) -> Option<End> {
+    (run.state != RunState::Running).then(|| stored_end(daemon, run))
+}
+
+// What an agent is told of a task's runs, whoever started them (`docs/tools.md`, "Tasks and
+// runs"): names, places, times and states, never a line, an argument or an output.
+
+/// The runs `tasks show` lists, at most.
+const HISTORY_RUNS: usize = 5;
+/// How long after its end a run is still listed by `tasks show`.
+const HISTORY_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long after its end `run` still says a run of its task in another workspace.
+const RECENT_MS: u64 = 10 * 60 * 1000;
+
+/// A run of a task, as another is told of it.
+struct Told {
+    run: Run,
+    /// `None` while it runs.
+    end: Option<End>,
+    /// The workspace it is in; `None` for the project folder.
+    workspace: Option<String>,
+}
+
+fn told(daemon: &Daemon, run: Run) -> Told {
+    let agent = run
+        .agent
+        .as_deref()
+        .and_then(|id| daemon.read(|store| store.agent(id)).ok().flatten());
+    Told {
+        end: end_of_stored(daemon, &run),
+        workspace: crate::run_methods::workspace_of(agent.as_ref(), &run),
+        run,
+    }
+}
+
+/// The runs of the task in the place's project: those running and the `limit` last started of
+/// those that ended at `since` or later, the newest started first.
+fn task_runs(
+    daemon: &Daemon,
+    place: &Place,
+    task: &str,
+    since: u64,
+    limit: usize,
+) -> flottille_core::Result<Vec<Told>> {
+    let runs = daemon.read(|store| store.task_runs(&place.project, task, since, limit))?;
+    Ok(runs.into_iter().map(|run| told(daemon, run)).collect())
+}
+
+fn workspace_said(workspace: Option<&str>) -> String {
+    match workspace {
+        Some(name) => format!("workspace {name}"),
+        None => "main".to_owned(),
+    }
+}
+
+/// Who started a run, as the agent `caller` is told: `you`, `the user`, or the session, by its
+/// title, by its id while it has none.
+fn starter_said(daemon: &Daemon, caller: &str, run: &Run) -> String {
+    let Some(starter) = run.agent.as_deref() else {
+        return "the user".to_owned();
+    };
+    if starter == caller {
+        return "you".to_owned();
+    }
+    let root = crate::tree::root_of(daemon, starter);
+    let title = daemon
+        .read(|store| store.agent(&root))
+        .ok()
+        .flatten()
+        .and_then(|agent| agent.title);
+    match title {
+        Some(title) => format!("session \"{title}\""),
+        // A caller of another machine stood in for here is `<id>@<its machine's key>`.
+        None => format!("session {}", root.split('@').next().unwrap_or(&root)),
+    }
+}
+
+/// A time of the daemon's machine: `14:02`, with its day once it is a day old.
+fn time_said(ms: u64) -> String {
+    let format = match now_ms().saturating_sub(ms) < HISTORY_MS {
+        true => "%H:%M",
+        false => "%Y-%m-%d %H:%M",
+    };
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .map(|at| {
+            at.to_zoned(jiff::tz::TimeZone::system())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and(parts: &[String]) -> String {
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// That the task runs now in other workspaces than the place's, or, for `ended` runs, that it
+/// did, each workspace said once, with its latest run; `None` when no run of `runs` is elsewhere.
+fn elsewhere(place: &Place, runs: &[Told], ended: bool) -> Option<String> {
+    let mut others: Vec<&Told> = runs
+        .iter()
+        .filter(|told| told.workspace != place.workspace && told.end.is_some() == ended)
+        .collect();
+    if ended {
+        others.sort_by_key(|told| std::cmp::Reverse(told.run.ended_at));
+    }
+    let mut seen = Vec::new();
+    let mut parts = Vec::new();
+    for told in others {
+        if seen.contains(&&told.workspace) {
+            continue;
+        }
+        seen.push(&told.workspace);
+        let mut part = format!("in {}", workspace_said(told.workspace.as_deref()));
+        if ended {
+            let at = told.run.ended_at.unwrap_or(told.run.started_at);
+            part.push_str(&format!(" until {}", time_said(at)));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let places = and(&parts);
+    Some(match ended {
+        false => {
+            format!("It runs now {places}: what it changes may change under you until it ends.")
+        }
+        true => format!("It ran {places}: what it changed may have changed under you."),
+    })
+}
+
+/// What `tasks show` says after a task: that it runs now in another workspace, then its last
+/// runs. Empty for a task not run lately.
+pub(crate) fn history_said(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+    task: &str,
+) -> flottille_core::Result<String> {
+    let since = now_ms().saturating_sub(HISTORY_MS);
+    let runs = task_runs(daemon, place, task, since, HISTORY_RUNS)?;
+    let mut text = String::new();
+    if let Some(said) = elsewhere(place, &runs, false) {
+        text.push_str(&format!("\n{said}"));
+    }
+    if !runs.is_empty() {
+        text.push_str("\nLast runs:");
+    }
+    for told in runs.iter().take(HISTORY_RUNS) {
+        text.push_str(&format!(
+            "\n- {}, {}, in {} ({})",
+            time_said(told.run.started_at),
+            state_text(told.end),
+            workspace_said(told.workspace.as_deref()),
+            starter_said(daemon, caller, &told.run),
+        ));
+    }
+    Ok(text)
+}
+
+/// What `tasks list` adds to a task's line, by task: its runs going on now in other workspaces
+/// than the place's, the oldest first.
+pub(crate) fn running_elsewhere(
+    daemon: &Daemon,
+    caller: &str,
+    place: &Place,
+) -> flottille_core::Result<BTreeMap<String, String>> {
+    let mut said: BTreeMap<String, String> = BTreeMap::new();
+    for run in daemon.read(|store| store.running_task_runs(&place.project))? {
+        let Some(task) = run.name.clone() else {
+            continue;
+        };
+        let told = told(daemon, run);
+        if told.end.is_some() || told.workspace == place.workspace {
+            continue;
+        }
+        let who = starter_said(daemon, caller, &told.run);
+        said.entry(task).or_default().push_str(&format!(
+            "; running now in {} for {who} since {}",
+            workspace_said(told.workspace.as_deref()),
+            time_said(told.run.started_at),
+        ));
+    }
+    Ok(said)
+}
+
+/// What `run` says before its answer of a task that another workspace runs now, or ran in the
+/// 10 minutes before `from`: the line, with its end of line; empty otherwise.
+fn elsewhere_before(daemon: &Daemon, place: &Place, task: Option<&str>, from: u64) -> String {
+    let Some(task) = task else {
+        return String::new();
+    };
+    // Every one that ended lately: each workspace is said once, with the last end of its runs.
+    let since = from.saturating_sub(RECENT_MS);
+    let runs = match task_runs(daemon, place, task, since, usize::MAX) {
+        Ok(runs) => runs,
+        // The run goes on all the same: its answer is not lost for what it says of others.
+        Err(error) => {
+            eprintln!("flottille daemon: cannot read the runs of the task {task}: {error}");
+            return String::new();
+        }
+    };
+    elsewhere(place, &runs, false)
+        .or_else(|| elsewhere(place, &runs, true))
+        .map(|said| format!("{said}\n"))
+        .unwrap_or_default()
+}
+
 /// What an answer says of a run: its state, then lines of its output, the last `tail` or those
 /// from `start`, with how to read the others.
 fn describe(
     daemon: &Daemon,
     id: &str,
-    tail: Option<usize>,
-    start: Option<usize>,
+    (tail, start): (Option<usize>, Option<usize>),
+    raw: bool,
     answer_of_run: bool,
-    by_user: bool,
 ) -> String {
     let going = daemon.mcp.runs.runs.lock().unwrap().get(id).cloned();
     let (run, end, output, cut) = match &going {
@@ -2276,11 +2732,7 @@ fn describe(
         }
         None => match daemon.read(|store| store.run(id)) {
             Ok(Some(run)) => {
-                let end = End {
-                    state: run.state,
-                    exit_code: run.exit_code,
-                    signal: run.signal,
-                };
+                let end = stored_end(daemon, &run);
                 let output = run.output.clone();
                 (run, Some(end), output, 0)
             }
@@ -2291,9 +2743,12 @@ fn describe(
         Some(name) => format!("{name} (`{}`)", run.line),
         None => format!("`{}`", run.line),
     };
-    let state = state_text(end, by_user);
+    let state = state_text(end);
     let seconds = (run.ended_at.unwrap_or_else(now_ms) - run.started_at) as f64 / 1000.0;
     let mut text = format!("run {}: {label} {state} after {seconds:.1} s", run.id);
+    if let Some(line) = scope_refusal(daemon, end, &output) {
+        text.push_str(&format!("\n{line}"));
+    }
     let told = going
         .as_ref()
         .is_some_and(|going| going.notify.load(Ordering::SeqCst));
@@ -2312,13 +2767,20 @@ fn describe(
             id = run.id
         ));
     }
+    let (output, removed) = agent_output(daemon, &run.line, &output, raw, end, going.as_deref());
     let lines = display_lines(&output);
     if lines.is_empty() {
-        text.push_str("\n(no output)");
+        text.push_str(if removed == 0 {
+            "\n(no output)"
+        } else {
+            "\n(no output left)"
+        });
+        text.push_str(&filtered_note(&run.id, removed));
         return text;
     }
     let tail = tail.unwrap_or(TAIL_LINES);
     let (from, to) = shown_range(&lines, tail, start);
+    let raw_key = if raw { ", \"raw\": true" } else { "" };
     let mut about = format!("\n(lines {}-{} of {}", from + 1, to, lines.len());
     if cut > 0 || (end.is_some() && run.output.len() >= OUTPUT_KEPT && going.is_none()) {
         about.push_str(", the output being cut to its last 64 KiB");
@@ -2326,13 +2788,13 @@ fn describe(
     if from > 0 {
         let earlier = from.saturating_sub(tail) + 1;
         about.push_str(&format!(
-            "; earlier lines: run_status {{\"run\": \"{}\", \"start\": {earlier}}}",
+            "; earlier lines: run_status {{\"run\": \"{}\", \"start\": {earlier}{raw_key}}}",
             run.id
         ));
     }
     if to < lines.len() {
         about.push_str(&format!(
-            "; later lines: run_status {{\"run\": \"{}\", \"start\": {}}}",
+            "; later lines: run_status {{\"run\": \"{}\", \"start\": {}{raw_key}}}",
             run.id,
             to + 1
         ));
@@ -2341,7 +2803,69 @@ fn describe(
     text.push_str(&about);
     text.push('\n');
     text.push_str(&lines[from..to].join("\n"));
+    text.push_str(&filtered_note(&run.id, removed));
     text
+}
+
+/// What the agent reads of a run's output: filtered, with how many lines the filter took out,
+/// unless `raw` asks for the lines as they are, the user turned the filters off or the run still
+/// goes (its lines would shift under the pages a reader follows): `docs/tools.md`, "Filtered
+/// command output". The command is its line's words, as it ran; `end` is how it ended; `going`
+/// the run while Flottille still holds it, whose variables and secret files mask what the filter
+/// leaves.
+fn agent_output(
+    daemon: &Daemon,
+    line: &str,
+    output: &str,
+    raw: bool,
+    end: Option<End>,
+    going: Option<&Going>,
+) -> (String, usize) {
+    let Some(end) = end else {
+        return (output.to_owned(), 0);
+    };
+    if raw || !crate::results::filters_on(&daemon.paths) {
+        return (output.to_owned(), 0);
+    }
+    // "ok" is for a command that exited 0 on its own, not one stopped or killed.
+    let code = match end.state {
+        RunState::Exited => end.exit_code,
+        _ => None,
+    };
+    // A run read from the store was masked as it ended: its variables and secret files are gone,
+    // and what masking knows without them (the vault, the shapes of tokens) still applies.
+    let none = BTreeMap::new();
+    let (env, values) = going.map_or((&none, &[][..]), |going| (&going.env, &going.secrets[..]));
+    filtered_output(line, output, code, env, values)
+}
+
+/// `output`, masked already, as the filter of the command `line` that exited with `code` leaves
+/// it, and how many lines it took out. Masked again with `env` and `values`: an escape or a `\r`
+/// state the filter removes can join the pieces of a secret masking did not see whole.
+fn filtered_output(
+    line: &str,
+    output: &str,
+    code: Option<i32>,
+    env: &BTreeMap<OsString, OsString>,
+    values: &[String],
+) -> (String, usize) {
+    let words = split_line(line).unwrap_or_default();
+    let filtered = flottille_core::filters::apply(&words, output, code);
+    (
+        secrets::mask_also(&filtered.text, env, values),
+        filtered.removed,
+    )
+}
+
+/// The line that ends an answer whose output lost lines to a filter, and says how to read them.
+fn filtered_note(id: &str, removed: usize) -> String {
+    if removed == 0 {
+        return String::new();
+    }
+    let lines = if removed == 1 { "line" } else { "lines" };
+    format!(
+        "\n[{removed} {lines} filtered out: read the whole output with run_status {{\"run\": \"{id}\", \"start\": 1, \"raw\": true}}]"
+    )
 }
 
 /// What an answer says of whether the run is ready and where it answers; nothing for a run whose
@@ -2731,6 +3255,22 @@ pub(crate) fn is_going(daemon: &Daemon, id: &str) -> bool {
         .is_some_and(|going| going.end.borrow().is_none())
 }
 
+/// Whether a run goes on that a restart to update would cut (#1548): an agent's or one the user
+/// started, a task that keeps running included (a stop marks it interrupted; nothing starts it
+/// again). A service of the machine (its run is the service's, `services::Live::runs`) is not
+/// one: it stops with the daemon at any stop and is started again on demand.
+pub(crate) fn a_run_goes_on(daemon: &Daemon) -> bool {
+    let services = daemon.services.runs();
+    daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .any(|going| !services.contains(&going.run.id) && going.end.borrow().is_none())
+}
+
 /// Waits until the run is ready, or has ended: whether it is ready. A run that says no ready is
 /// ready as it runs.
 pub(crate) async fn wait_ready(daemon: &Daemon, id: &str) -> bool {
@@ -2867,7 +3407,7 @@ pub async fn stop_runs_of(daemon: &Daemon, agent: &str) {
         .filter(|(_, going)| going.run.agent.as_deref() == Some(agent))
         .map(|(id, _)| id.clone())
         .collect();
-    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, RunState::Stopped))).await;
+    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, StoppedBy::Session))).await;
 }
 
 /// The daemon stopping: every run is stopped, and marked interrupted. All at once: each may take
@@ -2882,12 +3422,27 @@ pub async fn stop_all(daemon: &Daemon) {
         .keys()
         .cloned()
         .collect();
-    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, RunState::Interrupted))).await;
+    futures::future::join_all(ids.iter().map(|id| stop(daemon, id, StoppedBy::Daemon))).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_split_by_an_escape_is_masked_once_filtered() {
+        let env = BTreeMap::from([(
+            OsString::from("DEPLOY_TOKEN"),
+            OsString::from("s3cr3t-deploy-value"),
+        )]);
+        // Masked as written, the colour code between its two halves hides it.
+        let output = secrets::mask("deploying with s3cr3t-\u{1b}[1mdeploy-value\n", &env);
+        assert!(output.contains("s3cr3t-"), "{output}");
+
+        let (text, _) = filtered_output("./deploy.sh", &output, Some(0), &env, &[]);
+        assert!(!text.contains("s3cr3t"), "{text}");
+        assert!(text.contains(secrets::MASK), "{text}");
+    }
 
     #[test]
     fn a_run_whose_leader_was_reaped_signals_only_its_own_members() {
@@ -2953,6 +3508,59 @@ mod tests {
         assert!(
             !ending.contains("signal_group"),
             "follow signals a reaped leader's group by its pid:\n{ending}"
+        );
+    }
+
+    /// Of two runs a workspace ended, the one started last is not the one that ended last.
+    #[test]
+    fn a_workspace_is_said_once_with_the_latest_end_of_its_runs() {
+        let now = now_ms();
+        let minutes_ago = |minutes: u64| now - minutes * 60_000;
+        let ran = |started: u64, ended: u64| Told {
+            run: Run {
+                id: format!("r{started}"),
+                agent: None,
+                name: Some("seed".into()),
+                line: "make seed".into(),
+                folder: "/p".into(),
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                started_at: minutes_ago(started),
+                ended_at: Some(minutes_ago(ended)),
+                output: String::new(),
+                dismissed: false,
+                project: "app".into(),
+                ready: None,
+                url: None,
+                url_error: None,
+                workspace: Some("x".into()),
+            },
+            end: Some(End {
+                state: RunState::Exited,
+                exit_code: Some(0),
+                signal: None,
+                by: None,
+            }),
+            workspace: Some("x".into()),
+        };
+        let place = Place {
+            project: "app".into(),
+            workspace: None,
+            root: "/p".into(),
+            repositories: Vec::new(),
+            branch: String::new(),
+            variables: BTreeMap::new(),
+            home: None,
+        };
+        // The newest started first, as the store gives them.
+        let runs = [ran(3, 2), ran(8, 1)];
+        assert_eq!(
+            elsewhere(&place, &runs, true).unwrap(),
+            format!(
+                "It ran in workspace x until {}: what it changed may have changed under you.",
+                time_said(minutes_ago(1))
+            )
         );
     }
 
@@ -3087,6 +3695,23 @@ mod tests {
                 .map(|n| format!("line {n}\n").len() as u64)
                 .sum::<u64>()
         );
+    }
+
+    #[test]
+    fn the_start_of_a_long_line_s_output_never_holds_part_of_a_secret() {
+        // One line longer than the margin: the 64 KiB kept start 20 bytes into the secret.
+        let token = "ghp_fakefakefakefakefakefakefake0009";
+        let value = "s3cr3t value with several words in it";
+        for secret in [token, value] {
+            let env = BTreeMap::from([("DEPLOY_SECRET".into(), value.into())]);
+            let after = "a".repeat(OUTPUT_KEPT - (secret.len() - 20) - 1);
+            let mut output = Output::default();
+            output.push(format!("{} {secret} {after}", "b".repeat(OUTPUT_MARGIN)).as_bytes());
+
+            let said = output.masked(&env, &[]);
+
+            assert!(!said.contains(&secret[20..]), "{}", &said[..60]);
+        }
     }
 
     #[test]

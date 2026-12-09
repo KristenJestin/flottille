@@ -102,6 +102,7 @@ jobs:
       alpha: ${{ steps.alpha.outputs.alpha }}
       android: ${{ steps.android.outputs.android }}
       browser: ${{ steps.browser.outputs.browser }}
+      site: ${{ steps.site.outputs.site }}
     steps:
       # A feature branch's pull request publishes the branch's alpha, once `verify` passed (`build`,
       # `publish`): it has no push run to do it. Only a branch of this repository, named
@@ -178,7 +179,7 @@ jobs:
           done <<< "$files"
           echo "android=$android" >> "$GITHUB_OUTPUT"
       # The real browser's job (`real-browser`) runs for a pull request that changes what its tests
-      # exercise: the connections extension, the sandbox a run and the browser's network are made
+      # exercise: the connections extension, the sandbox a run and the browser are made
       # in, the browsers' own code and the tests themselves. Every push runs it. A failure here
       # says nothing (`browser` stays empty): it then runs.
       - name: Does the real browser's job have to run
@@ -207,6 +208,20 @@ jobs:
           done <<< "$files"
           if [ -z "$files" ]; then browser=true; fi
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+      # The site's job (`site`) runs for a pull request that changes `site/`; every push and every
+      # manual run runs it. A failure here says nothing (`site` stays empty): it then runs.
+      - name: Does the site's job have to run
+        id: site
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(git diff --name-only --no-renames "$BASE...$HEAD")
+          site=false
+          if grep -q '^site/' <<< "$files"; then site=true; fi
+          echo "::notice::site/ changed: $site."
+          echo "site=$site" >> "$GITHUB_OUTPUT"
       # A pull request runs a fast check, not the whole suite (docs/releases.md, "What CI checks"):
       # `check`, and the tests it touches (`.github/scripts/pr-tests.sh`), which `test-selected`
       # runs. Only this step says `suite=false`: a failure of it says nothing, and the whole suite
@@ -265,6 +280,25 @@ jobs:
           if [ -z "$files" ]; then hub=true; fi
           if [ "$hub" = false ]; then echo "::notice::Nothing of the hub or its release changed: it is not built."; fi
           echo "hub=$hub" >> "$GITHUB_OUTPUT"
+
+  # The showcase site (site/, its README): its fast checks, as its pre-push hook ran them before it
+  # came into this repository. The screenshots and accessibility tests (Playwright) stay local.
+  # Left out only when `changes` said site/ did not change, not when it said nothing.
+  site:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.site != 'false' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # The site's package.json pins it (devEngines).
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - run: bun run test:fast
 
   # No real agent, no real configuration: the suites run against a fake ACP agent and throwaway
   # repositories (see AGENTS.md, Testing).
@@ -498,13 +532,13 @@ jobs:
         run: df -h /
         continue-on-error: true
 
-  # The tests that drive the real agent-browser (`connections::`: its sign-in from the vault, its
-  # network, its kept profile) need agent-browser, passt's `pasta` and a Chrome, which no other job
-  # has: there each prints `skipped:` and passes, so a change of the browser's sandbox could pass
-  # unseen. Here they are installed, and `FLOTTILLE_REAL_BROWSER=required` turns a skip into a
-  # failure. Runs on every push and for a pull request that touches the files `changes` lists; the
-  # runner's own Chrome is the browser (a test's HOME has none), the version of agent-browser the
-  # adapter is checked on (`adapters.rs`, 0.43.x). Weston is installed for the headed tests of the
+  # The tests that drive the real Playwright MCP (`connections::`: its sign-in from the vault, an
+  # upload to a local page, a `*.localhost` name on this machine's network) need Node, Playwright
+  # MCP and its Chromium, which no other job has: there each prints `skipped:` and passes, so a change of the browser's
+  # sandbox could pass unseen. Here they are installed, and `FLOTTILLE_REAL_BROWSER=required` turns
+  # a skip into a failure. Runs on every push and for a pull request that touches the files
+  # `changes` lists; the version of Playwright MCP the adapter is checked on (`adapters.rs`,
+  # @playwright/mcp 0.0.86). Weston is installed for the headed tests of the
   # window's browser (#1066), which start one of their own.
   real-browser:
     needs: [verified-on-dev, changes]
@@ -527,16 +561,17 @@ jobs:
       - name: Have the window's system libraries and the browser's
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev passt weston
+          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev weston
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
-      - name: Have agent-browser
+      - name: Have Playwright MCP and its Chromium
         run: |
-          sudo npm install --global agent-browser@0.43.0
-          echo "FLOTTILLE_TEST_AGENT_BROWSER=$(command -v agent-browser)" >> "$GITHUB_ENV"
-          agent-browser --version
-          command -v pasta
+          sudo npm install --global @playwright/mcp@0.0.86
+          echo "FLOTTILLE_TEST_PLAYWRIGHT=$(command -v playwright-mcp)" >> "$GITHUB_ENV"
+          playwright-mcp --version
+          cd "$(npm root --global)/@playwright/mcp" && sudo npx playwright install-deps chromium
+          cd "$(npm root --global)/@playwright/mcp" && npx playwright install chromium
       - name: Build the fakes the tests spawn
         run: |
           fakes=()

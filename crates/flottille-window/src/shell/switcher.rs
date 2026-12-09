@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use gpui_design_system::fuzzy::{self, Match};
 use gpui_design_system::motion::MODAL;
 use gpui_design_system::{
-    EmptyLine, Field, Icon, Item, ListRow, Listing, Modal, Type, icon, meta, palette, presence,
+    EmptyLine, Field, Icon, Item, ListRow, Listing, Type, icon, meta, palette, presence,
     section_label, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -52,6 +52,8 @@ pub enum Do {
     ProjectSettings(String),
     /// The services of the machine.
     Services,
+    /// What is new since the version last run, the dialog.
+    WhatsNew,
     /// The bell's list: what waits for the user.
     Bell,
 }
@@ -99,6 +101,12 @@ pub fn actions(projects: &[String], features: &[(String, String)]) -> Vec<Action
             icon: Icon::Service,
             then: Do::Services,
         },
+        Action {
+            title: "What's new".into(),
+            words: "changes release notes update version changelog",
+            icon: crate::glyphs::UPDATE,
+            then: Do::WhatsNew,
+        },
     ];
     found.extend(SECTIONS.iter().enumerate().map(|(at, (_, label))| Action {
         title: format!("Settings: {label}"),
@@ -140,6 +148,7 @@ impl Do {
             Do::AddProject => shell.add_project(window, cx),
             Do::Settings => shell.open(Selection::Settings, window, cx),
             Do::Services => shell.open(Selection::Services, window, cx),
+            Do::WhatsNew => shell.open(Selection::WhatsNew, window, cx),
             Do::SettingsTab(tab) => shell.open_settings_tab(*tab, window, cx),
             Do::SettingsAt(at) => shell.open_settings_at(at.clone(), window, cx),
             Do::ProjectSettings(project) => {
@@ -184,7 +193,10 @@ impl Target {
     }
 }
 
-fn corpus(snapshot: &Snapshot) -> Vec<Target> {
+/// What can be found: the sessions, and the projects and workspaces this machine does not hide
+/// (a hidden project is not offered; its sessions can still be found, which is how a question
+/// waiting for the user is reached).
+fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
     let mut found: Vec<Target> = snapshot
         .sessions
         .iter()
@@ -197,7 +209,11 @@ fn corpus(snapshot: &Snapshot) -> Vec<Target> {
             active_at: session.active_at,
         })
         .collect();
-    for project in &snapshot.projects {
+    for project in snapshot
+        .projects
+        .iter()
+        .filter(|p| !hidden.contains(&p.name))
+    {
         found.push(Target::Project {
             name: project.name.clone(),
         });
@@ -441,11 +457,16 @@ impl Switcher {
 
     /// The daemon's last read, when it changed what can be found. While it is open the results
     /// keep their places, under the pointer and the mark: only what they say is read again.
-    pub fn set_snapshot(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
-        let projects: Vec<String> = snapshot.projects.iter().map(|p| p.name.clone()).collect();
+    pub fn set_snapshot(&mut self, snapshot: &Snapshot, hidden: &[String], cx: &mut Context<Self>) {
+        let projects: Vec<String> = snapshot
+            .projects
+            .iter()
+            .map(|p| p.name.clone())
+            .filter(|name| !hidden.contains(name))
+            .collect();
         self.projects = projects;
         self.actions = actions(&self.projects, &self.features);
-        let corpus = corpus(snapshot);
+        let corpus = corpus(snapshot, hidden);
         if self.corpus != corpus {
             self.corpus = corpus;
             if self.open {
@@ -881,50 +902,54 @@ impl Render for Switcher {
         let nothing = self.open && self.entries.is_empty();
         let close_with = this.clone();
         let key_with = this.clone();
-        Modal::new(SWITCHER, "Go to a session, a project or an action")
-            .search()
-            .open(self.open)
-            .on_close(move |window, cx| {
-                close_with
-                    .update(cx, |this, cx| this.close(window, cx))
-                    .ok();
-            })
-            .on_key(move |event: &KeyDownEvent, _, cx| {
-                let by = match event.keystroke.key.as_str() {
-                    "down" => 1,
-                    "up" => -1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                key_with.update(cx, |this, cx| this.step(by, cx)).ok();
-            })
-            .scroll(&self.scroll)
-            .above(Field::new(
-                SWITCHER_FIELD,
-                "Go to a session, a project or an action",
-                field_frame("switcher-input", &self.field, cx),
-            ))
-            .children(rows)
-            .child(presence(
-                "switcher-nothing",
-                nothing,
-                EmptyLine::new(
-                    "switcher-none",
-                    Icon::Search,
-                    "Nothing matches what is typed.",
-                ),
-            ))
-            .kept(
-                div()
-                    .id("switcher-keys")
-                    .flex_none()
-                    .px(space::MD)
-                    .py(space::SM)
-                    .border_t_1()
-                    .border_color(p.line)
-                    .mono(11.)
-                    .text_color(p.faint)
-                    .child("↑↓ move · Enter choose · Esc close"),
-            )
+        crate::dialogs::modal(
+            SWITCHER,
+            "Go to a session, a project or an action",
+            self.open,
+            cx,
+        )
+        .search()
+        .on_close(move |window, cx| {
+            close_with
+                .update(cx, |this, cx| this.close(window, cx))
+                .ok();
+        })
+        .on_key(move |event: &KeyDownEvent, _, cx| {
+            let by = match event.keystroke.key.as_str() {
+                "down" => 1,
+                "up" => -1,
+                _ => return,
+            };
+            cx.stop_propagation();
+            key_with.update(cx, |this, cx| this.step(by, cx)).ok();
+        })
+        .scroll(&self.scroll)
+        .above(Field::new(
+            SWITCHER_FIELD,
+            "Go to a session, a project or an action",
+            field_frame("switcher-input", &self.field, cx),
+        ))
+        .children(rows)
+        .child(presence(
+            "switcher-nothing",
+            nothing,
+            EmptyLine::new(
+                "switcher-none",
+                Icon::Search,
+                "Nothing matches what is typed.",
+            ),
+        ))
+        .kept(
+            div()
+                .id("switcher-keys")
+                .flex_none()
+                .px(space::MD)
+                .py(space::SM)
+                .border_t_1()
+                .border_color(p.line)
+                .mono(11.)
+                .text_color(p.faint)
+                .child("↑↓ move · Enter choose · Esc close"),
+        )
     }
 }

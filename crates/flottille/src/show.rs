@@ -1,6 +1,7 @@
 //! `web {action: "show_link"}`: an agent hands the user a link (`docs/tools.md`, "Showing a link").
 //! The daemon opens nothing: it checks the link and says it in an event, `agent.link_shown`, and
-//! the window offers the user an Open button (`docs/events.md`).
+//! the window offers the user an Open button (`docs/events.md`). A picture the agent writes in its
+//! message is checked as a file shown is, and said in an event of its own.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,8 +40,16 @@ pub fn is(args: &Value) -> bool {
 
 /// What is shown, checked: an address or a file of the agent's place.
 enum Link {
-    Url { url: Url, host: String },
-    File { real: PathBuf, shown: String },
+    Url {
+        url: Url,
+        host: String,
+    },
+    File {
+        real: PathBuf,
+        shown: String,
+        /// The device and inode of the file checked, read from the handle the checks were made on.
+        identity: Option<(u64, u64)>,
+    },
 }
 
 fn refuse(why: impl std::fmt::Display) -> String {
@@ -99,26 +108,54 @@ fn address(text: &str) -> Result<Link, String> {
     Ok(Link::Url { url, host })
 }
 
-fn file(place: &Place, named: &str) -> Result<Link, String> {
+/// Why a file of the place is not shown.
+enum Unshown {
+    /// Where it really leads is not inside the place.
+    Outside(String),
+    /// It is no document: what the system's handler would run.
+    NoDocument(String),
+}
+
+/// A file of the place that may be shown, where it really leads, as it is said, and the file
+/// opened on the checks (no link followed), or why not: what `show_link` and a picture written in
+/// a message both check. What is recorded of it is read from that handle, never from the path
+/// again.
+fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String, std::fs::File), Unshown> {
     let resolved = place.resolve(&place.root, named);
     if !resolved.inside || resolved.unfollowed.is_some() {
-        return Err(refuse(format!(
-            "{} is not inside your place ({}): show_link shows a file of your own workspace or \
-             checkout, where it really leads once links and .. are followed",
+        return Err(Unshown::Outside(format!(
+            "{} is not inside your place ({})",
             resolved.shown,
             place.root.display()
         )));
     }
-    if let Err(why) = shown::document(&resolved.path) {
-        return Err(refuse(format!(
-            "{}: {why}; show_link shows a document, never a program",
-            resolved.shown
-        )));
+    let file = shown::open_document(&resolved.path)
+        .map_err(|why| Unshown::NoDocument(format!("{}: {why}", resolved.shown)))?;
+    Ok((resolved.path, resolved.shown, file))
+}
+
+/// The device and inode of an opened file, which tell it from another at the same path.
+fn identity_of(file: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = file.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn file(place: &Place, named: &str) -> Result<Link, String> {
+    match of_place(place, named) {
+        Ok((real, shown, file)) => Ok(Link::File {
+            real,
+            shown,
+            identity: identity_of(&file),
+        }),
+        Err(Unshown::Outside(why)) => Err(refuse(format!(
+            "{why}: show_link shows a file of your own workspace or checkout, where it really \
+             leads once links and .. are followed"
+        ))),
+        Err(Unshown::NoDocument(why)) => Err(refuse(format!(
+            "{why}; show_link shows a document, never a program"
+        ))),
     }
-    Ok(Link::File {
-        real: resolved.path,
-        shown: resolved.shown,
-    })
 }
 
 /// The gate's verdict: it changes nothing, so a link that holds passes in every mode.
@@ -143,9 +180,13 @@ pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             json!({"agent": grant.agent, "kind": "url", "target": url.as_str(),
                 "title": title, "host": host}),
         ),
-        Link::File { real, shown } => {
+        Link::File {
+            real,
+            shown,
+            identity,
+        } => {
             // What a machine serving it later tells the file shown from another at the same path.
-            let (dev, ino) = identity(real).unzip();
+            let (dev, ino) = identity.unzip();
             (
                 title.clone().unwrap_or_else(|| shown.clone()),
                 json!({"agent": grant.agent, "kind": "file", "target": real, "title": title,
@@ -163,6 +204,148 @@ pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         )),
         Err(error) => Outcome::Failed(error.to_string()),
     }
+}
+
+// ── A picture written in a message ──────────────────────────────────────────────────────────
+
+/// The event that says a picture an agent wrote in its message (`docs/events.md`).
+pub const PICTURE_SHOWN: &str = "agent.picture_shown";
+
+/// What the kit's Markdown view parses a reply with: the pictures found are the ones it draws.
+fn parse_options() -> markdown::ParseOptions {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    options
+}
+
+/// The pictures `text` holds as `![alt](src)`, each source once, in their order.
+fn written(text: &str) -> Vec<(String, String)> {
+    fn walk(node: &markdown::mdast::Node, found: &mut Vec<(String, String)>) {
+        if let markdown::mdast::Node::Image(image) = node
+            && !found.iter().any(|(src, _)| *src == image.url)
+        {
+            found.push((image.url.clone(), image.alt.clone()));
+        }
+        for child in node.children().into_iter().flatten() {
+            walk(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    if let Ok(root) = markdown::to_mdast(text, &parse_options()) {
+        walk(&root, &mut found);
+    }
+    found
+}
+
+/// The most pictures of one message that are checked: the others are said not shown, unread.
+pub const MOST_PICTURES: usize = 20;
+/// The most of a picture read to know what it is and its size in pixels: its header.
+const HEADER_BYTES: u64 = 256 * 1024;
+
+/// The data of the events that say the pictures of a message `agent` ended with `text`, said as
+/// it was recorded (`docs/tools.md`, "A picture in the message"): each file of its place that is a
+/// picture `agent.file` serves is named once, with every source that leads to it, and never its
+/// bytes; the others say why they are not shown, and past [`MOST_PICTURES`] the rest are said in
+/// one event, unchecked. An address is never fetched. It reads files: run it off the async
+/// workers.
+pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
+    let written = written(text);
+    if written.is_empty() {
+        return Vec::new();
+    }
+    let place = daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .ok_or_else(|| "the session is gone".to_owned())
+        .and_then(|agent| crate::mcp::grant_of(daemon, &agent))
+        .map(|grant| grant.place);
+    let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
+    let mut said: Vec<Value> = Vec::new();
+    let mut beyond = Vec::new();
+    for (n, (src, alt)) in written.into_iter().enumerate() {
+        if n >= MOST_PICTURES {
+            beyond.push(src);
+            continue;
+        }
+        let mut data = match &place {
+            Ok(place) => picture(place, &src),
+            Err(why) => json!({"refused": why}),
+        };
+        // The same file written another way (`a.png`, `./a.png`) is one picture.
+        if let Some(id) = file_of(&data)
+            && let Some(same) = said.iter_mut().find(|other| file_of(other) == Some(id))
+        {
+            if let Some(sources) = same["sources"].as_array_mut() {
+                sources.push(src.into());
+            }
+            continue;
+        }
+        data["src"] = src.clone().into();
+        data["alt"] = alt.into();
+        data["sources"] = json!([src]);
+        said.push(data);
+    }
+    if let Some(first) = beyond.first() {
+        said.push(json!({"src": first, "alt": "", "sources": beyond,
+            "refused": format!("only the first {MOST_PICTURES} pictures of a message are shown")}));
+    }
+    said
+}
+
+/// A picture of the place named `src`: where it is, its size and its pixels, or why it is not
+/// shown.
+fn picture(place: &Place, src: &str) -> Value {
+    match picture_of(place, src) {
+        Ok(found) => found,
+        Err(why) => json!({"refused": why}),
+    }
+}
+
+fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
+    use std::io::Read as _;
+    if Url::parse(src).is_ok() || src.starts_with("//") {
+        return Err(format!(
+            "{src} is an address, and an address is never fetched: a picture of the message is a \
+             file of your place"
+        ));
+    }
+    let (real, shown, file) = of_place(place, src).map_err(|why| match why {
+        Unshown::Outside(why) | Unshown::NoDocument(why) => why,
+    })?;
+    let mime = media_type(&shown)
+        .filter(|mime| mime.starts_with("image/"))
+        .ok_or_else(|| format!("{shown} is no picture: a png, jpeg, gif or webp is shown"))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| format!("{shown}: it cannot be read"))?;
+    let size = meta.len();
+    if size > shown::PICTURE_BYTES {
+        return Err(format!("{shown} is larger than 20 MiB"));
+    }
+    // Its header says what it is and how large: the rest is read by the window that draws it.
+    let mut header = Vec::new();
+    file.take(HEADER_BYTES)
+        .read_to_end(&mut header)
+        .map_err(|_| format!("{shown}: it cannot be read"))?;
+    let (width, height) = flottille_core::images::dimensions(mime, &header)
+        .filter(|_| flottille_core::images::is_picture(mime, &header))
+        .ok_or_else(|| format!("{shown} is no picture its name says"))?;
+    if width.max(height) > flottille_core::images::MAX_SIDE {
+        return Err(format!(
+            "{shown} is {width} by {height} px, larger than {} px on a side",
+            flottille_core::images::MAX_SIDE
+        ));
+    }
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.dev(), meta.ino())
+    };
+    Ok(
+        json!({"kind": "file", "target": real, "shown": shown, "dev": dev, "ino": ino,
+        "size": size, "width": width, "height": height}),
+    )
 }
 
 // ── A file shown, served to another device ───────────────────────────────────────────────────
@@ -246,13 +429,6 @@ fn wait_for(
     Some(start - now)
 }
 
-/// The device and inode of the file at `path`, which tell it from another file of the same path.
-fn identity(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
-}
-
 /// `agent.file`: a chunk of a picture or a video `agent` showed, named by the number of the event
 /// that said it (`docs/remote.md`, "A file an agent showed"). Only that file, as it was when it
 /// was shown: the path is never the asker's, the file is opened without following a link and must
@@ -276,7 +452,9 @@ pub async fn serve_file(
         .into_iter()
         .next()
         .filter(|event| {
-            event.seq == shown && event.name == "agent.link_shown" && event.data["kind"] == "file"
+            event.seq == shown
+                && (event.name == "agent.link_shown" || event.name == PICTURE_SHOWN)
+                && event.data["kind"] == "file"
         })
         .ok_or_else(none)?;
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();

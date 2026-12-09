@@ -59,6 +59,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "developer reports filed",
         Window(&["developer.report_filed"]),
     ),
+    // The summary under Record timings, in Settings' Developer mode.
+    ("timings", Window(&["developer.timings"])),
     (
         "update",
         Window(&[
@@ -66,6 +68,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
             "update.download",
             "update.cancel",
             "update.restart",
+            "update.set",
         ]),
     ),
     ("changes", Window(&["whatsnew.show"])),
@@ -113,7 +116,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("review", Window(&["review.start"])),
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),
-    ("project list", Window(&["project.list"])),
+    ("project list", Window(&["project.list", "project.hidden"])),
+    // The row's menu (Hide on this machine) and Settings, General, Hidden projects (Show).
+    ("project hide", Window(&["project.hide"])),
+    ("project unhide", Window(&["project.unhide"])),
     ("project show", Window(&["project.show"])),
     ("project check", Window(&["project.check"])),
     ("project commit-checks", Window(&["project.commit_checks"])),
@@ -136,10 +142,6 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("vault edit", Window(&["vault.set"])),
     ("vault remove", Window(&["vault.remove"])),
     ("vault share", Window(&["vault.share"])),
-    (
-        "vault provide",
-        Script("a socket the processes of a lent entry read: no one acts on it"),
-    ),
     // ── Workspaces ───────────────────────────────────────────────────────────────────────────
     ("workspace create", Window(&["workspace.create"])),
     ("workspace list", Window(&["workspace.list"])),
@@ -198,6 +200,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "notifications settings",
         Window(&["notifications.settings", "notifications.set_settings"]),
     ),
+    // The Usage tab of Settings.
+    ("usage", Window(&["usage.stats"])),
     ("runs list", Window(&["run.list"])),
     ("runs stop", Window(&["run.stop"])),
     ("runs restart", Window(&["run.restart"])),
@@ -233,10 +237,6 @@ pub const COMMANDS: &[(&str, Place)] = &[
     (
         "read-page",
         Script("the web tool's page reader, run by Flottille for an agent"),
-    ),
-    (
-        "browser-network",
-        Script("holds the network of a connection's browser, run by the daemon"),
     ),
     (
         "mcp",

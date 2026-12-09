@@ -14,6 +14,7 @@ use common::mcp::Mcp;
 use flottille_window::Shell;
 use flottille_window::session::{RailRow, SessionPage};
 use flottille_window::shell::Selection;
+use flottille_window::state::{Mark, mark_id};
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::space;
@@ -313,7 +314,7 @@ fn chevron(pilot: &str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
+fn a_review_is_a_row_with_its_checks_under_it(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx, session, pilot_id, check, _) = review_rail(&user, cx);
 
@@ -324,8 +325,8 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert_eq!(rows[0], RailRow::Agent(session.clone()));
     assert_eq!(
         rows[1],
-        RailRow::Review {
-            pilot: pilot_id.clone(),
+        RailRow::Fold {
+            holder: pilot_id.clone(),
             count: 1,
             open: true
         }
@@ -340,6 +341,66 @@ fn a_review_is_one_row_that_says_its_checks(cx: &mut TestAppContext) {
     assert!(!said.contains("pass"), "{said}");
     // Unfolded while it runs: its check is under it.
     assert!(present(cx, &format!("rail-row-{check}")));
+}
+
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// The bounds of the turn of the kit's connector on the rail's row `row`.
+fn turn_bounds(cx: &mut VisualTestContext, row: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()));
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+/// The bounds of the shape the state icon of the rail's row `row` is drawn with.
+fn glyph_bounds(cx: &mut VisualTestContext, row: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let scope = format!("rail-mark-{row}");
+    cx.update(|window, _| {
+        let within = window.within(scope.clone());
+        [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| within.try_find(mark_id(mark)).map(|found| found.bounds()))
+        .unwrap_or_else(|| panic!("no icon drawn in {scope}"))
+    })
+}
+
+#[gpui_kit::test]
+fn each_level_s_line_sits_under_its_own_parent_s_icon(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    // The session, its review's pilot one level under it, and the check two levels under it.
+    let (_shell, cx, session, pilot, check, _) = review_rail(&user, cx);
+
+    for (parent, row) in [(&session, &pilot), (&pilot, &check)] {
+        let icon = glyph_bounds(cx, parent);
+        let turn = turn_bounds(cx, row);
+        let own = glyph_bounds(cx, row);
+        // The line of a turn is its left border; it meets the row at its bottom border.
+        let (x, y) = (turn.left() + px(0.5), turn.bottom() - px(0.5));
+        assert!(
+            near(x, icon.center().x) && near(turn.top(), icon.bottom()),
+            "from its own parent's drawn icon: {turn:?} {icon:?}"
+        );
+        assert!(
+            near(turn.right(), own.left()) && near(y, own.center().y),
+            "into its own drawn icon: {turn:?} {own:?}"
+        );
+    }
+    let upper = turn_bounds(cx, &pilot);
+    let lower = turn_bounds(cx, &check);
+    assert!(
+        near(lower.left() - upper.left(), space::LG),
+        "one indent further right: {upper:?} {lower:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -664,7 +725,13 @@ fn slash_review_in_the_composer_starts_a_review_and_sends_nothing(cx: &mut TestA
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&session), cx));
     until(&shell, cx, "the session's page", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     settle(cx);
 

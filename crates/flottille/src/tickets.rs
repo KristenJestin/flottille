@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
-use crate::forge::{self, Checkout, Forge, Gh, masked};
+use crate::forge::{self, Checkout, Forge, Gh, masked, masked_cut};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
 use crate::place::Place;
 use crate::projects::{self, Failure};
@@ -659,7 +659,7 @@ async fn viewed(key: &str, site: &str, fields: &str) -> Result<Value, String> {
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem view {key} failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let item: Value = serde_json::from_str(&stdout)
@@ -1626,6 +1626,9 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
             };
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
+            if matches!(written, Outcome::Done(_)) {
+                record_changes(daemon, &project, agent, &asked, &key);
+            }
             written
         }
         action => Outcome::Refused(format!(
@@ -1636,6 +1639,51 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
     match outcome {
         Outcome::Done(text) => Outcome::Done(text + &found),
         other => other,
+    }
+}
+
+/// The changes a `tickets` call made, once the tracker took it, for the rounds to say they were an
+/// agent's (`posts::record_change`): a closing, a reopening, a status, and the assignees put on or
+/// taken off a GitHub issue. A Jira assignee is named by an account, which no event names back:
+/// that change stays the tracker's to say.
+fn record_changes(daemon: &Daemon, project: &Project, agent: &str, asked: &TicketsCall, key: &Key) {
+    let Some((repository, item)) = events::item_of(project, key) else {
+        return;
+    };
+    let source = match key {
+        Key::Issue(_) => "github",
+        Key::Jira(_) => "jira",
+    };
+    let mut whats = Vec::new();
+    match asked.action.as_str() {
+        "close" => whats.push(crate::who::CLOSED.to_owned()),
+        "reopen" => whats.push("state:open".to_owned()),
+        "status" => whats.extend(
+            asked
+                .status
+                .as_ref()
+                .map(|status| format!("status:{status}")),
+        ),
+        "edit" if source == "github" => {
+            let named = |list: &Option<Vec<String>>, sign: char| -> Vec<String> {
+                list.iter()
+                    .flatten()
+                    .map(|login| format!("assignees:{sign}{}", login.trim_start_matches('@')))
+                    .collect()
+            };
+            whats.extend(named(&asked.assignees, '+'));
+            whats.extend(named(&asked.remove_assignees, '-'));
+        }
+        _ => {}
+    }
+    let on = (
+        project.name.as_str(),
+        source,
+        repository.as_str(),
+        item.as_str(),
+    );
+    for what in whats {
+        crate::posts::record_change(daemon, on, agent, &what);
     }
 }
 
@@ -2350,7 +2398,7 @@ async fn list_work_items(
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem search failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let found: Value = serde_json::from_str(&stdout)
@@ -2784,10 +2832,7 @@ async fn acli_run(args: &[&str]) -> Result<String, String> {
                 .chain(stdout.lines())
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            Err(format!(
-                "{what} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("{what} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find acli".into()),
         Err(Gh::Failed(why)) => Err(format!("{what}: {why}")),
@@ -3657,7 +3702,7 @@ async fn transition(site: &str, key: &str, asked: &TicketsCall) -> Outcome {
                 .chain(stdout.lines())
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            Some(masked(&said.chars().take(300).collect::<String>()))
+            Some(masked_cut(said, 300))
         }
         Err(Gh::Missing) => return Outcome::Failed("Flottille cannot find acli".into()),
         Err(Gh::Failed(why)) => {
@@ -4129,6 +4174,7 @@ fn listed_issue(repo: &str, repository: &str, issue: &Value) -> Option<crate::it
             .as_str()
             .and_then(crate::session_read::form),
         detailed: false,
+        merged_by: None,
     })
 }
 
@@ -4167,9 +4213,22 @@ async fn changed_work_items(
         .iter()
         .filter_map(|item| item["key"].as_str().map(masked))
         .collect();
+    // Those of the user's that are assigned to them, not only reported by them: one assigned to
+    // someone else blocks the session that waits on it (`blocked`).
+    let (assigned, assigned_nulls) = jira_search(
+        &format!("{query} AND assignee = currentUser() ORDER BY updated DESC"),
+        "key,summary",
+    )
+    .await
+    .map_err(|error| format!("{MINE_UNKNOWN}: {error}"))?;
+    let assigned: Vec<String> = assigned
+        .iter()
+        .filter_map(|item| item["key"].as_str().map(masked))
+        .collect();
     let cut = items.len() >= JIRA_ALL || mine.len() >= JIRA_ALL;
     let logged = json!({"tracker": key, "listed": items.len(), "mine": mine.len(),
-        "nulls": nulls + mine_nulls, "cut": cut, "bound": JIRA_ALL});
+        "assigned": assigned.len(), "nulls": nulls + mine_nulls + assigned_nulls, "cut": cut,
+        "bound": JIRA_ALL});
     let fetched = items
         .iter()
         // An item whose `self` names another site is not the tracker's (`list_work_items`).
@@ -4181,6 +4240,15 @@ async fn changed_work_items(
             let fields = &item["fields"];
             let key = masked(item["key"].as_str()?);
             let name = |value: &Value| Some(said(value)).filter(|name| !name.is_empty());
+            let mut details = json!({
+                "status": name(&fields["status"]["name"]),
+                "type": name(&fields["issuetype"]["name"]),
+                "priority": name(&fields["priority"]["name"]),
+                "category": name(&fields["status"]["statusCategory"]["key"]),
+            });
+            if mine.contains(&key) {
+                details["assigned_to_me"] = json!(assigned.contains(&key));
+            }
             Some(crate::items::Fetched {
                 item: flottille_core::item::Item {
                     project: String::new(),
@@ -4208,18 +4276,14 @@ async fn changed_work_items(
                         .collect(),
                     updated_at: fields["updated"].as_str().map(masked),
                     seen_at: 0,
-                    details: json!({
-                        "status": name(&fields["status"]["name"]),
-                        "type": name(&fields["issuetype"]["name"]),
-                        "priority": name(&fields["priority"]["name"]),
-                        "category": name(&fields["status"]["statusCategory"]["key"]),
-                    }),
+                    details,
                     checks: Vec::new(),
                 },
                 comments: Vec::new(),
                 reviews: Vec::new(),
                 created_at: fields["created"].as_str().and_then(crate::items::time_ms),
                 detailed: false,
+                merged_by: None,
             })
         })
         .collect();
@@ -4259,7 +4323,7 @@ async fn jira_search(query: &str, fields: &str) -> Result<(Vec<Value>, usize), S
         let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(format!(
             "acli jira workitem search failed: {}",
-            masked(&said.chars().take(300).collect::<String>())
+            masked_cut(said, 300)
         ));
     }
     let found: Value = serde_json::from_str(&stdout)
