@@ -289,7 +289,31 @@ pub struct PictureFile {
 }
 
 impl ShownPicture {
-    pub fn of(event: &Event) -> Option<ShownPicture> {
+    /// The picture an event says, once for each source the message wrote it with.
+    pub fn of(event: &Event) -> Vec<ShownPicture> {
+        let Some(picture) = Self::one(event) else {
+            return Vec::new();
+        };
+        let sources: Vec<String> = event.data["sources"]
+            .as_array()
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|src| src.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .filter(|sources: &Vec<String>| !sources.is_empty())
+            .unwrap_or_else(|| vec![picture.src.clone()]);
+        sources
+            .into_iter()
+            .map(|src| ShownPicture {
+                src,
+                ..picture.clone()
+            })
+            .collect()
+    }
+
+    fn one(event: &Event) -> Option<ShownPicture> {
         let data = &event.data;
         let text = |field: &str| data[field].as_str().map(str::to_owned);
         let shown = match (text("target"), text("refused")) {
@@ -952,6 +976,11 @@ impl Conversation {
         self.last_seq
     }
 
+    /// A message came and its turn has not ended: what it showed may still be said.
+    pub fn writing(&self) -> bool {
+        self.writing
+    }
+
     /// The row of the reply the agent is still writing: the last one, when it is text the next
     /// piece may be added to.
     pub fn arriving(&self) -> Option<usize> {
@@ -1322,16 +1351,19 @@ impl Conversation {
                 }
             }
             "agent.picture_shown" => {
-                let Some(picture) = ShownPicture::of(event) else {
-                    return Vec::new();
-                };
-                // Its message is the last reply that names it: drawn again, with it.
-                let at = self.blocks.iter().rposition(|block| {
-                    self.walked.step();
-                    matches!(block, Block::Text { text } if text.contains(&picture.src))
-                });
-                self.pictures.insert(picture.src.clone(), picture);
-                at.map(Change::Changed).into_iter().collect()
+                let mut changes = Vec::new();
+                for picture in ShownPicture::of(event) {
+                    // Its message is the last reply that names it: drawn again, with it.
+                    let at = self.blocks.iter().rposition(|block| {
+                        self.walked.step();
+                        matches!(block, Block::Text { text } if text.contains(&picture.src))
+                    });
+                    if let Some(at) = at.filter(|at| !changes.contains(&Change::Changed(*at))) {
+                        changes.push(Change::Changed(at));
+                    }
+                    self.pictures.insert(picture.src.clone(), picture);
+                }
+                changes
             }
             "agent.link_shown" => {
                 let Some(shown) = crate::model::LinkShown::of(event) else {
@@ -2535,6 +2567,7 @@ mod tests {
             [Change::Changed(0)]
         );
         let refused = json!({"agent": "a1", "src": "https://example.org/x.png", "alt": "",
+            "sources": ["https://example.org/x.png", "//example.org/x.png"],
             "refused": "an address is never fetched"});
         assert_eq!(c.apply(&event(3, "agent.picture_shown", refused)), []);
 
@@ -2543,10 +2576,13 @@ mod tests {
         let file = picture.shown.as_ref().unwrap();
         assert_eq!((file.link.seq, file.link.whence.as_str()), (2, "shot.png"));
         assert_eq!((file.size, file.width, file.height), (70, 1, 1));
-        assert_eq!(
-            c.pictures()["https://example.org/x.png"].shown,
-            Err("an address is never fetched".to_owned())
-        );
+        for src in ["https://example.org/x.png", "//example.org/x.png"] {
+            assert_eq!(
+                c.pictures()[src].shown,
+                Err("an address is never fetched".to_owned()),
+                "each source the event names"
+            );
+        }
         assert_eq!(c.blocks().len(), 1, "a picture makes no row of its own");
     }
 

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
@@ -174,47 +175,113 @@ fn said<'a>(user: &User, cx: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut 
     (shell, cx)
 }
 
+/// The id of the part `part` of the picture `src` that `text` writes at its `nth` place: the
+/// window keys a picture by where it is written.
+fn id(text: &str, src: &str, nth: usize, part: &str) -> String {
+    let end = text
+        .match_indices(&format!("]({src})"))
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{src} is not written {nth} times"))
+        .0;
+    let at = text[..end].rfind("![").unwrap();
+    format!("picture-{src}-{at}-{part}")
+}
+
+/// The Markdown pieces of the reply that holds `words`: whether each is given the parser of
+/// pictures.
+fn parsers_of(shell: &Entity<Shell>, words: &str, cx: &mut VisualTestContext) -> Vec<bool> {
+    let page = session_page(shell, cx);
+    page.read_with(cx, |page, cx| {
+        let view = page.conversation().read(cx);
+        let at = view
+            .blocks()
+            .iter()
+            .position(|block| matches!(block, Block::Text { text } if text.contains(words)))
+            .expect("the reply is in the conversation");
+        view.rows()[at]
+            .read(cx)
+            .pieces()
+            .iter()
+            .map(|piece| piece.read(cx).draws_pictures())
+            .collect()
+    })
+}
+
 /// Frames the window asks for with nothing moving: none at rest.
 fn pending_frames(cx: &mut VisualTestContext) -> usize {
     cx.update(|window, cx| window.simulate_next_frame(cx))
 }
 
+const SHOWN: &str = "Here is the page:\n\n![The login page](shot.png)\n\nAll done.";
+
 #[gpui_kit::test]
 fn a_picture_of_the_place_written_in_the_message_is_shown_inline(cx: &mut TestAppContext) {
-    let user = user(
-        "Here is the page:\n\n![The login page](shot.png)\n\nAll done.",
-        |folder| {
-            std::fs::write(folder.join("shot.png"), PNG).unwrap();
-        },
-    );
+    let user = user(SHOWN, |folder| {
+        std::fs::write(folder.join("shot.png"), PNG).unwrap();
+    });
     let (shell, cx) = said(&user, cx);
+    let part = |part: &str| id(SHOWN, "shot.png", 0, part);
 
     until(&shell, cx, "the picture is drawn", |cx| {
-        has("picture-shot.png-frame", cx)
+        has(&part("frame"), cx)
     });
     settle(cx);
 
-    assert!(
-        height("picture-shot.png-frame", cx) > 0.,
-        "it takes its room"
-    );
-    assert!(
-        has("picture-shot.png-caption", cx),
-        "the alt text is its caption"
-    );
-    let figure = label("picture-shot.png-figure", cx).expect("the figure is drawn");
+    assert!(height(&part("frame"), cx) > 0., "it takes its room");
+    assert!(has(&part("caption"), cx), "the alt text is its caption");
+    let figure = label(&part("figure"), cx).expect("the figure is drawn");
     assert!(figure.contains("The login page"), "{figure}");
-    assert_eq!(
-        label("picture-shot.png-line", cx).as_deref(),
-        Some("shot.png · 70 B")
-    );
-    assert!(!has("picture-shot.png-refused", cx));
+    assert_eq!(label(&part("line"), cx).as_deref(), Some("shot.png · 70 B"));
+    assert!(!has(&part("refused"), cx));
     let page = session_page(&shell, cx);
     assert_eq!(
         page.read_with(cx, |page, cx| page.conversation().read(cx).pictures_drawn()),
         1
     );
     assert_eq!(pending_frames(cx), 0, "at rest once the picture is in");
+}
+
+#[gpui_kit::test]
+fn a_reply_with_no_picture_is_parsed_once(cx: &mut TestAppContext) {
+    let user = user(SHOWN, |folder| {
+        std::fs::write(folder.join("shot.png"), PNG).unwrap();
+    });
+    let (shell, cx) = said(&user, cx);
+    until(&shell, cx, "the picture is drawn", |cx| {
+        has(&id(SHOWN, "shot.png", 0, "frame"), cx)
+    });
+    settle(cx);
+
+    // The view parses a piece again, whole, when its parsers change: a reply that writes no
+    // picture keeps the view's own, and is parsed once.
+    assert_eq!(parsers_of(&shell, "On it.", cx), [false]);
+    assert_eq!(parsers_of(&shell, "Here is the page", cx), [true]);
+}
+
+#[gpui_kit::test]
+fn the_same_picture_twice_is_two_pictures(cx: &mut TestAppContext) {
+    let text = "Before:\n\n![Before](shot.png)\n\nAfter:\n\n![After](shot.png)\n";
+    let user = user(text, |folder| {
+        std::fs::write(folder.join("shot.png"), PNG).unwrap();
+    });
+    let (shell, cx) = said(&user, cx);
+    let (first, second) = (
+        id(text, "shot.png", 0, "frame"),
+        id(text, "shot.png", 1, "frame"),
+    );
+    assert_ne!(first, second);
+
+    until(&shell, cx, "both are drawn", |cx| {
+        has(&first, cx) && has(&second, cx)
+    });
+    settle(cx);
+
+    assert!(height(&first, cx) > 0. && height(&second, cx) > 0.);
+    assert_eq!(
+        pending_frames(cx),
+        0,
+        "each has its own motion, and both settled"
+    );
 }
 
 #[gpui_kit::test]
@@ -238,11 +305,12 @@ fn a_path_outside_the_place_a_link_an_executable_or_a_too_large_file_is_refused_
             .unwrap();
     });
     let (shell, cx) = said(&user, cx);
+    let sources = ["../outside.png", "away.png", "run.png", "huge.png"];
 
     until(&shell, cx, "the four are said", |cx| {
-        ["../outside.png", "away.png", "run.png", "huge.png"]
+        sources
             .iter()
-            .all(|src| has(&format!("picture-{src}-refused"), cx))
+            .all(|src| has(&id(text, src, 0, "refused"), cx))
     });
     settle(cx);
 
@@ -252,10 +320,10 @@ fn a_path_outside_the_place_a_link_an_executable_or_a_too_large_file_is_refused_
         ("run.png", "executable"),
         ("huge.png", "20 MiB"),
     ] {
-        let said = label(&format!("picture-{src}-refused"), cx).unwrap_or_default();
+        let said = label(&id(text, src, 0, "refused"), cx).unwrap_or_default();
         assert!(said.starts_with("Picture not shown: "), "{said}");
         assert!(said.contains(reason), "{src}: {said}");
-        assert!(!has(&format!("picture-{src}-frame"), cx), "{src}");
+        assert!(!has(&id(text, src, 0, "frame"), cx), "{src}");
     }
 }
 
@@ -264,17 +332,30 @@ fn an_address_is_never_fetched(cx: &mut TestAppContext) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let src = format!("http://127.0.0.1:{port}/shot.png");
-    let user = user(&format!("![A shot]({src})\n"), |_| {});
+    let sources = [
+        format!("http://127.0.0.1:{port}/shot.png"),
+        format!("//127.0.0.1:{port}/shot.png"),
+        "data:image/png;base64,iVBORw0KGgo=".to_owned(),
+    ];
+    let text: String = sources
+        .iter()
+        .map(|src| format!("![A shot]({src})\n\n"))
+        .collect();
+    let user = user(&text, |_| {});
     let (shell, cx) = said(&user, cx);
 
-    let refused = format!("picture-{src}-refused");
-    until(&shell, cx, "the address is said", |cx| has(&refused, cx));
+    until(&shell, cx, "the addresses are said", |cx| {
+        sources
+            .iter()
+            .all(|src| has(&id(&text, src, 0, "refused"), cx))
+    });
     settle(cx);
 
-    let said = label(&refused, cx).unwrap();
-    assert!(said.contains("never fetched"), "{said}");
-    assert!(!has(&format!("picture-{src}-frame"), cx));
+    for src in &sources {
+        let said = label(&id(&text, src, 0, "refused"), cx).unwrap();
+        assert!(said.contains("never fetched"), "{said}");
+        assert!(!has(&id(&text, src, 0, "frame"), cx));
+    }
     assert!(
         listener.accept().is_err(),
         "nothing asked the address for the picture"
@@ -283,17 +364,17 @@ fn an_address_is_never_fetched(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_click_opens_the_viewer(cx: &mut TestAppContext) {
-    let user = user("![The login page](shot.png)\n", |folder| {
+    let text = "![The login page](shot.png)\n";
+    let user = user(text, |folder| {
         std::fs::write(folder.join("shot.png"), PNG).unwrap();
     });
     let (shell, cx) = said(&user, cx);
-    until(&shell, cx, "the picture is drawn", |cx| {
-        has("picture-shot.png-frame", cx)
-    });
+    let frame = id(text, "shot.png", 0, "frame");
+    until(&shell, cx, "the picture is drawn", |cx| has(&frame, cx));
     settle(cx);
     assert!(!has("picture-large-0", cx));
 
-    cx.update(|window, cx| window.click("picture-shot.png-frame".to_owned(), cx));
+    cx.update(|window, cx| window.click(frame.clone(), cx));
     settle(cx);
 
     assert!(has("picture-large-0", cx), "the viewer shows the picture");

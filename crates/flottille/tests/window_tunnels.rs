@@ -760,15 +760,15 @@ fn a_session_on_another_machine_shows_the_same_picture_read_with_agent_file(
     // The server's file is not on this machine: the picture drawn is the one the server sent
     // with `agent.file`, through the code that reads a picture of this machine's session.
     until(&shell, cx, "the picture is drawn", |cx| {
-        present(cx, "picture-shot.png-frame")
+        present(cx, "picture-shot.png-7-frame")
     });
     settle(&shell, cx);
     assert!(
-        height(cx, "picture-shot.png-frame") > 0.,
+        height(cx, "picture-shot.png-7-frame") > 0.,
         "the picture takes its room"
     );
     assert_eq!(
-        label(cx, "picture-shot.png-line").as_deref(),
+        label(cx, "picture-shot.png-7-line").as_deref(),
         Some("server · shot.png · 70 B")
     );
     assert_eq!(
@@ -778,7 +778,7 @@ fn a_session_on_another_machine_shows_the_same_picture_read_with_agent_file(
     assert_eq!(pending_frames(cx), 0, "at rest once the picture is in");
 
     // A click opens it in the viewer, as a picture of this machine.
-    click(&shell, cx, "picture-shot.png-frame");
+    click(&shell, cx, "picture-shot.png-7-frame");
     assert!(present(cx, "picture-large-0"), "the viewer shows it");
 }
 

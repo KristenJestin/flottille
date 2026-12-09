@@ -44,8 +44,9 @@ struct Figure {
 }
 
 /// The Markdown node of a paragraph made of one picture: drawn as a frame. A picture in a
-/// sentence stays the view's own, and draws nothing.
-pub fn figure_of(node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+/// sentence stays the view's own, and draws nothing. Copied, it gives back the Markdown it was
+/// written with.
+pub fn figure_of(node: &mdast::Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let mdast::Node::Paragraph(paragraph) = node else {
         return None;
     };
@@ -59,7 +60,29 @@ pub fn figure_of(node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<Mar
     Some(
         MarkdownNode::new(FIGURE, figure)
             .text(image.alt.clone())
-            .markdown(format!("![{}]({})", image.alt, image.url)),
+            .markdown(written_as(image, cx.node_source(node))),
+    )
+}
+
+/// The Markdown of a picture: its source as written, else the same picture written again with
+/// what its alt text and its address hold escaped.
+fn written_as(image: &mdast::Image, source: Option<&str>) -> String {
+    if let Some(source) = source.map(str::trim).filter(|source| !source.is_empty()) {
+        return source.to_owned();
+    }
+    let escaped = |text: &str, special: &[char]| {
+        text.chars().fold(String::new(), |mut out, c| {
+            if c == '\\' || special.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+            out
+        })
+    };
+    format!(
+        "![{}](<{}>)",
+        escaped(&image.alt, &['[', ']']),
+        escaped(&image.url, &['<', '>'])
     )
 }
 
@@ -77,6 +100,9 @@ struct Held {
     /// The pictures read, by the number of the event that said them.
     loads: HashMap<u64, Load>,
     viewer: Option<Entity<PictureViewer>>,
+    /// A turn of the agent runs: a picture of its messages the daemon has not said yet may
+    /// still be, and is awaited.
+    waiting: bool,
 }
 
 /// The pictures of one conversation, shared by its page, which reads them, and the Markdown views
@@ -172,22 +198,23 @@ impl Pictures {
             .count()
     }
 
-    /// The picture of `node` at its place: `arriving` while its message is still written, when
-    /// the daemon has not said it yet. `machine` is the machine of the session when it is not
-    /// this one.
-    pub fn draw(
-        &self,
-        node: &MarkdownNode,
-        arriving: bool,
-        machine: Option<&str>,
-        cx: &mut App,
-    ) -> AnyElement {
+    /// A turn runs, or no longer: whether that changed.
+    pub fn wait(&self, waiting: bool) -> bool {
+        let mut held = self.0.lock().unwrap();
+        std::mem::replace(&mut held.waiting, waiting) != waiting
+    }
+
+    /// The picture of `node` at its place: while a turn runs, one the daemon has not said yet is
+    /// awaited. `machine` is the machine of the session when it is not this one. Its ids hold
+    /// where it is written, so that the same picture twice is two of them.
+    pub fn draw(&self, node: &MarkdownNode, machine: Option<&str>, cx: &mut App) -> AnyElement {
         let Some(figure) = node.data::<Figure>() else {
             return div().into_any_element();
         };
-        let id = |part: &str| ElementId::Name(format!("picture-{}-{part}", figure.src).into());
+        let at = node.source_range().map_or(0, |range| range.start);
+        let id = |part: &str| ElementId::Name(format!("picture-{}-{at}-{part}", figure.src).into());
         let p = palette(cx);
-        let (shown, image, failed, viewer) = {
+        let (shown, image, failed, viewer, arriving) = {
             let held = self.0.lock().unwrap();
             let shown = held.shown.get(&figure.src).cloned();
             let load = shown
@@ -199,7 +226,7 @@ impl Pictures {
                 Some(Load::Failed(why)) => (None, Some(why.clone())),
                 _ => (None, None),
             };
-            (shown, image, failed, held.viewer.clone())
+            (shown, image, failed, held.viewer.clone(), held.waiting)
         };
         let file = shown.as_ref().and_then(|shown| shown.shown.as_ref().ok());
         let why = match (&shown, &failed) {
@@ -343,6 +370,45 @@ mod tests {
             size: 70,
             width,
             height,
+        }
+    }
+
+    #[test]
+    fn a_picture_copied_gives_back_markdown_that_means_the_same() {
+        let image = |alt: &str, url: &str| mdast::Image {
+            position: None,
+            alt: alt.into(),
+            url: url.into(),
+            title: None,
+        };
+        // Its source as written, whole.
+        let written = "![a [b] \\c](<my shot.png> \"T\")";
+        assert_eq!(
+            written_as(&image("a [b] \\c", "my shot.png"), Some(written)),
+            written
+        );
+        // Without it, written again: what would end the alt text or the address is escaped.
+        for (alt, url) in [
+            ("a [b] c", "my shot.png"),
+            ("back\\slash]", "a>b<c.png"),
+            ("", "plain.png"),
+        ] {
+            let again = written_as(&image(alt, url), None);
+            let parsed = markdown::to_mdast(&again, &markdown::ParseOptions::gfm()).unwrap();
+            let mdast::Node::Root(root) = parsed else {
+                panic!("{again}")
+            };
+            let Some(mdast::Node::Paragraph(paragraph)) = root.children.first() else {
+                panic!("{again}")
+            };
+            let [mdast::Node::Image(read)] = paragraph.children.as_slice() else {
+                panic!("{again}: {paragraph:?}")
+            };
+            assert_eq!(
+                (read.alt.as_str(), read.url.as_str()),
+                (alt, url),
+                "{again}"
+            );
         }
     }
 

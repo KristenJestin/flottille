@@ -5390,6 +5390,12 @@ impl ConversationView {
     /// one as any other (`crate::inline_pictures`).
     fn read_pictures(&mut self, page: &SessionPage, cx: &mut Context<Self>) {
         self.pictures.view_with(&page.viewer);
+        // Once the turn ended, a picture never said is not awaited any more.
+        if self.pictures.wait(self.model.writing()) {
+            for row in &self.rows {
+                row.update(cx, |row, cx| row.pictures_awaited(cx));
+            }
+        }
         let (said, to_read) = self.pictures.said(self.model.pictures());
         for src in &said {
             self.picture_changed(src, cx);
@@ -6519,6 +6525,11 @@ impl Row {
             .collect()
     }
 
+    /// Every Markdown piece it draws.
+    pub fn pieces(&self) -> &[Entity<MarkdownPiece>] {
+        &self.markdown
+    }
+
     /// The pieces of a reply past its first, which the list draws as items of their own.
     pub fn more_pieces(&self) -> &[Entity<MarkdownPiece>] {
         match *self.block {
@@ -6538,16 +6549,18 @@ impl Row {
                 false => piece.into(),
             };
             let piece: &str = &piece;
-            let pictures = self.pictures.clone().filter(|_| self.pictured);
-            let arriving = self.arriving;
+            // Only a piece that writes a picture is given the parser of pictures: another parser
+            // configuration than the view's own parses the piece again, whole and at once.
+            let pictures = self
+                .pictures
+                .clone()
+                .filter(|_| self.pictured && piece.contains("!["));
             match self.markdown.get(at) {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, cx| {
                         markdown.chips = chips;
-                        if markdown.arriving != arriving
-                            || markdown.pictures.is_some() != pictures.is_some()
-                        {
-                            markdown.arriving = arriving;
+                        // Once given, it keeps it: its configuration changes once at most.
+                        if markdown.pictures.is_none() && pictures.is_some() {
                             markdown.pictures = pictures;
                             cx.notify();
                         }
@@ -6569,7 +6582,6 @@ impl Row {
                         scope,
                         bytes: piece.len(),
                         pictures,
-                        arriving,
                         renders: 0,
                     }));
                 }
@@ -6736,6 +6748,16 @@ impl Row {
         }
         self.block = Rc::new(block);
         cx.notify();
+    }
+
+    /// Whether a picture not said yet is awaited changed: a reply that writes one draws it again.
+    fn pictures_awaited(&mut self, cx: &mut Context<Self>) {
+        if matches!(&*self.block, Block::Text { text } if text.contains("![")) {
+            for piece in &self.markdown {
+                piece.update(cx, |_, cx| cx.notify());
+            }
+            cx.notify();
+        }
     }
 
     /// The picture `src` was said or read: the reply that writes it draws it again.
@@ -6943,7 +6965,6 @@ impl MarkdownText {
                     scope,
                     bytes: piece.len(),
                     pictures: None,
-                    arriving: false,
                     renders: 0,
                 })
             })
@@ -6995,10 +7016,15 @@ pub struct MarkdownPiece {
     /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
     /// made of one picture is drawn as it (`crate::inline_pictures`).
     pictures: Option<Pictures>,
-    /// Its reply is still being written: a picture the daemon has not said yet is awaited.
-    arriving: bool,
     /// How many times it was drawn.
     renders: usize,
+}
+
+impl MarkdownPiece {
+    /// Whether it is given the parser of pictures: only a piece of a reply that writes one.
+    pub fn draws_pictures(&self) -> bool {
+        self.pictures.is_some()
+    }
 }
 
 impl Render for MarkdownPiece {
@@ -7029,14 +7055,11 @@ impl Render for MarkdownPiece {
                     .code_block_actions(move |block, _, _| code_actions(block, &p));
                 match self.pictures.clone() {
                     Some(pictures) => {
-                        let arriving = self.arriving;
                         let machine = crate::machines::shown_machine(cx);
                         view.markdown_block_parser(crate::inline_pictures::figure_of)
                             .markdown_block_renderer(
                                 crate::inline_pictures::FIGURE,
-                                move |node, _, cx| {
-                                    pictures.draw(node, arriving, machine.as_deref(), cx)
-                                },
+                                move |node, _, cx| pictures.draw(node, machine.as_deref(), cx),
                             )
                     }
                     None => view,
