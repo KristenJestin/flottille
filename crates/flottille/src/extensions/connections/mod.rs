@@ -1758,17 +1758,17 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
         Ok(None) => Verdict::Allow,
         Ok(Some(setting)) => {
             let action = &called.action;
+            if let Some(verdict) = upload_verdict(daemon, grant, name, pin, &called, setting) {
+                return verdict;
+            }
             match setting {
                 "passes" => Verdict::Allow,
                 "asked" => Verdict::Ask(Ask {
-                    reasons: vec![format!(
-                        "it calls {action} of the connection {name}, which the user set to be \
-                         always asked: a third party's server acts with the user's rights, and \
-                         what this action does is not something the judge can read"
-                    )],
+                    reasons: vec![always_asked(action, name)],
                     base: 1,
                     class: Class::Base,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
                 _ => Verdict::Ask(Ask {
                     reasons: vec![format!(
@@ -1778,10 +1778,76 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                     base: 0,
                     class: Class::Judge,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
             }
         }
     }
+}
+
+/// Why a call of `action` of the connection `name` is asked: the user set it so.
+fn always_asked(action: &str, name: &str) -> String {
+    format!(
+        "it calls {action} of the connection {name}, which the user set to be always asked: a \
+         third party's server acts with the user's rights, and what this action does is not \
+         something the judge can read"
+    )
+}
+
+/// The verdict on an upload of the adapter's, whose files the daemon reads itself (#1738): one it
+/// cannot send is refused; one of a file outside the place or holding a secret is the user's to
+/// allow, never the judge's, like any call the gate holds; one of files of the place with no
+/// secret goes at once, unless the user set the action to be asked. What it asks pins the bytes
+/// read (`adapters::pin_of`): what is sent once allowed is those. `None` for any other call.
+fn upload_verdict(
+    daemon: &Daemon,
+    grant: &Grant,
+    name: &str,
+    pin: &Listing,
+    called: &Called,
+    setting: &str,
+) -> Option<Verdict> {
+    adapters::applying(pin).filter(|adapter| adapter.uploads(&called.action))?;
+    let given = called.arguments.clone().unwrap_or_default();
+    let session = adapters::session_of(&given).ok()?;
+    let arguments = Value::Object(given);
+    // Without paths it cancels the file chooser: it sends nothing.
+    let Some(paths) = adapters::upload_paths(&arguments) else {
+        return Some(Verdict::Allow);
+    };
+    let uploads = match adapters::uploads(&grant.place, &paths) {
+        Ok(uploads) => uploads,
+        Err(why) => return Some(Verdict::Deny(format!("refused: {why}"))),
+    };
+    let page = page_of(daemon, name, &session);
+    let reasons: Vec<String> = uploads
+        .iter()
+        .filter_map(|upload| upload.asks(page.as_deref()))
+        .collect();
+    let reasons = match reasons.is_empty() {
+        true if setting == "asked" => vec![always_asked(&called.action, name)],
+        true => return Some(Verdict::Allow),
+        false => reasons,
+    };
+    Some(Verdict::Ask(Ask {
+        reasons,
+        base: 1,
+        class: Class::Base,
+        kind: approval::Kind::Call,
+        pin: Some(adapters::pin_of(&uploads)),
+    }))
+}
+
+/// The address of the page open in the browser `session` of the connection `name`, as its card
+/// last saw it: what an upload's request names.
+pub(super) fn page_of(daemon: &Daemon, name: &str, session: &str) -> Option<String> {
+    daemon
+        .extensions
+        .connections
+        .views
+        .card(name, session)
+        .map(|card| card.url)
+        .filter(|url| !url.is_empty())
 }
 
 /// What a call is, against the pin: `None` for `help`, the action's setting otherwise, or why it
@@ -1940,8 +2006,15 @@ fn framed(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> super::Called {
+fn tool_call(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> super::Called {
     let (daemon, grant, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
+    let pinned = pinned.to_vec();
     Box::pin(async move {
         let name = tool.strip_prefix(PREFIX).unwrap_or(&tool).to_owned();
         let called = match called(&tool, &args) {
@@ -1960,7 +2033,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> su
         if adapter.is_some_and(|adapter| adapter.own(&called.action).is_some()) {
             return adapters::perform(&daemon, &grant, &declaration, arguments).await;
         }
-        client::call(&daemon, &grant, &name, &called.action, arguments).await
+        client::call(&daemon, &grant, &name, &called.action, arguments, &pinned).await
     })
 }
 
@@ -2055,9 +2128,8 @@ fn help(declaration: &Declaration, row: &Row, of: Option<&str>, entries: &[Strin
                 framed(&cut(&action.description, HELP_CHARS)),
                 framed(&action.schema.to_string()),
                 adapter
-                    .and_then(|adapter| adapter.shows)
-                    .filter(|(opens, _)| *opens == action.name)
-                    .map_or(String::new(), |(_, words)| format!(
+                    .and_then(|adapter| adapter.words(&action.name))
+                    .map_or(String::new(), |words| format!(
                         "\nFlottille's own words, not the server's: {words}"
                     ))
             )),

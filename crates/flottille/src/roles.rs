@@ -290,6 +290,20 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_is_told_a_mermaid_block_is_drawn_as_a_diagram() {
+        let folder = Path::new("/work/zebra");
+        for name in [LEAD, WORKER] {
+            let text = instructions(role(name).unwrap(), &session(folder), &[]);
+            let (before, _) = text.split_once(BOUNDARY).unwrap();
+            assert!(
+                before.contains("A fenced block marked `mermaid`")
+                    && before.contains("drawn there as a diagram"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn the_lead_is_told_that_its_end_ends_the_sessions_it_leads_and_that_a_session_to_keep_is_detached_first()
      {
         let folder = Path::new("/work/zebra");

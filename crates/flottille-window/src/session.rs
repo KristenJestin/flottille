@@ -686,6 +686,11 @@ pub fn older_tools(root: Option<&TreeAgent>) -> Option<&'static str> {
 }
 
 impl SessionPage {
+    /// The viewer of the pictures of the conversation, which a diagram also opens in.
+    pub fn picture_viewer(&self) -> &Entity<PictureViewer> {
+        &self.viewer
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         shell: WeakEntity<Shell>,
@@ -6552,7 +6557,8 @@ impl Row {
         let pieces = markdown_pieces(text);
         for (at, &piece) in pieces.iter().enumerate() {
             // Only the end of a reply still arriving is not what it will be.
-            let piece = match self.arriving && at + 1 == pieces.len() {
+            let arriving = self.arriving && at + 1 == pieces.len();
+            let piece = match arriving {
                 true => crate::stream_markdown::arriving(piece),
                 false => piece.into(),
             };
@@ -6567,6 +6573,14 @@ impl Row {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, cx| {
                         markdown.chips = chips;
+                        if markdown.arriving != arriving {
+                            markdown.arriving = arriving;
+                            cx.notify();
+                        }
+                        if !markdown.draws && crate::drawn_blocks::may_draw(piece) {
+                            markdown.draws = true;
+                            cx.notify();
+                        }
                         // Once given, it keeps it: its configuration changes once at most.
                         if markdown.pictures.is_none() && pictures.is_some() {
                             markdown.pictures = pictures;
@@ -6583,11 +6597,15 @@ impl Row {
                     let state = cx.new(|cx| TextViewState::markdown(piece, cx));
                     let scope = self.scope;
                     self.parsed += piece.len();
+                    let page = Some(self.page.clone());
                     self.markdown.push(cx.new(|_| MarkdownPiece {
                         state,
                         muted,
                         chips,
                         scope,
+                        arriving,
+                        page,
+                        draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
                         pictures,
                         renders: 0,
@@ -6963,6 +6981,9 @@ impl MarkdownText {
                     muted,
                     chips: false,
                     scope,
+                    arriving: false,
+                    page: None,
+                    draws: false,
                     bytes: piece.len(),
                     pictures: None,
                     renders: 0,
@@ -7011,6 +7032,14 @@ pub struct MarkdownPiece {
     /// Its inline code is the commands of a message the user typed: the accent's chip.
     chips: bool,
     scope: TextSelectionScopeId,
+    /// It is the end of a reply still arriving: a block it draws whose fence is open waits.
+    arriving: bool,
+    /// The page of the conversation it is in, whose picture viewer opens a block it draws larger.
+    /// A text outside a conversation (a pull request's description, a comment) draws no block.
+    page: Option<WeakEntity<SessionPage>>,
+    /// Its text may hold a block the window draws: only then is it given the plugin, so that the
+    /// others are never parsed again for it.
+    draws: bool,
     /// The length of the text it was last given, to tell a piece that grew from one that did not.
     bytes: usize,
     /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
@@ -7048,8 +7077,17 @@ impl Render for MarkdownPiece {
                 TextSelection::activate_scope(scope, window, cx)
             })
             .child({
-                let view = TextView::new(&self.state)
-                    .style(style)
+                let mut view = TextView::new(&self.state).style(style);
+                // Each plugin behind its own gate: a piece of the conversation holding a mermaid
+                // fence draws it, a piece of a reply writing a picture shows it. A piece given
+                // neither is never parsed again for them.
+                if let (true, Some(page)) = (self.draws, self.page.clone()) {
+                    view = view.markdown_extensions(crate::drawn_blocks::DrawnBlocks::extensions(
+                        self.arriving,
+                        page,
+                    ));
+                }
+                let view = view
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
                     .code_block_actions(move |block, _, _| code_actions(block, &p));

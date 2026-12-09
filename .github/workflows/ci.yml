@@ -532,9 +532,9 @@ jobs:
         run: df -h /
         continue-on-error: true
 
-  # The tests that drive the real Playwright MCP (`connections::`: its sign-in from the vault, a
-  # `*.localhost` name on this machine's network) need Node, Playwright MCP and its Chromium, which
-  # no other job has: there each prints `skipped:` and passes, so a change of the browser's
+  # The tests that drive the real Playwright MCP (`connections::`: its sign-in from the vault, an
+  # upload to a local page, a `*.localhost` name on this machine's network) need Node, Playwright
+  # MCP and its Chromium, which no other job has: there each prints `skipped:` and passes, so a change of the browser's
   # sandbox could pass unseen. Here they are installed, and `FLOTTILLE_REAL_BROWSER=required` turns
   # a skip into a failure. Runs on every push and for a pull request that touches the files
   # `changes` lists; the version of Playwright MCP the adapter is checked on (`adapters.rs`,
