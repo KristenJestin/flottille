@@ -64,7 +64,14 @@ fn script() -> Value {
                 "url": {"type": "string"}, "element": {"type": "string"},
                 "target": {"type": "string"}}}})
     };
-    let tools = ["browser_navigate", "browser_click", "browser_close"].map(tool);
+    let mut tools = ["browser_navigate", "browser_click", "browser_close"]
+        .map(tool)
+        .to_vec();
+    tools.push(
+        json!({"name": "browser_file_upload", "description": "Upload files.",
+        "inputSchema": {"type": "object", "properties": {
+            "paths": {"type": "array", "items": {"type": "string"}}}}}),
+    );
     json!({
         "server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
         "instructions": "Navigate, then snapshot.",
@@ -709,4 +716,65 @@ fn the_user_and_the_agent_can_both_show_and_hide_the_browser(cx: &mut TestAppCon
     });
     settle(cx);
     assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
+}
+
+/// #1738: an upload of a file outside the agent's place is held as any call the gate holds, and
+/// its request card in the rail says which file, its size, the page and why; Allow sends it.
+#[gpui_kit::test]
+fn a_held_upload_says_its_file_its_page_and_why_in_the_request_card(cx: &mut TestAppContext) {
+    let user = user_without_display();
+    let (id, mcp) = browsing(&user);
+    let mut chooser = script();
+    chooser["answers"]["browser_click"] = json!({"text": "clicked", "chooser": true});
+    std::fs::write(user.path("browser-script.json"), chooser.to_string()).unwrap();
+    user.call("agent.mode", json!({"agent": id, "mode": "ask"}))
+        .unwrap();
+    open_page(&mcp);
+    act(
+        &mcp,
+        "browser_click",
+        json!({"element": "Attach", "target": "e3"}),
+    );
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("photo.png"), "a picture of the parcel").unwrap();
+    let asked = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_file_upload",
+            "arguments": {"paths": [elsewhere.join("photo.png")]}}),
+    );
+    let number: u64 = asked
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap_or_else(|| panic!("not held: {}", asked.text));
+
+    let (shell, cx) = window(&user, cx);
+    open(&shell, cx, &id);
+    let reason = format!("approval-reason-{number}");
+    until(&shell, cx, "the request's card", |cx| present(cx, &reason));
+    settle(cx);
+    let said = label(cx, reason).unwrap();
+    for word in [
+        "photo.png",
+        "23 bytes",
+        "https://shop.example.com/products",
+        "outside your place",
+    ] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    assert_eq!(
+        label(cx, format!("approval-class-{number}")).as_deref(),
+        Some("Always asks")
+    );
+
+    cx.update(|window, cx| window.click(format!("allow-{number}"), cx));
+    let sent = || {
+        std::fs::read_to_string(user.path("browser-log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.contains("\"upload\"") && line.contains("a picture of the parcel"))
+    };
+    until(&shell, cx, "the file allowed is sent", |_| sent());
 }

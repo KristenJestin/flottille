@@ -28,7 +28,11 @@
 //!   typed as the secret's value, as Playwright does (`login.type_fail` fails it; `login.moves_to`
 //!   moves the page there once the username is typed);
 //! - `browser_click` sends the form (`sent`), and the profile keeps the sign-in;
-//! - `browser_close` closes the browser.
+//! - `browser_close` closes the browser;
+//! - an action whose answer says `chooser: true` opens a file chooser, Playwright's modal state:
+//!   any other tool is refused (`does not handle the modal state`) until `browser_file_upload`
+//!   sets its files (each in the output or working folder, logged `upload` with its text) or,
+//!   with no `paths`, cancels it.
 //!
 //! An answer may also say `visit` (this visit's session cookie, which a browser that closes
 //! loses), `page` (`{"url", "title"}`, the page the action leads to) and `snapshot: true` (the
@@ -41,6 +45,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::{now_ms, write_log};
+
+/// The modal state of a file chooser open, as Playwright says it.
+const CHOOSER: &str = "- [File chooser]: can be handled by browser_file_upload";
 
 /// The pictures a screenshot answers, one per page: a page that changes changes its picture.
 const PAGE_PICTURES: [&str; 4] = [
@@ -120,8 +127,16 @@ impl Playwright {
             self.keep(&held);
             return None;
         }
+        // A file chooser open is Playwright's modal state: only browser_file_upload handles it.
+        if held["chooser"] == true && tool != "browser_file_upload" {
+            self.keep(&held);
+            return Some(error(&format!(
+                "Error: Tool \"{tool}\" does not handle the modal state.\n### Modal state\n{CHOOSER}"
+            )));
+        }
         let login = &script["login"];
         let result = match tool {
+            "browser_file_upload" => Some(self.uploaded(&mut held, arguments)),
             "browser_navigate" => {
                 let url = arguments["url"]
                     .as_str()
@@ -260,11 +275,66 @@ impl Playwright {
                     answer,
                 ))
             }
+            _ if answer["chooser"] == true => Some(self.acted(&held, "", answer)),
             _ if answer["snapshot"] == true => Some(self.acted(&held, "", answer)),
             _ => None,
         };
+        // The action opened a file chooser: the page waits for it, as Playwright says.
+        let result = match result {
+            Some(acted) if answer["chooser"] == true && tool != "browser_file_upload" => {
+                held["chooser"] = json!(true);
+                let said = acted["content"][0]["text"].as_str().unwrap_or_default();
+                Some(text(&format!("{said}\n### Modal state\n{CHOOSER}")))
+            }
+            result => result,
+        };
         self.keep(&held);
         result
+    }
+
+    /// `browser_file_upload`, as Playwright answers it: the file chooser open set to `paths`, each
+    /// inside its output folder or its working folder alone (else `File access denied`), each
+    /// file read and logged `upload` with its name and text; with no `paths` the chooser is
+    /// cancelled (logged `cancelled`).
+    fn uploaded(&self, held: &mut Value, arguments: &Value) -> Value {
+        if held["chooser"] != true {
+            return error("Error: No file chooser visible");
+        }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let mut files = Vec::new();
+        for path in arguments["paths"].as_array().into_iter().flatten() {
+            let path = cwd.join(path.as_str().unwrap_or_default());
+            let allowed = self
+                .output
+                .iter()
+                .chain(std::iter::once(&cwd))
+                .any(|root| path.starts_with(root));
+            if !allowed {
+                return error(&format!(
+                    "Error: File access denied: {} is outside allowed roots",
+                    path.display()
+                ));
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                return error(&format!("Error: ENOENT: no such file {}", path.display()));
+            };
+            files.push(
+                json!({"name": path.file_name().map(|n| n.to_string_lossy()),
+                "text": String::from_utf8_lossy(&bytes), "path": path}),
+            );
+        }
+        held["chooser"] = json!(false);
+        let cancelled = arguments["paths"].is_null();
+        write_log(
+            &self.log,
+            json!({"event": "upload", "cancelled": cancelled, "files": files}),
+        );
+        let paths: Vec<&Value> = files.iter().map(|file| &file["path"]).collect();
+        let code = match cancelled {
+            true => "await fileChooser.setFiles(undefined)".to_owned(),
+            false => format!("await fileChooser.setFiles({})", json!(paths)),
+        };
+        self.acted(held, &code, &Value::Null)
     }
 
     /// The answer of an action: the code it ran, the page, and its snapshot written to a file

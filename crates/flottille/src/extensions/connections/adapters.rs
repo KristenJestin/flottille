@@ -57,6 +57,9 @@ pub struct Adapter {
     /// The action that opens a page, which takes Flottille's own `headed`, and what Flottille says
     /// of it beside the server's own description: the agent chooses per call whether to show it.
     pub shows: Option<(&'static str, &'static str)>,
+    /// The action that sets the files of a file chooser, whose files the daemon reads itself
+    /// (`Upload`), and what Flottille says of it beside the server's own description.
+    pub upload: Option<(&'static str, &'static str)>,
 }
 
 /// An action of Flottille's own in a connection's tool.
@@ -96,8 +99,8 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         "browser_network_requests",
         "browser_network_request",
         // They read or write a file by a path the agent gives, through the server, which reaches
-        // the profile.
-        "browser_file_upload",
+        // the profile. `browser_file_upload` is not among them: the daemon reads its files itself
+        // (`UPLOAD`).
         "browser_drop",
         "browser_pdf_save",
         // Traces, videos and recordings write the page's traffic, or what was typed in it, to a
@@ -111,6 +114,7 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         "browser_stop_recording",
     ],
     others: &[
+        UPLOAD,
         "browser_close",
         "browser_resize",
         "browser_console_messages",
@@ -141,7 +145,7 @@ pub static PLAYWRIGHT: Adapter = Adapter {
                  server, which no gate can judge and whose answers a secret is masked in only \
                  as it is written; browser_network_requests and browser_network_request give a \
                  request's headers and body, its Authorization and cookies among them; \
-                 browser_file_upload, browser_drop and browser_pdf_save read or write a file by \
+                 browser_drop and browser_pdf_save read or write a file by \
                  its path through the server, which reaches the browser's profile; tracing, \
                  videos and recordings write the page's traffic, or what was typed in it, to a \
                  file; and every action of its cookies or its storage gives the sign-ins the \
@@ -162,12 +166,14 @@ pub static PLAYWRIGHT: Adapter = Adapter {
            the next browser_navigate without headed hides it again. The browser keeps its \
            profile when it changes. Its cookies, storage and saved state are not yours to read: \
            browser_evaluate, browser_run_code_unsafe, browser_network_request(s), \
-           browser_file_upload, browser_drop and browser_pdf_save are off, and no action takes \
-           a filename; a screenshot comes back as an image, and the snapshot after an action \
+           browser_drop and browser_pdf_save are off, and no action takes a filename; \
+           browser_file_upload attaches a file of yours to the file chooser a page opened (help \
+           with for: \"browser_file_upload\" says which files go at once); a screenshot comes back as an image, and the snapshot after an action \
            comes back in its answer. Every action takes session, Flottille's own argument: the name \
            of another browser of the connection, with its own profile and sign-ins, opened at \
            its first action (a second account, a second user); left out, the first browser.",
     shows: Some((OPEN, SHOWS)),
+    upload: Some((UPLOAD, UPLOADS)),
 };
 
 const ALL: &[&Adapter] = &[&PLAYWRIGHT];
@@ -195,6 +201,25 @@ pub(super) const LOGIN: &str = "login";
 pub(super) const OPEN: &str = "browser_navigate";
 /// Playwright's action that closes the browser.
 pub(super) const CLOSE: &str = "browser_close";
+/// Playwright's action that sets the files of a file chooser the page opened: the daemon reads
+/// each file itself, on the checks of `show_link`, and gives the server a copy of it.
+pub(super) const UPLOAD: &str = "browser_file_upload";
+/// What Flottille says of an upload beside the server's own words.
+const UPLOADS: &str = "paths are files of this machine, absolute or from your place; Flottille \
+    reads each itself and gives the page a copy, under its own name. A regular file of your place \
+    in which the masking finds no secret goes at once. Any other (outside your place, or one \
+    holding what looks like a secret) is not refused: the call asks the user, who sees which \
+    file, its size, the page and why, and you are answered at once that it waits; once allowed it \
+    is sent and you get its answer as a delivery, denied you are told. Until then the file \
+    chooser stays open: any other action of the browser cancels it, and you click to open it \
+    again. A link, a file that is executable, more than 10 files or more than 20 MiB in all in \
+    one call are refused. Without paths \
+    the file chooser is cancelled; a file chooser you leave open is cancelled at your next \
+    action, which is then made.";
+/// The most an upload sends in one call, its files together.
+const UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
+/// The most files an upload sends in one call.
+const UPLOAD_FILES: usize = 10;
 /// What Flottille says of `headed` beside the server's own words.
 const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows the browser on the \
     user's screen, and only when the user must act in the page (sign in, a captcha) or see it; \
@@ -375,6 +400,20 @@ impl Adapter {
     /// pin and at every one after it: off where it does not know the action, or keeps it off.
     pub fn first(&self, action: &str) -> Option<&'static str> {
         (!self.knows(action) || self.locks(action)).then_some("off")
+    }
+
+    /// Flottille's own words of `action`, said beside the server's description.
+    pub fn words(&self, action: &str) -> Option<&'static str> {
+        [self.shows, self.upload]
+            .into_iter()
+            .flatten()
+            .find(|(name, _)| *name == action)
+            .map(|(_, words)| words)
+    }
+
+    /// Whether `action` is the upload whose files the daemon reads itself.
+    pub fn uploads(&self, action: &str) -> bool {
+        self.upload.is_some_and(|(name, _)| name == action)
     }
 
     pub fn own(&self, action: &str) -> Option<&'static Own> {
@@ -1974,6 +2013,299 @@ fn path_end(selector: &str) -> Option<&str> {
         end = Some(tag);
     }
     end
+}
+
+// ── A file the agent uploads (#1738) ────────────────────────────────────────────────────────
+
+/// A file an upload names, read and checked by the daemon (`UPLOAD`): the checks of `show_link`
+/// (no link followed, a regular file, no execute bit) and a size limit, on the file opened; what
+/// it asks is decided on the very bytes read, which are the bytes sent.
+pub struct Upload {
+    /// The path as the agent gave it, which its answer says instead of the copy's.
+    pub given: String,
+    /// The file as the user reads it: from the place, or its whole path outside.
+    pub shown: String,
+    /// The file's own name, which the page receives.
+    pub name: OsString,
+    /// Where the file read really is.
+    pub real: PathBuf,
+    pub bytes: Vec<u8>,
+    /// Why the file opened is not only a file of the agent's place, if it is not.
+    pub outside: Option<String>,
+    /// The masking finds what looks like a secret in its text.
+    pub secret: bool,
+}
+
+impl Upload {
+    /// What pins it: its whole SHA-256, its size and its real path.
+    pub fn pin(&self) -> String {
+        format!(
+            "{} {} {}",
+            crate::files::sha256(&self.bytes),
+            self.bytes.len(),
+            self.real.display()
+        )
+    }
+
+    /// Why the user is asked, or `None` when it goes at once. It names the bytes read by their
+    /// digest: an approval is of these bytes, and other bytes ask again.
+    pub fn asks(&self, page: Option<&str>) -> Option<String> {
+        let why = match (&self.outside, self.secret) {
+            (None, false) => return None,
+            (Some(outside), false) => outside.clone(),
+            (None, true) => "the masking finds a secret in it".to_owned(),
+            (Some(outside), true) => {
+                format!("{outside}, and the masking finds a secret in it")
+            }
+        };
+        let page = page.map_or("the page open in the browser".to_owned(), |url| {
+            format!("the page {url}")
+        });
+        let digest = crate::files::sha256(&self.bytes);
+        Some(format!(
+            "it uploads {} ({} bytes, SHA-256 {}) to {page}: {why}",
+            self.shown,
+            self.bytes.len(),
+            &digest[..16]
+        ))
+    }
+}
+
+/// The paths of an upload's `arguments`: `None` when it gives none (a file chooser cancelled).
+pub fn upload_paths(arguments: &Value) -> Option<Vec<String>> {
+    let paths = arguments.get("paths")?.as_array()?;
+    Some(
+        paths
+            .iter()
+            .map(|path| path.as_str().unwrap_or_default().to_owned())
+            .collect(),
+    )
+}
+
+/// The files `paths` names, each checked and read, or why one is refused: each is looked at
+/// first, without being opened to be read (a fifo or a device never is), and the call's count
+/// and total size are checked before any is read.
+pub fn uploads(place: &crate::place::Place, paths: &[String]) -> Result<Vec<Upload>, String> {
+    if paths.len() > UPLOAD_FILES {
+        return Err(format!(
+            "{UPLOAD} takes {UPLOAD_FILES} files at most in one call, and {} were given",
+            paths.len()
+        ));
+    }
+    let looked = paths
+        .iter()
+        .map(|path| looked(place, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let total: u64 = looked.iter().map(|looked| looked.size).sum();
+    if total > UPLOAD_BYTES {
+        return Err(format!(
+            "{UPLOAD} sends {} MiB in all at most in one call, and these files make {total} \
+             bytes",
+            UPLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    looked
+        .into_iter()
+        .map(|looked| looked.read(place))
+        .collect()
+}
+
+/// A file an upload names, looked at and not yet read.
+struct Looked {
+    given: String,
+    shown: String,
+    /// Opened with `O_PATH`: what it is, never its content.
+    file: std::fs::File,
+    real: Option<PathBuf>,
+    size: u64,
+    outside: Option<String>,
+    refused: String,
+}
+
+fn looked(place: &crate::place::Place, given: &str) -> Result<Looked, String> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let resolved = place.resolve(&place.root, given);
+    let refused = |why: &str| {
+        format!(
+            "{UPLOAD} takes no {}: {why}; give a regular file of this machine, not executable, \
+             {} MiB at most",
+            resolved.shown,
+            UPLOAD_BYTES / (1024 * 1024)
+        )
+    };
+    if given.is_empty() {
+        return Err(format!("{UPLOAD} takes paths of files, and one is empty"));
+    }
+    // The path as written: a link there is not followed, whatever it leads to.
+    if std::fs::symlink_metadata(&resolved.written).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(refused("it is a link, which an upload never follows"));
+    }
+    // The real path resolved, looked at with no link anywhere on it (a folder that became a link
+    // since it was resolved is refused, never followed), and not opened to be read: a fifo or a
+    // device is told by its type, never opened.
+    let file = match crate::nofollow::open(&resolved.path, crate::nofollow::LOOK) {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(refused(
+                "a link is on its way, which an upload never follows",
+            ));
+        }
+        Err(_) => return Err(refused("it is not a file")),
+    };
+    let meta = file.metadata().map_err(|_| refused("it is not a file"))?;
+    if !meta.file_type().is_file() {
+        return Err(refused("it is not a file"));
+    }
+    if meta.permissions().mode() & 0o111 != 0 {
+        return Err(refused("it is executable"));
+    }
+    if meta.len() > UPLOAD_BYTES {
+        return Err(refused(&format!(
+            "it is larger than {} MiB ({} bytes)",
+            UPLOAD_BYTES / (1024 * 1024),
+            meta.len()
+        )));
+    }
+    // Where the file is, read from the file looked at itself, never from the path again.
+    let real = std::fs::read_link(fd_path(&file)).ok();
+    let root = std::fs::canonicalize(&place.root).unwrap_or_else(|_| place.root.clone());
+    let inside = resolved.inside
+        && resolved.unfollowed.is_none()
+        && real.as_ref().is_some_and(|real| real.starts_with(&root));
+    let outside = match (inside, meta.nlink() > 1) {
+        (false, _) => Some(format!(
+            "it is outside your place ({})",
+            place.root.display()
+        )),
+        // A hard link made in the place may be any file of this machine the agent could link.
+        (true, true) => Some(
+            "it has another name besides this one (a hard link), which may be outside your \
+             place"
+                .to_owned(),
+        ),
+        (true, false) => None,
+    };
+    Ok(Looked {
+        given: given.to_owned(),
+        shown: resolved.shown.clone(),
+        file,
+        real,
+        size: meta.len(),
+        outside,
+        refused: refused("it could not be read"),
+    })
+}
+
+/// The path that names an open file of this process.
+fn fd_path(file: &std::fs::File) -> String {
+    use std::os::fd::AsRawFd as _;
+    format!("/proc/self/fd/{}", file.as_raw_fd())
+}
+
+impl Looked {
+    /// The file looked at, opened again to be read through its own descriptor (the very file, a
+    /// regular one), and read.
+    fn read(self, place: &crate::place::Place) -> Result<Upload, String> {
+        use std::io::Read as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let mut opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+            .open(fd_path(&self.file))
+            .map_err(|_| self.refused.clone())?;
+        let (before, after) = (
+            self.file.metadata().map_err(|_| self.refused.clone())?,
+            opened.metadata().map_err(|_| self.refused.clone())?,
+        );
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) || !after.is_file() {
+            return Err(self.refused.clone());
+        }
+        let mut bytes = Vec::new();
+        (&mut opened)
+            .take(UPLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| self.refused.clone())?;
+        if bytes.len() as u64 > UPLOAD_BYTES {
+            return Err(self.refused);
+        }
+        // A heuristic on the text: what the masking knows of a secret, in the bytes read as UTF-8.
+        let text = String::from_utf8_lossy(&bytes);
+        let secret = crate::mcp::masked(&text, place) != text;
+        let name = self
+            .real
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(OsStr::to_owned)
+            .unwrap_or_else(|| OsString::from("file"));
+        Ok(Upload {
+            given: self.given,
+            shown: self.shown,
+            name,
+            real: self.real.unwrap_or_default(),
+            bytes,
+            outside: self.outside,
+            secret,
+        })
+    }
+}
+
+/// The pin of `uploads`, stored with the request that asks for them (`gate::Ask::pin`): each
+/// file's whole SHA-256, size and real path.
+pub fn pin_of(uploads: &[Upload]) -> String {
+    json!(uploads.iter().map(Upload::pin).collect::<Vec<_>>()).to_string()
+}
+
+/// Why the uploads read now may not be sent: with a pin let through (`pinned`, the request the
+/// user allowed or the ask Full passed), any file whose bytes, size or real path is not one of
+/// it; with none (the gate let the call through at once), any file that would ask. Compared
+/// exactly, never through the words the user read.
+pub fn unpinned(uploads: &[Upload], page: Option<&str>, pinned: &[String]) -> Option<String> {
+    let changed = match pinned.is_empty() {
+        true => uploads.iter().find(|upload| upload.asks(page).is_some()),
+        false => uploads
+            .iter()
+            .find(|upload| !pinned.contains(&upload.pin())),
+    }?;
+    Some(format!(
+        "{UPLOAD} sent nothing: {} is not what was checked or allowed; call it again",
+        changed.shown
+    ))
+}
+
+/// The copies uploads left in the output folder `output` removed: the browser that could send
+/// them closed.
+pub(super) fn uploads_removed(output: &Path) {
+    let Ok(listed) = std::fs::read_dir(output) else {
+        return;
+    };
+    for entry in listed.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("upload-")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The copies of `uploads` the server is given, in a folder of its output folder (Playwright
+/// reads no file outside it nor its working folder), each under the file's own name. They stay
+/// while the browser is open (`uploads_removed`, and the output folder emptied at its close).
+pub(super) fn copied(output: &Path, uploads: &[Upload]) -> std::io::Result<Vec<PathBuf>> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::create_dir_all(output)?;
+    let folder = output.join(format!("upload-{}", flottille_core::store::now_ms()));
+    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let mut copies = Vec::new();
+    for (at, upload) in uploads.iter().enumerate() {
+        // Two files of the same name go in folders of their own.
+        let into = folder.join(at.to_string());
+        std::fs::DirBuilder::new().mode(0o700).create(&into)?;
+        let copy = into.join(&upload.name);
+        written(&copy, &upload.bytes)?;
+        copies.push(copy);
+    }
+    Ok(copies)
 }
 
 #[cfg(test)]

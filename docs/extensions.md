@@ -1542,7 +1542,7 @@ the browser itself.
 - **The tools the agent sees** keep today's locks, by Playwright's names: `browser_evaluate` and
   `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
   literal value alone, and its base64 came back, measured), `browser_network_requests` and
-  `browser_network_request` (headers and bodies), `browser_file_upload`, `browser_drop` and
+  `browser_network_request` (headers and bodies), `browser_drop` and
   `browser_pdf_save` (a file by its path, which reaches the profile), tracing, videos and
   recordings, and any action whose name holds `cookie` or `storage` (a later version's cookie and
   storage tools) are **off and stay off**, never listed to the agent. A `filename` of
@@ -1550,6 +1550,43 @@ the browser itself.
   refused (the answer comes back in the call's). A `url` of any action must be `http` or `https`
   with a host. An action it does not know (a later version's, or one of `--caps`, which the
   command cannot set) comes in off, the user's to turn on.
+- **An upload goes through the daemon** (#1738). `browser_file_upload` sets the files of a file
+  chooser the page opened; Playwright reads no file outside its output folder and its working
+  folder, so the daemon resolves each path itself, on the machine the session runs on (from the
+  agent's place when it is relative), with the checks of `show_link` (`docs/tools.md`, "Showing
+  a link"): the path given is no link, the real path is opened with no link anywhere on it
+  (`RESOLVE_NO_SYMLINKS`: a folder that became a link since is refused) with `O_PATH`, so that a
+  fifo or a device is told by its type and never opened to be read, and the file it finds is a
+  regular file with no execute bit; it is then opened again to be read through that descriptor.
+  One call sends 10 files at most, 20 MiB in all, checked before any is read. A file that fails
+  is refused, saying why. Where
+  the file is, whether it has another name (a hard link counts as outside the place: it may be any
+  file the agent could link) and whether it holds a secret are read from the file opened and the
+  bytes read, which are the bytes sent: the daemon writes a copy of them under the file's own name
+  in a folder of the output folder (0700) and gives the server that copy; the answer says the path
+  the agent gave, never the copy's. The copies stay while the browser is open, since Chrome reads a
+  file only when the page sends it, maybe at a later action: they go when the agent closes the
+  browser, when its server stops, and at the daemon's start. A file of the session's place in
+  whose text the masking finds no secret is sent at once (asked when the user set the action to be
+  asked). Any other, outside the place or holding what looks like a secret, is not refused: the
+  call is held for the user like any call the gate holds (`docs/design.md` §7.2, a base call:
+  never the judge's, passed in Full), the agent answered at once, and the request says which file,
+  its size and the start of its content's SHA-256, the page's address (its card's) and why. The
+  request also pins, as data and not as words, each file's whole SHA-256, size and real path, as
+  the gate read them; so does a request made because the user set the action to be asked. The
+  send compares the bytes it copies with that pin exactly (never through the masked words, which
+  a `.env` of the agent's could make alike): another file, other bytes or another size is not
+  sent, and the agent is told to call again. A call the gate let through at once is sent only if
+  its bytes still would not ask. So a file swapped between the gate and the send, or after the
+  user allowed it, is never sent in its place. Allowed, its answer is a delivery; denied, the agent is told. Without `paths` the chooser
+  is cancelled. **The secret check is a heuristic on the text**: the masking's patterns and known
+  values, on the bytes read as UTF-8; a secret in UTF-16, in a compressed or encoded file (a zip,
+  a PDF's streams, an image) is not seen, and such a file of the place goes at once. **A file
+  chooser left open** is Playwright's modal state, which refuses every other tool: when an
+  agent's action meets it, the daemon cancels the chooser (`browser_file_upload` with no paths)
+  and makes the action again, once. The tool's words say which files go at once and which ask. A
+  connection pinned while the upload was locked keeps it off until the user turns it on in its
+  review.
 - **The snapshot after an action comes back in its answer.** Playwright 0.0.86 writes the page's
   snapshot after an action to a `.yml` of its output folder and only links it
   (`- [Snapshot](…/page-….yml)`), so the agent would have to ask again. Flottille reads that file
