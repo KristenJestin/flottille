@@ -287,7 +287,7 @@ A browser an agent drives opened, changed (its page, its picture, shown or headl
 |---|---|
 | `name` | The connection's. |
 | `agent` | One of the agents that used it, as every event of a session names one. |
-| `session` | The session of agent-browser's it is (`default` for the server's own). |
+| `session` | Always `default`: the connection's one browser. |
 | `open` | `false` once it closed. |
 | `listed` | It opened or closed: how many a session's row counts changed. |
 | `shown` | Whether its window is on the screen; `null` for a session of its own, whose mode the server does not know. |
@@ -303,6 +303,7 @@ when the user did it.
 |---|---|
 | `agent` | The agent whose conversation says it. |
 | `name` | The connection's. |
+| `session` | Which of its browsers: `default`, its first, or the session an agent named. |
 | `by` | `user` or `agent`. |
 | `asked` | Whether it was asked to be shown (a switch). |
 | `shown` | Whether it is shown now. |
