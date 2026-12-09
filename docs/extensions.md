@@ -1205,9 +1205,8 @@ read**:
   description, schema, annotations) are the same, the pin moves to the new version, the settings
   stay, the connection is not cut off and an inbox line says it (`connection.version_moved`:
   `almanac 1.0.0 → 1.1.0, nothing changed in what it gives agents`). The comparison is exactly the
-  pin's, strict: anything else that differs, a doubt, is a change; so is a version an adapter
-  applies to on one side alone (a Playwright release the adapter was not checked on), which would
-  take away its locks and refusals unreviewed.
+  pin's, strict: anything else that differs, a doubt, is a change. An adapter applies at every
+  version of its server (a Playwright release keeps it), so a move keeps its locks and refusals.
   **Any other change cuts the connection off**: another server name, other instructions (given,
   removed or changed), an action added, removed or changed
   in its description, schema or annotations. An action name that is not made of letters, digits,
@@ -1454,11 +1453,16 @@ finds a new version shows it in the diff, and Accept pins it.
 **Adapters** (#852). Every connection stays generic, but Flottille knows some servers and adds
 what is specific to them. An **adapter** is a small piece of Flottille's code for one server,
 recognised by what the server says of itself at `initialize` (its `serverInfo` name, e.g.
-`Playwright`, and the versions it was checked on, each whole), **never by the command line**.
-At another version, or for any other server, the connection is the generic one: nothing breaks,
-and the review says `Flottille has no adapter for this version`. A server whose adapter was
-retired (agent-browser, below) is never a generic connection: it is not started, and says what to
-switch to. What an adapter may do, and nothing else:
+`Playwright`, **at any version**), **never by the command line**. Any other server is the generic
+connection. A server an adapter knows is **never a generic connection** (#1764): the user installs
+the version of their choice, and a generic connection would offer what the adapter locks (a script
+run in the server, the browser's cookies and storage) and drop its login and its confinement. So
+the adapter applies at every version: its locks hold by what an action is, an action it does not
+know waits for the user, and what it relies on is checked as the server and its browser start,
+not assumed from the version (Playwright MCP, below). A version newer than the newest Flottille
+was tested on is a line of the review, not a refusal. A server whose adapter was retired
+(agent-browser, below) is not started either, and says what to switch to. What an adapter may do,
+and nothing else:
 
 1. **default settings** of the server's actions at the first pin, which the user may change, and
    actions it keeps **off while it applies**, which no setting turns on (`connection.accept`
@@ -1482,10 +1486,36 @@ bar never sets it, and the line saying why in its unfolded row instead of the fo
 user can still change every other setting.
 
 **Playwright MCP** is the agent's browser (#1718), the only adapter, for `@playwright/mcp`
-**0.0.86**, which says it is `Playwright` at the version of the playwright-core it carries
-(`1.66.0-alpha-2026-11-18`): the adapter applies to that version alone, since a version Flottille
-was not checked on may move its tools, the folder its socket is bound in or how it writes its
-snapshots. Each bump is a pull request that checks those three again. It replaced agent-browser,
+**0.0.86** at the newest, which says it is `Playwright` at the version of the playwright-core it
+carries (`1.66.0-alpha-2026-11-18`). The adapter applies at every version, since a version may
+move its tools, the folder its socket is bound in or how it writes its snapshots, each of which is
+checked rather than trusted:
+
+- an action is locked by what it is, at any version (below), and one it does not know comes in
+  off: a version that adds one is cut off until the user reviewed it, and the review says
+  `Flottille's adapter does not know <action>`. A known action whose schema takes new arguments
+  is off the same way until the user turns it on (the review names them), and an argument shaped
+  like a file's path or a script (`filename`, `path`, `function`, `code`, `expression`, `script`,
+  or a name ending so, in any case) is refused on every action;
+- the options Flottille starts it with (`--config`, `--user-data-dir`, `--output-dir`,
+  `--no-webmcp`, `--headless`): a Playwright server that refuses one (`unknown option`) does not
+  start (another server's refusal keeps its own words);
+- as its server starts, before the first call of the agent's, or a login, reaches the page:
+  Flottille takes a screenshot of its own (`browser_take_screenshot`, which launches the browser
+  and writes a file) and checks that the file is in the output folder it gave the server
+  (`--output-dir`), that no process of the server's (Chrome among them) holds a Unix socket bound
+  outside the connection's vault and display folders (read from the processes' own descriptors and
+  `/proc/net/unix`; an abstract socket is in no folder), and that the browser's socket is under the
+  runtime folder Flottille gave it (`$XDG_RUNTIME_DIR/playwright`). The sockets are checked again
+  after each of the agent's actions, and so is the snapshot: none of that action left in the
+  output folder unread (its answer linked it as Flottille reads it, below).
+
+A version that fails one is stopped, no call of the agent's reaching its page and no secret typed,
+and does not start again until another version answers, the user accepts a review or turns the
+connection off and on: kept in the store, so a daemon started again never runs it. The review, the
+connection's list and the agent's call say what changed, the version, the one Flottille was tested
+on, and that an issue should be filed. Each bump of the tested version is a
+pull request that checks those three again. It replaced agent-browser,
 whose Chrome listened on two TCP ports no token guards (its DevTools and its stream), which only a
 network namespace of its own (passt's `pasta`) kept from the runs, and which broke the
 `*.localhost` names of the user's own servers (Chrome tries `::1` first, and pasta's forward
@@ -1501,8 +1531,9 @@ the browser itself.
   Playwright MCP drives the Google Chrome installed (`/opt/google/chrome`) by default, else the
   command adds `--browser chromium` after `npx playwright install chromium` (measured: without
   either it fails at its first call, saying which). A command whose program is not found says what
-  to install (`npm install --global @playwright/mcp@0.0.86`), and Playwright says itself when its
-  browser or a system library is missing. Flottille bundles nothing of it.
+  to install (`npm install --global @playwright/mcp`: Flottille never forces a version), and
+  Playwright says itself when its browser or a system library is missing. Flottille bundles
+  nothing of it.
 - **An existing agent-browser connection is never started**: one whose command names
   agent-browser is refused before anything runs, and one whose server says it is agent-browser is
   stopped as it answers, each saying what to install and the command to set instead
@@ -1539,13 +1570,19 @@ the browser itself.
   `ms-playwright` in its cache folder). The connection's `env` sets none of these, nor `HOME`.
   The profile is one per connection: Playwright refuses a second server on a profile in use, and
   several browsers are several connections, each with its card.
-- **The tools the agent sees** keep today's locks, by Playwright's names: `browser_evaluate` and
-  `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
+- **The tools the agent sees** keep today's locks, by Playwright's names and by what a name
+  says: `browser_evaluate` and `browser_run_code_unsafe` (a script in the page or in the server: masking replaces a secret's
   literal value alone, and its base64 came back, measured), `browser_network_requests` and
   `browser_network_request` (headers and bodies), `browser_drop` and
   `browser_pdf_save` (a file by its path, which reaches the profile), tracing, videos and
-  recordings, and any action whose name holds `cookie` or `storage` (a later version's cookie and
-  storage tools) are **off and stay off**, never listed to the agent. A `filename` of
+  recordings, and any action whose name, in lower case and without `_` nor `-` (so camelCase
+  too), holds `cookie`, `storage`, `eval`, `runcode`, `script`, `javascript`, `exec`, `code`,
+  `tracing`, `trace`, `video`, `record`, `network`, `header`, `route`, `cdp`, `devtools`, `pdf`,
+  `upload`, `download`, `save`, `file`, `har`, `permission`, `extension` or `install` (a later
+  version's `browser_run_code`, `browserEvaluate`, `browser_set_extra_http_headers`…) are **off
+  and stay off**, never listed to the agent; the review says, for each, the word that locks it.
+  The upload (`browser_file_upload`) is not locked by these words, nor its `paths` refused as an
+  argument shaped like a path: it goes through the checks of its own (#1738, below). A `filename` of
   `browser_snapshot`, `browser_take_screenshot`, `browser_console_messages` or `browser_find` is
   refused (the answer comes back in the call's). A `url` of any action must be `http` or `https`
   with a host. An action it does not know (a later version's, or one of `--caps`, which the

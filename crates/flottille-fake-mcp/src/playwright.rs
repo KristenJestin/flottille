@@ -37,6 +37,12 @@
 //! An answer may also say `visit` (this visit's session cookie, which a browser that closes
 //! loses), `page` (`{"url", "title"}`, the page the action leads to) and `snapshot: true` (the
 //! snapshot's file written and linked).
+//!
+//! The script plays a version that changed what Flottille relies on: `socket_dir` binds the
+//! browser's socket in that folder, `extra_socket` binds a second one at that path,
+//! `output_elsewhere` writes its snapshots and screenshots in that folder, and
+//! `snapshot_link: "plain"` says a snapshot's file on a line of text rather than as a link of its
+//! own line.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -71,6 +77,8 @@ pub struct Playwright {
     secrets: Vec<(String, String)>,
     running: Option<Running>,
     log: Option<String>,
+    /// The script's `snapshot_link` is `plain`.
+    plain_snapshot: bool,
 }
 
 fn option(args: &[String], name: &str) -> Option<String> {
@@ -91,6 +99,7 @@ impl Playwright {
             secrets: secrets(),
             running: None,
             log: log.clone(),
+            plain_snapshot: false,
         })
     }
 
@@ -114,7 +123,11 @@ impl Playwright {
             write_log(&self.log, json!({"event": "close", "was": was}));
             return Some(text(answer["text"].as_str().unwrap_or("Browser closed")));
         }
-        self.launched();
+        self.plain_snapshot = script["snapshot_link"] == "plain";
+        if let Some(elsewhere) = script["output_elsewhere"].as_str() {
+            self.output = Some(PathBuf::from(elsewhere));
+        }
+        self.launched(script);
         let mut held = self.held();
         if let Some(visit) = answer["visit"].as_str() {
             held["visit"] = json!(visit);
@@ -361,8 +374,16 @@ impl Playwright {
                 "- generic [active] [ref=e1]:\n  - heading \"{}\" [level=1] [ref=e2]\n",
                 held["page"]["title"].as_str().unwrap_or("")
             );
+            // The script's `snapshot_link: "plain"` says the file as a version that changed its
+            // format would: not a link of its own line.
+            let plain = self.plain_snapshot;
             if std::fs::write(&file, snapshot).is_ok() {
-                said.push_str(&format!("\n### Snapshot\n- [Snapshot]({})", file.display()));
+                match plain {
+                    true => said.push_str(&format!("\n### Snapshot\nSaved to {}", file.display())),
+                    false => {
+                        said.push_str(&format!("\n### Snapshot\n- [Snapshot]({})", file.display()))
+                    }
+                }
             }
         }
         text(&said)
@@ -391,7 +412,8 @@ impl Playwright {
     }
 
     /// The browser, started when none runs or its window was closed.
-    fn launched(&mut self) {
+    /// The script's `socket_dir` binds the socket there instead, as a version that moved it would.
+    fn launched(&mut self, script: &Value) {
         let closed = self.running.as_ref().is_some_and(|running| {
             read_json(&running.state).is_none_or(|held| held["closed"] == true)
         });
@@ -403,9 +425,19 @@ impl Playwright {
         }
         let folder = sockets_folder();
         let _ = std::fs::create_dir_all(&folder);
-        let socket = folder.join(format!("browser-{:x}.sock", now_ms() & 0xffffff));
+        let socket_folder = script["socket_dir"]
+            .as_str()
+            .map_or_else(|| folder.clone(), PathBuf::from);
+        let _ = std::fs::create_dir_all(&socket_folder);
+        let socket = socket_folder.join(format!("browser-{:x}.sock", now_ms() & 0xffffff));
         if let Ok(listener) = std::os::unix::net::UnixListener::bind(&socket) {
             std::thread::spawn(move || for _ in listener.incoming() {});
+        }
+        if let Some(extra) = script["extra_socket"].as_str() {
+            let _ = std::fs::remove_file(extra);
+            if let Ok(listener) = std::os::unix::net::UnixListener::bind(extra) {
+                std::thread::spawn(move || for _ in listener.incoming() {});
+            }
         }
         let state = folder.join("browser.json");
         let shown = !self.headless

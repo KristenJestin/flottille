@@ -94,6 +94,11 @@ pub const EXTENSION: Extension = Extension {
     -- Why the connection is signed out: its authorization server refused to refresh its tokens.
     ALTER TABLE ext_connections_connections ADD COLUMN signed_out TEXT;
     ",
+        "
+    -- The version of its server that changed what its adapter relies on, and why it does not
+    -- start (JSON: [version, why]), until the user accepts a review or turns it off (#1764).
+    ALTER TABLE ext_connections_connections ADD COLUMN changed TEXT;
+    ",
     ],
     methods: Methods {
         prefix: "connection",
@@ -1385,6 +1390,9 @@ struct Row {
     seen_for: Option<String>,
     cut_off: Option<String>,
     signed_out: Option<String>,
+    /// The version of its server that changed what its adapter relies on, and why it does not
+    /// start.
+    changed: Option<(Option<String>, String)>,
 }
 
 fn read<T>(daemon: &Daemon, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -1410,7 +1418,7 @@ fn parsed<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
 fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
     let found = tables
         .query_row(
-            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out \
+            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed \
              FROM ext_connections_connections WHERE name = ?1",
             [name],
             |row| {
@@ -1422,12 +1430,13 @@ fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             },
         )
         .optional()?;
     Ok(found.map(
-        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out)| Row {
+        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed)| Row {
             pin: parsed(pin),
             pinned_for,
             settings: serde_json::from_str(&settings).unwrap_or_default(),
@@ -1435,6 +1444,7 @@ fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
             seen_for,
             cut_off,
             signed_out,
+            changed: parsed(changed),
         },
     ))
 }
@@ -1486,11 +1496,12 @@ fn write_row_if(
         };
         tables.execute(
             "INSERT INTO ext_connections_connections \
-             (name, pin, pinned_for, settings, seen, seen_for, cut_off, accepted_at, signed_out) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             (name, pin, pinned_for, settings, seen, seen_for, cut_off, accepted_at, signed_out, \
+             changed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT (name) DO UPDATE SET pin = ?2, pinned_for = ?3, settings = ?4, \
              seen = ?5, seen_for = ?6, cut_off = ?7, accepted_at = coalesce(?8, accepted_at), \
-             signed_out = ?9",
+             signed_out = ?9, changed = ?10",
             params![
                 name,
                 text(&row.pin),
@@ -1501,6 +1512,9 @@ fn write_row_if(
                 row.cut_off,
                 Option::<i64>::None,
                 row.signed_out,
+                row.changed
+                    .as_ref()
+                    .map(|changed| serde_json::to_string(changed).expect("JSON")),
             ],
         )?;
         let event = match event {
@@ -1509,6 +1523,30 @@ fn write_row_if(
         };
         Ok((true, event))
     })
+}
+
+/// Why the connection `name` does not start at `version` of its server, which changed what its
+/// adapter relies on (#1764).
+fn changed_at(daemon: &Daemon, name: &str, version: Option<&str>) -> Option<String> {
+    row(daemon, name)
+        .changed
+        .filter(|(at, _)| at.as_deref() == version)
+        .map(|(_, why)| why)
+}
+
+/// Keeps that the connection `name` does not start at `version` of its server, and why: a daemon
+/// that starts again never runs that version's first action again.
+fn remember_changed(daemon: &Daemon, name: &str, version: Option<&str>, why: &str) {
+    let changed = (version.map(str::to_owned), why.to_owned());
+    if let Err(error) = write_row(daemon, name, |row| row.changed = Some(changed), None) {
+        eprintln!("flottille daemon: connection {name}: {error}");
+    }
+}
+
+/// Forgets it, when the user accepts a review or turns the connection off: their next start
+/// checks the version again.
+fn forget_changed(daemon: &Daemon, name: &str) -> Result<()> {
+    write_row_if(daemon, name, |row| row.changed.take().is_some(), None).map(|_| ())
 }
 
 fn forget_row(daemon: &Daemon, name: &str) -> Result<()> {
@@ -2960,6 +2998,9 @@ async fn edit_if(
     if new.digest() != old.digest() || !new.enabled {
         client::stop_soon(daemon, &name);
     }
+    if !new.enabled {
+        forget_changed(daemon, &name)?;
+    }
     changed_event(daemon, &name, None);
     let given = pin_at_once(daemon, &name).await;
     let shown = shown_given(daemon, &name, given);
@@ -3110,9 +3151,7 @@ fn diff(
             Some(had) if had != action => "changed",
             Some(_) => "unchanged",
         };
-        let locked = adapter
-            .filter(|adapter| adapter.locks(&action.name))
-            .map(|adapter| adapter.locked_why);
+        let locked = adapter.and_then(|adapter| adapter.locked_reason(&action.name));
         actions.push(json!({"name": action.name, "change": change,
         "pinned": had.map(whole), "now": whole(action),
         "setting": proposed.get(&action.name), "locked": locked}));
@@ -3149,15 +3188,16 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, now, config, in_clear),
+        "adapter": adapter_said(declaration, row.pin.as_ref(), now, config, in_clear),
     })
 }
 
 /// What the review says of the adapter of the server it shows: that it applies and what it
-/// changes, with what Accept would pin; that this version has none; or nothing, for a server no
-/// adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
+/// changes, with what Accept would pin, a version newer than it was tested on and the actions it
+/// does not know or that take new arguments since `pin`; that it was retired; or nothing, for a server no adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
 fn adapter_said(
     declaration: &Declaration,
+    pin: Option<&Listing>,
     now: &Listing,
     config: &std::path::Path,
     in_clear: &[String],
@@ -3174,17 +3214,28 @@ fn adapter_said(
             for why in in_clear {
                 said.push_str(&format!(" {why}."));
             }
+            let unknown: Vec<&str> = now
+                .actions
+                .iter()
+                .map(|action| action.name.as_str())
+                .filter(|action| !adapter.knows(action))
+                .collect();
+            let widened: Vec<String> = now
+                .actions
+                .iter()
+                .filter_map(|action| {
+                    let had = pin?.action(&action.name)?;
+                    let gained = gained(had, action);
+                    (!gained.is_empty()).then(|| format!("{} ({})", action.name, gained.join(", ")))
+                })
+                .collect();
+            for line in adapter.said_of(now.server["version"].as_str(), &unknown, &widened) {
+                said.push_str(&format!(" {line}."));
+            }
             json!({"name": adapter.server, "range": adapter.range, "applies": true,
                 "actions": adapter.actions.iter().map(|own| own.name).collect::<Vec<_>>(),
                 "changed": adapter.changed(config), "said": said})
         }
-        adapters::Found::OtherVersion(adapter) => json!({"name": adapter.server,
-        "range": adapter.range, "applies": false,
-        "said": format!(
-            "Flottille has no adapter for this version: its adapter for {} knows {} alone, so \
-             this is a generic connection.",
-            adapter.server, adapter.range
-        )}),
         adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
         "retired": true, "said": format!(
             "Flottille no longer drives {}: {}. Until then this connection does not start.",
@@ -3258,6 +3309,7 @@ async fn accept_checked(
     } else {
         settings_only(daemon, &name, &params, &|| Ok(())).await?;
     }
+    forget_changed(daemon, &name)?;
     in_space(daemon, |space| {
         space.tables().execute(
             "UPDATE ext_connections_connections SET accepted_at = ?2 WHERE name = ?1",
@@ -3296,6 +3348,21 @@ fn review_first(name: &str) -> Failure {
     ))
 }
 
+/// The arguments `now` takes that `had`, the same action pinned, did not.
+fn gained(had: &Action, now: &Action) -> Vec<String> {
+    let names = |action: &Action| -> Vec<String> {
+        action.schema["properties"]
+            .as_object()
+            .map(|properties| properties.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let before = names(had);
+    names(now)
+        .into_iter()
+        .filter(|name| !before.contains(name))
+        .collect()
+}
+
 /// The settings `accept` writes for `listing`: kept where the action did not change from the pin
 /// of `row`, judged where it is new or changed (or as the adapter that applies says, at every pin
 /// the same: off for an action it keeps off, runs a script or writes a file by design, or does not
@@ -3315,7 +3382,15 @@ fn settings_of_accept(
             .filter(|had| *had == action)
             .map(|_| setting_of(row, &action.name).to_owned());
         let first = adapter.and_then(|adapter| adapter.first(&action.name));
-        let setting = match adapter.is_some_and(|adapter| adapter.locks(&action.name)) {
+        // A known action that takes new arguments is off as an unknown one is, until the user
+        // turns it on: they may name a file or a script the adapter never saw.
+        let widened = adapter.is_some()
+            && row
+                .pin
+                .as_ref()
+                .and_then(|pin| pin.action(&action.name))
+                .is_some_and(|had| !gained(had, action).is_empty());
+        let setting = match adapter.is_some_and(|adapter| adapter.locks(&action.name)) || widened {
             true => "off".to_owned(),
             false => kept.unwrap_or_else(|| first.unwrap_or("judged").to_owned()),
         };
@@ -3336,12 +3411,13 @@ fn settings_of_accept(
                 "actions.{action}: the server announces no such action"
             )));
         }
-        if let Some(adapter) = adapter.filter(|adapter| adapter.locks(action))
+        if let Some(adapter) = adapter
+            && let Some(why) = adapter.locked_reason(action)
             && setting != "off"
         {
             return Err(Failure::refused(format!(
-                "actions.{action}: it stays off while Flottille's adapter for {} applies: {}",
-                adapter.server, adapter.locked_why
+                "actions.{action}: it stays off while Flottille's adapter for {} applies: {why}",
+                adapter.server
             )));
         }
         settings.insert(action.clone(), setting.to_owned());
@@ -3413,9 +3489,9 @@ mod tests {
     }
 
     #[test]
-    fn a_version_the_adapter_does_not_apply_to_is_no_version_move() {
-        // Playwright's tools the same at a release the adapter was not checked on: its locks,
-        // its refusal of `file:` and of `filename` would go with the move, so it is read again.
+    fn a_playwright_version_with_the_same_tools_is_a_version_move() {
+        // The adapter applies at every version: Playwright's tools the same at another release
+        // move the pin as any server's do, the adapter kept.
         let listing = |version: &str| Listing {
             server: json!({"name": "Playwright", "version": version}),
             actions: vec![Action {
@@ -3427,13 +3503,10 @@ mod tests {
             ..Listing::default()
         };
         let checked = listing("1.66.0-alpha-2026-11-18");
-        assert!(adapters::applying(&checked).is_some());
         let later = listing("1.67.0-alpha-2026-12-24");
-        assert!(!version_only(&checked, &later));
-        assert!(unread(Some(&checked), &later));
-        assert!(!version_only(&later, &checked));
-        // Two versions the adapter does not apply to move as any server's do.
-        assert!(version_only(&later, &listing("1.68.0")));
+        assert!(adapters::applying(&later).is_some());
+        assert!(version_only(&checked, &later));
+        assert!(!unread(Some(&checked), &later));
     }
 
     fn parse(table: Value) -> std::result::Result<Declaration, String> {

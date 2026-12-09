@@ -261,3 +261,76 @@ fn a_mark_whose_daemon_is_gone_is_ignored() {
     assert!(output.status.success(), "{said}");
     assert!(!said.contains("Updating the store…"), "{said}");
 }
+
+/// The `run.list` requests the daemon recorded, in order: each line of its timings file.
+fn run_lists(user: &common::User) -> Vec<Value> {
+    std::fs::read_to_string(user.path("state/flottille/timings.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["kind"] == "request" && line["method"] == "run.list")
+        .collect()
+}
+
+/// `run.list` on a store of 1,000 ended agents (#1743): each of its forms makes a bounded number
+/// of store accesses, never one or more per agent or per run listed.
+#[test]
+fn run_list_makes_a_bounded_number_of_store_calls_with_1000_ended_agents() {
+    let user = common::User::new();
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    generated::write(
+        &state.join("flottille.db"),
+        &Sizes {
+            events: 2_000,
+            agents: 1_000,
+            runs: 2_000,
+            deliveries: 0,
+            workspaces: 20,
+            idle: 0,
+            ..SMALL
+        },
+    );
+    user.status();
+    user.call("developer.set", json!({"timings": true}))
+        .unwrap();
+    let asked = [
+        json!({}),
+        json!({"ended": true}),
+        json!({"project": "app", "ended": true}),
+        json!({"tree": generated::agent_id(5), "ended": true}),
+    ];
+    let mut listed = Vec::new();
+    for params in &asked {
+        let (answer, took) = timed(&user, "run.list", params.clone());
+        listed.push((params, answer["commands"].as_array().unwrap().len(), took));
+    }
+    // The ended runs of the whole daemon and of the project are listed, the last 30.
+    assert_eq!(listed[1].1, 30, "{listed:?}");
+    assert_eq!(listed[2].1, 30, "{listed:?}");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while run_lists(&user).len() < asked.len() {
+        assert!(Instant::now() < deadline, "the timings of run.list");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let lines = run_lists(&user);
+    for ((params, count, took), line) in listed.iter().zip(&lines) {
+        println!(
+            "run.list {params}: {count} commands, {} store accesses, {} ms in the store, {:.0} ms",
+            line["store_accesses"],
+            line["store_ms"],
+            took.as_secs_f64() * 1000.0
+        );
+    }
+    for (params, line) in asked.iter().zip(&lines) {
+        assert!(
+            line["store_accesses"].as_u64().unwrap() <= 6,
+            "run.list {params}: {line}"
+        );
+    }
+}

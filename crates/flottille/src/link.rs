@@ -762,15 +762,27 @@ impl Remote {
     /// A link that could not be made, or that ended: the machine's state, said once in the log.
     fn failed(&self, key: [u8; 32], name: &str, error: &LinkError) {
         let reason = self.said(error);
-        let mut seen = self.seen.lock().unwrap();
-        let seen = seen.entry(key).or_insert_with(Seen::new);
-        if seen.reason.as_deref() != Some(reason.as_str()) {
-            eprintln!("flottille daemon: no link to {name}: {reason}");
+        let state = error.state();
+        let changed = {
+            let mut seen = self.seen.lock().unwrap();
+            let seen = seen.entry(key).or_insert_with(Seen::new);
+            if seen.reason.as_deref() != Some(reason.as_str()) {
+                eprintln!("flottille daemon: no link to {name}: {reason}");
+            }
+            let changed = seen.state != state || seen.reason.as_deref() != Some(reason.as_str());
+            seen.set(state, Some(reason.clone()));
+            seen.dialling = false;
+            seen.next_try = Instant::now() + seen.wait;
+            seen.wait = (seen.wait * 2).min(LONGEST_WAIT);
+            changed
+        };
+        // No link is made or ended: the clients that watch learn it only from this, once a change.
+        if changed {
+            (self.emit)(
+                "remote.machine_changed",
+                json!({"name": name, "state": state.to_string(), "reason": reason}),
+            );
         }
-        seen.set(error.state(), Some(reason));
-        seen.dialling = false;
-        seen.next_try = Instant::now() + seen.wait;
-        seen.wait = (seen.wait * 2).min(LONGEST_WAIT);
     }
 
     /// `remote.machines`: this machine, and the others as it sees them, with their roles and what
@@ -1024,13 +1036,19 @@ impl Remote {
     /// Keeps what the machine of `key` offers, when its link of `generation` is the one kept: a
     /// link replaced since says nothing of the machine any more.
     fn keep_offers(&self, key: &PublicKey, generation: u64, offers: Capabilities) {
-        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
-            && seen
-                .link
-                .as_ref()
-                .is_some_and(|(at, _, _)| *at == generation)
-        {
-            seen.offers = Some(offers);
+        let changed = match self.seen.lock().unwrap().get_mut(key.as_bytes()) {
+            Some(seen)
+                if seen
+                    .link
+                    .as_ref()
+                    .is_some_and(|(at, _, _)| *at == generation) =>
+            {
+                seen.offers.replace(offers.clone()) != Some(offers)
+            }
+            _ => false,
+        };
+        if changed && let Some(name) = self.name_of(key) {
+            (self.emit)("remote.machine_changed", json!({"name": name}));
         }
     }
 }
@@ -3677,6 +3695,71 @@ mod tests {
         assert_eq!(kept(&remote), None);
         remote.keep_offers(&key, 2, app());
         assert_eq!(kept(&remote), Some(app()));
+    }
+
+    /// [`remote_in`], keeping the events it emits.
+    #[allow(clippy::type_complexity)]
+    fn remote_saying(folder: &Path) -> (Remote, PublicKey, Arc<Mutex<Vec<(String, Value)>>>) {
+        let (remote, keys) = remote_in(folder, 1);
+        let said: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let saying = said.clone();
+        let remote = Remote {
+            emit: Arc::new(move |name: &str, data| {
+                saying.lock().unwrap().push((name.to_owned(), data));
+            }),
+            ..remote
+        };
+        (remote, keys[0], said)
+    }
+
+    #[test]
+    fn why_a_machine_is_not_reached_is_said_once_as_an_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, key, said) = remote_saying(dir.path());
+        let off = LinkError::Offline("machine-0".to_owned());
+
+        // Each try that fails the same way changes nothing a client shows: said once.
+        remote.failed(*key.as_bytes(), "machine-0", &off);
+        remote.failed(*key.as_bytes(), "machine-0", &off);
+        let reason = off.to_string();
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec![(
+                "remote.machine_changed".to_owned(),
+                json!({"name": "machine-0", "state": "offline", "reason": reason})
+            )]
+        );
+        remote.failed(
+            *key.as_bytes(),
+            "machine-0",
+            &LinkError::NoHub("hub".into()),
+        );
+        assert_eq!(said.lock().unwrap().len(), 2, "another reason is said");
+    }
+
+    #[tokio::test]
+    async fn an_offer_that_changes_is_said_as_an_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, key, said) = remote_saying(dir.path());
+        let (_ends, link, _other) = linked(dir.path()).await;
+        remote
+            .seen
+            .lock()
+            .unwrap()
+            .entry(*key.as_bytes())
+            .or_insert_with(Seen::new)
+            .link = Some((1, link, true));
+
+        remote.keep_offers(&key, 1, app());
+        remote.keep_offers(&key, 1, app());
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec![(
+                "remote.machine_changed".to_owned(),
+                json!({"name": "machine-0"})
+            )],
+            "an offer said again is no change"
+        );
     }
 
     #[tokio::test]
