@@ -1,6 +1,7 @@
 //! `web {action: "show_link"}`: an agent hands the user a link (`docs/tools.md`, "Showing a link").
 //! The daemon opens nothing: it checks the link and says it in an event, `agent.link_shown`, and
-//! the window offers the user an Open button (`docs/events.md`).
+//! the window offers the user an Open button (`docs/events.md`). A picture the agent writes in its
+//! message is checked as a file shown is, and said in an event of its own.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -99,26 +100,42 @@ fn address(text: &str) -> Result<Link, String> {
     Ok(Link::Url { url, host })
 }
 
-fn file(place: &Place, named: &str) -> Result<Link, String> {
+/// Why a file of the place is not shown.
+enum Unshown {
+    /// Where it really leads is not inside the place.
+    Outside(String),
+    /// It is no document: what the system's handler would run.
+    NoDocument(String),
+}
+
+/// A file of the place that may be shown, where it really leads and as it is said, or why not:
+/// what `show_link` and a picture written in a message both check.
+fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String), Unshown> {
     let resolved = place.resolve(&place.root, named);
     if !resolved.inside || resolved.unfollowed.is_some() {
-        return Err(refuse(format!(
-            "{} is not inside your place ({}): show_link shows a file of your own workspace or \
-             checkout, where it really leads once links and .. are followed",
+        return Err(Unshown::Outside(format!(
+            "{} is not inside your place ({})",
             resolved.shown,
             place.root.display()
         )));
     }
     if let Err(why) = shown::document(&resolved.path) {
-        return Err(refuse(format!(
-            "{}: {why}; show_link shows a document, never a program",
-            resolved.shown
-        )));
+        return Err(Unshown::NoDocument(format!("{}: {why}", resolved.shown)));
     }
-    Ok(Link::File {
-        real: resolved.path,
-        shown: resolved.shown,
-    })
+    Ok((resolved.path, resolved.shown))
+}
+
+fn file(place: &Place, named: &str) -> Result<Link, String> {
+    match of_place(place, named) {
+        Ok((real, shown)) => Ok(Link::File { real, shown }),
+        Err(Unshown::Outside(why)) => Err(refuse(format!(
+            "{why}: show_link shows a file of your own workspace or checkout, where it really \
+             leads once links and .. are followed"
+        ))),
+        Err(Unshown::NoDocument(why)) => Err(refuse(format!(
+            "{why}; show_link shows a document, never a program"
+        ))),
+    }
 }
 
 /// The gate's verdict: it changes nothing, so a link that holds passes in every mode.
@@ -163,6 +180,119 @@ pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         )),
         Err(error) => Outcome::Failed(error.to_string()),
     }
+}
+
+// ── A picture written in a message ──────────────────────────────────────────────────────────
+
+/// The event that says a picture an agent wrote in its message (`docs/events.md`).
+pub const PICTURE_SHOWN: &str = "agent.picture_shown";
+
+/// What the kit's Markdown view parses a reply with: the pictures found are the ones it draws.
+fn parse_options() -> markdown::ParseOptions {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    options
+}
+
+/// The pictures `text` holds as `![alt](src)`, each source once, in their order.
+fn written(text: &str) -> Vec<(String, String)> {
+    fn walk(node: &markdown::mdast::Node, found: &mut Vec<(String, String)>) {
+        if let markdown::mdast::Node::Image(image) = node
+            && !found.iter().any(|(src, _)| *src == image.url)
+        {
+            found.push((image.url.clone(), image.alt.clone()));
+        }
+        for child in node.children().into_iter().flatten() {
+            walk(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    if let Ok(root) = markdown::to_mdast(text, &parse_options()) {
+        walk(&root, &mut found);
+    }
+    found
+}
+
+/// The data of the events that say the pictures of a message `agent` ended with `text`, said as
+/// it was recorded (`docs/tools.md`, "A picture in the message"): each one of its place that is a
+/// picture `agent.file` serves names the file, never its bytes; the others say why they are not
+/// shown. An address is never fetched.
+pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
+    let written = written(text);
+    if written.is_empty() {
+        return Vec::new();
+    }
+    let place = daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .ok_or_else(|| "the session is gone".to_owned())
+        .and_then(|agent| crate::mcp::grant_of(daemon, &agent))
+        .map(|grant| grant.place);
+    written
+        .into_iter()
+        .map(|(src, alt)| {
+            let mut data = match &place {
+                Ok(place) => picture(place, &src),
+                Err(why) => json!({"refused": why}),
+            };
+            data["src"] = src.into();
+            data["alt"] = alt.into();
+            data
+        })
+        .collect()
+}
+
+/// A picture of the place named `src`: where it is, its size and its pixels, or why it is not
+/// shown.
+fn picture(place: &Place, src: &str) -> Value {
+    match picture_of(place, src) {
+        Ok(found) => found,
+        Err(why) => json!({"refused": why}),
+    }
+}
+
+fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
+    use std::io::Read as _;
+    if Url::parse(src).is_ok() || src.starts_with("//") {
+        return Err(format!(
+            "{src} is an address, and an address is never fetched: a picture of the message is a \
+             file of your place"
+        ));
+    }
+    let (real, shown) = of_place(place, src).map_err(|why| match why {
+        Unshown::Outside(why) | Unshown::NoDocument(why) => why,
+    })?;
+    let mime = media_type(&shown)
+        .filter(|mime| mime.starts_with("image/"))
+        .ok_or_else(|| format!("{shown} is no picture: a png, jpeg, gif or webp is shown"))?;
+    let file = shown::open_document(&real).map_err(|why| format!("{shown}: {why}"))?;
+    let size = file
+        .metadata()
+        .map_err(|_| format!("{shown}: it cannot be read"))?
+        .len();
+    if size > shown::PICTURE_BYTES {
+        return Err(format!("{shown} is larger than 20 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(shown::PICTURE_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| format!("{shown}: it cannot be read"))?;
+    let (width, height) = flottille_core::images::dimensions(mime, &bytes)
+        .filter(|_| flottille_core::images::is_picture(mime, &bytes))
+        .ok_or_else(|| format!("{shown} is no picture its name says"))?;
+    if width.max(height) > flottille_core::images::MAX_SIDE {
+        return Err(format!(
+            "{shown} is {width} by {height} px, larger than {} px on a side",
+            flottille_core::images::MAX_SIDE
+        ));
+    }
+    let (dev, ino) = identity(&real).unzip();
+    Ok(
+        json!({"kind": "file", "target": real, "shown": shown, "dev": dev, "ino": ino,
+        "size": size, "width": width, "height": height}),
+    )
 }
 
 // ── A file shown, served to another device ───────────────────────────────────────────────────
@@ -276,7 +406,9 @@ pub async fn serve_file(
         .into_iter()
         .next()
         .filter(|event| {
-            event.seq == shown && event.name == "agent.link_shown" && event.data["kind"] == "file"
+            event.seq == shown
+                && (event.name == "agent.link_shown" || event.name == PICTURE_SHOWN)
+                && event.data["kind"] == "file"
         })
         .ok_or_else(none)?;
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();

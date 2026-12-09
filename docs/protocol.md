@@ -2626,7 +2626,8 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`), named by `shown`, the number of the `agent.link_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
+`agent.link_shown` or `agent.picture_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by

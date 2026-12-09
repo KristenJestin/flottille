@@ -933,6 +933,22 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `shown` | Only for a file: its path as the place shows it, relative to the place. |
 | `dev`, `ino` | Only for a file: the device and inode it had when shown, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
 
+#### `agent.picture_shown`
+
+A picture the agent wrote in its message as `![alt](path)` (`docs/tools.md`, "A picture in the
+message"), checked once the message ended and said right after it, one event per source. The
+window draws it at its place in the text, read with `agent.file`; nothing of the picture is in
+the event but where it is.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `src`, `alt` | The source and the alt text, as the message wrote them. |
+| `kind` | `file` when it is shown. |
+| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`, when it is shown. |
+| `size`, `width`, `height` | Its size in bytes and in pixels, when it is shown. |
+| `refused` | Why it is not shown (outside the place, a program, too large, no picture, an address); no `target` then. |
+
 #### `agent.tools_changed`
 
 The agent was given the tools its role has now: its project declared or dropped a forge or a

@@ -2365,16 +2365,20 @@ struct Speech {
 }
 
 /// A text still streaming: its event, its message id when its source gives one, its last part,
-/// held back until it is settled (`Secrets::settled`), and the bookkeeping kept after it.
+/// held back until it is settled (`Secrets::settled`), the bookkeeping kept after it, and what of
+/// it was recorded, masked: the pictures of a message are found in it once it ends.
 struct Saying {
     name: &'static str,
     id: Option<String>,
     held: String,
     after: Vec<(String, Value, bool)>,
+    recorded: String,
 }
 
 /// Where `Speech` records an event: its name, its data and whether it is activity.
 type Record<'a> = &'a mut dyn FnMut(&str, Value, bool);
+/// What is told the text of a message that ended, as it was recorded.
+type Ended<'a> = &'a mut dyn FnMut(String);
 
 impl Speech {
     fn new(secrets: Secrets) -> Self {
@@ -2391,26 +2395,33 @@ impl Speech {
     }
 
     /// A piece of the `name` text. What of it is settled is recorded, masked, and the rest held
-    /// back until the next piece or its end; a piece of another text ends the one being streamed.
-    fn say(&self, name: &'static str, data: &Value, record: Record) {
+    /// back until the next piece or its end; a piece of another text ends the one being streamed,
+    /// and `ended` is given the message it ended, as it was recorded, before the piece is.
+    fn say(&self, name: &'static str, data: &Value, record: Record, ended: Ended) {
         let mut saying = self.saying();
         let id = data["message_id"].as_str().map(str::to_owned);
         if saying
             .as_ref()
             .is_some_and(|said| said.name != name || said.id != id)
+            && let Some(text) = self.end(saying.take(), record)
         {
-            self.end(saying.take(), record);
+            ended(text);
         }
         let said = saying.get_or_insert(Saying {
             name,
             id,
             held: String::new(),
             after: Vec::new(),
+            recorded: String::new(),
         });
         let piece = data["text"].as_str().unwrap_or_default();
         said.held.push_str(&acp::cut(piece, &self.secrets));
-        let settled = said.held.drain(..self.secrets.settled(&said.held));
-        self.record_said(name, said.id.as_deref(), settled.as_str(), record);
+        let settled: String = said
+            .held
+            .drain(..self.secrets.settled(&said.held))
+            .collect();
+        let recorded = self.record_said(name, said.id.as_deref(), &settled, record);
+        said.recorded.push_str(&recorded);
     }
 
     /// Keeps a bookkeeping event after the text being streamed, which stays one; gives it back
@@ -2425,30 +2436,35 @@ impl Speech {
         }
     }
 
-    /// The text being streamed is over: what was held back is recorded.
-    fn said(&self, record: Record) {
+    /// The text being streamed is over: what was held back is recorded. The message it ended, as
+    /// it was recorded.
+    fn said(&self, record: Record) -> Option<String> {
         let mut saying = self.saying();
-        self.end(saying.take(), record);
+        self.end(saying.take(), record)
     }
 
-    fn end(&self, saying: Option<Saying>, record: Record) {
-        if let Some(said) = saying {
-            self.record_said(said.name, said.id.as_deref(), &said.held, record);
-            for (name, data, activity) in said.after {
-                record(&name, data, activity);
-            }
+    fn end(&self, saying: Option<Saying>, record: Record) -> Option<String> {
+        let mut said = saying?;
+        let last = self.record_said(said.name, said.id.as_deref(), &said.held, record);
+        said.recorded.push_str(&last);
+        for (name, data, activity) in said.after {
+            record(&name, data, activity);
         }
+        (said.name == "agent.message").then_some(said.recorded)
     }
 
-    /// Records `text` of the `name` text `id`, masked, in pieces no line of a reader cuts.
-    fn record_said(&self, name: &str, id: Option<&str>, text: &str, record: Record) {
-        for piece in secrets::pieces(&self.secrets.mask(text), tree::LINE_CHARS) {
+    /// Records `text` of the `name` text `id`, masked, in pieces no line of a reader cuts: the
+    /// text recorded.
+    fn record_said(&self, name: &str, id: Option<&str>, text: &str, record: Record) -> String {
+        let masked = self.secrets.mask(text);
+        for piece in secrets::pieces(&masked, tree::LINE_CHARS) {
             let mut data = json!({"text": piece, "replay": false});
             if let Some(id) = id {
                 data["message_id"] = self.secrets.mask(id).into();
             }
             record(name, data, true);
         }
+        masked
     }
 }
 
@@ -2545,8 +2561,21 @@ impl Recorder {
 
     /// The text the agent was streaming is over: what was held back is recorded.
     fn said(&self) {
-        self.speech
+        let ended = self
+            .speech
             .said(&mut |name, data, activity| self.record(name, data, activity));
+        self.pictures(ended);
+    }
+
+    /// The pictures written in the message the agent ended, said after it, each once it is
+    /// checked (`crate::show::pictures`).
+    fn pictures(&self, ended: Option<String>) {
+        let Some(text) = ended else {
+            return;
+        };
+        for data in crate::show::pictures(&self.daemon, &self.agent, &text) {
+            self.record(crate::show::PICTURE_SHOWN, data, false);
+        }
     }
 }
 
@@ -2573,10 +2602,12 @@ impl acp::Events for Recorder {
             }
         }
         if let Some(&streamed) = STREAMED.iter().find(|&&streamed| streamed == name) {
-            self.speech
-                .say(streamed, &data, &mut |name, data, activity| {
-                    self.record(name, data, activity)
-                });
+            self.speech.say(
+                streamed,
+                &data,
+                &mut |name, data, activity| self.record(name, data, activity),
+                &mut |text| self.pictures(Some(text)),
+            );
             return;
         }
         let mut data = mask(data, &self.env);
@@ -2992,6 +3023,7 @@ mod tests {
                 "agent.message",
                 &piece("plain words that settle at once and more "),
                 &mut |_, _, _| panic!("the store is gone"),
+                &mut |_| {},
             );
         }));
         assert!(panicked.is_err() && speech.saying.is_poisoned());
@@ -3000,11 +3032,17 @@ mod tests {
         let mut record = |_: &str, data: Value, _| {
             recorded.push_str(data["text"].as_str().unwrap());
         };
-        speech.say("agent.message", &piece("the token is s3cr3t-"), &mut record);
+        speech.say(
+            "agent.message",
+            &piece("the token is s3cr3t-"),
+            &mut record,
+            &mut |_| {},
+        );
         speech.say(
             "agent.message",
             &piece("token-value, keep it quiet"),
             &mut record,
+            &mut |_| {},
         );
         speech.said(&mut record);
 

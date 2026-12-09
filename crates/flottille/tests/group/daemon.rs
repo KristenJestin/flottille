@@ -31,6 +31,8 @@ mod fake_records;
 mod families;
 #[path = "../images.rs"]
 mod images;
+#[path = "../inline_pictures.rs"]
+mod inline_pictures;
 #[path = "../large_store.rs"]
 mod large_store;
 #[path = "../no_leftovers.rs"]
