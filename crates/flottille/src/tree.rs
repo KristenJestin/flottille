@@ -4021,10 +4021,14 @@ pub(crate) mod tests {
             })
             .unwrap();
 
+        let began = std::time::Instant::now();
         let (listed, accesses) = store_accesses(&daemon, || {
             trees(&daemon, &AgentTrees::default()).ok().unwrap()
         });
-        println!("agent.trees: {accesses} store accesses");
+        println!(
+            "agent.trees: {accesses} store accesses, {:.0} ms",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
         assert_eq!(listed["trees"].as_array().unwrap().len(), 1, "{listed}");
         assert_eq!(
             listed["trees"][0]["agents"].as_array().unwrap().len(),
