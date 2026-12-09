@@ -310,6 +310,7 @@ fn lift(rule: Rule, ask: &Ask) -> Verdict {
         base: count,
         class,
         kind: ask.kind,
+        pin: None,
     })
 }
 
@@ -515,6 +516,7 @@ pub async fn asked(
         reasons: card,
         class: Class::Base,
         kind,
+        pin: None,
     };
     (Verdict::Ask(ask), digest)
 }
@@ -798,6 +800,7 @@ mod tests {
             base: base.len(),
             class,
             kind: flottille_core::approval::Kind::Call,
+            pin: None,
         }
     }
 

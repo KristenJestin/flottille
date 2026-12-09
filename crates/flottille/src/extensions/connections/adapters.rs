@@ -2024,6 +2024,8 @@ pub struct Upload {
     pub shown: String,
     /// The file's own name, which the page receives.
     pub name: OsString,
+    /// Where the file read really is.
+    pub real: PathBuf,
     pub bytes: Vec<u8>,
     /// Why the file opened is not only a file of the agent's place, if it is not.
     pub outside: Option<String>,
@@ -2032,6 +2034,16 @@ pub struct Upload {
 }
 
 impl Upload {
+    /// What pins it: its whole SHA-256, its size and its real path.
+    pub fn pin(&self) -> String {
+        format!(
+            "{} {} {}",
+            crate::files::sha256(&self.bytes),
+            self.bytes.len(),
+            self.real.display()
+        )
+    }
+
     /// Why the user is asked, or `None` when it goes at once. It names the bytes read by their
     /// digest: an approval is of these bytes, and other bytes ask again.
     pub fn asks(&self, page: Option<&str>) -> Option<String> {
@@ -2165,33 +2177,33 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
         given: given.to_owned(),
         shown: resolved.shown,
         name,
+        real: real.clone().unwrap_or_default(),
         bytes,
         outside,
         secret,
     })
 }
 
-/// Why the uploads read now may not be sent with what was allowed: each would ask, and its reason,
-/// masked as a request's are, is not among `allowed` (the reasons of the request the user allowed,
-/// or of the ask Full passed; none when the gate let the call through at once). The file read
-/// for the gate may not be the file read to be sent.
-pub fn unallowed(
-    uploads: &[Upload],
-    place: &crate::place::Place,
-    page: Option<&str>,
-    allowed: &[String],
-) -> Option<String> {
-    let allowed: Vec<String> = allowed
-        .iter()
-        .map(|reason| crate::mcp::masked(reason, place))
-        .collect();
-    let asks = uploads
-        .iter()
-        .filter_map(|upload| upload.asks(page))
-        .find(|reason| !allowed.contains(&crate::mcp::masked(reason, place)))?;
+/// The pin of `uploads`, stored with the request that asks for them (`gate::Ask::pin`): each
+/// file's whole SHA-256, size and real path.
+pub fn pin_of(uploads: &[Upload]) -> String {
+    json!(uploads.iter().map(Upload::pin).collect::<Vec<_>>()).to_string()
+}
+
+/// Why the uploads read now may not be sent: with a pin let through (`pinned`, the request the
+/// user allowed or the ask Full passed), any file whose bytes, size or real path is not one of
+/// it; with none (the gate let the call through at once), any file that would ask. Compared
+/// exactly, never through the words the user read.
+pub fn unpinned(uploads: &[Upload], page: Option<&str>, pinned: &[String]) -> Option<String> {
+    let changed = match pinned.is_empty() {
+        true => uploads.iter().find(|upload| upload.asks(page).is_some()),
+        false => uploads
+            .iter()
+            .find(|upload| !pinned.contains(&upload.pin())),
+    }?;
     Some(format!(
-        "{UPLOAD} sent nothing: the file is not what was checked or allowed ({}); call it again",
-        crate::mcp::masked(&asks, place)
+        "{UPLOAD} sent nothing: {} is not what was checked or allowed; call it again",
+        changed.shown
     ))
 }
 

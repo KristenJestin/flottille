@@ -1357,7 +1357,7 @@ pub async fn call(
     name: &str,
     action: &str,
     mut arguments: Map<String, Value>,
-    allowed: &[String],
+    pinned: &[String],
 ) -> Outcome {
     // The browser it goes to, for the adapter's: each session is a server of its own, with its
     // own turn, its own profile and its own card. The gate checked the name.
@@ -1520,9 +1520,7 @@ pub async fn call(
         // What is sent is decided on the bytes read now, which are the bytes copied: a file
         // swapped since the gate read it (a folder become a link, other content) asks again.
         let page = super::page_of(daemon, name, session);
-        if let Some(why) =
-            super::adapters::unallowed(&uploads, &grant.place, page.as_deref(), allowed)
-        {
+        if let Some(why) = super::adapters::unpinned(&uploads, page.as_deref(), pinned) {
             return Outcome::Refused(format!("refused: {why}"));
         }
         let copied = output

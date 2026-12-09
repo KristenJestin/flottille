@@ -2861,7 +2861,7 @@ async fn played_whole(
                                     crate::actions::remove_losing(daemon, grant, args).await
                                 } else {
                                     let approved = Some(ask.class);
-                                    // What Full passed is what the gate asked of it.
+                                    // What Full passed is what the gate read when it asked.
                                     perform(
                                         daemon,
                                         grant,
@@ -2869,7 +2869,7 @@ async fn played_whole(
                                         args,
                                         cancelled,
                                         approved,
-                                        &ask.reasons,
+                                        &gate::pinned(ask.pin.as_deref()),
                                         &first,
                                         key,
                                         &reads,
@@ -2907,7 +2907,7 @@ async fn played_whole(
                                             args,
                                             cancelled,
                                             approved,
-                                            &ask.reasons,
+                                            &gate::pinned(ask.pin.as_deref()),
                                             &first,
                                             key,
                                             &reads,
@@ -2917,6 +2917,8 @@ async fn played_whole(
                                 }
                             }
                             judged => {
+                                // What the call acts on is pinned with its request.
+                                let digest = digest.or_else(|| ask.pin.clone());
                                 let (outcome, number) = approvals::ask(
                                     daemon, grant, tool, &args, key, ask, says, judged, digest,
                                 );
@@ -3307,6 +3309,7 @@ fn verdict_of(
         reasons: base,
         class,
         kind: Kind::Action,
+        pin: None,
     })
 }
 
@@ -3526,6 +3529,7 @@ fn with_services(
                 base: 0,
                 class: gate::Class::Judge,
                 kind: Kind::Call,
+                pin: None,
             };
             found.push((said.clone(), gate::Verdict::Ask(ask)));
         }
@@ -3599,6 +3603,7 @@ fn with_services(
         base: count,
         class,
         kind,
+        pin: None,
     })
 }
 
@@ -3673,7 +3678,7 @@ fn removes_own_workspace(grant: &Grant, tool: &str, args: &Value) -> bool {
 }
 
 /// Performs a call the user allowed, of its class, recorded as the agent's: the request's answer.
-/// `allowed`, the reasons the user read, which what it sends must still be. `discarding`, the losses of a workspace's removal the user said to make even with what would
+/// `pinned`, what the request pinned of what it acts on (`gate::Ask::pin`). `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
 #[allow(clippy::too_many_arguments)]
@@ -3684,7 +3689,7 @@ pub async fn performed(
     args: Value,
     request: u64,
     class: gate::Class,
-    allowed: &[String],
+    pinned: &[String],
     first: &[String],
     discarding: Option<(Vec<String>, String)>,
 ) -> Outcome {
@@ -3704,7 +3709,7 @@ pub async fn performed(
                 args,
                 cancelled,
                 Some(class),
-                allowed,
+                pinned,
                 first,
                 None,
                 &Reads::default(),
@@ -3850,14 +3855,14 @@ async fn perform(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
-    allowed: &[String],
+    pinned: &[String],
     first: &[String],
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
     if !matches!(tool, "web" | "tickets" | "forge") {
         return performed_once(
-            daemon, grant, tool, args, cancelled, approved, allowed, first, call,
+            daemon, grant, tool, args, cancelled, approved, pinned, first, call,
         )
         .await;
     }
@@ -3866,7 +3871,7 @@ async fn perform(
     // it made are counted for the developer log.
     let (outcome, shown) = reads
         .counting(crate::web::showing(performed_once(
-            daemon, grant, tool, args, cancelled, approved, allowed, first, call,
+            daemon, grant, tool, args, cancelled, approved, pinned, first, call,
         )))
         .await;
     if let Outcome::Done(_) = &outcome {
@@ -3883,7 +3888,7 @@ async fn performed_once(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
-    allowed: &[String],
+    pinned: &[String],
     first: &[String],
     call: Option<&str>,
 ) -> Outcome {
@@ -3912,7 +3917,7 @@ async fn performed_once(
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
-            crate::extensions::perform(daemon, grant, tool, args, allowed).await
+            crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,

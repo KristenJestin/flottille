@@ -1764,14 +1764,11 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
             match setting {
                 "passes" => Verdict::Allow,
                 "asked" => Verdict::Ask(Ask {
-                    reasons: vec![format!(
-                        "it calls {action} of the connection {name}, which the user set to be \
-                         always asked: a third party's server acts with the user's rights, and \
-                         what this action does is not something the judge can read"
-                    )],
+                    reasons: vec![always_asked(action, name)],
                     base: 1,
                     class: Class::Base,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
                 _ => Verdict::Ask(Ask {
                     reasons: vec![format!(
@@ -1781,16 +1778,27 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                     base: 0,
                     class: Class::Judge,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
             }
         }
     }
 }
 
+/// Why a call of `action` of the connection `name` is asked: the user set it so.
+fn always_asked(action: &str, name: &str) -> String {
+    format!(
+        "it calls {action} of the connection {name}, which the user set to be always asked: a \
+         third party's server acts with the user's rights, and what this action does is not \
+         something the judge can read"
+    )
+}
+
 /// The verdict on an upload of the adapter's, whose files the daemon reads itself (#1738): one it
 /// cannot send is refused; one of a file outside the place or holding a secret is the user's to
 /// allow, never the judge's, like any call the gate holds; one of files of the place with no
-/// secret goes at once, unless the user set the action to be asked. `None` for any other call.
+/// secret goes at once, unless the user set the action to be asked. What it asks pins the bytes
+/// read (`adapters::pin_of`): what is sent once allowed is those. `None` for any other call.
 fn upload_verdict(
     daemon: &Daemon,
     grant: &Grant,
@@ -1816,16 +1824,18 @@ fn upload_verdict(
         .iter()
         .filter_map(|upload| upload.asks(page.as_deref()))
         .collect();
-    match reasons.is_empty() {
-        true if setting == "asked" => None,
-        true => Some(Verdict::Allow),
-        false => Some(Verdict::Ask(Ask {
-            reasons,
-            base: 1,
-            class: Class::Base,
-            kind: approval::Kind::Call,
-        })),
-    }
+    let reasons = match reasons.is_empty() {
+        true if setting == "asked" => vec![always_asked(&called.action, name)],
+        true => return Some(Verdict::Allow),
+        false => reasons,
+    };
+    Some(Verdict::Ask(Ask {
+        reasons,
+        base: 1,
+        class: Class::Base,
+        kind: approval::Kind::Call,
+        pin: Some(adapters::pin_of(&uploads)),
+    }))
 }
 
 /// The address of the page open in the browser `session` of the connection `name`, as its card
@@ -2001,10 +2011,10 @@ fn tool_call(
     grant: &Grant,
     tool: &str,
     args: Value,
-    allowed: &[String],
+    pinned: &[String],
 ) -> super::Called {
     let (daemon, grant, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
-    let allowed = allowed.to_vec();
+    let pinned = pinned.to_vec();
     Box::pin(async move {
         let name = tool.strip_prefix(PREFIX).unwrap_or(&tool).to_owned();
         let called = match called(&tool, &args) {
@@ -2023,7 +2033,7 @@ fn tool_call(
         if adapter.is_some_and(|adapter| adapter.own(&called.action).is_some()) {
             return adapters::perform(&daemon, &grant, &declaration, arguments).await;
         }
-        client::call(&daemon, &grant, &name, &called.action, arguments, &allowed).await
+        client::call(&daemon, &grant, &name, &called.action, arguments, &pinned).await
     })
 }
 

@@ -369,6 +369,7 @@ pub fn verdict(
             base: 0,
             class: gate::Class::Judge,
             kind: Kind::Call,
+            pin: None,
         })
     };
     match asked(args) {
