@@ -31,6 +31,8 @@ use crate::picture_viewer::PictureViewer;
 pub const FIGURE: &str = "flottille-picture";
 /// The widest a picture is drawn in the text, in pixels: never wider than its own.
 const MOST_WIDTH: f32 = 480.;
+/// The least side of a picture's frame, in pixels.
+const LEAST_SIDE: f32 = 48.;
 /// The height of the placeholder of a picture whose size is not known yet.
 const PLACEHOLDER_HEIGHT: f32 = 120.;
 
@@ -259,7 +261,7 @@ impl Pictures {
                         .child(
                             gpui_kit::img(image)
                                 .size_full()
-                                .object_fit(gpui_kit::ObjectFit::Contain),
+                                .object_fit(gpui_kit::ObjectFit::ScaleDown),
                         )
                         .on_click(move |_, _, cx| {
                             if let Some(viewer) = &viewer {
@@ -313,12 +315,16 @@ impl Pictures {
     }
 }
 
-/// The size a picture is drawn at in the text: its own, made narrower to [`MOST_WIDTH`] with its
-/// proportions kept.
+/// The size of the frame a picture is drawn in: its own, made narrower to [`MOST_WIDTH`] with its
+/// proportions kept, and never smaller than [`LEAST_SIDE`] on a side, so that a tiny picture
+/// still has a frame to click (it is drawn at its size in the middle).
 fn fitted(file: &PictureFile) -> (f32, f32) {
     let (width, height) = (file.width.max(1) as f32, file.height.max(1) as f32);
     let scale = (MOST_WIDTH / width).min(1.0);
-    (width * scale, height * scale)
+    (
+        (width * scale).max(LEAST_SIDE),
+        (height * scale).max(LEAST_SIDE),
+    )
 }
 
 #[cfg(test)]
@@ -344,7 +350,8 @@ mod tests {
     fn a_picture_is_drawn_at_its_own_size_never_wider_than_the_text_allows() {
         assert_eq!(fitted(&file(200, 100)), (200., 100.));
         assert_eq!(fitted(&file(960, 480)), (480., 240.));
-        assert_eq!(fitted(&file(1, 1)), (1., 1.));
+        assert_eq!(fitted(&file(1, 1)), (48., 48.));
+        assert_eq!(fitted(&file(400, 10)), (400., 48.));
     }
 
     #[test]

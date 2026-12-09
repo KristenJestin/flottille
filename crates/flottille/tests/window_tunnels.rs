@@ -779,7 +779,7 @@ fn a_session_on_another_machine_shows_the_same_picture_read_with_agent_file(
 
     // A click opens it in the viewer, as a picture of this machine.
     click(&shell, cx, "picture-shot.png-frame");
-    assert!(present(cx, "picture-stage"));
+    assert!(present(cx, "picture-large-0"), "the viewer shows it");
 }
 
 #[gpui_kit::test]

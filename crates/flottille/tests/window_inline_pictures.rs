@@ -291,10 +291,10 @@ fn a_click_opens_the_viewer(cx: &mut TestAppContext) {
         has("picture-shot.png-frame", cx)
     });
     settle(cx);
-    assert!(!has("picture-stage", cx));
+    assert!(!has("picture-large-0", cx));
 
     cx.update(|window, cx| window.click("picture-shot.png-frame".to_owned(), cx));
     settle(cx);
 
-    assert!(has("picture-stage", cx), "the viewer shows the picture");
+    assert!(has("picture-large-0", cx), "the viewer shows the picture");
 }
