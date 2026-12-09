@@ -6365,6 +6365,13 @@ fn a_file_of_the_place_with_no_secret_is_sent_at_once() {
     // Playwright was given the daemon's copy, never a path of the agent's: none is said back.
     let copy = files[0]["path"].as_str().unwrap();
     assert!(!said.contains(copy), "{said}");
+    // The browser reads a file when the page sends it, maybe at a later action: the copy stays
+    // while the browser is open, and goes with it.
+    assert!(
+        std::path::Path::new(copy).exists(),
+        "the copy is gone before the browser closed"
+    );
+    close_browser(&mcp);
     assert!(
         !std::path::Path::new(copy).exists(),
         "the copy is left at {copy}"
@@ -6514,6 +6521,116 @@ fn the_agent_is_told_which_files_go_at_once_and_which_ask() {
     for word in ["your place", "at once", "asks the user", "secret"] {
         assert!(help.contains(word), "{word}: {help}");
     }
+}
+
+#[test]
+fn a_parent_folder_swapped_for_a_link_between_the_verdict_and_the_send_sends_nothing() {
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_click"] = json!({"text": "clicked", "chooser": true});
+    // A call that holds the browser's turn while the upload waits behind it.
+    script["answers"]["browser_snapshot"] = json!({"text": "a page", "sleep_ms": 3000});
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &script);
+    set_mode(&user, &id, "ask");
+    open_page(&mcp, None);
+    assert!(click_buy(&mcp).contains("[File chooser]"));
+    let place = user.path("work/app");
+    std::fs::create_dir_all(place.join("docs")).unwrap();
+    std::fs::write(place.join("docs/proof.txt"), "Delivered on Monday.\n").unwrap();
+    // What the runs cannot read, behind the link the folder becomes.
+    let private = user.path("private/docs");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("proof.txt"), "a private key\n").unwrap();
+    let said = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            mcp.call(
+                "conn_browser",
+                json!({"action": "browser_snapshot", "arguments": {}}),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        let sent = scope.spawn(|| upload(&mcp, &["docs/proof.txt"]));
+        // The gate passed the file of the place; the send still waits for the turn.
+        std::thread::sleep(Duration::from_millis(800));
+        std::fs::rename(place.join("docs"), place.join("docs-before")).unwrap();
+        std::os::unix::fs::symlink(&private, place.join("docs")).unwrap();
+        sent.join().unwrap()
+    });
+    assert!(
+        uploaded(&user)
+            .iter()
+            .all(|file| file["text"] != "a private key\n"),
+        "{}: {:?}",
+        said.text,
+        uploaded(&user)
+    );
+    assert!(said.error, "not refused: {}", said.text);
+}
+
+#[test]
+fn a_file_whose_content_changed_after_it_was_allowed_is_not_sent() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let photo = elsewhere.join("photo.png");
+    std::fs::write(&photo, "a picture of the parcel").unwrap();
+    let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
+    // The same size, other bytes.
+    std::fs::write(&photo, "a private key, 23 bytes").unwrap();
+    let said = answered(&user, number, "approval.approve");
+    assert!(said.contains("not executed"), "{said}");
+    assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
+}
+
+#[test]
+fn a_hard_link_in_the_place_counts_as_outside_it() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("netrc"), "machine example.com\n").unwrap();
+    std::fs::hard_link(elsewhere.join("netrc"), user.path("work/app/creds.txt")).unwrap();
+    let asked = upload(&mcp, &["creds.txt"]);
+    let number = request_number(&asked);
+    let says = request(&user, number).to_string();
+    assert!(says.contains("creds.txt"), "{says}");
+    assert!(says.contains("another name"), "{says}");
+    assert!(uploaded(&user).is_empty());
+}
+
+#[test]
+fn a_connection_pinned_while_the_upload_was_locked_keeps_it_off() {
+    let user = user();
+    browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
+    // As a pin made before #1738 stored it: the lock wrote off.
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let settings: String = db
+        .query_row(
+            "SELECT settings FROM ext_connections_connections WHERE name = 'browser'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut settings: Value = serde_json::from_str(&settings).unwrap();
+    settings["browser_file_upload"] = json!("off");
+    db.execute(
+        "UPDATE ext_connections_connections SET settings = ?1 WHERE name = 'browser'",
+        rusqlite::params![settings.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(setting(&user, "browser_file_upload"), "off");
+    let (_, mcp) = signed_up(&user);
+    let said = refused(upload(&mcp, &["README.md"]));
+    assert!(said.contains("off"), "{said}");
+    // The user turns it on in its review.
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_file_upload": "judged"}}),
+    )
+    .unwrap();
+    assert_eq!(setting(&user, "browser_file_upload"), "judged");
 }
 
 // ── Its profile and what a daemon leaves ─────────────────────────────────────────────────────
@@ -7510,15 +7627,16 @@ fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
     (format!("{address}/login"), received)
 }
 
-/// A page with a file field on this machine: its button `Attach` opens the file chooser, and the
-/// file chosen is posted to `/uploaded` as `<name>:<text>`, the body sent on the channel.
+/// A page with a file field on this machine: its button `Attach` opens the file chooser, and its
+/// button `Send` posts the form, the file in it, to `/uploaded`, whose body is sent on the
+/// channel. The browser reads the file only when the form is sent.
 fn upload_page() -> (String, std::sync::mpsc::Receiver<String>) {
-    let page = "<!doctype html><title>Delivery proof</title><input type=\"file\" id=\"f\" \
-                hidden><button onclick=\"document.getElementById('f').click()\">Attach</button>\
-                <script>document.getElementById('f').onchange = async (e) => { const file = \
-                e.target.files[0]; await fetch('/uploaded', {method: 'POST', body: file.name + \
-                ':' + await file.text()}); };</script>";
-    let (address, received) = local_page(page, "/uploaded", "ok");
+    let page = "<!doctype html><title>Delivery proof</title><form action=\"/uploaded\" \
+                method=\"post\" enctype=\"multipart/form-data\"><input type=\"file\" \
+                id=\"f\" name=\"proof\" hidden><button type=\"button\" \
+                onclick=\"document.getElementById('f').click()\">Attach</button><button \
+                type=\"submit\">Send</button></form>";
+    let (address, received) = local_page(page, "/uploaded", "<!doctype html><title>Sent</title>");
     (format!("{address}/delivery"), received)
 }
 
@@ -7634,27 +7752,35 @@ fn the_real_browser_uploads_a_file_of_the_place_to_a_local_page() {
         "conn_browser",
         json!({"action": "browser_navigate", "arguments": {"url": url}}),
     ));
-    // The button's reference, from the snapshot the answer carries.
-    let target = opened
-        .lines()
-        .find(|line| line.contains("button \"Attach\""))
-        .and_then(|line| line.split("[ref=").nth(1))
-        .and_then(|rest| rest.split(']').next())
-        .unwrap_or_else(|| panic!("no Attach button: {opened}"))
-        .to_owned();
-    let clicked = done(mcp.call(
-        "conn_browser",
-        json!({"action": "browser_click",
-            "arguments": {"element": "Attach", "target": target}}),
-    ));
+    // A button's reference, from the snapshot the answer carries.
+    let target = |name: &str| {
+        opened
+            .lines()
+            .find(|line| line.contains(&format!("button \"{name}\"")))
+            .and_then(|line| line.split("[ref=").nth(1))
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_else(|| panic!("no {name} button: {opened}"))
+            .to_owned()
+    };
+    let click = |name: &str| {
+        done(mcp.call(
+            "conn_browser",
+            json!({"action": "browser_click",
+                "arguments": {"element": name, "target": target(name)}}),
+        ))
+    };
+    let clicked = click("Attach");
     assert!(clicked.contains("File chooser"), "{clicked}");
     let said = done(mcp.call(
         "conn_browser",
         json!({"action": "browser_file_upload", "arguments": {"paths": ["proof.txt"]}}),
     ));
     assert!(!said.contains("upload-"), "the copy's path is said: {said}");
+    // The form is sent by a later action: the browser reads the file only then.
+    click("Send");
     let sent = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(30)).ok())
-        .find(|body| body.contains(':') && !body.starts_with('/'))
-        .expect("the file was never posted");
-    assert_eq!(sent, "proof.txt:Delivered on Monday.");
+        .find(|body| !body.starts_with('/'))
+        .expect("the form was never sent");
+    assert!(sent.contains("filename=\"proof.txt\""), "{sent}");
+    assert!(sent.contains("Delivered on Monday."), "{sent}");
 }
