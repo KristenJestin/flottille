@@ -2664,7 +2664,8 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
     );
     click(cx, &format!("{locked}-row"));
     let why = label(cx, &format!("{locked}-locked")).unwrap();
-    assert!(why.contains("cookies"), "{why}");
+    assert!(why.contains("eval"), "{why}");
+    assert!(why.contains("runs a script"), "{why}");
     assert!(
         !present(cx, &format!("{locked}-choose-passes")),
         "no choice turns it on"
