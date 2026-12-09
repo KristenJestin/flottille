@@ -119,8 +119,11 @@ pub struct Live {
 }
 
 impl Drop for Live {
+    /// The view closed: its threads end, and its stream ends there and then, the page given back
+    /// the size it had (a `viewer` cannot end it: its stream ends unread, as surely).
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.send(json!({"kind": "end"}));
     }
 }
 
@@ -155,10 +158,10 @@ impl Live {
         }
     }
 
-    /// The user's input, played in the page in the order it came; the answer to a dialog at
-    /// once, on its own: the release that opened it waits for it.
+    /// The user's input, played in the page in the order it came; the answer to a dialog and the
+    /// view's end at once, on their own.
     pub fn send(&self, input: Value) {
-        if input["kind"] != "dialog" {
+        if input["kind"] != "dialog" && input["kind"] != "end" {
             let _ = self.inputs.send(input);
             return;
         }
@@ -286,9 +289,6 @@ pub fn to_page(at: (f32, f32), size: (f32, f32), page: (u32, u32)) -> Option<(f6
     inside.then(|| (round(x), round(y)))
 }
 
-fn round(value: f32) -> f64 {
-    (f64::from(value) * 10.).round() / 10.
-}
 /// [`to_page`], a point outside the picture brought to its nearest edge: where a button pressed
 /// in the page is released when the mouse left it.
 pub fn to_page_edge(at: (f32, f32), size: (f32, f32), page: (u32, u32)) -> Option<(f64, f64)> {
@@ -306,6 +306,9 @@ pub fn to_page_edge(at: (f32, f32), size: (f32, f32), page: (u32, u32)) -> Optio
     Some((round(x), round(y)))
 }
 
+fn round(value: f32) -> f64 {
+    (f64::from(value) * 10.).round() / 10.
+}
 
 /// What a key pressed on the picture does in the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -417,14 +420,14 @@ mod tests {
             to_page((250., 0.), (800., 300.), (400, 300)),
             Some((50., 0.))
         );
-    }
-
-    #[test]
         // Released outside: at the nearest edge.
         assert_eq!(
             to_page_edge((-40., 500.), (900., 560.), (900, 560)),
             Some((0., 500.))
         );
+    }
+
+    #[test]
     fn a_key_is_said_as_playwright_names_it() {
         let none = (false, false, false, false);
         assert_eq!(keyed("a", Some("a"), none), Some(Keyed::Type("a".into())));

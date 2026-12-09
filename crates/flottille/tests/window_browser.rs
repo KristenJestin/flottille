@@ -651,7 +651,12 @@ fn the_larger_view_shows_the_page_live_at_the_view_s_size(cx: &mut TestAppContex
     });
     settle(cx);
     assert!(!shown.read_with(cx, |page, cx| page.browsers(cx).read(cx).live_now()));
-    let _ = shell;
+    // And the page has back the size it had before the view.
+    until(&shell, cx, "the page has its size back", |_| {
+        std::fs::read_to_string(user.path("browser-log.jsonl"))
+            .unwrap_or_default()
+            .contains("\"live_restore\"")
+    });
 }
 
 #[gpui_kit::test]

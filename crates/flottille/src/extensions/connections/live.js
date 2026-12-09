@@ -4,11 +4,14 @@
 //
 //   node live.js <socket> <the @playwright/mcp entry it runs from>
 //
-// The daemon writes one JSON line per verb on stdin (`{"id", "verb", ...}`); the helper writes
-// one JSON line per message on stdout: `ready`, a `frame` (a JPEG in base64, the page's size in
-// CSS pixels, `sharp` for the still picture at the device's scale), a `dialog` opened (or `null`
-// once answered), a `filechooser` opened, a verb `done`, an `error`. Its verbs carry coordinates, keys and text, never code: there is no verb that runs a
-// script, and nothing read from stdin is ever evaluated.
+// The daemon writes one JSON line per verb on stdin (`{"id", "verb", "before", ...}`: a verb
+// still waiting at `before`, in milliseconds since the epoch, is dropped unplayed); the helper
+// writes one JSON line per message on stdout: `ready`, a `frame` (a JPEG in base64, the page's
+// size in CSS pixels, `sharp` for the still picture at the device's scale), a `dialog` opened (or
+// `null` once gone, whoever answered it), a `filechooser` opened, a verb `done`, an `error`, and
+// `unsupported` when the user's Playwright has no screencast. Its verbs carry coordinates, keys
+// and text, never code: there is no verb that runs a script, and nothing read from stdin is ever
+// evaluated. When its input closes, the page gets back the size it had before the view.
 'use strict';
 
 const { createRequire } = require('module');
@@ -48,16 +51,40 @@ async function main() {
   let page = null;
   let dialog = null;
   let streaming = null;
+  // The verb being played, whose `done` a dialog it opens says at once.
+  let playing = null;
+  // The page's size before the view first changed it, given back when the view leaves.
+  let before = null;
+
+  // The page's dialog gone: answered here, by the agent, or its page left.
+  function closed(opened) {
+    if (dialog !== opened) return;
+    dialog = null;
+    say({ dialog: null });
+  }
 
   async function stream(next) {
     if (streaming === next) return;
     if (streaming) await streaming.screencast.stop().catch(() => {});
     streaming = next;
-    dialog = null;
+    if (dialog) closed(dialog);
     if (!next) return;
+    // A Playwright older than the screencast cannot stream: said, never a cryptic failure.
+    if (!next.screencast || typeof next.screencast.start !== 'function') {
+      say({ unsupported: true });
+      process.exit(2);
+    }
     next.on('dialog', (opened) => {
       dialog = opened;
       say({ dialog: { type: opened.type(), message: opened.message(), default: opened.defaultValue() } });
+      // The verb that opened it is played: the page now waits for the dialog alone.
+      if (playing !== null) {
+        say({ done: playing });
+        playing = null;
+      }
+      // The page runs nothing while a dialog is open: this constant of the helper's own returns
+      // once the dialog is gone, whoever answered it (the agent's `browser_handle_dialog` too).
+      next.evaluate('0').catch(() => {}).finally(() => closed(opened));
     });
     next.on('filechooser', () => say({ filechooser: true }));
     next.on('close', () => {
@@ -89,13 +116,16 @@ async function main() {
 
   const lines = readline.createInterface({ input: process.stdin });
   lines.on('close', async () => {
+    // The page gets back the size it had before the view changed it.
+    if (before && page && !page.isClosed()) await page.setViewportSize(before).catch(() => {});
     await stream(null).catch(() => {});
     // Disconnects only: the browser stays the agent's.
     await browser.close().catch(() => {});
     process.exit(0);
   });
   // One verb at a time, in the order they came; but the answer to a dialog at once: the mouse's
-  // release that opened it waits until it is answered.
+  // release that opened it waits until it is answered. A verb whose time passed is never played:
+  // the daemon no longer holds the browser's turn for it.
   let queue = Promise.resolve();
   const failed = (error) => say({ error: String(error && error.message) });
   lines.on('line', (line) => {
@@ -107,21 +137,30 @@ async function main() {
     }
     // Each verb is said done once played, so that the daemon holds the connection's turn until
     // then: a login never meets the user's input.
-    const done = () => say({ done: asked.id });
+    const done = () => {
+      if (playing === asked.id) playing = null;
+      say({ done: asked.id });
+    };
     if (asked.verb === 'dialog') {
       answer(asked).catch(failed).finally(done);
       return;
     }
-    queue = queue.then(() => verb(asked)).catch(failed).finally(done);
+    queue = queue
+      .then(() => {
+        if (typeof asked.before === 'number' && Date.now() > asked.before) return;
+        playing = asked.id;
+        return verb(asked);
+      })
+      .catch(failed)
+      .finally(done);
   });
 
   async function answer(asked) {
     const open = dialog;
-    dialog = null;
     if (!open) return;
     if (asked.accept) await open.accept(typeof asked.text === 'string' ? asked.text : undefined);
     else await open.dismiss();
-    say({ dialog: null });
+    closed(open);
   }
 
   async function verb(asked) {
@@ -147,6 +186,7 @@ async function main() {
       case 'insert':
         return page.keyboard.insertText(String(asked.text));
       case 'resize':
+        if (!before) before = page.viewportSize();
         return page.setViewportSize({ width: Math.round(number(asked.width)), height: Math.round(number(asked.height)) });
       case 'still': {
         // The page settled: one picture at the device's scale, sharp.

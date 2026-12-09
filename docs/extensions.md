@@ -1802,19 +1802,31 @@ it, as the agent does.
   `page.screenshot({scale: 'device'})`, which replaces the last frame: the still page is sharp. A
   shown browser is drawn at the screen's own scale.
 - **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
-  is not loaded again, its `resize` handlers run). The agent then works at that size too.
+  is not loaded again, its `resize` handlers run). The agent then works at that size too, while
+  the view is open: when it closes (or its stream ends unread), the page gets back the size it had.
+- **Its start.** The helper is run only by a process of the server's that runs
+  `@playwright/mcp`; none found, the view says so. A helper that fails to start is started again
+  after 1, 2, 4… seconds, 30 at most, the view saying why meanwhile and keeping the card's
+  picture. A Playwright with no `page.screencast` is said so; no version is required, the user's
+  install is what runs.
 - **The user acts in it.** A press, a release, a move of the mouse, the wheel, a key and a paste
   on the picture go to the same page (`page.mouse`, `page.keyboard`, a paste as `insertText` of
   the clipboard's text), the point mapped to the page's CSS pixels. Each waits behind the
   browser's turn, as a call of the agent's does: during an agent's call or a vault login, the
-  user's input waits, and a login never meets it. Measured: a click shows in the next frame within
+  user's input waits, and a login never meets it. The turn is held until the helper says the input
+  played; one that did not within 5 seconds (a page that does not take it) ends the helper there
+  and then, the turn still held, and every input carries that deadline, past which the helper
+  drops it: nothing ever plays later under the agent's call or a login, and the view starts again
+  at its next read. Measured: a click shows in the next frame within
   40 ms, a key within 25 ms. A `viewer` device sends none (its role). The helper has **no verb that
   runs code**: it carries coordinates, a button, a key's name and text; the daemon builds each
   verb from what the window said, checked, and anything else is refused.
 - **What the frames do not show.** A dialog the page opens (`alert`, `confirm`, `prompt`) is not
   drawn by Chrome in the frames, and while it is open Playwright MCP refuses every tool of the
-  agent's: the view shows it under the picture, with OK (and Cancel, and the prompt's field), and
-  the answer goes back at once, never behind the turn (the click that opened it waits for it). A
+  agent's: the view shows it over the top of the page, its words masked, with OK (and Cancel, and
+  the prompt's field), and the answer goes back at once, never behind the turn; the input that
+  opened it counts as played. Answered by the agent (`browser_handle_dialog`) or left with its
+  page, it leaves the view, and the page takes input again. A
   file chooser the user opens in the view is cancelled by the daemon's own `browser_file_upload`
   with no file: the view offers no file of the user's disk (an agent's upload goes through the
   daemon's checks and the gate, above). A `<select>`'s

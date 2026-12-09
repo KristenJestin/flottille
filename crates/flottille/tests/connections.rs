@@ -7169,27 +7169,175 @@ fn an_alert_in_the_page_is_shown_and_answered_from_the_view() {
     );
     let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
     live_input(&user, json!({"kind": "down", "x": 10, "y": 10})).unwrap();
-    // The release that opens the alert waits for its answer, as the page does.
-    let shown = std::thread::scope(|scope| {
-        let releasing = scope.spawn(|| live_input(&user, json!({"kind": "up", "x": 10, "y": 10})));
-        let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
-            frame["dialog"].is_object()
-        });
-        assert_eq!(
-            shown["dialog"],
-            json!({"type": "alert", "message": "Your basket was saved."})
-        );
-        assert!(!releasing.is_finished());
-        live_input(&user, json!({"kind": "dialog", "accept": true})).unwrap();
-        releasing.join().unwrap().unwrap();
-        shown
+    // The release that opens the alert is played: the page now waits for the alert alone.
+    live_input(&user, json!({"kind": "up", "x": 10, "y": 10})).unwrap();
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
     });
+    assert_eq!(shown["dialog"]["type"], "alert");
+    assert_eq!(shown["dialog"]["message"], "Your basket was saved.");
+    live_input(&user, json!({"kind": "dialog", "accept": true})).unwrap();
     let answered = played(&user, "dialog");
     assert_eq!(answered.len(), 1);
     assert_eq!(answered[0]["accept"], true);
     live_frame_until(&user, shown["seq"].as_u64().unwrap(), |frame| {
         frame["dialog"].is_null()
     });
+}
+
+#[test]
+fn input_queued_behind_a_blocked_one_never_plays_during_an_agent_s_call() {
+    let user = user();
+    let (_, mcp) = live_browser(&user, json!({"hang": "Hang"}));
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    let helper = logged(&user, "browser", "live").pop().unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    // A key the page never takes, and a text behind it, waiting for the turn.
+    let (blocked, behind) = std::thread::scope(|scope| {
+        let blocked = scope.spawn(|| live_input(&user, json!({"kind": "press", "key": "Hang"})));
+        std::thread::sleep(Duration::from_millis(300));
+        let behind = scope.spawn(|| live_input(&user, json!({"kind": "type", "text": "late"})));
+        (blocked.join().unwrap(), behind.join().unwrap())
+    });
+    let (code, why) = blocked.unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(
+        why.contains("did not take the input within 5 seconds"),
+        "{why}"
+    );
+    assert!(behind.is_err(), "{behind:?}");
+    // The helper ended with its turn: the agent's next call meets nothing of the user's.
+    assert!(!pid_alive(helper), "the helper still runs");
+    click_buy(&mcp);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(played(&user, "type").is_empty(), "{:?}", live_verbs(&user));
+    // The view starts again at its next read.
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+}
+
+#[test]
+fn a_dialog_the_agent_answers_leaves_the_view_and_input_works_again() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["live"] = json!({"dialog": {"type": "confirm", "message": "Empty the basket?"}});
+    script["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "browser_handle_dialog",
+        "description": "browser_handle_dialog of the browser.",
+        "inputSchema": {"type": "object", "properties": {"accept": {"type": "boolean"}}}}));
+    let (id, mcp) = browser_ready(&user, &script);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_handle_dialog": "passes"}}),
+    )
+    .unwrap();
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(&user, json!({"kind": "down", "x": 10, "y": 10})).unwrap();
+    live_input(&user, json!({"kind": "up", "x": 10, "y": 10})).unwrap();
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
+    });
+    // The agent answers it.
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_handle_dialog", "arguments": {"accept": true}}),
+    ));
+    live_frame_until(&user, shown["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_null()
+    });
+    live_input(&user, json!({"kind": "press", "key": "Enter"})).unwrap();
+    assert_eq!(played(&user, "press").len(), 1);
+}
+
+#[test]
+fn a_dialog_s_words_are_masked_before_they_leave_the_daemon() {
+    let user = user();
+    live_browser(
+        &user,
+        json!({"dialog": {"type": "prompt", "message": format!("Your password is {PASSWORD}")}}),
+    );
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(&user, json!({"kind": "down", "x": 10, "y": 10})).unwrap();
+    live_input(&user, json!({"kind": "up", "x": 10, "y": 10})).unwrap();
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
+    });
+    let message = shown["dialog"]["message"].as_str().unwrap();
+    assert!(!message.contains(PASSWORD), "{message}");
+    assert!(message.contains("[masked]"), "{message}");
+}
+
+#[test]
+fn closing_the_view_gives_the_page_back_its_size() {
+    let user = user();
+    live_browser(&user, json!({}));
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(
+        &user,
+        json!({"kind": "resize", "width": 900, "height": 560}),
+    )
+    .unwrap();
+    live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["width"] == 900
+    });
+    live_input(&user, json!({"kind": "end"})).unwrap();
+    eventually("the page has its size back", || {
+        !logged(&user, "browser", "live_restore").is_empty()
+    });
+    assert!(browser_running(&user).unwrap()["viewport"].is_null());
+}
+
+#[test]
+fn a_helper_that_fails_to_start_waits_longer_each_time() {
+    let user = user();
+    live_browser(
+        &user,
+        json!({"fail": "no playwright-core beside the server"}),
+    );
+    let read = || {
+        user.call(
+            "connection.browser_frame",
+            json!({"name": "browser", "after": 0}),
+        )
+        .unwrap_err()
+        .1
+    };
+    let first = read();
+    assert!(
+        first.contains("no playwright-core beside the server"),
+        "{first}"
+    );
+    assert!(first.contains("tries again in 1 s"), "{first}");
+    // Not started again meanwhile.
+    assert!(read().contains("tries again"));
+    assert_eq!(logged(&user, "browser", "live").len(), 1);
+    std::thread::sleep(Duration::from_millis(1200));
+    let second = read();
+    assert!(second.contains("tries again in 2 s"), "{second}");
+    assert_eq!(logged(&user, "browser", "live").len(), 2);
+}
+
+#[test]
+fn a_playwright_with_no_screencast_is_said() {
+    let user = user();
+    let (id, _) = live_browser(&user, json!({"unsupported": true}));
+    let (code, why) = user
+        .call(
+            "connection.browser_frame",
+            json!({"name": "browser", "after": 0}),
+        )
+        .unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(
+        why.contains("has no screencast, which the live view needs"),
+        "{why}"
+    );
+    // The card keeps its picture.
+    assert!(server_card(&user, &id)["picture"].is_string());
 }
 
 #[test]

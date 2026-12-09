@@ -161,6 +161,11 @@ impl Playwright {
                 held["page"]["url"].as_str().unwrap_or("about:blank")
             ))),
             "browser_take_screenshot" => Some(self.shot(&held)),
+            // The page's dialog answered by the agent (#1734, the live view's helper shows it).
+            "browser_handle_dialog" => {
+                held["dialog"] = Value::Null;
+                Some(text("### Result\nHandled the dialog."))
+            }
             "browser_run_code_unsafe" => {
                 let code = arguments["code"].as_str().unwrap_or_default();
                 if let Some(at) = code.find("addCookies(") {
@@ -563,17 +568,22 @@ const FRAMES: [&str; 2] = [
     "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAJABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCeAGpH/9k=",
 ];
 
-/// `live.js <socket> [<entry>]`: plays Flottille's live view helper (#1734), run by the program
-/// that runs the server, as the daemon runs it. It connects to the browser's socket (logged
-/// `live` with `connected`), sends a frame of the page at once, then one after each verb that
-/// changes the page, and nothing while nothing changes; each verb is logged (`live_verb`) and said
-/// `done`. `resize` sets the page's size (`viewport` in `browser.json`) without loading it again;
-/// `still` sends the still picture (`sharp`). The script's `live` says more: `burst` (that many
-/// frames at once, 60 a second), `dialog` (`{"type", "message"}`: the next `up` opens it, and is
-/// done only once it is answered, as a page's click waits for its alert), `chooser` (a `down`
-/// opens a file chooser). It ends when its input closes or the browser closes.
+/// `live.js <socket> [<entry>]`: plays Flottille's live view helper (#1734), as the daemon runs
+/// it in the tests. It connects to the browser's socket (logged `live` with `connected`), sends a
+/// frame of the page at once, then one after each verb that changes the page, and nothing while
+/// nothing changes; each verb is logged (`live_verb`) and said `done`, and one whose `before` has
+/// passed is dropped unplayed (logged `live_late`). `resize` sets the page's size (`viewport` in
+/// `browser.json`) without loading it again, and its input closing gives the page back the size
+/// it had (logged `live_restore`); `still` sends the still picture (`sharp`). The script's `live`
+/// says more: `burst` (that many frames at once, 60 a second), `dialog` (`{"type", "message"}`:
+/// the next `up` opens it, kept in `browser.json` as `dialog` until it is answered here or by the
+/// server's `browser_handle_dialog`), `chooser` (a `down` opens a file chooser), `hang` (a key
+/// whose `press` never ends, as a page that does not take it), `unsupported` (a Playwright with no
+/// screencast) and `fail` (it fails at its start, with those words). It ends when its input closes
+/// or the browser closes.
 pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
-    use std::io::{BufRead, Write};
+    use std::io::BufRead;
+    use std::sync::{Arc, Mutex};
     let socket = PathBuf::from(args.first().cloned().unwrap_or_default());
     let state = socket.with_file_name("browser.json");
     let script = script.as_deref().and_then(read_json).unwrap_or(Value::Null);
@@ -585,22 +595,33 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
             "connected": connected.is_ok(), "entry": args.get(1),
             "error": connected.as_ref().err().map(ToString::to_string)}),
     );
-    let say = |message: Value| {
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{message}");
-        let _ = out.flush();
-    };
     if let Err(error) = connected {
         say(json!({"error": error.to_string()}));
         std::process::exit(1);
     }
-    // The browser closed: the helper's connection ends, and so does it.
-    let watched = state.clone();
+    if let Some(why) = live["fail"].as_str() {
+        say(json!({"error": why}));
+        std::process::exit(1);
+    }
+    if live["unsupported"] == true {
+        say(json!({"unsupported": true}));
+        std::process::exit(2);
+    }
+    // The dialog shown, until it is gone.
+    let showing = Arc::new(Mutex::new(false));
+    // The browser closed: the helper's connection ends, and so does it. A dialog the server
+    // answered is gone.
+    let (watched, shown_dialog) = (state.clone(), showing.clone());
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(50));
-            if read_json(&watched).is_none_or(|held| held["closed"] == true) {
+            let Some(held) = read_json(&watched).filter(|held| held["closed"] != true) else {
                 std::process::exit(0);
+            };
+            let mut showing = shown_dialog.lock().unwrap();
+            if *showing && held["dialog"].is_null() {
+                *showing = false;
+                say(json!({"dialog": null}));
             }
         }
     });
@@ -609,6 +630,14 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
             held["viewport"]["width"].as_u64().unwrap_or(1280),
             held["viewport"]["height"].as_u64().unwrap_or(720),
         )
+    };
+    let change = |change: &dyn Fn(&mut Value)| {
+        let mut held = read_json(&state).unwrap_or_default();
+        change(&mut held);
+        let written = state.with_extension("json.new");
+        if std::fs::write(&written, held.to_string()).is_ok() {
+            let _ = std::fs::rename(&written, &state);
+        }
     };
     let mut shown = 0usize;
     let mut frame = |sharp: bool| {
@@ -627,13 +656,21 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
         std::thread::sleep(Duration::from_millis(16));
         frame(false);
     }
-    // The verb whose `done` waits for the dialog's answer.
-    let mut held_back: Option<Value> = None;
+    // The page's size before the view changed it.
+    let mut before: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(asked) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if asked["before"]
+            .as_u64()
+            .is_some_and(|before| now_ms() > before)
+        {
+            write_log(&log, json!({"event": "live_late", "verb": asked["verb"]}));
+            say(json!({"done": asked["id"]}));
+            continue;
+        }
         let verb = asked["verb"].as_str().unwrap_or_default().to_owned();
         let mut logged = asked.clone();
         logged["event"] = json!("live_verb");
@@ -641,26 +678,28 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
         match verb.as_str() {
             "still" => frame(true),
             "resize" => {
-                let mut held = read_json(&state).unwrap_or_default();
-                held["viewport"] = json!({"width": asked["width"], "height": asked["height"]});
-                let written = state.with_extension("json.new");
-                if std::fs::write(&written, held.to_string()).is_ok() {
-                    let _ = std::fs::rename(&written, &state);
+                if before.is_none() {
+                    before = Some(read_json(&state).unwrap_or_default()["viewport"].clone());
                 }
+                change(&|held| {
+                    held["viewport"] = json!({"width": asked["width"], "height": asked["height"]});
+                });
                 frame(false);
             }
             "dialog" => {
+                change(&|held| held["dialog"] = Value::Null);
+                *showing.lock().unwrap() = false;
                 say(json!({"dialog": null}));
                 frame(false);
-                if let Some(waited) = held_back.take() {
-                    say(json!({"done": waited["id"]}));
-                }
             }
-            "up" if live["dialog"].is_object() && held_back.is_none() => {
+            "up" if live["dialog"].is_object() && !*showing.lock().unwrap() => {
+                change(&|held| held["dialog"] = live["dialog"].clone());
+                *showing.lock().unwrap() = true;
                 say(json!({"dialog": live["dialog"]}));
-                held_back = Some(asked.clone());
-                continue;
             }
+            "press" if live["hang"].is_string() && asked["key"] == live["hang"] => loop {
+                std::thread::sleep(Duration::from_secs(1));
+            },
             "down" if live["chooser"] == true => {
                 say(json!({"filechooser": true}));
             }
@@ -669,5 +708,17 @@ pub fn live(args: &[String], log: Option<String>, script: Option<String>) {
         }
         say(json!({"done": asked["id"]}));
     }
+    if let Some(before) = before {
+        change(&|held| held["viewport"] = before.clone());
+        write_log(&log, json!({"event": "live_restore", "viewport": before}));
+    }
     write_log(&log, json!({"event": "live_end"}));
+}
+
+/// One line of the helper's, at once.
+fn say(message: Value) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{message}");
+    let _ = out.flush();
 }

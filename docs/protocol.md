@@ -1173,7 +1173,9 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   still picture taken once the page settled (no frame for 300 ms), at the device's scale; `dialog`
   the dialog the page shows (`{type, message, default}`), else `null`. The first read starts the
   stream (Flottille's helper, on the socket Playwright MCP binds); one nobody read for ten
-  seconds ends. Ten frames a second at most, the newest of those that came, whoever reads; none
+  seconds ends. `dialog`'s words are masked as the card's title is. A helper that fails to start
+  is refused with why and started again after 1, 2, 4… seconds, 30 at most; a Playwright with no
+  screencast is said so (the card's picture stays). Ten frames a second at most, the newest of those that came, whoever reads; none
   while the page does not change. Frames are in memory only: never an event, never the store.
   `refused` when the connection has no such browser open, or its browser does not run.
 - `connection.browser_input {name, session?, input}` plays the user's input in the page of the
@@ -1182,10 +1184,13 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   count?}` (CSS pixels of the page; `left`, `right` or `middle`), `{kind: "wheel", x, y, dx, dy}`,
   `{kind: "press", key}` (a key as Playwright names it: `Enter`, `Control+a`), `{kind: "type",
   text}`, `{kind: "paste", text}` (inserted as it is), `{kind: "resize", width, height}` (the
-  page's size, 100 to 4000 pixels: the page follows without loading again) and `{kind: "dialog",
-  accept, text?}` (the page's dialog answered, at once, never behind the turn). Nothing else: no
-  input carries code. `refused` for any other, and while the view is not open. A `viewer` device
-  sends none (its role).
+  page's size, 100 to 4000 pixels: the page follows without loading again), `{kind: "dialog",
+  accept, text?}` (the page's dialog answered, at once, never behind the turn) and `{kind: "end"}`
+  (the view closed: the stream ends and the page gets back the size it had before the view).
+  Nothing else: no input carries code. `refused` for any other, while the view is not open, and
+  when the page did not take the input within 5 seconds: the helper is then ended with the turn
+  still held, nothing queued behind it plays later, and the view starts again at its next read.
+  A `viewer` device sends none (its role).
 - `connection.share {name, machine, entries?}` sends the `https://` connection `name` to the user's
   machine `machine`, a runner, with the vault entries `entries` it names (`docs/remote.md`,
   "Connections"): served only as a request the user's device signed for this machine, as

@@ -13,8 +13,12 @@
 //!
 //! The user's input (`connection.browser_input`) is checked here and written to the helper as one
 //! of its verbs, which carry coordinates, keys and text, never code. It waits behind the browser's
-//! turn, as a call of the agent's does: a login never meets it. A dialog the page opens is shown
-//! by the view and answered there; a file chooser is cancelled by the daemon (`client`).
+//! turn, as a call of the agent's does: a login never meets it. The turn is held until the helper
+//! says the verb played; one that did not within [`PLAYED`] ends the helper there and then, so that
+//! nothing queued behind it ever plays later, under whoever takes the turn next. A dialog the page
+//! opens is shown by the view (its words masked) and answered there; a file chooser is cancelled
+//! by the daemon (`client`). A helper that fails to start is started again after 1, 2, 4… seconds,
+//! 30 at most, and the view says why meanwhile.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +41,12 @@ const WAIT: Duration = Duration::from_secs(2);
 const PLAYED: Duration = Duration::from_secs(5);
 /// The longest text typed or pasted at once.
 const TEXT: usize = 10_000;
+/// The longest wait before a helper that failed is started again.
+const BACK_OFF: Duration = Duration::from_secs(30);
+/// What the view says when the user's Playwright cannot stream.
+const UNSUPPORTED: &str = "the Playwright that runs this browser has no screencast, which the \
+                           live view needs: the view shows the card's picture. A newer \
+                           @playwright/mcp brings it";
 
 /// How long a stream nobody reads lives on.
 fn idle() -> Duration {
@@ -79,7 +89,9 @@ struct Stream {
     next: AtomicU64,
     played: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     read_at: Mutex<Instant>,
-    /// The helper's process: what reads and writes its streams, aborted with the stream.
+    /// The helper's process, ended at once when a verb does not play in time.
+    pid: Option<u32>,
+    /// What reads and writes its streams, aborted with the stream.
     task: tokio::task::AbortHandle,
 }
 
@@ -93,11 +105,50 @@ impl Drop for Stream {
 #[derive(Default)]
 pub struct Streams {
     streams: Mutex<HashMap<String, Arc<Stream>>>,
+    /// The browsers whose helper failed to start: how many times in a row, when it may start
+    /// again, and why.
+    failing: Mutex<HashMap<String, (u32, Instant, String)>>,
 }
 
 impl Streams {
     fn of(&self, key: &str) -> Option<Arc<Stream>> {
-        self.streams.lock().unwrap().get(key).cloned()
+        self.streams
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|stream| stream.seen.borrow().ended.is_none())
+            .cloned()
+    }
+
+    /// Why the helper of `key` is not started again yet, while it waits after a failure.
+    fn waiting(&self, key: &str) -> Option<String> {
+        let failing = self.failing.lock().unwrap();
+        let (_, until, why) = failing.get(key)?;
+        let left = until.checked_duration_since(Instant::now())?;
+        Some(format!(
+            "the live view could not start: {why}; it tries again in {} s",
+            left.as_millis().div_ceil(1000).max(1)
+        ))
+    }
+
+    /// The helper of `key` failed to start, `why`: it waits twice as long as the time before,
+    /// [`BACK_OFF`] at most (at once for a Playwright that cannot stream).
+    fn failed(&self, key: &str, why: &str, unsupported: bool) {
+        let mut failing = self.failing.lock().unwrap();
+        let times = failing.get(key).map_or(0, |(times, _, _)| *times) + 1;
+        let wait = match unsupported {
+            true => BACK_OFF,
+            false => Duration::from_secs(1 << (times - 1).min(5)).min(BACK_OFF),
+        };
+        failing.insert(
+            key.to_owned(),
+            (times, Instant::now() + wait, why.to_owned()),
+        );
+    }
+
+    /// The helper of `key` streams: it starts afresh next time.
+    fn started(&self, key: &str) {
+        self.failing.lock().unwrap().remove(key);
     }
 }
 
@@ -116,7 +167,7 @@ pub async fn frame(
         return Err(format!("no browser of {name} is open"));
     }
     let key = super::adapters::browser_key(name, session);
-    let stream = streamed(daemon, &key)?;
+    let stream = streamed(daemon, name, session, &key)?;
     *stream.read_at.lock().unwrap() = Instant::now();
     let mut seen = stream.seen.subscribe();
     let after = after.unwrap_or(0);
@@ -132,7 +183,7 @@ pub async fn frame(
     *stream.read_at.lock().unwrap() = Instant::now();
     if let Some(why) = &seen.ended {
         forget(daemon, &key, &stream);
-        return Err(format!("the live view of the browser ended: {why}"));
+        return Err(why.clone());
     }
     let frame = seen.frame.filter(|_| seen.seq > after);
     Ok(json!({
@@ -148,7 +199,8 @@ pub async fn frame(
 }
 
 /// `connection.browser_input {name, session?, input}`: the user's input, played in the page the
-/// live view shows, once the browser's turn is free; answered once it is played.
+/// live view shows, once the browser's turn is free; answered once it is played. `end`: the view
+/// closed, its stream ends and the page gets back its size.
 pub async fn input(
     daemon: &Arc<Daemon>,
     name: &str,
@@ -157,35 +209,96 @@ pub async fn input(
 ) -> Result<Value, String> {
     let verb = verb(input)?;
     let key = super::adapters::browser_key(name, session);
-    let stream = daemon
-        .extensions
-        .connections
-        .lives
+    let lives = &daemon.extensions.connections.lives;
+    let answered = json!({"name": name, "session": session});
+    if verb["verb"] == "end" {
+        if let Some(stream) = lives.of(&key) {
+            // An empty line is the stream's own word to end: the helper's input closes.
+            let _ = stream.verbs.send(String::new());
+        }
+        return Ok(answered);
+    }
+    let stream = lives
         .of(&key)
-        .filter(|stream| stream.seen.borrow().ended.is_none())
         .ok_or_else(|| format!("the live view of the browser of {name} is not open"))?;
     // A dialog's answer never waits behind the turn: the page waits for it, and so may the
     // call that holds the turn.
     if verb["verb"] == "dialog" {
-        played(&stream, verb).await;
+        played_in_time(daemon, &key, &stream, verb).await?;
     } else {
-        super::client::in_turn(daemon, &key, played(&stream, verb))
-            .await
-            .ok_or_else(|| "its browser does not run".to_owned())?;
+        super::client::in_turn(daemon, &key, async {
+            // The stream may have ended while the input waited for the turn.
+            if stream.seen.borrow().ended.is_some() {
+                return Err(format!(
+                    "the live view of the browser of {name} is not open"
+                ));
+            }
+            played_in_time(daemon, &key, &stream, verb).await
+        })
+        .await
+        .ok_or_else(|| "its browser does not run".to_owned())??;
     }
-    Ok(json!({"name": name, "session": session}))
+    Ok(answered)
 }
 
-/// `verb` written to the helper, waited for until played, [`PLAYED`] at most.
-async fn played(stream: &Stream, mut verb: Value) {
+/// `verb` played by the helper within [`PLAYED`]; else its helper is ended there and then, the
+/// turn still held: nothing it queued plays later.
+async fn played_in_time(
+    daemon: &Daemon,
+    key: &str,
+    stream: &Arc<Stream>,
+    verb: Value,
+) -> Result<(), String> {
+    if played(stream, verb).await {
+        return Ok(());
+    }
+    let why = format!(
+        "the page did not take the input within {} seconds: the live view starts again",
+        PLAYED.as_secs()
+    );
+    ended_now(daemon, key, stream, &why);
+    Err(why)
+}
+
+/// The helper of `stream` ended at once, `why` said to its readers.
+fn ended_now(daemon: &Daemon, key: &str, stream: &Arc<Stream>, why: &str) {
+    if let Some(pid) = stream.pid.and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: a signal to the helper the daemon started, which it has not waited for yet:
+        // the pid is still its own.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    stream.task.abort();
+    stream
+        .seen
+        .send_modify(|seen| seen.ended = Some(why.to_owned()));
+    forget(daemon, key, stream);
+}
+
+/// The answer awaited for a verb, given up when its wait is dropped.
+struct Awaited<'a> {
+    stream: &'a Stream,
+    id: u64,
+}
+
+impl Drop for Awaited<'_> {
+    fn drop(&mut self) {
+        self.stream.played.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// `verb` written to the helper, waited for until played, [`PLAYED`] at most: whether it played.
+/// It carries that deadline, past which the helper drops it unplayed.
+async fn played(stream: &Stream, mut verb: Value) -> bool {
     let id = stream.next.fetch_add(1, Ordering::Relaxed);
     verb["id"] = json!(id);
-    let (done, played) = oneshot::channel();
+    verb["before"] = json!(flottille_core::store::now_ms() as u64 + PLAYED.as_millis() as u64);
+    let (done, answered) = oneshot::channel();
     stream.played.lock().unwrap().insert(id, done);
-    if stream.verbs.send(verb.to_string()).is_ok() {
-        let _ = tokio::time::timeout(PLAYED, played).await;
-    }
-    stream.played.lock().unwrap().remove(&id);
+    let _awaited = Awaited { stream, id };
+    stream.verbs.send(verb.to_string()).is_ok()
+        && tokio::time::timeout(PLAYED, answered)
+            .await
+            .is_ok_and(|answered| answered.is_ok())
 }
 
 /// The helper's verb for the user's `input`, built here from what it says, checked: a verb never
@@ -246,9 +359,10 @@ fn verb(input: &Value) -> Result<Value, String> {
             };
             json!({"verb": "dialog", "accept": accept, "text": text})
         }
+        "end" => json!({"verb": "end"}),
         _ => {
             return Err(
-                "`kind` is move, down, up, wheel, press, type, paste, resize or dialog".into(),
+                "`kind` is move, down, up, wheel, press, type, paste, resize, dialog or end".into(),
             );
         }
     })
@@ -273,19 +387,32 @@ fn key_of(input: &Value) -> Result<String, String> {
     fits.then(|| key.to_owned()).ok_or_else(refused)
 }
 
-/// The stream of the browser `key`, started when none runs.
-fn streamed(daemon: &Arc<Daemon>, key: &str) -> Result<Arc<Stream>, String> {
+/// The stream of the browser `key` (`session` of the connection `name`), started when none runs
+/// and its helper does not wait after a failure. The streams are not held while it starts.
+fn streamed(
+    daemon: &Arc<Daemon>,
+    name: &str,
+    session: &str,
+    key: &str,
+) -> Result<Arc<Stream>, String> {
     let lives = &daemon.extensions.connections.lives;
-    let mut streams = lives.streams.lock().unwrap();
-    if let Some(stream) = streams.get(key)
-        && stream.seen.borrow().ended.is_none()
-    {
-        return Ok(stream.clone());
+    if let Some(stream) = lives.of(key) {
+        return Ok(stream);
     }
-    let mut child = super::client::live_helper(daemon, key)?;
+    if let Some(why) = lives.waiting(key) {
+        return Err(why);
+    }
+    let mut child = match super::client::live_helper(daemon, key) {
+        Ok(child) => child,
+        Err(why) => {
+            lives.failed(key, &why, false);
+            return Err(lives.waiting(key).unwrap_or(why));
+        }
+    };
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("the live view's streams could not be opened".into());
     };
+    let pid = child.id();
     // Its numbers go on from the time it starts: a window that read a stream before reads the
     // new one's frames as newer.
     let (seen, _) = watch::channel(Seen {
@@ -295,7 +422,14 @@ fn streamed(daemon: &Arc<Daemon>, key: &str) -> Result<Arc<Stream>, String> {
     let (verbs, asked) = mpsc::unbounded_channel();
     // The task is given its stream once it is made: it never looks for one that is not yet.
     let (give, given) = oneshot::channel::<Weak<Stream>>();
-    let (owner, of) = (Arc::downgrade(daemon), key.to_owned());
+    let (owner, of) = (
+        Arc::downgrade(daemon),
+        Of {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            session: session.to_owned(),
+        },
+    );
     let task = tokio::spawn(async move {
         if let Ok(stream) = given.await {
             run(owner, of, stream, child, stdin, stdout, asked).await;
@@ -307,11 +441,41 @@ fn streamed(daemon: &Arc<Daemon>, key: &str) -> Result<Arc<Stream>, String> {
         next: AtomicU64::new(1),
         played: Mutex::new(HashMap::new()),
         read_at: Mutex::new(Instant::now()),
+        pid,
         task: task.abort_handle(),
     });
     let _ = give.send(Arc::downgrade(&stream));
+    let mut streams = lives.streams.lock().unwrap();
+    // Another read started one meanwhile: it is the one kept, and this one ends as it is dropped.
+    if let Some(kept) = streams
+        .get(key)
+        .filter(|kept| kept.seen.borrow().ended.is_none())
+    {
+        return Ok(kept.clone());
+    }
     streams.insert(key.to_owned(), stream.clone());
     Ok(stream)
+}
+
+/// The browser a stream is of: its key, its connection and its session.
+struct Of {
+    key: String,
+    name: String,
+    session: String,
+}
+
+/// `text`, a word of the page's, masked as the browser's card is: with the place its last agent
+/// worked in.
+fn masked(daemon: &Daemon, of: &Of, text: &str) -> String {
+    let card = daemon
+        .extensions
+        .connections
+        .views
+        .card(&of.name, &of.session);
+    match card.and_then(|card| card.place) {
+        Some(place) => crate::mcp::masked(text, &place),
+        None => flottille_core::secrets::mask(text, &std::env::vars_os().collect()),
+    }
 }
 
 /// The stream `stream` of `key` forgotten, when it is still the one kept.
@@ -330,7 +494,7 @@ fn forget(daemon: &Daemon, key: &str, stream: &Arc<Stream>) {
 /// helper does, or nobody read it for [`idle`].
 async fn run(
     daemon: Weak<Daemon>,
-    key: String,
+    of: Of,
     stream: Weak<Stream>,
     mut child: tokio::process::Child,
     mut stdin: tokio::process::ChildStdin,
@@ -347,6 +511,9 @@ async fn run(
     let mut still_asked = true;
     let mut sharp_shown = false;
     let mut tick = tokio::time::interval(Duration::from_millis(25));
+    let key = of.key.clone();
+    // Whether it sent a frame, what it last said went wrong, and whether it cannot stream.
+    let (mut framed, mut said_wrong, mut unsupported) = (false, None::<String>, false);
     let why = loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -366,6 +533,10 @@ async fn run(
                         height: said["height"].as_u64().unwrap_or_default(),
                         sharp: said["sharp"] == true,
                     };
+                    if !framed && let Some(daemon) = daemon.upgrade() {
+                        daemon.extensions.connections.lives.started(&key);
+                    }
+                    framed = true;
                     if frame.sharp {
                         waiting = Some(frame);
                         continue;
@@ -380,9 +551,20 @@ async fn run(
                     still_asked = false;
                     waiting = Some(frame);
                 } else if let Some(dialog) = said.get("dialog") {
+                    // The page's words, masked before they leave the daemon.
+                    let dialog = match (dialog.is_object(), daemon.upgrade()) {
+                        (true, Some(daemon)) => {
+                            let text = |field: &str| {
+                                masked(&daemon, &of, dialog[field].as_str().unwrap_or_default())
+                            };
+                            Some(json!({"type": dialog["type"], "message": text("message"),
+                                "default": text("default")}))
+                        }
+                        _ => None,
+                    };
                     stream.seen.send_modify(|seen| {
                         seen.seq += 1;
-                        seen.dialog = Some(dialog.clone()).filter(|dialog| !dialog.is_null());
+                        seen.dialog = dialog;
                     });
                 } else if said["filechooser"] == true {
                     if let Some(daemon) = daemon.upgrade() {
@@ -395,14 +577,20 @@ async fn run(
                     if let Some(done) = stream.played.lock().unwrap().remove(&id) {
                         let _ = done.send(());
                     }
+                } else if said["unsupported"] == true {
+                    unsupported = true;
                 } else if let Some(error) = said["error"].as_str() {
                     eprintln!("flottille daemon: the live view of {key}: {error}");
+                    said_wrong = Some(error.to_owned());
                 }
             }
             verb = asked.recv() => {
                 let Some(verb) = verb else {
                     break "nobody reads it".to_owned();
                 };
+                if verb.is_empty() {
+                    break "the view closed".to_owned();
+                }
                 if stdin.write_all(format!("{verb}\n").as_bytes()).await.is_err() {
                     break "its helper stopped".to_owned();
                 }
@@ -449,6 +637,19 @@ async fn run(
         let _ = child.start_kill();
         let _ = child.wait().await;
     }
+    // A helper that never sent a frame failed to start: it waits before the next.
+    let why = match (framed, daemon.upgrade()) {
+        (false, Some(daemon)) if why == "its helper stopped" => {
+            let lives = &daemon.extensions.connections.lives;
+            let wrong = match unsupported {
+                true => UNSUPPORTED.to_owned(),
+                false => said_wrong.map_or(why, |wrong| masked(&daemon, &of, &wrong)),
+            };
+            lives.failed(&key, &wrong, unsupported);
+            lives.waiting(&key).unwrap_or(wrong)
+        }
+        _ => format!("the live view of the browser ended: {why}"),
+    };
     if let Some(stream) = stream.upgrade() {
         stream.seen.send_modify(|seen| seen.ended = Some(why));
         if let Some(daemon) = daemon.upgrade() {
