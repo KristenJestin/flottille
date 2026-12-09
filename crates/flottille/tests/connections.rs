@@ -6633,6 +6633,111 @@ fn a_connection_pinned_while_the_upload_was_locked_keeps_it_off() {
     assert_eq!(setting(&user, "browser_file_upload"), "judged");
 }
 
+/// The first 16 hexadecimal digits of the SHA-256 of `bytes`, as a request's reason says them.
+fn digest_prefix(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()[..16]
+        .to_owned()
+}
+
+#[test]
+fn a_content_swapped_after_approval_is_not_sent_even_when_masking_hides_both_digests() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let photo = elsewhere.join("photo.png");
+    let (allowed, swapped) = ("a picture of the parcel", "a private key, 23 bytes");
+    // The agent's own `.env` at its place's root: the masking hides both digests in the reasons.
+    std::fs::write(
+        user.path("work/app/.env"),
+        format!(
+            "ONE={}\nTWO={}\n",
+            digest_prefix(allowed.as_bytes()),
+            digest_prefix(swapped.as_bytes())
+        ),
+    )
+    .unwrap();
+    std::fs::write(&photo, allowed).unwrap();
+    let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
+    std::fs::write(&photo, swapped).unwrap();
+    let said = answered(&user, number, "approval.approve");
+    assert!(
+        uploaded(&user).iter().all(|file| file["text"] != swapped),
+        "{said}: {:?}",
+        uploaded(&user)
+    );
+}
+
+#[test]
+fn an_upload_asked_by_its_setting_sends_only_the_bytes_approved() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_file_upload": "asked"}}),
+    )
+    .unwrap();
+    let proof = user.path("work/app/proof.txt");
+    std::fs::write(&proof, "Delivered on Monday.\n").unwrap();
+    let number = request_number(&upload(&mcp, &["proof.txt"]));
+    std::fs::write(&proof, "Delivered on Sunday.\n").unwrap();
+    let said = answered(&user, number, "approval.approve");
+    assert!(uploaded(&user).is_empty(), "{said}: {:?}", uploaded(&user));
+}
+
+#[test]
+fn more_than_ten_files_or_twenty_mib_in_one_call_is_refused() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let place = user.path("work/app");
+    let names: Vec<String> = (0..11).map(|n| format!("proof-{n}.txt")).collect();
+    for name in &names {
+        std::fs::write(place.join(name), "Delivered.\n").unwrap();
+    }
+    let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+    let said = refused(upload(&mcp, &paths));
+    assert!(said.contains("10 files"), "{said}");
+    for name in ["half-1.dat", "half-2.dat"] {
+        let file = std::fs::File::create(place.join(name)).unwrap();
+        file.set_len(12 * 1024 * 1024).unwrap();
+    }
+    let said = refused(upload(&mcp, &["half-1.dat", "half-2.dat"]));
+    assert!(said.contains("20 MiB in all"), "{said}");
+    assert!(uploaded(&user).is_empty());
+}
+
+#[test]
+fn a_fifo_is_never_opened_to_be_read() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let fifo = user.path("work/app/pipe.txt");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // A writer waits until someone opens the fifo to read it.
+    let (opened, writer) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let file = std::fs::OpenOptions::new().write(true).open(&path);
+        let _ = opened.send(file.is_ok());
+    });
+    let said = refused(upload(&mcp, &["pipe.txt"]));
+    assert!(said.contains("not a file"), "{said}");
+    assert!(
+        writer.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the daemon opened the fifo to read it"
+    );
+    // The writer let go.
+    let _reader = std::fs::File::open(&fifo).unwrap();
+    assert_eq!(writer.recv_timeout(Duration::from_secs(5)), Ok(true));
+}
+
 // ── Its profile and what a daemon leaves ─────────────────────────────────────────────────────
 
 #[test]
