@@ -7,7 +7,12 @@ update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` 
 the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
 error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
 Past the 5 minutes the command says the update of the store took too long, and where the daemon's
-log is. Nothing here reads Flottille's database. A desktop shell, a status bar or a script
+log is.
+A daemon that holds its lock and does not listen yet (it starts, or it stops) is waited for, never
+started again: only a command that finds the lock free starts one, and commands that start at once
+start one daemon between them, one at a time holding `daemon.starting` until the daemon holds its
+lock. A lock no live process holds, which a daemon that crashed left, is taken over.
+Nothing here reads Flottille's database. A desktop shell, a status bar or a script
 integrates Flottille through these commands, and an agent running outside Flottille drives it
 through [`flottille mcp`](#the-pilot-door).
 
