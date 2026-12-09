@@ -91,6 +91,10 @@ struct Server {
     vault: Mutex<Option<crate::display::Folder>>,
     /// What watches the sessions of its browser while the window has a card of it (#1691).
     watching: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The version of the adapter's server that changed what the adapter relies on, and why it
+    /// does not start: kept on the connection's first browser's, for every browser of it, until
+    /// another version answers.
+    changed: Mutex<Option<(Option<String>, String)>>,
 }
 
 #[derive(Default)]
@@ -632,8 +636,23 @@ async fn start_holding(
         .pin
         .as_ref()
         .and_then(super::adapters::applying);
-    let running = start_with(daemon, declaration, session, pinned, headed, secret).await?;
+    let running = start_with(daemon, declaration, session, pinned, headed, secret)
+        .await
+        .map_err(changed_options)?;
     if let Some(why) = super::adapters::retired_refusal(None, Some(&running.listing.server)) {
+        stop_running(running).await;
+        return Err(why);
+    }
+    let version = running.listing.server["version"]
+        .as_str()
+        .map(str::to_owned);
+    let changed = server_of(daemon, &declaration.name)
+        .changed
+        .lock()
+        .unwrap()
+        .clone()
+        .filter(|(at, _)| *at == version);
+    if let Some((_, why)) = changed {
         stop_running(running).await;
         return Err(why);
     }
@@ -647,7 +666,17 @@ async fn start_holding(
         return Ok(running);
     }
     stop_running(running).await;
-    start_with(daemon, declaration, session, found, headed, secret).await
+    start_with(daemon, declaration, session, found, headed, secret)
+        .await
+        .map_err(changed_options)
+}
+
+/// `why`, a start's failure, as the adapter says it when its server refused one of the options
+/// Flottille starts it with: a version that changed them.
+fn changed_options(why: String) -> String {
+    super::adapters::PLAYWRIGHT
+        .option_refused(&why)
+        .unwrap_or(why)
 }
 
 /// The pipe a login's secret goes through to its server (`PLAYWRIGHT_MCP_SECRETS_FILE`), in the
@@ -1455,6 +1484,9 @@ pub async fn call(
                 *server.failing.lock().unwrap() = Some(why.clone());
                 drop(turn);
                 super::changed_event(daemon, name, Some(&why));
+                if super::adapters::is_changed(&why) {
+                    return Outcome::Failed(format!("the connection {name} did not start: {why}"));
+                }
                 // Flottille's own refusal, before anything ran: no word of the server's.
                 if super::adapters::is_start_refusal(&why) {
                     return Outcome::Failed(format!(
@@ -1505,13 +1537,18 @@ pub async fn call(
     let params = CallToolRequestParams::new(action.to_owned()).with_arguments(arguments);
     // A cut that ended no call (an event stream that went on after it) is not this call's.
     running.cut.take();
-    let answered = tokio::time::timeout(CALL_LIMIT, running.service.call_tool(params)).await;
-    let now = super::now_of(daemon, name).map(|(_, _, state)| state);
-    let stopping = !matches!(now, Some(State::Ready));
     // The adapter's files, out of the agent's sight: its snapshots are given inline.
     let output = adapter
         .and_then(|_| vault_of(daemon, &key).ok())
         .map(|vault| super::adapters::output(vault.path()));
+    // The daemon's own calls (a login's steps) leave their snapshots unread: only this call's
+    // tell whether the adapter reads them.
+    if let Some(output) = output.as_deref() {
+        super::adapters::left_snapshots(output);
+    }
+    let answered = tokio::time::timeout(CALL_LIMIT, running.service.call_tool(params)).await;
+    let now = super::now_of(daemon, name).map(|(_, _, state)| state);
+    let stopping = !matches!(now, Some(State::Ready));
     let mut outcome = match answered {
         Err(_) => {
             if let Some(running) = turn.take() {
@@ -1575,6 +1612,46 @@ pub async fn call(
     if stopping && let Some(running) = turn.take() {
         *server.leader.lock().unwrap() = None;
         stop_running(running).await;
+    }
+    // What the adapter relies on, checked once its browser started: a version that changed it
+    // is stopped, and does not start again.
+    if let Some(adapter) = adapter
+        && action != super::adapters::CLOSE
+        && let Some(running) = turn.as_ref()
+    {
+        let version = running.listing.server["version"]
+            .as_str()
+            .map(str::to_owned);
+        let runtime = match running.display.as_ref() {
+            Some(shown) => shown
+                .env
+                .get(std::ffi::OsStr::new("XDG_RUNTIME_DIR"))
+                .map(std::path::PathBuf::from),
+            None => vault_of(daemon, &key)
+                .ok()
+                .map(|vault| super::adapters::runtime(vault.path())),
+        };
+        let runs =
+            browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
+        if let Some(why) = adapter.changed_at_start(
+            version.as_deref(),
+            runtime.as_deref(),
+            output.as_deref(),
+            runs,
+        ) {
+            if let Some(running) = turn.take() {
+                *server.leader.lock().unwrap() = None;
+                stop_running(running).await;
+            }
+            browser_closed(daemon, &server).await;
+            drop(turn);
+            let first = server_of(daemon, name);
+            *first.changed.lock().unwrap() = Some((version, why.clone()));
+            let said = not_started(&why, |why| crate::mcp::masked(why, &grant.place));
+            *first.failing.lock().unwrap() = Some(said.clone());
+            super::changed_event(daemon, name, Some(&said));
+            return Outcome::Failed(format!("the connection {name} did not start: {why}"));
+        }
     }
     // What the window shows of the browser, looked at after each of the agent's actions (#1691):
     // once the agent has its answer, the turn kept for the look so that no other call meets it.

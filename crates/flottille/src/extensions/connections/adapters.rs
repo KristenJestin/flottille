@@ -1,9 +1,10 @@
 //! Adapters (`docs/extensions.md`, "Adapters"): Flottille's own code for one known server,
-//! recognised by what the server says of itself at `initialize` (its `serverInfo` name and the
-//! versions it was checked on), never by the command line. An adapter may set default settings
-//! for the server's actions at the first pin, add actions of Flottille's own to the connection's
-//! tool, and add options to the server's start; nothing else. Outside its versions, the
-//! connection is the generic one.
+//! recognised by what the server says of itself at `initialize` (its `serverInfo` name, at any
+//! version), never by the command line. An adapter may set default settings for the server's
+//! actions at the first pin, add actions of Flottille's own to the connection's tool, and add
+//! options to the server's start; nothing else. Its server is never a generic connection: what
+//! the adapter relies on is checked as its browser starts, and a version that changed it does not
+//! start.
 //!
 //! The only one is Playwright MCP's (`@playwright/mcp`), the agent's browser: its locks keep the
 //! browser's cookies, storage and files out of the agent's reach, and `login` signs in with a
@@ -30,9 +31,10 @@ use crate::mcp::{Grant, Outcome};
 pub struct Adapter {
     /// The name the server gives in its `serverInfo`.
     pub server: &'static str,
-    /// The versions it says in its `serverInfo` that the adapter was checked on, each whole.
-    versions: &'static [&'static str],
-    /// Those versions as the review says them.
+    /// The newest version it says in its `serverInfo` that the adapter was tested on. It applies
+    /// at every version; a newer one is said in the review.
+    tested: &'static str,
+    /// That version as the review says it.
     pub range: &'static str,
     /// The program its package installs, run by its name or its path.
     program: &'static str,
@@ -75,12 +77,14 @@ pub struct Retired {
     pub instead: &'static str,
 }
 
-/// Playwright MCP 0.0.86, which says it is `Playwright` at the version of the playwright-core it
-/// carries. A version Flottille was not checked on may move its tools, where it binds its socket
-/// or how it writes its snapshots, so the adapter applies to that version alone.
+/// Playwright MCP, which says it is `Playwright` at the version of the playwright-core it carries,
+/// tested on 0.0.86. The user installs the version of their choice: the adapter applies to every
+/// one, its locks by what an action is (`LOCKED_WORDS`), an action it does not know off until the
+/// user turns it on, and what it relies on (its options, where it binds its socket, how it writes
+/// its snapshots) checked as the browser starts (`changed_at_start`).
 pub static PLAYWRIGHT: Adapter = Adapter {
     server: "Playwright",
-    versions: &["1.66.0-alpha-2026-11-18"],
+    tested: "1.66.0-alpha-2026-11-18",
     range: "@playwright/mcp 0.0.86",
     program: "playwright-mcp",
     package: "@playwright/mcp",
@@ -185,10 +189,14 @@ pub static AGENT_BROWSER: Retired = Retired {
 
 const RETIRED: &[&Retired] = &[&AGENT_BROWSER];
 
-/// What any action's name holding one of these words is: one of the browser's cookies or its
-/// storage, which keep the sign-ins (a later version's `browser_cookie_list`,
-/// `browser_storage_state`…).
-const LOCKED_WORDS: &[&str] = &["cookie", "storage"];
+/// What any action's name holding one of these words is, at any version (a later one's
+/// `browser_cookie_list`, `browser_run_code`, `browser_local_storage_get`…): one of the browser's
+/// cookies or its storage, which keep the sign-ins; a script run in the page or in the server; a
+/// trace or a PDF written to a file; the DevTools or a route, which read or rewrite the traffic;
+/// an install, which runs code of the network's.
+const LOCKED_WORDS: &[&str] = &[
+    "cookie", "storage", "evaluate", "run_code", "tracing", "pdf", "devtools", "route", "install",
+];
 
 pub(super) const LOGIN: &str = "login";
 /// Playwright's action that opens a page, which takes Flottille's `headed`.
@@ -284,9 +292,8 @@ pub fn browser_keys(folder: &Path, name: &str) -> Vec<String> {
 
 /// What a server's `serverInfo` is to the adapters.
 pub enum Found {
+    /// Known by its name, at any version.
     Applies(&'static Adapter),
-    /// Known by its name, at a version the adapter was not checked on.
-    OtherVersion(&'static Adapter),
     /// A server an adapter of Flottille's no longer applies to.
     Retired(&'static Retired),
     None,
@@ -298,12 +305,9 @@ pub fn of(server: &Value) -> Found {
     if let Some(retired) = RETIRED.iter().find(|retired| name == Some(retired.server)) {
         return Found::Retired(retired);
     }
-    let Some(adapter) = ALL.iter().find(|adapter| name == Some(adapter.server)) else {
-        return Found::None;
-    };
-    match server["version"].as_str() {
-        Some(version) if adapter.versions.contains(&version) => Found::Applies(adapter),
-        _ => Found::OtherVersion(adapter),
+    match ALL.iter().find(|adapter| name == Some(adapter.server)) {
+        Some(adapter) => Found::Applies(adapter),
+        None => Found::None,
     }
 }
 
@@ -357,6 +361,119 @@ impl Adapter {
              chromium",
             self.program, self.range, self.package
         )
+    }
+
+    /// Whether `version`, as its server says it, is newer than the newest it was tested on: its
+    /// numbers first, then a release after its pre-releases, then the pre-releases' words
+    /// (`alpha-2026-11-18`). A version it cannot read is not said newer.
+    pub fn newer_than_tested(&self, version: &str) -> bool {
+        fn read(version: &str) -> Option<(Vec<u64>, Option<&str>)> {
+            let (numbers, pre) = match version.split_once('-') {
+                Some((numbers, pre)) => (numbers, Some(pre)),
+                None => (version, None),
+            };
+            let numbers = numbers
+                .split('.')
+                .map(|number| number.parse().ok())
+                .collect::<Option<Vec<u64>>>()?;
+            Some((numbers, pre))
+        }
+        let (Some((is, is_pre)), Some((tested, tested_pre))) = (read(version), read(self.tested))
+        else {
+            return false;
+        };
+        match is.cmp(&tested) {
+            std::cmp::Ordering::Equal => match (is_pre, tested_pre) {
+                (None, Some(_)) => true,
+                (Some(is), Some(tested)) => is > tested,
+                _ => false,
+            },
+            order => order.is_gt(),
+        }
+    }
+
+    /// What the review says of its server at `version`, and of `unknown`, the actions of the
+    /// server's it does not know: a newer version than it was tested on is a line, not a refusal.
+    pub fn said_of(&self, version: Option<&str>, unknown: &[&str]) -> Vec<String> {
+        let mut said = Vec::new();
+        if let Some(version) = version.filter(|version| self.newer_than_tested(version)) {
+            said.push(format!(
+                "{} {version} is newer than the newest version Flottille was tested on ({}, {}): \
+                 its adapter applies, and checks as the browser starts what it relies on",
+                self.server, self.tested, self.range
+            ));
+        }
+        if !unknown.is_empty() {
+            said.push(format!(
+                "Flottille's adapter does not know {}, which this version adds: off until the \
+                 user turns it on",
+                unknown.join(", ")
+            ));
+        }
+        said
+    }
+
+    /// Why the browser does not start at `version` (`None` when its server stopped before it
+    /// said it), which changed `what` the adapter relies on: never a connection without it.
+    pub fn changed_since(&self, version: Option<&str>, what: &str) -> String {
+        let version = version.map_or_else(
+            || "(its version unsaid: it stopped before it answered)".to_owned(),
+            str::to_owned,
+        );
+        format!(
+            "{} {version} {CHANGED}: {what}. Its browser does not start, never without the \
+             adapter's locks; Flottille was tested on {} ({}). File an issue: {ISSUES}",
+            self.server, self.tested, self.range
+        )
+    }
+
+    /// Why the start that failed saying `why` failed: the server refused one of the options
+    /// Flottille starts it with, which a version renamed or removed.
+    pub fn option_refused(&self, why: &str) -> Option<String> {
+        let lower = why.to_lowercase();
+        if !lower.contains("option") {
+            return None;
+        }
+        let option = OWN_OPTIONS.iter().find(|option| {
+            why.contains(&format!("'{option}'")) || why.contains(&format!("\"{option}\""))
+        })?;
+        Some(self.changed_since(
+            None,
+            &format!("it refuses the option {option} Flottille starts it with"),
+        ))
+    }
+
+    /// Why what the browser left after an action says that its version changed what the adapter
+    /// relies on: with the browser running, no socket in `runtime`, the runtime folder it was
+    /// given, where the confinement expects it; or a snapshot left in `output`, the output folder,
+    /// that its answer did not link as the adapter reads it (removed, so a later version starts
+    /// afresh). `None` when all is as the adapter expects.
+    pub fn changed_at_start(
+        &self,
+        version: Option<&str>,
+        runtime: Option<&Path>,
+        output: Option<&Path>,
+        browser_runs: bool,
+    ) -> Option<String> {
+        if let Some(output) = output
+            && left_snapshots(output)
+        {
+            return Some(self.changed_since(
+                version,
+                "Flottille cannot read the snapshot it writes after an action",
+            ));
+        }
+        if browser_runs
+            && let Some(runtime) = runtime
+            && !holds_a_socket(&runtime.join("playwright"), 4)
+        {
+            return Some(self.changed_since(
+                version,
+                "its browser's socket is not where Flottille confines it \
+                 ($XDG_RUNTIME_DIR/playwright)",
+            ));
+        }
+        None
     }
 
     /// Whether no setting turns `action` on while it applies.
@@ -892,6 +1009,62 @@ fn sets_a_folder(sets: &str, from: &str, named: &str) -> String {
 /// What follows the server's name in Flottille's own refusal to start it (`command_refused`),
 /// which says it apart from what a server says.
 const REFUSED_START: &str = "is not started while";
+/// What a refusal says when a version changed what the adapter relies on.
+const CHANGED: &str = "changed what Flottille's adapter relies on";
+/// Where such a change is told.
+const ISSUES: &str = "https://github.com/KristenJestin/flottille/issues";
+/// The options of Playwright's [`start_options`] passes.
+const OWN_OPTIONS: [&str; 5] = [
+    "--config",
+    "--user-data-dir",
+    "--output-dir",
+    "--no-webmcp",
+    "--headless",
+];
+
+/// Whether `why` says that a version changed what the adapter relies on.
+pub fn is_changed(why: &str) -> bool {
+    why.contains(CHANGED)
+}
+
+/// Whether `folder`, or one of its folders down to `depth`, holds a Unix socket, never through a
+/// link.
+fn holds_a_socket(folder: &Path, depth: usize) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(listed) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    listed.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| {
+            kind.is_socket()
+                || (kind.is_dir() && depth > 0 && holds_a_socket(&entry.path(), depth - 1))
+        })
+    })
+}
+
+/// Whether the output folder `output` holds a snapshot no answer linked (`inlined` reads and
+/// removes each it links), each removed.
+pub(super) fn left_snapshots(output: &Path) -> bool {
+    let Ok(listed) = std::fs::read_dir(output) else {
+        return false;
+    };
+    let mut left = false;
+    for entry in listed.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if (name.ends_with(".yml") || name.ends_with(".yaml"))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+            left = true;
+        }
+    }
+    left
+}
+
+/// The runtime folder a headless browser of the vault folder `vault` is given.
+pub(super) fn runtime(vault: &Path) -> PathBuf {
+    vault.join(RUNTIME)
+}
 
 /// Whether `why` is Flottille's own refusal to start a server (`command_refused`), not words of
 /// the server's.
@@ -2202,23 +2375,76 @@ mod tests {
     }
 
     #[test]
-    fn playwright_applies_at_the_version_it_was_checked_on_alone() {
+    fn playwright_applies_at_every_version() {
         let server = |name: &str, version: &str| json!({"name": name, "version": version});
-        assert!(matches!(
-            of(&server("Playwright", "1.66.0-alpha-2026-11-18")),
-            Found::Applies(_)
-        ));
-        for version in ["1.66.0", "1.67.0-alpha-2026-12-01", "0.0.86"] {
+        for version in [
+            "1.66.0-alpha-2026-11-18",
+            "1.66.0",
+            "1.67.0-alpha-2026-12-01",
+            "0.0.86",
+            "next",
+        ] {
             assert!(
-                matches!(of(&server("Playwright", version)), Found::OtherVersion(_)),
+                matches!(of(&server("Playwright", version)), Found::Applies(_)),
                 "{version}"
             );
         }
+        assert!(matches!(
+            of(&json!({"name": "Playwright"})),
+            Found::Applies(_)
+        ));
         assert!(matches!(
             of(&server("agent-browser", "0.43.0")),
             Found::Retired(_)
         ));
         assert!(matches!(of(&server("browsy", "1.0.0")), Found::None));
+    }
+
+    #[test]
+    fn a_version_newer_than_the_tested_one_is_said() {
+        for newer in [
+            "1.66.0-alpha-2026-11-19",
+            "1.66.0",
+            "1.66.1",
+            "1.67.0-alpha-2026-12-01",
+            "2.0.0",
+        ] {
+            assert!(PLAYWRIGHT.newer_than_tested(newer), "{newer}");
+        }
+        for not in [
+            "1.66.0-alpha-2026-11-18",
+            "1.66.0-alpha-2026-11-01",
+            "1.65.9",
+            "next",
+        ] {
+            assert!(!PLAYWRIGHT.newer_than_tested(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn an_action_is_locked_by_what_it_is() {
+        for action in [
+            "browser_run_code",
+            "browser_run_code_unsafe",
+            "browser_evaluate",
+            "browser_cookie_set",
+            "browser_local_storage_get",
+            "browser_localstorage_set",
+            "browser_session_storage_list",
+            "browser_storage_state",
+            "browser_start_tracing",
+            "browser_tracing_start",
+            "browser_pdf_save",
+            "browser_devtools_open",
+            "browser_route",
+            "browser_unroute",
+            "browser_install",
+        ] {
+            assert!(PLAYWRIGHT.locks(action), "{action}");
+        }
+        for action in PLAYWRIGHT.others {
+            assert!(!PLAYWRIGHT.locks(action), "{action}");
+        }
     }
 
     #[test]
@@ -2585,8 +2811,13 @@ mod tests {
             }],
             ..Listing::default()
         };
+        // It applies at every version of Playwright's: only a connection with no pin, or another
+        // server's, waits for the review.
         assert_eq!(at_turn(Some(&pin("1.66.0-alpha-2026-11-18"))), Ok(()));
-        for moved in [Some(pin("1.67.0")), None] {
+        assert_eq!(at_turn(Some(&pin("1.67.0"))), Ok(()));
+        let mut other = pin("1.0.0");
+        other.server["name"] = json!("browsy");
+        for moved in [Some(other), None] {
             let why = at_turn(moved.as_ref()).unwrap_err();
             assert!(why.contains("no longer applies"), "{why}");
         }

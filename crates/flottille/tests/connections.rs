@@ -5073,48 +5073,293 @@ fn an_adapter_applies_to_its_server_by_name_and_version() {
     assert_eq!(review["adapter"], Value::Null, "{review}");
 }
 
-#[test]
-fn an_unknown_version_gets_the_generic_connection() {
-    let user = user();
-    browser(&user, &playwright("1.67.0-alpha-2026-12-24"), json!({}));
-    let review = user
-        .call("connection.review", json!({"name": "browser"}))
-        .unwrap();
-    assert_eq!(review["adapter"]["applies"], false, "{review}");
-    assert!(
-        review["adapter"]["said"]
-            .as_str()
+/// A Playwright MCP newer than the one Flottille was tested on.
+const NEWER: &str = "1.67.0-alpha-2026-12-24";
+
+/// The setting of `action` in the connection `name`.
+fn setting_of(user: &User, name: &str, action: &str) -> Value {
+    connection(user, name)["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == action)
+        .map(|a| a["setting"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// Playwright at `version` with the extra tools `added`.
+fn playwright_with(version: &str, added: &[&str]) -> Value {
+    let mut script = playwright(version);
+    for name in added {
+        script["tools"]
+            .as_array_mut()
             .unwrap()
-            .contains("no adapter for this version"),
-        "{review}"
-    );
-    // Nothing locked, nothing added; its start stays the adapter's, its program named.
-    assert_eq!(setting(&user, "browser_evaluate"), "judged");
+            .push(json!({"name": name,
+            "description": format!("{name} of the browser."),
+            "inputSchema": {"type": "object", "properties": {}}}));
+    }
+    script
+}
+
+/// The browser of `browser_ready`, its server moved to `script` and started again.
+fn moved_to(user: &User, mut script: Value) {
+    script["login"]["form"] = json!(form_file(user));
+    write_script(user, "browser", &script);
+    restart(user, "browser");
+}
+
+/// What every refusal of a version that changed what the adapter relies on says.
+fn says_what_changed(said: &str, version: Option<&str>) {
+    for word in [
+        "changed",
+        "github.com/KristenJestin/flottille/issues",
+        PLAYWRIGHT_VERSION,
+    ] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    if let Some(version) = version {
+        assert!(said.contains(version), "{version}: {said}");
+    }
+    assert!(!said.contains("generic"), "{said}");
 }
 
 #[test]
-fn a_playwright_release_the_adapter_was_not_checked_on_is_reviewed_again() {
-    // Its tools the same, the version alone changed: it would move the pin, and the adapter's
-    // locks and refusals would go with it. It is cut off and read again instead.
+fn a_playwright_server_at_a_newer_version_gets_the_adapter() {
+    let user = user();
+    browser(&user, &playwright(NEWER), json!({}));
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let adapter = &review["adapter"];
+    assert_eq!(adapter["applies"], true, "{review}");
+    assert_eq!(adapter["actions"], json!(["login"]), "{review}");
+    let said = adapter["said"].as_str().unwrap();
+    assert!(said.contains(NEWER), "{said}");
+    assert!(said.contains("newer than"), "{said}");
+    // Its locks.
+    for action in LOCKED {
+        assert_eq!(setting(&user, action), "off", "{action}");
+    }
+    // Its start options.
+    let started = logged(&user, "browser", "start");
+    let args: Vec<String> =
+        serde_json::from_value(started.last().unwrap()["args"].clone()).unwrap();
+    for option in [
+        "--config",
+        "--user-data-dir",
+        "--output-dir",
+        "--no-webmcp",
+        "--headless",
+    ] {
+        assert!(args.contains(&option.to_owned()), "{option}: {args:?}");
+    }
+    // Its login, offered to the agent.
+    let (_, mcp) = signed_up(&user);
+    let tool = mcp
+        .tools()
+        .into_iter()
+        .find(|t| t["name"] == "conn_browser")
+        .unwrap();
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description
+            .split("Its actions: ")
+            .nth(1)
+            .unwrap()
+            .starts_with("login, "),
+        "{description}"
+    );
+    // The version Flottille was tested on says no such line.
+    let user = self::user();
+    browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    assert!(
+        !review["adapter"]["said"]
+            .as_str()
+            .unwrap()
+            .contains("newer than"),
+        "{review}"
+    );
+}
+
+#[test]
+fn a_newer_version_with_the_same_tools_keeps_the_adapter() {
+    // Its tools the same, the version alone changed: the pin moves, and the adapter goes on.
     let user = user();
     let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
     open_page(&mcp, None);
-    restart(&user, "browser");
-    let mut later = playwright("1.67.0-alpha-2026-12-24");
-    later["login"]["form"] = json!(form_file(&user));
-    write_script(&user, "browser", &later);
+    moved_to(&user, playwright(NEWER));
+    open_page(&mcp, None);
+    let now = connection(&user, "browser");
+    assert_eq!(now["server"]["version"], NEWER, "{now}");
+    assert_eq!(setting(&user, "browser_evaluate"), "off");
+    let started = logged(&user, "browser", "start");
+    let args = started.last().unwrap()["args"].to_string();
+    assert!(args.contains("--no-webmcp"), "{args}");
+}
+
+#[test]
+fn an_action_a_newer_version_adds_is_not_given_to_agents_until_the_user_reviews_it() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    moved_to(&user, playwright_with(NEWER, &["browser_annotate"]));
+    // Unknown to the pin, it is not offered; the next start meets the new version, cut off.
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_annotate", "arguments": {}}),
+    );
+    assert!(answer.error, "{}", answer.text);
     let answer = mcp.call(
         "conn_browser",
         json!({"action": "browser_navigate", "arguments": {"url": "https://shop.example.com/"}}),
     );
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains("cut off"), "{}", answer.text);
-    let now = connection(&user, "browser");
-    assert_eq!(now["state"], "cut off", "{now}");
-    assert_eq!(
-        now["server"]["version"], PLAYWRIGHT_VERSION,
-        "the pin moved"
+    assert!(
+        logged(&user, "browser", "call")
+            .iter()
+            .all(|call| call["tool"] != "browser_annotate"),
+        "it reached the server"
     );
+    let review = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap();
+    let said = review["adapter"]["said"].as_str().unwrap();
+    assert!(said.contains("browser_annotate"), "{said}");
+    assert!(said.contains("does not know"), "{said}");
+    user.call("connection.accept", json!({"name": "browser"}))
+        .unwrap();
+    // Off until the user turns it on.
+    assert_eq!(setting(&user, "browser_annotate"), "off");
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_annotate", "arguments": {}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    user.call(
+        "connection.accept",
+        json!({"name": "browser", "actions": {"browser_annotate": "passes"}}),
+    )
+    .unwrap();
+    assert_eq!(setting(&user, "browser_annotate"), "passes");
+}
+
+#[test]
+fn a_newer_versions_action_named_like_a_locked_one_is_kept_off() {
+    let user = user();
+    let named = [
+        "browser_run_code",
+        "browser_cookie_set",
+        "browser_local_storage_get",
+        "browser_route",
+        "browser_install",
+        "browser_devtools_open",
+        "browser_start_tracing_v2",
+        "browser_pdf_export",
+        "browser_evaluate_all",
+    ];
+    browser(&user, &playwright_with(NEWER, &named), json!({}));
+    for action in named {
+        assert_eq!(setting(&user, action), "off", "{action}");
+        let refused = user.call(
+            "connection.accept",
+            json!({"name": "browser", "actions": {action: "passes"}}),
+        );
+        assert!(refused.is_err(), "{action}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_version_whose_options_changed_does_not_start_and_says_what_changed() {
+    let user = user();
+    let mut script = playwright(NEWER);
+    script["stderr"] = json!("error: unknown option '--no-webmcp'");
+    script["exit"] = json!(1);
+    browser(&user, &script, json!({}));
+    let refused = user
+        .call("connection.review", json!({"name": "browser"}))
+        .unwrap_err();
+    assert!(refused.1.contains("--no-webmcp"), "{}", refused.1);
+    says_what_changed(&refused.1, None);
+    let listed = connection(&user, "browser").to_string();
+    assert!(listed.contains("--no-webmcp"), "{listed}");
+}
+
+#[test]
+fn a_version_whose_socket_changed_does_not_start_and_says_what_changed() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    let mut moved = playwright(NEWER);
+    let elsewhere = user.path("elsewhere");
+    moved["socket_dir"] = json!(elsewhere);
+    moved_to(&user, moved);
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("socket"), "{}", answer.text);
+    says_what_changed(&answer.text, Some(NEWER));
+    eventually("its server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+    // Its browser is not started again at the next call, which says the same.
+    let browsers = logged(&user, "browser", "browser").len();
+    let again = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(again.error, "{}", again.text);
+    says_what_changed(&again.text, Some(NEWER));
+    assert_eq!(logged(&user, "browser", "browser").len(), browsers);
+    let listed = connection(&user, "browser").to_string();
+    assert!(listed.contains("socket"), "{listed}");
+}
+
+#[test]
+fn a_version_whose_snapshot_changed_does_not_start_and_says_what_changed() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    let mut moved = playwright(NEWER);
+    moved["snapshot_link"] = json!("plain");
+    moved_to(&user, moved);
+    let answer = mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("snapshot"), "{}", answer.text);
+    says_what_changed(&answer.text, Some(NEWER));
+    // Nothing of the output folder is left for the agent, nor its path said.
+    assert!(!answer.text.contains("output"), "{}", answer.text);
+}
+
+#[test]
+fn no_playwright_server_is_ever_a_generic_connection() {
+    let user = user();
+    for (name, version) in [
+        ("browserchecked", PLAYWRIGHT_VERSION),
+        ("browsernewer", NEWER),
+        ("browserolder", "1.50.0"),
+        ("browsermajor", "2.0.0"),
+        ("browserodd", "next"),
+    ] {
+        browser_declared(&user, name, &playwright(version), json!({}), &[], json!({}));
+        let review = user
+            .call("connection.review", json!({"name": name}))
+            .unwrap();
+        assert_eq!(review["adapter"]["applies"], true, "{version}: {review}");
+        for action in LOCKED {
+            assert_eq!(
+                setting_of(&user, name, action),
+                "off",
+                "{version}: {action}"
+            );
+        }
+    }
 }
 
 #[test]

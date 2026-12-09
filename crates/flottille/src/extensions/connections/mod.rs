@@ -3067,8 +3067,8 @@ fn diff(
 }
 
 /// What the review says of the adapter of the server it shows: that it applies and what it
-/// changes, with what Accept would pin; that this version has none; or nothing, for a server no
-/// adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
+/// changes, with what Accept would pin, a version newer than it was tested on and the actions it
+/// does not know; that it was retired; or nothing, for a server no adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
 fn adapter_said(
     declaration: &Declaration,
     now: &Listing,
@@ -3087,17 +3087,19 @@ fn adapter_said(
             for why in in_clear {
                 said.push_str(&format!(" {why}."));
             }
+            let unknown: Vec<&str> = now
+                .actions
+                .iter()
+                .map(|action| action.name.as_str())
+                .filter(|action| !adapter.knows(action))
+                .collect();
+            for line in adapter.said_of(now.server["version"].as_str(), &unknown) {
+                said.push_str(&format!(" {line}."));
+            }
             json!({"name": adapter.server, "range": adapter.range, "applies": true,
                 "actions": adapter.actions.iter().map(|own| own.name).collect::<Vec<_>>(),
                 "changed": adapter.changed(config), "said": said})
         }
-        adapters::Found::OtherVersion(adapter) => json!({"name": adapter.server,
-        "range": adapter.range, "applies": false,
-        "said": format!(
-            "Flottille has no adapter for this version: its adapter for {} knows {} alone, so \
-             this is a generic connection.",
-            adapter.server, adapter.range
-        )}),
         adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
         "retired": true, "said": format!(
             "Flottille no longer drives {}: {}. Until then this connection does not start.",
@@ -3326,9 +3328,9 @@ mod tests {
     }
 
     #[test]
-    fn a_version_the_adapter_does_not_apply_to_is_no_version_move() {
-        // Playwright's tools the same at a release the adapter was not checked on: its locks,
-        // its refusal of `file:` and of `filename` would go with the move, so it is read again.
+    fn a_playwright_version_with_the_same_tools_is_a_version_move() {
+        // The adapter applies at every version: Playwright's tools the same at another release
+        // move the pin as any server's do, the adapter kept.
         let listing = |version: &str| Listing {
             server: json!({"name": "Playwright", "version": version}),
             actions: vec![Action {
@@ -3340,13 +3342,10 @@ mod tests {
             ..Listing::default()
         };
         let checked = listing("1.66.0-alpha-2026-11-18");
-        assert!(adapters::applying(&checked).is_some());
         let later = listing("1.67.0-alpha-2026-12-24");
-        assert!(!version_only(&checked, &later));
-        assert!(unread(Some(&checked), &later));
-        assert!(!version_only(&later, &checked));
-        // Two versions the adapter does not apply to move as any server's do.
-        assert!(version_only(&later, &listing("1.68.0")));
+        assert!(adapters::applying(&later).is_some());
+        assert!(version_only(&checked, &later));
+        assert!(!unread(Some(&checked), &later));
     }
 
     fn parse(table: Value) -> std::result::Result<Declaration, String> {
