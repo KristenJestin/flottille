@@ -223,6 +223,8 @@ pub struct Diagrams {
     order: VecDeque<String>,
     /// How many drawings were made.
     renders: usize,
+    /// The window's face, read once from its text system, which the drawings measure text with.
+    face: Option<Arc<diagram::Face>>,
 }
 
 impl Global for Diagrams {}
@@ -240,7 +242,12 @@ impl Diagrams {
 /// before, if there is one (a theme that changes keeps the diagram in sight), or [`Looked::Pending`].
 pub fn look_up(source: &str, view: Option<EntityId>, cx: &mut App) -> Looked {
     let colours = Colours::of(&target_palette(cx));
-    let diagrams = cx.default_global::<Diagrams>();
+    if cx.default_global::<Diagrams>().face.is_none() {
+        let face = Arc::new(diagram::Face::of_window(cx));
+        cx.global_mut::<Diagrams>().face = Some(face);
+    }
+    let diagrams = cx.global_mut::<Diagrams>();
+    let face = diagrams.face.clone();
     diagrams.order.retain(|kept| kept != source);
     diagrams.order.push_back(source.to_owned());
     while diagrams.order.len() > KEPT {
@@ -271,7 +278,7 @@ pub fn look_up(source: &str, view: Option<EntityId>, cx: &mut App) -> Looked {
         let source = source.to_owned();
         let task = cx.background_spawn({
             let (source, colours) = (source.clone(), colours.clone());
-            async move { diagram::draw_within(&source, &colours, diagram::MOST_TIME) }
+            async move { diagram::draw_within(&source, &colours, face, diagram::MOST_TIME) }
         });
         cx.spawn(async move |cx| {
             let result = task.await;

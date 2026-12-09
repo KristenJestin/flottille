@@ -414,12 +414,15 @@ The components that hold them:
   the last 64 sources): a parse, a frame or another session with the same diagram reads it, and a
   theme that changes keeps the old drawing in sight until the new one comes. The plugin's parser
   revision never changes, and only a piece whose text holds a mermaid fence is given the plugin,
-  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer
-  (`mermaid-rs-renderer`, no default features): an SVG in the window's colours (the target
-  palette), at twice its size since GPUI rasterises an SVG at its own, drawn by `img()` through
-  the resvg GPUI already has. A source over 12 KB or 400 lines, or a drawing over 3 s (a dense
-  graph of 20 nodes takes the renderer 11 s), stays its source with the reason; the renderer
-  cannot be stopped, so a drawing past the limit finishes on its own thread and is dropped. The
+  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer, merman
+  (`svg`, `layout-dagre` and the flowchart, sequence, state, class, ER and pie kinds; no ELK, no
+  export, no system font): Mermaid's `base` theme with the window's colours as its variables (the
+  target palette), the `resvg_safe` pipeline (no `<foreignObject>`), the labels measured with the
+  window's Geist as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
+  size since GPUI rasterises an SVG at its own, drawn by `img()` through the resvg GPUI already
+  has. merman writes and reads no file. A source over 12 KB or 400 lines stays its source with the
+  reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout
+  work) and a deadline of 3 s, which cancels the drawing, give theirs. The
   block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
   source while the fence is open or the drawing is made, the reason when it cannot be drawn); a
   chart is another `Kind` of the same plugin.

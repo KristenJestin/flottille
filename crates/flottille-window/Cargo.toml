@@ -30,9 +30,21 @@ futures = { version = "0.3.32", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets"] }
 libc = "0.2.191"
-# A mermaid fence of a reply drawn as an SVG (#1731), behind `diagram.rs` alone; without its
-# command line and its PNG writer, which the window draws through its own resvg.
-mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+# A mermaid fence of a reply drawn as an SVG (#1731), behind `diagram.rs` alone (MIT OR
+# Apache-2.0): its SVG renderer with the dagre layout and the kinds the window draws, nothing
+# else (no layout under the EPL, no export, no font read from the system). About 19 MB.
+merman = { version = "=0.12.3", default-features = false, features = [
+  "svg",
+  "layout-dagre",
+  "diagram-flowchart",
+  "diagram-sequence",
+  "diagram-state",
+  "diagram-class",
+  "diagram-er",
+  "diagram-pie",
+] }
+# Already built under merman: only its type of a text's measure, which merman does not name.
+merman-render = { version = "=0.12.3", default-features = false }
 # Already built for GPUI's paths; only its `LineJoin` and `LineCap`, which the mark's strokes round.
 lyon_tessellation = "1.0.23"
 serde_json = "1.0.154"
