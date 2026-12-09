@@ -995,12 +995,17 @@ pub fn config_of(daemon: &Daemon, name: &str) -> PathBuf {
 }
 
 /// The site an entry's URL gives, its host: none for a URL that is no web address a password may
-/// be typed into (`https`, or `http` on this machine, as a connection's secrets go). Its domain is
-/// said as the network reads it, in ASCII (punycode).
+/// be typed into (`https`, or `http` on this machine, as a connection's secrets go), nor for a
+/// host no page can have: the login compares the page's origin with the entry's exactly, so a
+/// wildcard (`*.example.com`) would be saved and never match, and a comma or a leading `-` is no
+/// host name either. Its domain is said as the network reads it, in ASCII (punycode).
 pub fn site(text: &str) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
     let host = url.host_str()?;
-    super::requests::carries_secrets(&url).then(|| host.to_owned())
+    let usable = super::requests::carries_secrets(&url)
+        && !host.starts_with('-')
+        && !host.contains(|c: char| c == ',' || c == '*' || c.is_whitespace());
+    usable.then(|| host.to_owned())
 }
 
 /// The host of `text` when it is plain `http` to another machine, where a sign-in's password
@@ -2598,6 +2603,13 @@ mod tests {
             Some("localhost")
         );
         assert_eq!(site("http://intranet.example.test/login"), None);
+        for url in [
+            "https://*.example.com/login",
+            "https://a,b.example.com/",
+            "https://-a.example.com/",
+        ] {
+            assert_eq!(site(url), None, "{url}");
+        }
         assert_eq!(
             in_clear("http://intranet.example.test/login").as_deref(),
             Some("intranet.example.test")
