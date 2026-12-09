@@ -228,9 +228,9 @@ const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows th
     headless.";
 /// The launch argument that names a shown browser's window.
 const BROWSER_CLASS_ARG: &str = "--class=flottille-browser";
-/// Chrome's disk cache at 32 MiB: its profile's cache would otherwise grow without end.
 /// The device scale a headless browser's pages are drawn at (#1734).
 pub const DEVICE_SCALE: u32 = 2;
+/// Chrome's disk cache at 32 MiB: its profile's cache would otherwise grow without end.
 const CACHE_ARG: &str = "--disk-cache-size=33554432";
 /// The name the login's secret has in the server's secrets: what the daemon types, and what the
 /// server's answers say instead of its value.
