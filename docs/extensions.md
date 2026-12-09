@@ -1519,8 +1519,9 @@ the browser itself.
   Playwright MCP drives the Google Chrome installed (`/opt/google/chrome`) by default, else the
   command adds `--browser chromium` after `npx playwright install chromium` (measured: without
   either it fails at its first call, saying which). A command whose program is not found says what
-  to install (`npm install --global @playwright/mcp@0.0.86`), and Playwright says itself when its
-  browser or a system library is missing. Flottille bundles nothing of it.
+  to install (`npm install --global @playwright/mcp`: Flottille never forces a version), and
+  Playwright says itself when its browser or a system library is missing. Flottille bundles
+  nothing of it.
 - **An existing agent-browser connection is never started**: one whose command names
   agent-browser is refused before anything runs, and one whose server says it is agent-browser is
   stopped as it answers, each saying what to install and the command to set instead

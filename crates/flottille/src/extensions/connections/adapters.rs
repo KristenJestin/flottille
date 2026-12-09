@@ -181,10 +181,10 @@ pub static AGENT_BROWSER: Retired = Retired {
     server: "agent-browser",
     instead: "Flottille's browser now runs Playwright MCP, and agent-browser's adapter is gone: \
               the user installs Node.js and Playwright MCP (npm install --global \
-              @playwright/mcp@0.0.86; it drives Google Chrome, or Playwright's Chromium after \
-              npx playwright install chromium with --browser chromium), sets the \
-              connection's command to [\"playwright-mcp\"] (or [\"npx\", \
-              \"@playwright/mcp@0.0.86\"]) and reviews it again",
+              @playwright/mcp; it drives Google Chrome, or Playwright's Chromium after npx \
+              playwright install chromium with --browser chromium), sets the connection's \
+              command to [\"playwright-mcp\"] (or [\"npx\", \"@playwright/mcp\"]) and \
+              reviews it again",
 };
 
 const RETIRED: &[&Retired] = &[&AGENT_BROWSER];
@@ -356,7 +356,7 @@ impl Adapter {
     pub fn missing(&self) -> String {
         format!(
             "the agent's browser runs {} ({}), which the user installs: Node.js, then npm \
-             install --global {}@0.0.86; it drives Google Chrome where it is installed, else \
+             install --global {}; it drives Google Chrome where it is installed, else \
              the connection's command adds --browser chromium after npx playwright install \
              chromium",
             self.program, self.range, self.package
@@ -2456,7 +2456,8 @@ mod tests {
         ] {
             let said = retired_refusal(Some(&words(line)), None).expect("refused");
             assert!(is_start_refusal(&said), "{said}");
-            assert!(said.contains("@playwright/mcp@0.0.86"), "{said}");
+            assert!(said.contains("npm install --global @playwright/mcp;"), "{said}");
+            assert!(!said.contains("@0.0.86"), "{said}");
         }
         assert!(retired_refusal(Some(&words(&["playwright-mcp"])), None).is_none());
     }

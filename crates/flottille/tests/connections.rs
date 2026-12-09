@@ -5383,17 +5383,21 @@ fn an_agent_browser_connection_says_what_to_switch_to() {
         .call("connection.review", json!({"name": "old"}))
         .unwrap_err();
     for says in [
-        "@playwright/mcp@0.0.86",
+        "npm install --global @playwright/mcp;",
         "npx playwright install chromium",
         "playwright-mcp",
     ] {
         assert!(refused.1.contains(says), "{says}: {}", refused.1);
     }
+    // Flottille never forces a version.
+    assert!(!refused.1.contains("@0.0.86"), "{}", refused.1);
     // Refused before anything ran.
     assert!(logged(&user, "old", "start").is_empty());
     let listed = connection(&user, "old");
     assert!(
-        listed.to_string().contains("@playwright/mcp@0.0.86"),
+        listed
+            .to_string()
+            .contains("npm install --global @playwright/mcp;"),
         "{listed}"
     );
     // One whose command does not name it, whose server says it is agent-browser: stopped as it
@@ -5410,7 +5414,7 @@ fn an_agent_browser_connection_says_what_to_switch_to() {
         .call("connection.review", json!({"name": "old2"}))
         .unwrap_err();
     assert!(
-        refused.1.contains("@playwright/mcp@0.0.86"),
+        refused.1.contains("npm install --global @playwright/mcp;"),
         "{}",
         refused.1
     );
@@ -6003,10 +6007,11 @@ fn a_missing_playwright_says_what_to_install() {
     assert!(
         refused
             .1
-            .contains("npm install --global @playwright/mcp@0.0.86"),
+            .contains("npm install --global @playwright/mcp;"),
         "{}",
         refused.1
     );
+    assert!(!refused.1.contains("@0.0.86"), "{}", refused.1);
     assert!(refused.1.contains("Node.js"), "{}", refused.1);
 }
 
