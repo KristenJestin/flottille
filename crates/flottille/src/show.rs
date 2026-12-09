@@ -40,8 +40,16 @@ pub fn is(args: &Value) -> bool {
 
 /// What is shown, checked: an address or a file of the agent's place.
 enum Link {
-    Url { url: Url, host: String },
-    File { real: PathBuf, shown: String },
+    Url {
+        url: Url,
+        host: String,
+    },
+    File {
+        real: PathBuf,
+        shown: String,
+        /// The device and inode of the file checked, read from the handle the checks were made on.
+        identity: Option<(u64, u64)>,
+    },
 }
 
 fn refuse(why: impl std::fmt::Display) -> String {
@@ -108,9 +116,11 @@ enum Unshown {
     NoDocument(String),
 }
 
-/// A file of the place that may be shown, where it really leads and as it is said, or why not:
-/// what `show_link` and a picture written in a message both check.
-fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String), Unshown> {
+/// A file of the place that may be shown, where it really leads, as it is said, and the file
+/// opened on the checks (no link followed), or why not: what `show_link` and a picture written in
+/// a message both check. What is recorded of it is read from that handle, never from the path
+/// again.
+fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String, std::fs::File), Unshown> {
     let resolved = place.resolve(&place.root, named);
     if !resolved.inside || resolved.unfollowed.is_some() {
         return Err(Unshown::Outside(format!(
@@ -119,15 +129,25 @@ fn of_place(place: &Place, named: &str) -> Result<(PathBuf, String), Unshown> {
             place.root.display()
         )));
     }
-    if let Err(why) = shown::document(&resolved.path) {
-        return Err(Unshown::NoDocument(format!("{}: {why}", resolved.shown)));
-    }
-    Ok((resolved.path, resolved.shown))
+    let file = shown::open_document(&resolved.path)
+        .map_err(|why| Unshown::NoDocument(format!("{}: {why}", resolved.shown)))?;
+    Ok((resolved.path, resolved.shown, file))
+}
+
+/// The device and inode of an opened file, which tell it from another at the same path.
+fn identity_of(file: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = file.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
 }
 
 fn file(place: &Place, named: &str) -> Result<Link, String> {
     match of_place(place, named) {
-        Ok((real, shown)) => Ok(Link::File { real, shown }),
+        Ok((real, shown, file)) => Ok(Link::File {
+            real,
+            shown,
+            identity: identity_of(&file),
+        }),
         Err(Unshown::Outside(why)) => Err(refuse(format!(
             "{why}: show_link shows a file of your own workspace or checkout, where it really \
              leads once links and .. are followed"
@@ -160,9 +180,13 @@ pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             json!({"agent": grant.agent, "kind": "url", "target": url.as_str(),
                 "title": title, "host": host}),
         ),
-        Link::File { real, shown } => {
+        Link::File {
+            real,
+            shown,
+            identity,
+        } => {
             // What a machine serving it later tells the file shown from another at the same path.
-            let (dev, ino) = identity(real).unzip();
+            let (dev, ino) = identity.unzip();
             (
                 title.clone().unwrap_or_else(|| shown.clone()),
                 json!({"agent": grant.agent, "kind": "file", "target": real, "title": title,
@@ -214,10 +238,17 @@ fn written(text: &str) -> Vec<(String, String)> {
     found
 }
 
+/// The most pictures of one message that are checked: the others are said not shown, unread.
+pub const MOST_PICTURES: usize = 20;
+/// The most of a picture read to know what it is and its size in pixels: its header.
+const HEADER_BYTES: u64 = 256 * 1024;
+
 /// The data of the events that say the pictures of a message `agent` ended with `text`, said as
-/// it was recorded (`docs/tools.md`, "A picture in the message"): each one of its place that is a
-/// picture `agent.file` serves names the file, never its bytes; the others say why they are not
-/// shown. An address is never fetched.
+/// it was recorded (`docs/tools.md`, "A picture in the message"): each file of its place that is a
+/// picture `agent.file` serves is named once, with every source that leads to it, and never its
+/// bytes; the others say why they are not shown, and past [`MOST_PICTURES`] the rest are said in
+/// one event, unchecked. An address is never fetched. It reads files: run it off the async
+/// workers.
 pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
     let written = written(text);
     if written.is_empty() {
@@ -230,18 +261,37 @@ pub fn pictures(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
         .ok_or_else(|| "the session is gone".to_owned())
         .and_then(|agent| crate::mcp::grant_of(daemon, &agent))
         .map(|grant| grant.place);
-    written
-        .into_iter()
-        .map(|(src, alt)| {
-            let mut data = match &place {
-                Ok(place) => picture(place, &src),
-                Err(why) => json!({"refused": why}),
-            };
-            data["src"] = src.into();
-            data["alt"] = alt.into();
-            data
-        })
-        .collect()
+    let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
+    let mut said: Vec<Value> = Vec::new();
+    let mut beyond = Vec::new();
+    for (n, (src, alt)) in written.into_iter().enumerate() {
+        if n >= MOST_PICTURES {
+            beyond.push(src);
+            continue;
+        }
+        let mut data = match &place {
+            Ok(place) => picture(place, &src),
+            Err(why) => json!({"refused": why}),
+        };
+        // The same file written another way (`a.png`, `./a.png`) is one picture.
+        if let Some(id) = file_of(&data)
+            && let Some(same) = said.iter_mut().find(|other| file_of(other) == Some(id))
+        {
+            if let Some(sources) = same["sources"].as_array_mut() {
+                sources.push(src.into());
+            }
+            continue;
+        }
+        data["src"] = src.clone().into();
+        data["alt"] = alt.into();
+        data["sources"] = json!([src]);
+        said.push(data);
+    }
+    if let Some(first) = beyond.first() {
+        said.push(json!({"src": first, "alt": "", "sources": beyond,
+            "refused": format!("only the first {MOST_PICTURES} pictures of a message are shown")}));
+    }
+    said
 }
 
 /// A picture of the place named `src`: where it is, its size and its pixels, or why it is not
@@ -261,26 +311,26 @@ fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
              file of your place"
         ));
     }
-    let (real, shown) = of_place(place, src).map_err(|why| match why {
+    let (real, shown, file) = of_place(place, src).map_err(|why| match why {
         Unshown::Outside(why) | Unshown::NoDocument(why) => why,
     })?;
     let mime = media_type(&shown)
         .filter(|mime| mime.starts_with("image/"))
         .ok_or_else(|| format!("{shown} is no picture: a png, jpeg, gif or webp is shown"))?;
-    let file = shown::open_document(&real).map_err(|why| format!("{shown}: {why}"))?;
-    let size = file
+    let meta = file
         .metadata()
-        .map_err(|_| format!("{shown}: it cannot be read"))?
-        .len();
+        .map_err(|_| format!("{shown}: it cannot be read"))?;
+    let size = meta.len();
     if size > shown::PICTURE_BYTES {
         return Err(format!("{shown} is larger than 20 MiB"));
     }
-    let mut bytes = Vec::new();
-    file.take(shown::PICTURE_BYTES)
-        .read_to_end(&mut bytes)
+    // Its header says what it is and how large: the rest is read by the window that draws it.
+    let mut header = Vec::new();
+    file.take(HEADER_BYTES)
+        .read_to_end(&mut header)
         .map_err(|_| format!("{shown}: it cannot be read"))?;
-    let (width, height) = flottille_core::images::dimensions(mime, &bytes)
-        .filter(|_| flottille_core::images::is_picture(mime, &bytes))
+    let (width, height) = flottille_core::images::dimensions(mime, &header)
+        .filter(|_| flottille_core::images::is_picture(mime, &header))
         .ok_or_else(|| format!("{shown} is no picture its name says"))?;
     if width.max(height) > flottille_core::images::MAX_SIDE {
         return Err(format!(
@@ -288,7 +338,10 @@ fn picture_of(place: &Place, src: &str) -> Result<Value, String> {
             flottille_core::images::MAX_SIDE
         ));
     }
-    let (dev, ino) = identity(&real).unzip();
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.dev(), meta.ino())
+    };
     Ok(
         json!({"kind": "file", "target": real, "shown": shown, "dev": dev, "ino": ino,
         "size": size, "width": width, "height": height}),
@@ -374,13 +427,6 @@ fn wait_for(
     }
     *next = Some(start + std::time::Duration::from_secs_f64(bytes as f64 / RATE as f64));
     Some(start - now)
-}
-
-/// The device and inode of the file at `path`, which tell it from another file of the same path.
-fn identity(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
 }
 
 /// `agent.file`: a chunk of a picture or a video `agent` showed, named by the number of the event

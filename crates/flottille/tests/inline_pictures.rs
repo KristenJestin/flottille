@@ -131,18 +131,22 @@ fn a_picture_of_the_place_written_in_the_message_is_shown_inline() {
         !data.to_string().contains("iVBOR"),
         "the event names the file, never its bytes: {data}"
     );
-    // It comes right after the message it is in: the window puts it there.
+    // It is said before the turn's end, after the message it is in.
     let all = events(&user, &agent);
     let at = all
         .iter()
         .position(|e| e["name"] == "agent.picture_shown")
         .unwrap();
-    let before = all[..at]
+    let message = all
         .iter()
-        .rev()
-        .find(|e| e["name"] != "agent.usage")
+        .rposition(|e| e["name"] == "agent.message")
         .unwrap();
-    assert_eq!(before["name"], "agent.message", "{all:?}");
+    let ended = all
+        .iter()
+        .rposition(|e| e["name"] == "agent.turn_ended")
+        .unwrap();
+    assert!(message < at && at < ended, "{all:?}");
+    assert_eq!(data["sources"], json!(["shots/login.png"]));
 
     // Every window reads it with `agent.file`, named by the event, as a file `show_link` showed.
     let served = user
@@ -215,12 +219,13 @@ fn an_address_is_never_fetched() {
     let port = listener.local_addr().unwrap().port();
     let said = format!(
         "![a](http://127.0.0.1:{port}/shot.png)\n\n![b](https://example.org/shot.png)\n\n\
-         ![c](file:///etc/hostname)\n"
+         ![c](file:///etc/hostname)\n\n![d](data:image/png;base64,iVBORw0KGgo=)\n\n\
+         ![e](//127.0.0.1:{port}/shot.png)\n"
     );
     let (user, agent) = saying(&said, |_| {});
 
     let shown = pictures(&user, &agent);
-    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(shown.len(), 5, "{shown:?}");
     for event in &shown {
         let data = &event["data"];
         assert!(data["target"].is_null(), "{data}");
@@ -242,4 +247,58 @@ fn an_address_is_never_fetched() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn many_spellings_of_one_picture_give_one_event() {
+    let said = "![a](shot.png)\n\n![b](./shot.png)\n\n![c](pics/../shot.png)\n\n![d](other.png)\n";
+    let (user, agent) = saying(said, |folder| {
+        std::fs::write(folder.join("shot.png"), PNG).unwrap();
+        std::fs::write(folder.join("other.png"), PNG).unwrap();
+        std::fs::create_dir_all(folder.join("pics")).unwrap();
+    });
+
+    let shown = pictures(&user, &agent);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    let data = &shown[0]["data"];
+    assert_eq!(data["src"], "shot.png");
+    assert_eq!(data["alt"], "a");
+    assert_eq!(
+        data["sources"],
+        json!(["shot.png", "./shot.png", "pics/../shot.png"])
+    );
+    assert_eq!(shown[1]["data"]["src"], "other.png");
+}
+
+#[test]
+fn past_the_most_pictures_of_a_message_the_rest_are_refused_with_the_reason() {
+    let most = 20;
+    let said: String = (0..most + 3)
+        .map(|n| format!("![{n}](shot-{n}.png)\n\n"))
+        .collect();
+    let (user, agent) = saying(&said, |folder| {
+        for n in 0..most + 3 {
+            std::fs::write(folder.join(format!("shot-{n}.png")), PNG).unwrap();
+        }
+    });
+
+    let shown = pictures(&user, &agent);
+    assert_eq!(shown.len(), most + 1, "{shown:?}");
+    assert!(
+        shown[..most]
+            .iter()
+            .all(|e| e["data"]["target"].is_string())
+    );
+    let rest = &shown[most]["data"];
+    assert!(rest["target"].is_null(), "{rest}");
+    assert_eq!(
+        rest["sources"],
+        json!(["shot-20.png", "shot-21.png", "shot-22.png"])
+    );
+    assert!(
+        rest["refused"]
+            .as_str()
+            .is_some_and(|why| why.contains("only the first 20 pictures")),
+        "{rest}"
+    );
 }

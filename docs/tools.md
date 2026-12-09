@@ -2661,10 +2661,15 @@ agent writes Markdown, and the daemon checks it.
 - **When the message ends**, the daemon reads its pictures with the parser the window's Markdown
   view uses, each source once, and checks each one with the very checks of `show_link` on a file
   (above: inside the place where it really leads, no link followed out of it, a regular file, no
-  execute bit, no extension a desktop runs), then as a picture: a `.png`, `.jpg`, `.jpeg`, `.gif`
-  or `.webp` whose first bytes say so, at most 20 MiB, at most 2,000 pixels on a side by its
-  header. Each one is said in an `agent.picture_shown` event right after the message
-  (`docs/events.md`): the file shown, never its bytes, or why it is not shown.
+  execute bit, no extension a desktop runs, checked on the file opened), then as a picture: a
+  `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` whose first bytes say so, at most 20 MiB, at most
+  2,000 pixels on a side by its header (only its first 256 KiB are read). The checks run on a
+  blocking thread, never on the one that reads the agent, and at most 20 pictures of a message
+  are checked: the rest are said in one event, not shown (`only the first 20 pictures of a
+  message are shown`). A file written several ways (`a.png`, `./a.png`) is one picture, said
+  once with every source that leads to it. Each one is said in an `agent.picture_shown` event
+  after the message and before the turn's end (`docs/events.md`): the file shown, never its
+  bytes, or why it is not shown.
 - **No address is ever fetched**: a source with a scheme (`https://…`, `file:`, `data:`) or
   starting with `//` is refused (`… is an address, and an address is never fetched: a picture of
   the message is a file of your place`).
@@ -2678,8 +2683,12 @@ agent writes Markdown, and the daemon checks it.
   placeholder of its size stands in its place while it is checked and read, and fades into the
   picture as its height moves to the picture's own (`awaiting`, over `PANEL`); its border fades to
   the accent on hover (`HOVER`). A click opens it in the picture viewer. A picture that is not
-  shown is a quiet dashed line in its place, `Picture not shown: <why>`, faded in the same way. A
-  picture inside a sentence is not drawn, as before.
+  shown is a quiet dashed line in its place, `Picture not shown: <why>`, faded in the same way;
+  while the turn runs, one the daemon has not said yet keeps its placeholder. The same picture
+  written twice is two frames, each with its own motion. A picture inside a sentence is not
+  drawn, as before. Only a piece of a reply that writes `![` is given the parser of pictures
+  (the view parses a piece again, whole, when its parsers change), and copying a picture gives
+  back the Markdown it was written with.
 - A picture block the agent's CLI sends over ACP stays out, dropped as before: the agent shows a
   picture by writing its path.
 

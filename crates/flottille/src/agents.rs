@@ -1783,6 +1783,7 @@ async fn process(
         speech: Speech::new(Secrets::new(&env, &[])),
         env,
         started_at: Mutex::new(None),
+        checks: Mutex::new(Vec::new()),
     });
     let events = recorder.clone();
     let server = acp::Server {
@@ -2342,6 +2343,8 @@ struct Recorder {
     speech: Speech,
     /// When the turn under way started.
     started_at: Mutex<Option<u64>>,
+    /// The checks of the pictures of its messages still running.
+    checks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// Events of the session that say nothing of the conversation: they may come between two pieces
@@ -2377,8 +2380,6 @@ struct Saying {
 
 /// Where `Speech` records an event: its name, its data and whether it is activity.
 type Record<'a> = &'a mut dyn FnMut(&str, Value, bool);
-/// What is told the text of a message that ended, as it was recorded.
-type Ended<'a> = &'a mut dyn FnMut(String);
 
 impl Speech {
     fn new(secrets: Secrets) -> Self {
@@ -2395,17 +2396,17 @@ impl Speech {
     }
 
     /// A piece of the `name` text. What of it is settled is recorded, masked, and the rest held
-    /// back until the next piece or its end; a piece of another text ends the one being streamed,
-    /// and `ended` is given the message it ended, as it was recorded, before the piece is.
-    fn say(&self, name: &'static str, data: &Value, record: Record, ended: Ended) {
+    /// back until the next piece or its end; a piece of another text ends the one being streamed:
+    /// the message it ended, as it was recorded.
+    fn say(&self, name: &'static str, data: &Value, record: Record) -> Option<String> {
         let mut saying = self.saying();
         let id = data["message_id"].as_str().map(str::to_owned);
+        let mut ended = None;
         if saying
             .as_ref()
             .is_some_and(|said| said.name != name || said.id != id)
-            && let Some(text) = self.end(saying.take(), record)
         {
-            ended(text);
+            ended = self.end(saying.take(), record);
         }
         let said = saying.get_or_insert(Saying {
             name,
@@ -2422,6 +2423,7 @@ impl Speech {
             .collect();
         let recorded = self.record_said(name, said.id.as_deref(), &settled, record);
         said.recorded.push_str(&recorded);
+        ended
     }
 
     /// Keeps a bookkeeping event after the text being streamed, which stays one; gives it back
@@ -2567,14 +2569,28 @@ impl Recorder {
         self.pictures(ended);
     }
 
-    /// The pictures written in the message the agent ended, said after it, each once it is
-    /// checked (`crate::show::pictures`).
+    /// The pictures written in the message the agent ended are checked on a blocking thread,
+    /// never on the worker that reads the agent nor under the lock of its speech, and said once
+    /// checked (`crate::show::pictures`); the turn's end waits for them (`settle`).
     fn pictures(&self, ended: Option<String>) {
-        let Some(text) = ended else {
+        let Some(text) = ended.filter(|text| text.contains("![")) else {
             return;
         };
-        for data in crate::show::pictures(&self.daemon, &self.agent, &text) {
-            self.record(crate::show::PICTURE_SHOWN, data, false);
+        let (daemon, agent) = (self.daemon.clone(), self.agent.clone());
+        let check = move || {
+            for mut data in crate::show::pictures(&daemon, &agent, &text) {
+                data["agent"] = agent.as_str().into();
+                daemon.say(&agent, crate::show::PICTURE_SHOWN, data, false);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => self
+                .checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(runtime.spawn_blocking(check)),
+            // A session dropped outside the runtime has no worker to spare.
+            Err(_) => check(),
         }
     }
 }
@@ -2602,12 +2618,12 @@ impl acp::Events for Recorder {
             }
         }
         if let Some(&streamed) = STREAMED.iter().find(|&&streamed| streamed == name) {
-            self.speech.say(
-                streamed,
-                &data,
-                &mut |name, data, activity| self.record(name, data, activity),
-                &mut |text| self.pictures(Some(text)),
-            );
+            let ended = self
+                .speech
+                .say(streamed, &data, &mut |name, data, activity| {
+                    self.record(name, data, activity)
+                });
+            self.pictures(ended);
             return;
         }
         let mut data = mask(data, &self.env);
@@ -2833,6 +2849,11 @@ impl acp::Events for Recorder {
         );
     }
 
+    fn settle(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.said();
+        std::mem::take(&mut *self.checks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>) {
         self.said();
         self.record_usage(stop_reason, used);
@@ -3023,7 +3044,6 @@ mod tests {
                 "agent.message",
                 &piece("plain words that settle at once and more "),
                 &mut |_, _, _| panic!("the store is gone"),
-                &mut |_| {},
             );
         }));
         assert!(panicked.is_err() && speech.saying.is_poisoned());
@@ -3032,17 +3052,11 @@ mod tests {
         let mut record = |_: &str, data: Value, _| {
             recorded.push_str(data["text"].as_str().unwrap());
         };
-        speech.say(
-            "agent.message",
-            &piece("the token is s3cr3t-"),
-            &mut record,
-            &mut |_| {},
-        );
+        speech.say("agent.message", &piece("the token is s3cr3t-"), &mut record);
         speech.say(
             "agent.message",
             &piece("token-value, keep it quiet"),
             &mut record,
-            &mut |_| {},
         );
         speech.said(&mut record);
 
