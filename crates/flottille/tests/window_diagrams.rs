@@ -522,3 +522,36 @@ fn a_text_outside_the_conversation_draws_no_diagram(cx: &mut TestAppContext) {
     assert!(!present(cx, block(REPLY, "title")), "no diagram is drawn");
     assert_eq!(cx.update(|_, cx| Diagrams::renders(cx)), 0);
 }
+
+#[gpui_kit::test]
+fn a_deeply_nested_diagram_stays_its_source_and_the_window_lives_on(cx: &mut TestAppContext) {
+    // Three hundred nested subgraphs on one line: within the window's limits, past merman's depth.
+    let mut nested = String::from("flowchart LR\n");
+    for n in 0..300 {
+        nested.push_str(&format!("subgraph S{n};"));
+    }
+    nested.push_str("A --> B;");
+    nested.push_str(&"end;".repeat(300));
+    let reply =
+        format!("Deep:\n\n```mermaid\n{nested}\n```\n\nThen:\n\n```mermaid\n{SOURCE}\n```\n");
+    let (_user, shell, cx) = answered(&reply, cx);
+    let deep = |part: &str| block(&reply, part);
+    // The reply is longer than a Markdown piece: the second begins at `Then:`, and a block's id
+    // counts from the start of its piece.
+    assert!(reply.len() > 4096);
+    let next_at = reply.rfind("```mermaid").unwrap() - reply.find("Then:").unwrap();
+    let next = |part: &str| format!("diagram-{next_at}-{part}");
+
+    until(&shell, cx, "the reason shows", |cx| {
+        present(cx, deep("reason"))
+    });
+    let reason = label(cx, &deep("reason")).unwrap();
+    assert!(
+        reason.contains("nesting_depth"),
+        "merman's own reason: {reason}"
+    );
+    assert!(present(cx, deep("source")), "it stays its source");
+    until(&shell, cx, "the next diagram is drawn", |cx| {
+        present(cx, next("drawing"))
+    });
+}
