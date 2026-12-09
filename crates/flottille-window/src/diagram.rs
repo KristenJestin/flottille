@@ -546,7 +546,9 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             path
         };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        // The test binary, as the harness started it: its path is the first argument.
+        let binary = std::env::args_os().next().expect("the test binary's path");
+        let status = std::process::Command::new(binary)
             .args([
                 "--exact",
                 "diagram::tests::nothing_is_written_outside_the_temporary_folders",
