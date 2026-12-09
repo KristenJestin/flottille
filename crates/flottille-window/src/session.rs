@@ -5394,9 +5394,7 @@ impl ConversationView {
         self.pictures.view_with(&page.viewer);
         // Once the turn ended, a picture never said is not awaited any more.
         if self.pictures.wait(self.model.writing()) {
-            for row in &self.rows {
-                row.update(cx, |row, cx| row.pictures_awaited(cx));
-            }
+            self.rows_writing("![", cx);
         }
         let (said, to_read) = self.pictures.said(self.model.pictures());
         for src in &said {
@@ -5429,10 +5427,18 @@ impl ConversationView {
 
     /// The rows whose reply writes the picture `src` are drawn again.
     fn picture_changed(&mut self, src: &str, cx: &mut Context<Self>) {
-        for row in &self.rows {
-            row.update(cx, |row, cx| row.picture_changed(src, cx));
-        }
+        self.rows_writing(src, cx);
         cx.notify();
+    }
+
+    /// The rows whose reply holds `written` draw their pictures again. Each row is read first:
+    /// an update counts as a change and builds the row again even when it notifies nothing.
+    fn rows_writing(&self, written: &str, cx: &mut Context<Self>) {
+        for row in &self.rows {
+            if row.read(cx).writes(written) {
+                row.update(cx, |row, cx| row.pictures_changed(cx));
+            }
+        }
     }
 
     /// How many pictures written in its replies are read.
@@ -6752,21 +6758,13 @@ impl Row {
         cx.notify();
     }
 
-    /// Whether a picture not said yet is awaited changed: a reply that writes one draws it again.
-    fn pictures_awaited(&mut self, cx: &mut Context<Self>) {
-        if matches!(&*self.block, Block::Text { text } if text.contains("![")) {
-            for piece in &self.markdown {
-                piece.update(cx, |_, cx| cx.notify());
-            }
-            cx.notify();
-        }
+    /// Whether it shows a reply of the agent whose text holds `written`.
+    fn writes(&self, written: &str) -> bool {
+        matches!(&*self.block, Block::Text { text } if text.contains(written))
     }
 
-    /// The picture `src` was said or read: the reply that writes it draws it again.
-    fn picture_changed(&mut self, src: &str, cx: &mut Context<Self>) {
-        if !matches!(&*self.block, Block::Text { text } if text.contains(src)) {
-            return;
-        }
+    /// A picture it writes was said, read or no longer awaited: its pieces draw it again.
+    fn pictures_changed(&mut self, cx: &mut Context<Self>) {
         for piece in &self.markdown {
             piece.update(cx, |_, cx| cx.notify());
         }
