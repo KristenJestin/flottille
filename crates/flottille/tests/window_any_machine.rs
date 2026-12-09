@@ -469,8 +469,14 @@ fn the_bell_s_do_not_disturb_is_the_machine_shown_s(cx: &mut TestAppContext) {
         bell(&shell, cx) == Some(false)
     });
 
-    settings(&shell, "notifications", cx);
-    settings_of(&shell, "server", cx);
+    // The server's page of the project: the machine shown, Settings closed (it is a modal whose
+    // machine is its own).
+    shell.update_in(cx, |shell, window, cx| {
+        shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
+    });
+    until(&shell, cx, "the server's page of app is shown", |cx| {
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
+    });
     until(&shell, cx, "the bell says the server's", |cx| {
         bell(&shell, cx) == Some(true)
     });
@@ -504,7 +510,9 @@ fn the_bell_s_do_not_disturb_is_the_machine_shown_s(cx: &mut TestAppContext) {
         !shell.read_with(cx, |s, _| s.bell_open()),
         "the panel is closed"
     );
-    settings_of(&shell, "here", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.choose_machine_for(None, "app", window, cx)
+    });
     until(&shell, cx, "the bell says this machine's again", |cx| {
         bell(&shell, cx) == Some(false)
     });
