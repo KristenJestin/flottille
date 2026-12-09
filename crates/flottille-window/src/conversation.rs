@@ -267,6 +267,82 @@ pub struct ConnectionReview {
     pub open: bool,
 }
 
+/// A picture an agent wrote in its message as `![alt](src)`, as the daemon said it
+/// (`agent.picture_shown`): the file the machine of the session serves with `agent.file`, or why
+/// it is not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPicture {
+    /// Its source, as the message wrote it.
+    pub src: String,
+    pub alt: String,
+    pub shown: Result<PictureFile, String>,
+}
+
+/// A picture of the place the daemon checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureFile {
+    /// What names it to the machine that serves it; `whence` is its path in the place.
+    pub link: ShownLink,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ShownPicture {
+    /// The picture an event says, once for each source the message wrote it with.
+    pub fn of(event: &Event) -> Vec<ShownPicture> {
+        let Some(picture) = Self::one(event) else {
+            return Vec::new();
+        };
+        let sources: Vec<String> = event.data["sources"]
+            .as_array()
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|src| src.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .filter(|sources: &Vec<String>| !sources.is_empty())
+            .unwrap_or_else(|| vec![picture.src.clone()]);
+        sources
+            .into_iter()
+            .map(|src| ShownPicture {
+                src,
+                ..picture.clone()
+            })
+            .collect()
+    }
+
+    fn one(event: &Event) -> Option<ShownPicture> {
+        let data = &event.data;
+        let text = |field: &str| data[field].as_str().map(str::to_owned);
+        let shown = match (text("target"), text("refused")) {
+            (Some(target), None) => {
+                let number = |field: &str| data[field].as_u64();
+                Ok(PictureFile {
+                    link: ShownLink {
+                        title: text("alt").filter(|alt| !alt.is_empty()),
+                        whence: text("shown")?,
+                        target,
+                        agent: text("agent")?,
+                        seq: event.seq,
+                    },
+                    size: number("size")?,
+                    width: u32::try_from(number("width")?).ok()?,
+                    height: u32::try_from(number("height")?).ok()?,
+                })
+            }
+            (_, Some(why)) => Err(why),
+            (None, None) => return None,
+        };
+        Some(ShownPicture {
+            src: text("src")?,
+            alt: text("alt").unwrap_or_default(),
+            shown,
+        })
+    }
+}
+
 /// A link an agent handed the user: one line of a card of links. `whence` is the address's host,
 /// or the file's path in the place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -738,6 +814,9 @@ pub struct Conversation {
     found: Found,
     /// How many rows the fold looked at to find one, for the cost of a fold.
     walked: Walked,
+    /// The pictures written in its messages, by their source as written, as the daemon said them
+    /// last (`agent.picture_shown`).
+    pictures: HashMap<String, ShownPicture>,
 }
 
 /// The rows an event may name, by what it names them with: each holds what a walk through the
@@ -843,6 +922,7 @@ impl Conversation {
             writing: false,
             found: Found::default(),
             walked: Walked::default(),
+            pictures: HashMap::new(),
         }
     }
 
@@ -855,6 +935,11 @@ impl Conversation {
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The pictures written in its messages that the daemon said, by their source.
+    pub fn pictures(&self) -> &HashMap<String, ShownPicture> {
+        &self.pictures
     }
 
     /// When the block at this index came, in milliseconds since the epoch.
@@ -889,6 +974,11 @@ impl Conversation {
 
     pub fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// A message came and its turn has not ended: what it showed may still be said.
+    pub fn writing(&self) -> bool {
+        self.writing
     }
 
     /// The row of the reply the agent is still writing: the last one, when it is text the next
@@ -1259,6 +1349,21 @@ impl Conversation {
                     }
                     None => Vec::new(),
                 }
+            }
+            "agent.picture_shown" => {
+                let mut changes = Vec::new();
+                for picture in ShownPicture::of(event) {
+                    // Its message is the last reply that names it: drawn again, with it.
+                    let at = self.blocks.iter().rposition(|block| {
+                        self.walked.step();
+                        matches!(block, Block::Text { text } if text.contains(&picture.src))
+                    });
+                    if let Some(at) = at.filter(|at| !changes.contains(&Change::Changed(*at))) {
+                        changes.push(Change::Changed(at));
+                    }
+                    self.pictures.insert(picture.src.clone(), picture);
+                }
+                changes
             }
             "agent.link_shown" => {
                 let Some(shown) = crate::model::LinkShown::of(event) else {
@@ -2444,6 +2549,41 @@ mod tests {
             name: name.into(),
             data,
         }
+    }
+
+    #[test]
+    fn a_picture_the_daemon_said_is_kept_by_its_source_and_its_reply_is_drawn_again() {
+        let mut c = Conversation::new("lead".into(), None);
+        c.apply(&event(
+            1,
+            "agent.message",
+            json!({"text": "Here:\n\n![A shot](shot.png)"}),
+        ));
+        let shown = json!({"agent": "a1", "src": "shot.png", "alt": "A shot", "kind": "file",
+            "target": "/work/app/shot.png", "shown": "shot.png", "size": 70, "width": 1,
+            "height": 1});
+        assert_eq!(
+            c.apply(&event(2, "agent.picture_shown", shown)),
+            [Change::Changed(0)]
+        );
+        let refused = json!({"agent": "a1", "src": "https://example.org/x.png", "alt": "",
+            "sources": ["https://example.org/x.png", "//example.org/x.png"],
+            "refused": "an address is never fetched"});
+        assert_eq!(c.apply(&event(3, "agent.picture_shown", refused)), []);
+
+        let picture = &c.pictures()["shot.png"];
+        assert_eq!(picture.alt, "A shot");
+        let file = picture.shown.as_ref().unwrap();
+        assert_eq!((file.link.seq, file.link.whence.as_str()), (2, "shot.png"));
+        assert_eq!((file.size, file.width, file.height), (70, 1, 1));
+        for src in ["https://example.org/x.png", "//example.org/x.png"] {
+            assert_eq!(
+                c.pictures()[src].shown,
+                Err("an address is never fetched".to_owned()),
+                "each source the event names"
+            );
+        }
+        assert_eq!(c.blocks().len(), 1, "a picture makes no row of its own");
     }
 
     #[test]

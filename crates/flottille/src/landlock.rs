@@ -592,8 +592,8 @@ mod tests {
 
     #[test]
     fn a_display_folder_made_again_is_out_of_reach_of_a_browser_confined_before() {
-        // Landlock's rules hold the folder's inode, not its path: agent-browser's daemon, which
-        // outlives its server, cannot reach the socket in a folder made again at the same path.
+        // Landlock's rules hold the folder's inode, not its path: a browser confined before
+        // cannot reach the socket in a folder made again at the same path.
         use std::os::unix::process::CommandExt;
         if abi() < 9 {
             eprintln!(

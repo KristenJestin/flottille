@@ -12,8 +12,8 @@
 //! The user and the agent are on an equal footing: Show and Hide start the browser again in that
 //! mode, as the agent's own `headed` does, and nothing refuses the agent's calls meanwhile. The
 //! state lives in the card's word and the view's header and footer, never in a block that moves
-//! the picture. Only the server's own browser has them: a session the agent opened of its own is
-//! another browser, whose mode the server neither knows nor switches.
+//! the picture. Each browser of a connection, its first and each session an agent named, has its
+//! own card, its own state and its own Show/Hide, which switches that browser alone.
 //!
 //! A child of the session that runs on another machine drives its browsers there: their cards are
 //! read there and listed here, and their Show and Hide go there (`via`), as one of this machine's.
@@ -50,7 +50,8 @@ const VIEW_HEIGHT: f32 = 440.;
 pub struct BrowserCard {
     /// The connection it is of.
     pub name: String,
-    /// The session of agent-browser's it is (`default`: the server's own).
+    /// The browser of the connection it is (`default`: its first, else a session an agent
+    /// named), sent with its Show/Hide.
     pub session: String,
     pub title: String,
     pub url: String,

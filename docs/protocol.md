@@ -376,7 +376,6 @@ No parameters. The result:
     "landlock_abi": 6,
     "private_mounts": true,
     "ssh_lent": true,
-    "browser_network": true,
     "warnings": []
   }
 }
@@ -391,9 +390,7 @@ that failed (`docs/agents.md`).
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
-reads could be written by a confined command, the reason then among the warnings), whether a
-connection's browser can run in a network of its own (`browser_network`, `docs/vault.md`, "The
-browser's network"), and a sentence
+reads could be written by a confined command, the reason then among the warnings), and a sentence
 for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
@@ -1140,9 +1137,10 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.browsers {tree?}` lists the browsers the agents drive that are open (#1691,
   `docs/extensions.md`, "The browser in the window"), those of the session of the root `tree` alone
   when it is given: `{"browsers": [{name, session, title, url, shown, picture, width, height,
-  changed_at, why, lost, agents, roots}]}`, one per session of agent-browser's open in a
-  connection's browser (`session` `default` for the server's own). `picture` is a small JPEG in
-  base64 the daemon took through the server (`null` until one is, and for a session of its own),
+  changed_at, why, lost, agents, roots}]}`, one per browser of a connection that is open (`session`
+  `default` for its first, else the session an agent named, `docs/extensions.md`, "Several
+  browsers"). `picture` is a small JPEG in base64 the daemon took
+  through the server (`null` until one is),
   `why` what it followed (`after click`), `lost` what the last switch between shown and headless
   did not carry across. Each root's line of `agent.list` says how many are open for its session
   (`browsers`), those its children drive on other machines included, as their ghosts' lines say
@@ -1150,15 +1148,18 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   changes, this machine says `connection.browser {agent, open, listed: true, roots, agents}` for
   the root, as for a browser of its own, `agent` the child that drives it. A machine of before serves no ghost of a child: its
   browsers are not counted on the root's row.
-- `connection.show_browser {name, shown}` shows the browser of the connection on the screen of
+- `connection.show_browser {name, session?, shown}` shows a browser of the connection (`session`,
+  its first when left out) on the screen of
   the machine it runs on (`shown: true`) or hides it: it is started again in that mode, as the
   agent's `headed` does, this visit's session cookies and storage carried across by the daemon
-  alone and the page it was on opened again; its agents are told. The server's own browser alone:
-  a session of its own is not switched. `refused` when the connection has no browser open, when
+  alone and the page it was on opened again; its agents are told. That browser alone: the
+  connection's others stay as they are. `refused` when the connection has no browser open, when
   its browser was closed meanwhile (it is ended, nothing started) or cannot be told to run
   (nothing changed), when it cannot be shown there (no display: the browser runs on as it was), or
-  when the switch closed it and could not start it again (said closed). Answers `{name, shown}`.
-- `connection.refresh_browser {name}` has the daemon look at the connection's browser again (its
+  when the switch closed it and could not start it again (said closed), and when `session` is no
+  session's name. Answers `{name, session, shown}`.
+- `connection.refresh_browser {name, session?}` has the daemon look at a browser of the
+  connection again (`session`, its first when left out: its
   title, its address, its picture) while its server runs and no call holds it, as the window does
   every 2 seconds while a browser's view is open; it answers at once, and the card's change comes
   as `connection.browser`.
@@ -2626,7 +2627,8 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 #### `agent.file`
 
 `{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`), named by `shown`, the number of the `agent.link_shown` event that showed it,
+(`web` `show_link`, or a picture written in its message), named by `shown`, the number of the
+`agent.link_shown` or `agent.picture_shown` event that showed it,
 never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
 `data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
 link's frame) of the file from `offset` (0 by
