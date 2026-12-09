@@ -93,6 +93,7 @@ fn every_value() -> Value {
         "review.verifier_model": r#"{"provider":"claude","model":"fake-small"}"#,
         "sessions.end_inactive_days": "30",
         "sessions.resume_at_reset": "true",
+        "sessions.remind_unanswered_minutes": "10",
         "workspaces_folder": TEMPLATE,
         "update.check": "never",
         "connections": serde_json::to_string(&json!([
@@ -144,7 +145,7 @@ fn reads_every_value(machine: &Machine) -> bool {
         && setting(machine, "standards_model")["model"] == "fake-small"
         && setting(machine, "security_model")["model"] == "fake-large"
         && setting(machine, "verifier_model")["model"] == "fake-small"
-        && sessions == json!({"days": 30, "resume": true})
+        && sessions == json!({"days": 30, "resume": true, "remind": 10})
         && folder["place"] == "own"
         && folder["path"] == TEMPLATE
         && update["check"] == "never"
@@ -244,8 +245,13 @@ fn an_override_wins_on_its_machine_only() {
         "extension.set",
         json!({"name": "review", "settings": {"spec_model": {"provider": "claude", "model": "fake-small"}}}),
     );
-    // Off, said: a choice of its own, which all machines' "true" does not undo.
-    call(&server, "sessions.set", json!({"resume": false}));
+    // Off, said: a choice of its own, which all machines' "true" does not undo; and a reminder's
+    // delay of its own.
+    call(
+        &server,
+        "sessions.set",
+        json!({"resume": false, "remind": 5}),
+    );
     call(&server, "workspaces_folder.set", json!({"place": "beside"}));
     call(&server, "update.set", json!({"check": "automatically"}));
 
@@ -261,7 +267,7 @@ fn an_override_wins_on_its_machine_only() {
     assert_eq!(setting(&server, "bugs_model")["model"], "fake-large");
     assert_eq!(
         call(&server, "sessions.show", json!({})),
-        json!({"days": 30, "resume": false})
+        json!({"days": 30, "resume": false, "remind": 5})
     );
     assert_eq!(
         call(&server, "workspaces_folder.show", json!({}))["place"],
@@ -278,6 +284,7 @@ fn an_override_wins_on_its_machine_only() {
         "compactor",
         "review.spec_model",
         "sessions.resume_at_reset",
+        "sessions.remind_unanswered_minutes",
         "workspaces_folder",
         "update.check",
     ] {
@@ -313,7 +320,11 @@ fn use_all_machines_value_restores_it() {
         "extension.set",
         json!({"name": "review", "settings": {"spec_model": {"provider": "claude", "model": "fake-small"}}}),
     );
-    call(&server, "sessions.set", json!({"days": 3, "resume": false}));
+    call(
+        &server,
+        "sessions.set",
+        json!({"days": 3, "resume": false, "remind": "off"}),
+    );
     call(&server, "workspaces_folder.set", json!({"place": "beside"}));
     call(&server, "update.set", json!({"check": "automatically"}));
     // A connection of all machines edited here is this machine's own.
@@ -893,7 +904,7 @@ fn turning_remote_off_leaves_a_machine_its_own_settings() {
 
     assert_eq!(
         call(&server, "sessions.show", json!({})),
-        json!({"days": "off", "resume": false})
+        json!({"days": "off", "resume": false, "remind": 3})
     );
     assert!(shared(&server)["all"].is_null(), "{}", shared(&server));
 }

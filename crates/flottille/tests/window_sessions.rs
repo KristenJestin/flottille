@@ -181,3 +181,64 @@ fn the_setting_chosen_from_elsewhere_is_followed_by_the_page(cx: &mut TestAppCon
         "the field unfolded"
     );
 }
+
+/// The height the reminder's minutes take once a frame is drawn; `None` when not drawn at all.
+fn remind_height(cx: &mut VisualTestContext) -> Option<f32> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let field = window.try_find("sessions-remind-block")?;
+        Some(f32::from(field.bounds().size.height))
+    })
+}
+
+#[gpui_kit::test]
+fn reminders_of_what_is_unanswered_are_on_by_default_and_their_delay_is_chosen_in_settings(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    let (shell, cx) = window(&user, cx);
+    let page = open_sessions(&shell, cx);
+
+    assert_eq!(page.read_with(cx, |p, _| p.remind_said()), Some(Some(3)));
+    let open = remind_height(cx).expect("on: the minutes are drawn");
+    assert!(open > 0.);
+
+    // The delay is chosen in the field.
+    click("sessions-remind-minutes", cx);
+    settle(cx);
+    click("sessions-remind-minutes-10", cx);
+    until(&shell, cx, "the daemon says 10", |cx| {
+        page.read_with(cx, |p, _| p.remind_said() == Some(Some(10)))
+    });
+    assert_eq!(user.call("sessions.show", json!({})).unwrap()["remind"], 10);
+    settle(cx);
+
+    // Off: the minutes fold away, still drawn part way, gone once the fold ended.
+    click("sessions-remind-switch", cx);
+    run_for(Duration::from_millis(60), cx);
+    let leaving = remind_height(cx).expect("still drawn, leaving");
+    assert!(leaving > 0. && leaving < open, "it shrinks: {leaving}");
+    until(&shell, cx, "the daemon says off", |cx| {
+        page.read_with(cx, |p, _| p.remind_said() == Some(None))
+    });
+    run_for(Duration::from_millis(600), cx);
+    assert_eq!(remind_height(cx), None, "gone once the fold ended");
+    assert_eq!(
+        user.call("sessions.show", json!({})).unwrap()["remind"],
+        "off"
+    );
+    settle(cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+    // On again: 3 minutes, the field unfolds into place.
+    click("sessions-remind-switch", cx);
+    let first = remind_height(cx).expect("drawn from the first frame");
+    run_for(Duration::from_millis(60), cx);
+    let part_way = remind_height(cx).unwrap();
+    assert!(first < part_way, "it unfolds: {first} then {part_way}");
+    until(&shell, cx, "the daemon says 3", |cx| {
+        page.read_with(cx, |p, _| p.remind_said() == Some(Some(3)))
+    });
+    settle(cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
