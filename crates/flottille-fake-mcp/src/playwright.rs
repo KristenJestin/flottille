@@ -35,8 +35,10 @@
 //! snapshot's file written and linked).
 //!
 //! The script plays a version that changed what Flottille relies on: `socket_dir` binds the
-//! browser's socket in that folder, and `snapshot_link: "plain"` says a snapshot's file on a line
-//! of text rather than as a link of its own line.
+//! browser's socket in that folder, `extra_socket` binds a second one at that path,
+//! `output_elsewhere` writes its snapshots and screenshots in that folder, and
+//! `snapshot_link: "plain"` says a snapshot's file on a line of text rather than as a link of its
+//! own line.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -115,6 +117,9 @@ impl Playwright {
             return Some(text(answer["text"].as_str().unwrap_or("Browser closed")));
         }
         self.plain_snapshot = script["snapshot_link"] == "plain";
+        if let Some(elsewhere) = script["output_elsewhere"].as_str() {
+            self.output = Some(PathBuf::from(elsewhere));
+        }
         self.launched(script);
         let mut held = self.held();
         if let Some(visit) = answer["visit"].as_str() {
@@ -352,6 +357,12 @@ impl Playwright {
         let socket = socket_folder.join(format!("browser-{:x}.sock", now_ms() & 0xffffff));
         if let Ok(listener) = std::os::unix::net::UnixListener::bind(&socket) {
             std::thread::spawn(move || for _ in listener.incoming() {});
+        }
+        if let Some(extra) = script["extra_socket"].as_str() {
+            let _ = std::fs::remove_file(extra);
+            if let Ok(listener) = std::os::unix::net::UnixListener::bind(extra) {
+                std::thread::spawn(move || for _ in listener.incoming() {});
+            }
         }
         let state = folder.join("browser.json");
         let shown = !self.headless
