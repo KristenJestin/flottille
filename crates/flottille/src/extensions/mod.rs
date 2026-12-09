@@ -237,7 +237,9 @@ pub struct Dynamic {
     pub definition: fn(&str) -> Option<&'static Definition>,
     /// The gate's verdict on a call of one of its tools.
     pub classify: fn(&Daemon, &Grant, &str, &Value) -> Verdict,
-    pub call: fn(&Arc<Daemon>, &Grant, &str, Value) -> Called,
+    /// Its call, with the reasons of the ask that let it through (the user's approval, or Full),
+    /// none when the gate let it through at once.
+    pub call: fn(&Arc<Daemon>, &Grant, &str, Value, &[String]) -> Called,
     /// What the judge reads of a call besides its arguments, in a block of its own, or nothing.
     pub described: fn(&Daemon, &str, &Value) -> Option<String>,
 }
@@ -1163,10 +1165,16 @@ fn verdict(
 }
 
 /// Performs a call of a tool an extension gives, once the gate let it through.
-pub async fn perform(daemon: &Arc<Daemon>, grant: &Grant, name: &str, args: Value) -> Outcome {
+pub async fn perform(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    name: &str,
+    args: Value,
+    allowed: &[String],
+) -> Outcome {
     match (tool(name), dynamic_of(name)) {
         (Some(tool), _) => (tool.call)(daemon, grant, args).await,
-        (None, Some(dynamic)) => (dynamic.call)(daemon, grant, name, args).await,
+        (None, Some(dynamic)) => (dynamic.call)(daemon, grant, name, args, allowed).await,
         (None, None) => Outcome::Failed(format!("{name} is not served")),
     }
 }

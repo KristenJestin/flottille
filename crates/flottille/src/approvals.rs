@@ -610,6 +610,7 @@ async fn performed(
         request.arguments.clone(),
         number,
         class,
+        &request.reasons,
         &first,
         discarding,
     ))

@@ -1811,16 +1811,10 @@ fn upload_verdict(
         Ok(uploads) => uploads,
         Err(why) => return Some(Verdict::Deny(format!("refused: {why}"))),
     };
-    let page = daemon
-        .extensions
-        .connections
-        .views
-        .card(name, &session)
-        .map(|card| card.url)
-        .filter(|url| !url.is_empty());
+    let page = page_of(daemon, name, &session);
     let reasons: Vec<String> = uploads
         .iter()
-        .filter_map(|upload| upload.asks(&grant.place, page.as_deref()))
+        .filter_map(|upload| upload.asks(page.as_deref()))
         .collect();
     match reasons.is_empty() {
         true if setting == "asked" => None,
@@ -1832,6 +1826,18 @@ fn upload_verdict(
             kind: approval::Kind::Call,
         })),
     }
+}
+
+/// The address of the page open in the browser `session` of the connection `name`, as its card
+/// last saw it: what an upload's request names.
+pub(super) fn page_of(daemon: &Daemon, name: &str, session: &str) -> Option<String> {
+    daemon
+        .extensions
+        .connections
+        .views
+        .card(name, session)
+        .map(|card| card.url)
+        .filter(|url| !url.is_empty())
 }
 
 /// What a call is, against the pin: `None` for `help`, the action's setting otherwise, or why it
@@ -1990,8 +1996,15 @@ fn framed(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> super::Called {
+fn tool_call(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: Value,
+    allowed: &[String],
+) -> super::Called {
     let (daemon, grant, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
+    let allowed = allowed.to_vec();
     Box::pin(async move {
         let name = tool.strip_prefix(PREFIX).unwrap_or(&tool).to_owned();
         let called = match called(&tool, &args) {
@@ -2010,7 +2023,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> su
         if adapter.is_some_and(|adapter| adapter.own(&called.action).is_some()) {
             return adapters::perform(&daemon, &grant, &declaration, arguments).await;
         }
-        client::call(&daemon, &grant, &name, &called.action, arguments).await
+        client::call(&daemon, &grant, &name, &called.action, arguments, &allowed).await
     })
 }
 

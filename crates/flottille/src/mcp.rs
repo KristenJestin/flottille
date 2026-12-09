@@ -2771,7 +2771,16 @@ async fn played_whole(
                         Some(refused) => refused,
                         None => {
                             perform(
-                                daemon, grant, tool, args, cancelled, None, &first, key, &reads,
+                                daemon,
+                                grant,
+                                tool,
+                                args,
+                                cancelled,
+                                None,
+                                &[],
+                                &first,
+                                key,
+                                &reads,
                             )
                             .await
                         }
@@ -2852,9 +2861,18 @@ async fn played_whole(
                                     crate::actions::remove_losing(daemon, grant, args).await
                                 } else {
                                     let approved = Some(ask.class);
+                                    // What Full passed is what the gate asked of it.
                                     perform(
-                                        daemon, grant, tool, args, cancelled, approved, &first,
-                                        key, &reads,
+                                        daemon,
+                                        grant,
+                                        tool,
+                                        args,
+                                        cancelled,
+                                        approved,
+                                        &ask.reasons,
+                                        &first,
+                                        key,
+                                        &reads,
                                     )
                                     .await
                                 }
@@ -2883,8 +2901,16 @@ async fn played_whole(
                                         verdict = Some("judged");
                                         let approved = Some(gate::Class::Judge);
                                         perform(
-                                            daemon, grant, tool, args, cancelled, approved, &first,
-                                            key, &reads,
+                                            daemon,
+                                            grant,
+                                            tool,
+                                            args,
+                                            cancelled,
+                                            approved,
+                                            &ask.reasons,
+                                            &first,
+                                            key,
+                                            &reads,
                                         )
                                         .await
                                     }
@@ -3647,7 +3673,7 @@ fn removes_own_workspace(grant: &Grant, tool: &str, args: &Value) -> bool {
 }
 
 /// Performs a call the user allowed, of its class, recorded as the agent's: the request's answer.
-/// `discarding`, the losses of a workspace's removal the user said to make even with what would
+/// `allowed`, the reasons the user read, which what it sends must still be. `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
 #[allow(clippy::too_many_arguments)]
@@ -3658,6 +3684,7 @@ pub async fn performed(
     args: Value,
     request: u64,
     class: gate::Class,
+    allowed: &[String],
     first: &[String],
     discarding: Option<(Vec<String>, String)>,
 ) -> Outcome {
@@ -3677,6 +3704,7 @@ pub async fn performed(
                 args,
                 cancelled,
                 Some(class),
+                allowed,
                 first,
                 None,
                 &Reads::default(),
@@ -3822,19 +3850,23 @@ async fn perform(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
+    allowed: &[String],
     first: &[String],
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
     if !matches!(tool, "web" | "tickets" | "forge") {
-        return performed_once(daemon, grant, tool, args, cancelled, approved, first, call).await;
+        return performed_once(
+            daemon, grant, tool, args, cancelled, approved, allowed, first, call,
+        )
+        .await;
     }
     // What a page, a search, a ticket or a pull request showed the agent, from its data and
     // never from the call's own arguments, it may read with `web`. The forge and tracker reads
     // it made are counted for the developer log.
     let (outcome, shown) = reads
         .counting(crate::web::showing(performed_once(
-            daemon, grant, tool, args, cancelled, approved, first, call,
+            daemon, grant, tool, args, cancelled, approved, allowed, first, call,
         )))
         .await;
     if let Outcome::Done(_) = &outcome {
@@ -3851,6 +3883,7 @@ async fn performed_once(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
+    allowed: &[String],
     first: &[String],
     call: Option<&str>,
 ) -> Outcome {
@@ -3879,7 +3912,7 @@ async fn performed_once(
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
-            crate::extensions::perform(daemon, grant, tool, args).await
+            crate::extensions::perform(daemon, grant, tool, args, allowed).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,

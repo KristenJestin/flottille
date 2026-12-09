@@ -2015,7 +2015,8 @@ fn path_end(selector: &str) -> Option<&str> {
 // ── A file the agent uploads (#1738) ────────────────────────────────────────────────────────
 
 /// A file an upload names, read and checked by the daemon (`UPLOAD`): the checks of `show_link`
-/// (no link followed, a regular file, no execute bit) and a size limit, on the file opened.
+/// (no link followed, a regular file, no execute bit) and a size limit, on the file opened; what
+/// it asks is decided on the very bytes read, which are the bytes sent.
 pub struct Upload {
     /// The path as the agent gave it, which its answer says instead of the copy's.
     pub given: String,
@@ -2024,31 +2025,33 @@ pub struct Upload {
     /// The file's own name, which the page receives.
     pub name: OsString,
     pub bytes: Vec<u8>,
-    /// Where it really leads is outside the agent's place.
-    pub outside: bool,
+    /// Why the file opened is not only a file of the agent's place, if it is not.
+    pub outside: Option<String>,
     /// The masking finds what looks like a secret in its text.
     pub secret: bool,
 }
 
 impl Upload {
-    /// Why the user is asked, or `None` when it goes at once.
-    pub fn asks(&self, place: &crate::place::Place, page: Option<&str>) -> Option<String> {
-        let why = match (self.outside, self.secret) {
-            (false, false) => return None,
-            (true, false) => format!("it is outside your place ({})", place.root.display()),
-            (false, true) => "the masking finds a secret in it".to_owned(),
-            (true, true) => format!(
-                "it is outside your place ({}), and the masking finds a secret in it",
-                place.root.display()
-            ),
+    /// Why the user is asked, or `None` when it goes at once. It names the bytes read by their
+    /// digest: an approval is of these bytes, and other bytes ask again.
+    pub fn asks(&self, page: Option<&str>) -> Option<String> {
+        let why = match (&self.outside, self.secret) {
+            (None, false) => return None,
+            (Some(outside), false) => outside.clone(),
+            (None, true) => "the masking finds a secret in it".to_owned(),
+            (Some(outside), true) => {
+                format!("{outside}, and the masking finds a secret in it")
+            }
         };
         let page = page.map_or("the page open in the browser".to_owned(), |url| {
             format!("the page {url}")
         });
+        let digest = crate::files::sha256(&self.bytes);
         Some(format!(
-            "it uploads {} ({} bytes) to {page}: {why}",
+            "it uploads {} ({} bytes, SHA-256 {}) to {page}: {why}",
             self.shown,
-            self.bytes.len()
+            self.bytes.len(),
+            &digest[..16]
         ))
     }
 }
@@ -2071,7 +2074,7 @@ pub fn uploads(place: &crate::place::Place, paths: &[String]) -> Result<Vec<Uplo
 
 fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
     use std::io::Read as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let resolved = place.resolve(&place.root, given);
     let refused = |why: &str| {
         format!(
@@ -2089,14 +2092,15 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
     {
         return Err(refused("it is a link, which an upload never follows"));
     }
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(&resolved.path);
+    // The real path resolved, opened with no link anywhere on it: a folder that became a link
+    // since it was resolved is refused, never followed.
+    let opened = crate::nofollow::open(&resolved.path, crate::nofollow::READ);
     let mut file = match opened {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(refused("it is a link, which an upload never follows"));
+            return Err(refused(
+                "a link is on its way, which an upload never follows",
+            ));
         }
         Err(_) => return Err(refused("it is not a file")),
     };
@@ -2114,6 +2118,29 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
             meta.len()
         )));
     }
+    // Where the file opened is, read from the opened file itself, never from the path again.
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", {
+        use std::os::fd::AsRawFd as _;
+        file.as_raw_fd()
+    }))
+    .ok();
+    let root = std::fs::canonicalize(&place.root).unwrap_or_else(|_| place.root.clone());
+    let inside = resolved.inside
+        && resolved.unfollowed.is_none()
+        && real.as_ref().is_some_and(|real| real.starts_with(&root));
+    let outside = match (inside, meta.nlink() > 1) {
+        (false, _) => Some(format!(
+            "it is outside your place ({})",
+            place.root.display()
+        )),
+        // A hard link made in the place may be any file of this machine the agent could link.
+        (true, true) => Some(
+            "it has another name besides this one (a hard link), which may be outside your \
+             place"
+                .to_owned(),
+        ),
+        (true, false) => None,
+    };
     let mut bytes = Vec::new();
     (&mut file)
         .take(UPLOAD_BYTES + 1)
@@ -2125,11 +2152,13 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
             UPLOAD_BYTES / (1024 * 1024)
         )));
     }
+    // A heuristic on the text: what the masking knows of a secret, in the bytes read as UTF-8.
     let text = String::from_utf8_lossy(&bytes);
     let secret = crate::mcp::masked(&text, place) != text;
-    let name = resolved
-        .path
-        .file_name()
+    let name = real
+        .as_deref()
+        .and_then(Path::file_name)
+        .or_else(|| resolved.path.file_name())
         .map(OsStr::to_owned)
         .unwrap_or_else(|| OsString::from("file"));
     Ok(Upload {
@@ -2137,9 +2166,33 @@ fn upload(place: &crate::place::Place, given: &str) -> Result<Upload, String> {
         shown: resolved.shown,
         name,
         bytes,
-        outside: !resolved.inside || resolved.unfollowed.is_some(),
+        outside,
         secret,
     })
+}
+
+/// Why the uploads read now may not be sent with what was allowed: each would ask, and its reason,
+/// masked as a request's are, is not among `allowed` (the reasons of the request the user allowed,
+/// or of the ask Full passed; none when the gate let the call through at once). The file read
+/// for the gate may not be the file read to be sent.
+pub fn unallowed(
+    uploads: &[Upload],
+    place: &crate::place::Place,
+    page: Option<&str>,
+    allowed: &[String],
+) -> Option<String> {
+    let allowed: Vec<String> = allowed
+        .iter()
+        .map(|reason| crate::mcp::masked(reason, place))
+        .collect();
+    let asks = uploads
+        .iter()
+        .filter_map(|upload| upload.asks(page))
+        .find(|reason| !allowed.contains(&crate::mcp::masked(reason, place)))?;
+    Some(format!(
+        "{UPLOAD} sent nothing: the file is not what was checked or allowed ({}); call it again",
+        crate::mcp::masked(&asks, place)
+    ))
 }
 
 /// The copies of `uploads` the server is given, in a folder of its output folder (Playwright
