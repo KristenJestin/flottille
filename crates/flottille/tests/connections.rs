@@ -4602,12 +4602,11 @@ const ODD_SECRET: &str = "s3cret & <pa55> w\u{f6}rd";
 const PLAYWRIGHT_VERSION: &str = "1.66.0-alpha-2026-11-18";
 
 /// The actions the adapter keeps off whatever the user sets.
-const LOCKED: [&str; 8] = [
+const LOCKED: [&str; 7] = [
     "browser_evaluate",
     "browser_run_code_unsafe",
     "browser_network_requests",
     "browser_network_request",
-    "browser_file_upload",
     "browser_drop",
     "browser_pdf_save",
     "browser_start_tracing",
@@ -4654,6 +4653,10 @@ fn playwright(version: &str) -> Value {
     for name in &LOCKED[2..] {
         tools.push(tool(name, json!({"paths": {"type": "array"}})));
     }
+    tools.push(tool(
+        "browser_file_upload",
+        json!({"paths": {"type": "array", "items": {"type": "string"}}}),
+    ));
     json!({
         "server": {"name": "Playwright", "version": version},
         "instructions": "Navigate, then snapshot.",
@@ -6277,6 +6280,239 @@ fn a_secret_in_a_browser_output_is_masked() {
     for secret in &forms {
         assert!(!said.contains(secret.as_str()), "{secret}: {said}");
         assert!(!shown.to_string().contains(secret.as_str()), "{secret}");
+    }
+}
+
+// ── A file the agent uploads (#1738) ──────────────────────────────────────────────────────────
+
+/// A token the masking knows by its shape (invented).
+const TOKEN: &str = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+
+/// The browser ready, its session in Ask (so that what the gate holds comes to the user), a page
+/// open whose `Attach` button opens a file chooser.
+fn chooser_open(user: &User) -> (String, Mcp) {
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["answers"]["browser_click"] = json!({"text": "clicked", "chooser": true});
+    let (id, mcp) = browser_ready(user, &script);
+    set_mode(user, &id, "ask");
+    open_page(&mcp, None);
+    let opened = click_buy(&mcp);
+    assert!(opened.contains("[File chooser]"), "{opened}");
+    (id, mcp)
+}
+
+/// The agent's call of `browser_file_upload` with `paths`.
+fn upload(mcp: &Mcp, paths: &[&str]) -> Answer {
+    mcp.call(
+        "conn_browser",
+        json!({"action": "browser_file_upload", "arguments": {"paths": paths}}),
+    )
+}
+
+/// The files the fake's page received, each `{name, text}`, in the order of the uploads.
+fn uploaded(user: &User) -> Vec<Value> {
+    logged(user, "browser", "upload")
+        .into_iter()
+        .filter(|line| line["cancelled"] == false)
+        .flat_map(|line| line["files"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// The number of the request a held call is waiting on.
+fn request_number(answer: &Answer) -> u64 {
+    assert!(held(answer), "not held: {} {}", answer.error, answer.text);
+    answer
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap()
+}
+
+/// The request `number` as `approval.list` gives it.
+fn request(user: &User, number: u64) -> Value {
+    user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["number"] == number)
+        .cloned()
+        .unwrap_or_else(|| panic!("no request #{number}"))
+}
+
+/// The user answers request `number` with `method`: what the agent is handed for it.
+fn answered(user: &User, number: u64, method: &str) -> String {
+    user.call(method, json!({"number": number})).unwrap();
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+    };
+    let id = format!("approval-{number}");
+    eventually("the answer", || store().delivery(&id).unwrap().is_some());
+    store().delivery(&id).unwrap().unwrap().body
+}
+
+#[test]
+fn a_file_of_the_place_with_no_secret_is_sent_at_once() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    std::fs::write(user.path("work/app/proof.txt"), "Delivered on Monday.\n").unwrap();
+    let said = done(upload(&mcp, &["proof.txt"]));
+    let files = uploaded(&user);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["name"], "proof.txt");
+    assert_eq!(files[0]["text"], "Delivered on Monday.\n");
+    // Playwright was given the daemon's copy, never a path of the agent's: none is said back.
+    let copy = files[0]["path"].as_str().unwrap();
+    assert!(!said.contains(copy), "{said}");
+    assert!(
+        !std::path::Path::new(copy).exists(),
+        "the copy is left at {copy}"
+    );
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_file_outside_the_place_asks_the_user_and_is_sent_once_allowed() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let photo = elsewhere.join("photo.png");
+    std::fs::write(&photo, "a picture of the parcel").unwrap();
+    let asked = upload(&mcp, &[photo.to_str().unwrap()]);
+    let number = request_number(&asked);
+    assert!(
+        uploaded(&user).is_empty(),
+        "sent before the user allowed it"
+    );
+    let request = request(&user, number);
+    let says = request.to_string();
+    for word in [
+        "photo.png",
+        "23 bytes",
+        "https://shop.example.com/products",
+        "outside your place",
+    ] {
+        assert!(says.contains(word), "{word}: {says}");
+    }
+    assert_eq!(request["class"], "base", "{request}");
+    let said = answered(&user, number, "approval.approve");
+    let files = uploaded(&user);
+    assert_eq!(files.len(), 1, "{said}: {files:?}");
+    assert_eq!(files[0]["name"], "photo.png");
+    assert_eq!(files[0]["text"], "a picture of the parcel");
+}
+
+#[test]
+fn a_file_the_masker_finds_a_secret_in_asks_the_user_and_the_request_says_so() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    std::fs::write(
+        user.path("work/app/notes.txt"),
+        format!("token = {TOKEN}\n"),
+    )
+    .unwrap();
+    let asked = upload(&mcp, &["notes.txt"]);
+    let number = request_number(&asked);
+    let says = request(&user, number).to_string();
+    assert!(says.contains("notes.txt"), "{says}");
+    assert!(says.contains("a secret"), "{says}");
+    // The request names the file, never what it holds.
+    assert!(!says.contains(TOKEN), "{says}");
+    assert!(uploaded(&user).is_empty());
+}
+
+#[test]
+fn a_denied_upload_tells_the_agent() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let elsewhere = user.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let photo = elsewhere.join("photo.png");
+    std::fs::write(&photo, "a picture of the parcel").unwrap();
+    let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
+    let said = answered(&user, number, "approval.deny");
+    assert!(said.contains("refused"), "{said}");
+    assert!(uploaded(&user).is_empty());
+}
+
+#[test]
+fn a_link_an_executable_or_a_too_large_file_is_refused_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    let place = user.path("work/app");
+    std::fs::write(place.join("proof.txt"), "Delivered.\n").unwrap();
+    std::os::unix::fs::symlink(place.join("proof.txt"), place.join("linked.txt")).unwrap();
+    std::fs::write(place.join("tool.bin"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(
+        place.join("tool.bin"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let big = std::fs::File::create(place.join("big.dat")).unwrap();
+    big.set_len(64 * 1024 * 1024).unwrap();
+    for (path, why) in [
+        ("linked.txt", "a link"),
+        ("tool.bin", "executable"),
+        ("big.dat", "larger than"),
+        ("missing.txt", "not a file"),
+        (".", "not a file"),
+    ] {
+        let said = refused(upload(&mcp, &[path]));
+        assert!(said.contains(why), "{path}: {said}");
+    }
+    assert!(uploaded(&user).is_empty());
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_file_chooser_left_open_is_cancelled_and_the_agent_s_tools_keep_working() {
+    let user = user();
+    let (_, mcp) = chooser_open(&user);
+    // The agent goes on without answering the chooser: its call is made.
+    let said = open_page(&mcp, None);
+    assert!(!said.contains("modal state"), "{said}");
+    let cancels: Vec<Value> = logged(&user, "browser", "upload")
+        .into_iter()
+        .filter(|line| line["cancelled"] == true)
+        .collect();
+    assert_eq!(cancels.len(), 1, "{cancels:?}");
+    let navigations = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "browser_navigate")
+        .count();
+    assert_eq!(
+        navigations, 3,
+        "the second navigation was not made again once"
+    );
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_snapshot", "arguments": {}}),
+    ));
+}
+
+#[test]
+fn the_agent_is_told_which_files_go_at_once_and_which_ask() {
+    let user = user();
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    let help = done(mcp.call(
+        "conn_browser",
+        json!({"action": "help", "for": "browser_file_upload"}),
+    ));
+    for word in ["your place", "at once", "asks the user", "secret"] {
+        assert!(help.contains(word), "{word}: {help}");
     }
 }
 
