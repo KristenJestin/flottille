@@ -4,10 +4,16 @@
 //! with its own faces and its own drawing.
 //!
 //! The block is text in the message: every machine that shows the session draws it from that
-//! text, and nothing else crosses between machines. It is parsed and drawn on the Markdown
-//! view's background parser, never on the main thread.
+//! text, and nothing else crosses between machines.
+//!
+//! The Markdown view parses a small piece on the main thread, so the parser only notes the block
+//! (its kind, its source, whether its fence ended). The drawing is made where the block is
+//! drawn, on a background task, and kept by source and colours in [`Diagrams`]: a piece parsed
+//! again, a reply that ends or a frame drawn again reads it, and only a new source or a theme
+//! that changes draws again. The parser reads nothing that changes, so a theme or the end of a
+//! reply parses nothing again.
 
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui_design_system::theme::target_palette;
@@ -16,8 +22,8 @@ use gpui_kit::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
 };
 use gpui_kit::{
-    App, ClipboardItem, Image, ImageFormat, IntoElement, ObjectFit, Styled, StyledImage as _,
-    WeakEntity, Window, img, px,
+    App, AppContext as _, ClipboardItem, EntityId, Global, Image, ImageFormat, IntoElement,
+    ObjectFit, Styled, StyledImage as _, WeakEntity, Window, img, px,
 };
 
 use crate::diagram::{self, Colours};
@@ -25,10 +31,12 @@ use crate::session::{COPIED, SessionPage};
 
 /// The name of the nodes the plugin makes.
 const NAME: &str = "drawn-block";
-/// What a block still arriving says under its source.
+/// What a block still arriving, or still being drawn, says under its source.
 pub const ARRIVING: &str = "Drawn when complete";
 /// The tallest a diagram is drawn in the conversation; Open larger shows it whole.
 const TALLEST: f32 = 480.;
+/// How many sources [`Diagrams`] keeps the drawing of.
+const KEPT: usize = 64;
 
 /// A kind of fenced block the window draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,67 +46,45 @@ enum Kind {
 
 impl Kind {
     fn of(lang: &str) -> Option<Self> {
-        match lang {
-            "mermaid" => Some(Self::Diagram),
-            _ => None,
-        }
+        (lang == "mermaid").then_some(Self::Diagram)
     }
 }
 
-/// What came of drawing a block.
-enum Drawing {
-    /// Its fence is still open in a reply still arriving.
-    Arriving,
-    Diagram {
-        image: Arc<Image>,
-        width: f32,
-        height: f32,
-        kind: &'static str,
-    },
-    Failed(String),
+/// Whether `text` may hold a block the window draws: the plugin is given only to such a piece,
+/// so that the others are never parsed again for it.
+pub fn may_draw(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("```mermaid") || lower.contains("~~~mermaid")
 }
 
-/// A block, as the parser made it.
-struct Drawn {
+/// A block, as the parser noted it.
+struct Noted {
     kind: Kind,
     source: String,
-    drawing: Drawing,
+    /// Its fence was closed by its marks.
+    ended: bool,
 }
 
-/// The plugin of one Markdown piece: the colours its blocks are drawn in, whether its end is still
-/// arriving, and the page whose picture viewer Open larger opens (none outside a conversation).
+/// The plugin of one Markdown piece of the conversation: whether its end is still arriving, and
+/// the page whose picture viewer Open larger opens.
 pub struct DrawnBlocks {
-    colours: Colours,
     arriving: bool,
-    page: Option<WeakEntity<SessionPage>>,
+    page: WeakEntity<SessionPage>,
 }
 
 impl DrawnBlocks {
-    /// The extensions of a Markdown piece. What the parser reads (the colours, whether it is still
-    /// arriving) is its revision: a theme that changes or a reply that ends draws its blocks again,
-    /// and nothing else does.
-    pub fn extensions(
-        arriving: bool,
-        page: Option<WeakEntity<SessionPage>>,
-        cx: &App,
-    ) -> MarkdownExtensions {
-        let colours = Colours::of(&target_palette(cx));
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (&colours, arriving).hash(&mut hasher);
-        // 0 is the revision of a view with no extension.
-        let revision = hasher.finish().max(1);
+    /// The extensions of a Markdown piece of the conversation. The parser reads nothing of the
+    /// plugin, so its revision never changes: equal extensions given on each frame parse nothing
+    /// again.
+    pub fn extensions(arriving: bool, page: WeakEntity<SessionPage>) -> MarkdownExtensions {
         MarkdownExtensions::default()
-            .parser_revision(revision)
-            .plugin(Self {
-                colours,
-                arriving,
-                page,
-            })
+            .parser_revision(1)
+            .plugin(Self { arriving, page })
     }
 }
 
-/// Whether the fence of `code`, as written in `source`, is closed: its last line is a run of the
-/// opening's mark, at least as long.
+/// Whether a fence, as written in `source`, ends with a run of its opening's mark at least as
+/// long.
 fn closed(source: &str) -> bool {
     let unquoted = |line: &str| line.trim().trim_start_matches(['>', ' ']).trim().to_owned();
     let mut lines = source.lines();
@@ -132,93 +118,192 @@ impl MarkdownPlugin for DrawnBlocks {
         };
         let kind = Kind::of(code.lang.as_deref()?.trim())?;
         let written = cx.node_source(node).unwrap_or_default();
-        // A fence a finished reply never closed ends with the reply: it is drawn as it is.
-        let drawing = if self.arriving && !closed(written) {
-            Drawing::Arriving
-        } else {
-            match kind {
-                Kind::Diagram => match diagram::draw(&code.value, &self.colours) {
-                    Ok(drawn) => Drawing::Diagram {
-                        image: Arc::new(Image::from_bytes(ImageFormat::Svg, drawn.svg)),
-                        width: drawn.width,
-                        height: drawn.height,
-                        kind: drawn.kind,
-                    },
-                    Err(why) => Drawing::Failed(format!("This diagram could not be drawn: {why}.")),
-                },
-            }
-        };
-        let drawn = Drawn {
+        let noted = Noted {
             kind,
             source: code.value.clone(),
-            drawing,
+            ended: closed(written),
         };
         Some(
-            MarkdownNode::new(NAME, drawn)
+            MarkdownNode::new(NAME, noted)
                 .text(code.value.clone())
                 .markdown(written.to_owned()),
         )
     }
 
-    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let at = node.source_range().map_or(0, |range| range.start);
-        let Some(drawn) = node.data::<Drawn>() else {
+        let Some(noted) = node.data::<Noted>() else {
             return gpui_kit::div().into_any_element();
         };
-        let source = drawn.source.clone();
-        let (id, title, meta) = match drawn.kind {
-            Kind::Diagram => {
-                let kind = match &drawn.drawing {
-                    Drawing::Diagram { kind, .. } => Some(*kind),
-                    _ => None,
-                };
-                (
-                    format!("diagram-{at}"),
-                    "Diagram",
-                    match kind {
-                        Some(kind) => format!("mermaid · {kind}"),
-                        None => "mermaid".to_owned(),
-                    },
-                )
-            }
+        // A fence still open in a reply still arriving waits; a fence a finished reply never
+        // closed ends with the reply, and is drawn as it is.
+        let looked = match self.arriving && !noted.ended {
+            true => Looked::Pending,
+            false => match noted.kind {
+                Kind::Diagram => look_up(&noted.source, Some(window.current_view()), cx),
+            },
+        };
+        let source = noted.source.clone();
+        let id = format!("diagram-{at}");
+        let meta = match &looked {
+            Looked::Drawn(drawn) => format!("mermaid · {}", drawn.kind),
+            _ => "mermaid".to_owned(),
         };
         let copied = source.clone();
-        let mut block = DrawnBlock::new(id.clone(), title, source.clone())
+        let block = DrawnBlock::new(id.clone(), "Diagram", source.clone())
             .meta(meta)
             .faces(("diagram", "Diagram"), ("source", "Source"))
             .on_copy(move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                 toast(Toast::success(COPIED), cx);
             });
-        match &drawn.drawing {
-            Drawing::Arriving => block = block.arriving(ARRIVING),
-            Drawing::Failed(why) => block = block.failed(why.clone()),
-            Drawing::Diagram {
-                image,
-                width,
-                height,
-                ..
-            } => {
-                let scale = (TALLEST / height).min(1.);
-                let picture = img(image.clone())
-                    .w(px(width * scale))
+        match looked {
+            Looked::Pending => block.arriving(ARRIVING),
+            Looked::Failed(why) => block.failed(format!("This diagram could not be drawn: {why}.")),
+            Looked::Drawn(drawn) => {
+                let scale = (TALLEST / drawn.height).min(1.);
+                let picture = img(drawn.image.clone())
+                    .w(px(drawn.width * scale))
                     .max_w_full()
-                    .h(px(height * scale))
+                    .h(px(drawn.height * scale))
                     .object_fit(ObjectFit::Contain);
                 let face = DrawnBlock::source_face(id.clone(), source);
-                block = block.drawn(picture, face);
-                if let Some(page) = self.page.clone() {
-                    let image = image.clone();
-                    block = block.on_open(move |_, cx| {
-                        if let Some(page) = page.upgrade() {
-                            let viewer = page.read(cx).picture_viewer().clone();
-                            viewer.update(cx, |viewer, cx| viewer.show(vec![image.clone()], 0, cx));
-                        }
-                    });
-                }
+                let page = self.page.clone();
+                let image = drawn.image.clone();
+                block.drawn(picture, face).on_open(move |_, cx| {
+                    if let Some(page) = page.upgrade() {
+                        let viewer = page.read(cx).picture_viewer().clone();
+                        viewer.update(cx, |viewer, cx| viewer.show(vec![image.clone()], 0, cx));
+                    }
+                })
             }
         }
-        block.into_any_element()
+        .into_any_element()
+    }
+}
+
+/// A diagram drawn, ready to show.
+pub struct Drawn {
+    image: Arc<Image>,
+    width: f32,
+    height: f32,
+    kind: &'static str,
+}
+
+/// What [`look_up`] found for a source.
+pub enum Looked {
+    /// Being drawn: it shows its source until then.
+    Pending,
+    Drawn(Arc<Drawn>),
+    Failed(String),
+}
+
+/// The drawing of one source, in the colours it was drawn in.
+struct Entry {
+    drawn: Option<(Colours, Result<Arc<Drawn>, String>)>,
+    /// The colours a drawing is being made in.
+    pending: Option<Colours>,
+    /// The views that showed it while it was being drawn, told when it is.
+    waiting: Vec<EntityId>,
+}
+
+/// The diagrams of the window, by source, each in the last colours it was drawn in: a frame, a
+/// parse or a session opened again reads them, and only a new source or new colours draw one.
+#[derive(Default)]
+pub struct Diagrams {
+    entries: HashMap<String, Entry>,
+    /// The sources from the oldest used to the last, to forget the oldest past [`KEPT`].
+    order: VecDeque<String>,
+    /// How many drawings were made.
+    renders: usize,
+}
+
+impl Global for Diagrams {}
+
+impl Diagrams {
+    /// How many drawings were made so far in this window.
+    pub fn renders(cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map_or(0, |diagrams| diagrams.renders)
+    }
+}
+
+/// The diagram of `source` in the window's colours. Not drawn yet in them, it is drawn on a
+/// background task, and `view` is told when it is; meanwhile it is the drawing in the colours
+/// before, if there is one (a theme that changes keeps the diagram in sight), or [`Looked::Pending`].
+pub fn look_up(source: &str, view: Option<EntityId>, cx: &mut App) -> Looked {
+    let colours = Colours::of(&target_palette(cx));
+    let diagrams = cx.default_global::<Diagrams>();
+    diagrams.order.retain(|kept| kept != source);
+    diagrams.order.push_back(source.to_owned());
+    while diagrams.order.len() > KEPT {
+        if let Some(oldest) = diagrams.order.pop_front() {
+            diagrams.entries.remove(&oldest);
+        }
+    }
+    let entry = diagrams
+        .entries
+        .entry(source.to_owned())
+        .or_insert_with(|| Entry {
+            drawn: None,
+            pending: None,
+            waiting: Vec::new(),
+        });
+    let current = entry.drawn.as_ref().filter(|(drawn, _)| *drawn == colours);
+    let start = current.is_none() && entry.pending.as_ref() != Some(&colours);
+    if current.is_none() {
+        entry.waiting.extend(view);
+    }
+    let looked = match &entry.drawn {
+        Some((_, Ok(drawn))) => Looked::Drawn(drawn.clone()),
+        Some((_, Err(why))) if current.is_some() => Looked::Failed(why.clone()),
+        _ => Looked::Pending,
+    };
+    if start {
+        entry.pending = Some(colours.clone());
+        let source = source.to_owned();
+        let task = cx.background_spawn({
+            let (source, colours) = (source.clone(), colours.clone());
+            async move { diagram::draw_within(&source, &colours, diagram::MOST_TIME) }
+        });
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| finish(source, colours, result, cx));
+        })
+        .detach();
+    }
+    looked
+}
+
+/// A drawing made: kept, and the views that waited for it told.
+fn finish(
+    source: String,
+    colours: Colours,
+    result: Result<diagram::Diagram, String>,
+    cx: &mut App,
+) {
+    let diagrams = cx.default_global::<Diagrams>();
+    let Some(entry) = diagrams.entries.get_mut(&source) else {
+        return;
+    };
+    // The colours changed again while it was drawn: the drawing in the new ones is on its way.
+    if entry.pending.as_ref() != Some(&colours) {
+        return;
+    }
+    entry.pending = None;
+    let drawn = result.map(|drawn| {
+        Arc::new(Drawn {
+            image: Arc::new(Image::from_bytes(ImageFormat::Svg, drawn.svg)),
+            width: drawn.width,
+            height: drawn.height,
+            kind: drawn.kind,
+        })
+    });
+    entry.drawn = Some((colours, drawn));
+    let waiting = std::mem::take(&mut entry.waiting);
+    diagrams.renders += 1;
+    for view in waiting {
+        cx.notify(view);
     }
 }
 

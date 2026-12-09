@@ -1742,7 +1742,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   changes), in a card headed `Diagram · mermaid · <kind>` with Diagram | Source, copy the source
   and open larger in the picture viewer (a click on the diagram too); still streaming it is its
   growing source with `Drawn when complete`, which cross-fades into the drawing once the fence
-  closes, and a fence that cannot be drawn stays its source with one line saying why. The diagram
+  closes, and a fence that cannot be drawn (or over 12 KB, 400 lines or 3 s to draw) stays its
+  source with one line saying why. Only the conversation draws it, not a text of a forge. The diagram
   is text in the message: each machine draws it, nothing else crosses the link (#1731), a
   message another session sent with `session_send` marked with its sender ("from <session>") and
   folded to its first line until a click unfolds it (the card keeps one width while it folds and

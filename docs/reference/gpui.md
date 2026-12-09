@@ -406,15 +406,23 @@ The components that hold them:
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
   button; the block's right padding keeps its lines clear of the button.
-- A reply's ` ```mermaid ` fence is drawn as a diagram (#1731) by a `MarkdownPlugin`
-  (`drawn_blocks.rs`), which the background parser runs: `diagram.rs` alone knows the renderer
-  (`mermaid-rs-renderer`, no default features) and writes an SVG in the window's colours (the
-  target palette, so a theme's cross-fade draws it once), at twice its size since GPUI rasterises
-  an SVG at its own; `img()` draws it through the resvg GPUI already has. The colours and whether
-  the piece is still arriving are the extensions' `parser_revision`: a theme change or the end of
-  a reply parses the piece again, nothing else does. The block is the kit's `DrawnBlock`
-  (Diagram | Source, copy, open larger in the picture viewer, the source while the fence is open,
-  the reason when it cannot be drawn); a chart is another `Kind` of the same plugin.
+- A reply's ` ```mermaid ` fence (any case) is drawn as a diagram (#1731), in the conversation
+  only. gpui-base parses a full replacement of 4 KiB or less on the main thread, plugins
+  included, so the `MarkdownPlugin` (`drawn_blocks.rs`) only notes the block: its source, and
+  whether its fence ended (its marks, or its list item or quote). The drawing is made where the
+  block is drawn, on a background task, and kept by source and colours (`Diagrams`, a global of
+  the last 64 sources): a parse, a frame or another session with the same diagram reads it, and a
+  theme that changes keeps the old drawing in sight until the new one comes. The plugin's parser
+  revision never changes, and only a piece whose text holds a mermaid fence is given the plugin,
+  so no other piece is parsed again for it. `diagram.rs` alone knows the renderer
+  (`mermaid-rs-renderer`, no default features): an SVG in the window's colours (the target
+  palette), at twice its size since GPUI rasterises an SVG at its own, drawn by `img()` through
+  the resvg GPUI already has. A source over 12 KB or 400 lines, or a drawing over 3 s (a dense
+  graph of 20 nodes takes the renderer 11 s), stays its source with the reason; the renderer
+  cannot be stopped, so a drawing past the limit finishes on its own thread and is dropped. The
+  block is the kit's `DrawnBlock` (Diagram | Source, copy, open larger in the picture viewer, the
+  source while the fence is open or the drawing is made, the reason when it cannot be drawn); a
+  chart is another `Kind` of the same plugin.
 - Keys: GPUI tries key bindings first, then `on_key_down` from the root down, then gives the
   character to the input. A global shortcut on Space or `/` on the root swallows typing: check
   first whether the input has focus.

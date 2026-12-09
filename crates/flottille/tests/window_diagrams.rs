@@ -15,15 +15,18 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::device::Device;
-use flottille_window::drawn_blocks::ARRIVING;
+use flottille_window::drawn_blocks::{ARRIVING, Diagrams};
 use flottille_window::model::elsewhere_id;
-use flottille_window::session::{COPIED, SessionPage};
+use flottille_window::session::{COPIED, MarkdownText, SessionPage};
 use flottille_window::tree::session_id;
 use gpui_design_system::Palette;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::theme::set_palette;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Entity, Hsla, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    Context, ElementId, Entity, Hsla, IntoElement, ParentElement, Render, Styled, TestAppContext,
+    VisualTestContext, Window, div, px, size,
+};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "flowchart LR\n  Plan --> Build --> Ship";
@@ -425,4 +428,71 @@ fn a_session_on_another_machine_shows_the_same_diagram(cx: &mut TestAppContext) 
         label(cx, &block(REPLY, "meta")).as_deref(),
         Some("mermaid · flowchart")
     );
+}
+
+#[gpui_kit::test]
+fn a_diagram_drawn_once_is_read_again_not_drawn_again(cx: &mut TestAppContext) {
+    let user = user(json!({"turns": [{"when": "", "do": [{"say": REPLY}]}]}));
+    project(&user);
+    let first = run(&user, "Draw the flow");
+    let second = run(&user, "Draw it again");
+    for agent in [&first, &second] {
+        eventually("the turn ended", || {
+            let shown: Value = user.call("agent.show", json!({"agent": agent})).unwrap();
+            shown["agent"]["state"] == "idle"
+        });
+    }
+    let (shell, cx) = window(&user, None, &first, cx);
+    until(&shell, cx, "the diagram is drawn", |cx| {
+        present(cx, block(REPLY, "drawing"))
+    });
+    settle(&shell, cx);
+    let renders = cx.update(|_, cx| Diagrams::renders(cx));
+    assert_eq!(renders, 1, "one drawing for the diagram");
+
+    // Another session's reply with the same diagram is parsed anew: it reads the drawing.
+    click(cx, session_id(&second));
+    until(&shell, cx, "the other session shows", |cx| {
+        page(&shell, cx).read_with(cx, |page, _| page.id() == second) && shows(&shell, cx, REPLY)
+    });
+    until(&shell, cx, "its diagram shows", |cx| {
+        present(cx, block(REPLY, "drawing"))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        cx.update(|_, cx| Diagrams::renders(cx)),
+        1,
+        "nothing drawn again"
+    );
+}
+
+/// A text shown outside the conversation: a pull request's description.
+struct Described(MarkdownText);
+
+impl Render for Described {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.view("described"))
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_outside_the_conversation_draws_no_diagram(cx: &mut TestAppContext) {
+    let user = user(json!({"turns": []}));
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let (_, cx) = cx.add_window_view(|_, cx| Described(MarkdownText::new(REPLY, cx)));
+    for _ in 0..10 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    let at = REPLY.find("```mermaid").unwrap();
+    assert!(
+        present(cx, format!("copy-code-{at}")),
+        "the fence is a block of code"
+    );
+    assert!(!present(cx, block(REPLY, "title")), "no diagram is drawn");
+    assert_eq!(cx.update(|_, cx| Diagrams::renders(cx)), 0);
 }
