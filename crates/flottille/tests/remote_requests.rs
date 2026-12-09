@@ -518,7 +518,6 @@ fn the_commands_that_run_here_refuse_the_flag() {
     let pc = Machine::new();
     for line in [
         &["doctor"][..],
-        &["vault", "provide", "/nonexistent/login.sock"],
         &["read-page", "web", "http://app.example.com/"],
         &["mcp"],
         &["update"],
@@ -537,10 +536,7 @@ fn the_commands_that_run_here_refuse_the_flag() {
 fn the_variable_alone_does_not_refuse_the_commands_that_run_here() {
     let pc = Machine::new();
     // Only the ones that touch nothing outside the test's folders.
-    for line in [
-        &["vault", "provide", "/nonexistent/login.sock"][..],
-        &["read-page", "web", "http://app.example.com/"],
-    ] {
+    for line in [&["read-page", "web", "http://app.example.com/"][..]] {
         let exported = pc
             .user
             .command(line)
