@@ -773,7 +773,7 @@ JSON), `judge` and `compactor` (`"none"`, or `{"provider", "model"?}` in JSON, w
 the compactor), `review.spec_model`, `review.bugs_model`, `review.standards_model`,
 `review.security_model` and `review.verifier_model` (a model slot in JSON),
 `sessions.end_inactive_days` (`"1"` to `"90"`, or `"off"`), `sessions.resume_at_reset` (`"true"` or
-`"false"`), `workspaces_folder` (a folder under the home, `~/…`, holding `<project>`),
+`"false"`), `sessions.remind_unanswered_minutes` (`"1"` to `"30"`, or `"off"`), `workspaces_folder` (a folder under the home, `~/…`, holding `<project>`),
 `update.check` (`"automatically"` or `"never"`) and `connections` (a JSON list of declarations
 reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "client_id"?,
 "enabled"?}`). Then the guidance and the rest of "Shared, personal" (#1461): `rules`,
@@ -1433,8 +1433,8 @@ ends a root session (`docs/design.md` §5.7): `end_inactive_days` in `sessions.t
 configuration folder; and whether a session waiting for its quota's reset is resumed at it
 (`docs/design.md` §5.9): `resume_at_reset`, `true` or `false`, false when it is absent; and after
 how many minutes an agent is reminded of what it asked that is still unanswered (`docs/design.md`
-§5.2): `remind_unanswered_minutes`, 3 when it is absent, this machine's own (no value of all
-machines).
+§5.2): `remind_unanswered_minutes`, 3 when it is absent. A key left out follows all machines'
+value (`sessions.remind_unanswered_minutes`, as the other two).
 
 - `sessions.show` answers `{"days", "resume", "remind"}`: a number of days from 1 to 90, or
   `"off"` (no file, no key, or the word), a boolean, and a number of minutes from 1 to 30, or

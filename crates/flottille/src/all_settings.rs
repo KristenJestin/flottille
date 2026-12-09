@@ -60,7 +60,7 @@ const EXTENSION_SETTINGS: [&str; 6] = [
 
 /// The names of these values: each is also in `flottille_link::SHARED_NAMES`, which the hub keeps
 /// to.
-pub const NAMES: [&str; 32] = [
+pub const NAMES: [&str; 33] = [
     provider::NEW_SESSION,
     provider::JUDGE,
     compaction::SHARED,
@@ -71,6 +71,7 @@ pub const NAMES: [&str; 32] = [
     "review.verifier_model",
     inactive::SHARED_DAYS,
     inactive::SHARED_RESUME,
+    inactive::SHARED_REMIND,
     flottille_core::place::SHARED,
     updates::SHARED,
     CONNECTIONS,
@@ -150,6 +151,7 @@ fn check(name: &str, value: &str) -> Result<(), String> {
         compaction::SHARED => compaction::shared_compactor(value).map(drop),
         inactive::SHARED_DAYS => inactive::shared_days(value).map(drop),
         inactive::SHARED_RESUME => inactive::shared_resume(value).map(drop),
+        inactive::SHARED_REMIND => inactive::shared_remind(value).map(drop),
         updates::SHARED => updates::shared_check(value).map(drop),
         flottille_core::place::SHARED => {
             // A folder this very machine cannot take (inside one of its own) is said where it
@@ -266,6 +268,7 @@ fn own(
             }
             inactive::SHARED_DAYS => sessions.days.is_some(),
             inactive::SHARED_RESUME => sessions.resume.is_some(),
+            inactive::SHARED_REMIND => sessions.remind.is_some(),
             flottille_core::place::SHARED => {
                 flottille_core::place::says_a_place(&paths.workspaces_place())
             }
@@ -619,10 +622,11 @@ fn use_all(daemon: &Arc<Daemon>, name: &str) -> Result<(), Failure> {
         provider::NEW_SESSION => providers::forget_new_session(paths),
         provider::JUDGE => providers::forget_judge(paths),
         compaction::SHARED => compaction::forget_compactor(paths),
-        inactive::SHARED_DAYS | inactive::SHARED_RESUME => {
+        inactive::SHARED_DAYS | inactive::SHARED_RESUME | inactive::SHARED_REMIND => {
             let mut own = inactive::own(paths).map_err(unavailable)?;
             match name {
                 inactive::SHARED_DAYS => own.days = None,
+                inactive::SHARED_REMIND => own.remind = None,
                 _ => own.resume = None,
             }
             inactive::write(paths, own).map_err(unavailable)
@@ -682,7 +686,9 @@ pub fn applied(daemon: &Arc<Daemon>, names: &[String]) {
         let event = match name.as_str() {
             provider::NEW_SESSION => "provider.new_session_changed",
             compaction::SHARED => "compaction",
-            inactive::SHARED_DAYS | inactive::SHARED_RESUME => "sessions.changed",
+            inactive::SHARED_DAYS | inactive::SHARED_RESUME | inactive::SHARED_REMIND => {
+                "sessions.changed"
+            }
             flottille_core::place::SHARED => "workspaces_folder.changed",
             updates::SHARED => "update",
             CONNECTIONS => "connections",

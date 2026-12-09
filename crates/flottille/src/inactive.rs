@@ -68,13 +68,13 @@ const REMIND_KEY: &str = "remind_unanswered_minutes";
 /// The names of the values of all machines these settings are.
 pub const SHARED_DAYS: &str = "sessions.end_inactive_days";
 pub const SHARED_RESUME: &str = "sessions.resume_at_reset";
+pub const SHARED_REMIND: &str = "sessions.remind_unanswered_minutes";
 
 /// What `sessions.toml` itself holds, key by key: a key left out is all machines' value, else off.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Own {
     pub days: Option<Option<u64>>,
     pub resume: Option<bool>,
-    /// This machine's own alone: not a value of all machines.
     pub remind: Option<Option<u64>>,
 }
 
@@ -91,6 +91,22 @@ pub fn shared_days(value: &str) -> Result<Option<u64>, String> {
         .map(Some)
         .ok_or_else(|| {
             format!("end_inactive_days is a number of days from {MIN_DAYS} to {MAX_DAYS}, or off")
+        })
+}
+
+/// All machines' reminder delay, as its value says it: a number of minutes from `MIN_REMIND` to
+/// `MAX_REMIND`, or `off`.
+pub fn shared_remind(value: &str) -> Result<Option<u64>, String> {
+    if value == "off" {
+        return Ok(None);
+    }
+    value
+        .parse()
+        .ok()
+        .filter(|minutes| (MIN_REMIND..=MAX_REMIND).contains(minutes))
+        .map(Some)
+        .ok_or_else(|| {
+            format!("{REMIND_KEY} is a number of minutes from {MIN_REMIND} to {MAX_REMIND}, or off")
         })
 }
 
@@ -115,8 +131,25 @@ pub fn read(paths: &Paths) -> Result<Settings, String> {
         resume: own.resume.unwrap_or_else(|| {
             shared(SHARED_RESUME).and_then(|value| shared_resume(value).ok()) == Some(true)
         }),
-        remind: own.remind.unwrap_or(Some(REMIND_MINUTES)),
+        remind: own.remind.unwrap_or_else(|| {
+            shared(SHARED_REMIND)
+                .and_then(|value| shared_remind(value).ok())
+                .unwrap_or(Some(REMIND_MINUTES))
+        }),
     })
+}
+
+/// The reminders' delay alone, as [`read`] says it (`None` while they are off): all machines'
+/// values are read only when this machine chose none. A file that cannot be read reminds as the
+/// default does.
+pub fn remind(paths: &Paths) -> Option<u64> {
+    match own(paths).ok().and_then(|own| own.remind) {
+        Some(chosen) => chosen,
+        None => flottille_core::all_machines::all(paths)
+            .get(SHARED_REMIND)
+            .and_then(|value| shared_remind(value).ok())
+            .unwrap_or(Some(REMIND_MINUTES)),
+    }
 }
 
 pub fn own(paths: &Paths) -> Result<Own, String> {
