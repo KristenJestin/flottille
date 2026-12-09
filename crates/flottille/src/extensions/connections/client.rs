@@ -2296,7 +2296,12 @@ pub(super) fn live_helper(daemon: &Daemon, key: &str) -> Result<tokio::process::
         .map(std::path::PathBuf::from)
         .ok_or_else(gone)?;
     let socket = super::adapters::socket_in(&runtime).ok_or_else(gone)?;
-    let (program, entry) = super::adapters::runtime_of(leader).ok_or_else(gone)?;
+    let (program, entry) = match test_helper() {
+        Some(program) => (program, None),
+        None => super::adapters::runtime_of(leader)
+            .map(|(program, entry)| (program, Some(entry)))
+            .ok_or_else(|| "no Playwright MCP process runs for this browser".to_owned())?,
+    };
     let script = with.vault.path().join(LIVE_SCRIPT);
     super::adapters::written(&script, LIVE.as_bytes())
         .map_err(|error| format!("{}: {error}", script.display()))?;
@@ -2321,6 +2326,14 @@ pub(super) fn live_helper(daemon: &Daemon, key: &str) -> Result<tokio::process::
     crate::children::in_own_session(&mut command);
     crate::landlock::confined_browser(&mut command, &reached, &with.profile);
     crate::children::spawn(&mut command).map_err(|error| format!("{}: {error}", program.display()))
+}
+
+/// The program that plays the live view's helper in the tests (the fake Playwright MCP), which no
+/// release build reads.
+fn test_helper() -> Option<std::path::PathBuf> {
+    std::env::var_os("FLOTTILLE_TEST_LIVE_HELPER")
+        .filter(|_| cfg!(debug_assertions))
+        .map(std::path::PathBuf::from)
 }
 
 /// `work` while the browser `key`'s turn is held, as a call of the agent's holds it: the user's

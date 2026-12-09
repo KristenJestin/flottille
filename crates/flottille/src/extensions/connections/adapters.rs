@@ -1505,12 +1505,11 @@ fn alive(pid: u32) -> bool {
 /// What the live view's helper runs on (#1734): the program of the server's process that runs
 /// Playwright MCP (Node, found among the server led by `leader` and its descendants by an argument
 /// whose real path is in `node_modules/@playwright/mcp/`), and that path, from which the helper
-/// finds the user's own playwright-core. With no such process, the leader's own program and no
-/// path. `None` when the leader's program cannot be read.
-pub(super) fn runtime_of(leader: u32) -> Option<(PathBuf, Option<PathBuf>)> {
+/// finds the user's own playwright-core. `None` when no such process runs.
+pub(super) fn runtime_of(leader: u32) -> Option<(PathBuf, PathBuf)> {
     use std::os::unix::ffi::OsStrExt as _;
     let program = |pid: u32| std::fs::canonicalize(format!("/proc/{pid}/exe")).ok();
-    let found = std::fs::read_dir("/proc")
+    std::fs::read_dir("/proc")
         .ok()?
         .flatten()
         .find_map(|entry| {
@@ -1529,10 +1528,9 @@ pub(super) fn runtime_of(leader: u32) -> Option<(PathBuf, Option<PathBuf>)> {
                 {
                     return None;
                 }
-                Some((program(pid)?, Some(path)))
+                Some((program(pid)?, path))
             })
-        });
-    found.or_else(|| Some((program(leader)?, None)))
+        })
 }
 
 /// The socket Playwright MCP binds for its browser under the runtime folder `runtime` it was
@@ -2365,6 +2363,13 @@ pub(super) fn copied(output: &Path, uploads: &[Upload]) -> std::io::Result<Vec<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_runs_no_playwright_mcp_gives_the_live_view_nothing_to_run() {
+        // This test's own process runs no `@playwright/mcp`: no program of it is ever taken to
+        // run the live view's helper.
+        assert_eq!(runtime_of(std::process::id()), None);
+    }
 
     fn words(line: &[&str]) -> Vec<String> {
         line.iter().map(|word| (*word).to_owned()).collect()
