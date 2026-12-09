@@ -1788,6 +1788,7 @@ impl SessionPage {
         let command = Command::ShowBrowser {
             session: self.opened.id.clone(),
             name: card.name.clone(),
+            browser: card.session.clone(),
             shown,
         };
         self.perform_for(card, command, cx);
@@ -1797,6 +1798,7 @@ impl SessionPage {
     pub fn refresh_browser(&mut self, card: &BrowserCard, cx: &mut Context<Self>) {
         let command = Command::RefreshBrowser {
             name: card.name.clone(),
+            browser: card.session.clone(),
         };
         self.perform_for(card, command, cx);
     }

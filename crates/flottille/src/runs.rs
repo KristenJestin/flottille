@@ -1414,15 +1414,21 @@ fn start(
 }
 
 /// The display of a run of a project that lets its runs open windows (`docs/tools.md`): a
-/// runtime folder of its own, `run-<id>` (a connection's name has no `-`), holding the session's
-/// Wayland socket alone. A display that cannot be shared leaves the run without one, never with
+/// runtime folder of its own, `run-<id>` ([`display_owner`]), holding the session's Wayland
+/// socket alone. A display that cannot be shared leaves the run without one, never with
 /// the real runtime folder.
+/// The name of the display folder of the run `id`: a browser's never takes it
+/// (`adapters::display_owner`).
+pub(crate) fn display_owner(id: &str) -> String {
+    format!("run-{id}")
+}
+
 fn shown(daemon: &Daemon, run: &Run) -> Option<crate::display::Shown> {
     let allowed = crate::projects::load_project(daemon, &run.project).is_ok_and(|p| p.windows);
     if !allowed {
         return None;
     }
-    match crate::display::share(&daemon.paths, &format!("run-{}", run.id)) {
+    match crate::display::share(&daemon.paths, &display_owner(&run.id)) {
         Ok(shown) => Some(shown),
         Err(why) => {
             eprintln!(

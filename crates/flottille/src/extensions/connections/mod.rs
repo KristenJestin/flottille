@@ -9,7 +9,6 @@ mod adapters;
 mod bounded;
 mod client;
 pub mod command;
-pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
@@ -36,15 +35,13 @@ use crate::gate::{Ask, Class, Verdict};
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 
-pub use adapters::{in_clear, provide, site};
+pub use adapters::{in_clear, out_of_reach as browser_out_of_reach, site};
 pub use client::{Live, stop_all};
 
-/// The browsers a daemon that died left, shown or hidden, closed before any server or login of
-/// theirs starts: agent-browser's daemon outlives the daemon that started it, a shown one confined
-/// with the display folder this daemon removed (`display::clean`) and makes again, a folder out of
-/// its reach (#1040), and every one with its vault folder within its reach, under a mode the
-/// user's switch may have changed since. Each is closed the way a stop closes it, by its socket
-/// folder; one that does not answer is no error.
+/// The browsers a daemon that died left, closed before any server or login of theirs starts:
+/// Chrome ends with its server's pipe, but one that outlived it (a server killed before it could
+/// tell it) would hold its profile, which the next server is refused. What a login left (its
+/// secrets pipe) and what agent-browser's adapter left go too.
 pub async fn close_left_at_start(daemon: &Daemon) {
     adapters::swept_at_start(&daemon.paths);
     let Ok(declared) = declarations(&daemon.paths) else {
@@ -52,7 +49,7 @@ pub async fn close_left_at_start(daemon: &Daemon) {
     };
     let left: Vec<adapters::Browser> = declared
         .iter()
-        .filter_map(|declaration| adapters::left(daemon, declaration))
+        .flat_map(|declaration| adapters::left(daemon, declaration))
         .collect();
     // At once, as `stop_all` does: each close is bounded.
     futures::future::join_all(left.iter().map(|browser| adapters::close(daemon, browser))).await;
@@ -1275,7 +1272,8 @@ fn changes(pin: &Listing, now: &Listing) -> Vec<String> {
 /// Whether `now` is the pin with another version and nothing else: the same server, the same
 /// instructions, the same actions (name, description, schema, annotations) and the same names
 /// never offered. Strict: a version either side does not say as a string, or any other key of
-/// `serverInfo` that differs, is a change.
+/// `serverInfo` that differs, is a change; so is a version an adapter applies to on one side
+/// alone, which would take its locks and its refusals away, or give them, unreviewed.
 fn version_only(pin: &Listing, now: &Listing) -> bool {
     let version = |listing: &Listing| listing.server["version"].as_str().map(str::to_owned);
     let without_version = |listing: &Listing| {
@@ -1287,7 +1285,11 @@ fn version_only(pin: &Listing, now: &Listing) -> bool {
         (Some(had), Some(is)) if had != is => {}
         _ => return false,
     }
+    let adapter = |listing: &Listing| {
+        adapters::applying(listing).map(|adapter| adapter as *const adapters::Adapter)
+    };
     without_version(pin).is_some_and(|had| Some(had) == without_version(now))
+        && adapter(pin) == adapter(now)
         && pin.instructions == now.instructions
         && action_changes(pin, now).is_empty()
 }
@@ -1837,6 +1839,13 @@ fn decide<'a>(
             action.name
         ));
     }
+    // Flottille's own arguments (`headed`) are checked here and never reach the server.
+    let arguments = match adapter {
+        Some(adapter) => Value::Object(
+            adapter.servers_arguments(&action.name, arguments.as_object().expect("an object"))?,
+        ),
+        None => arguments,
+    };
     schema::fits(&action.schema, &arguments, "arguments").map_err(|why| {
         format!(
             "{tool} {}: {why}; help with for: {:?} gives its arguments",
@@ -1847,7 +1856,7 @@ fn decide<'a>(
         adapter
             .refuses_url(&action.name, &arguments)
             .or_else(|| adapter.refuses_files(&action.name, &arguments))
-            .or_else(|| adapter.refuses_idle(&action.name, &arguments))
+            .or_else(|| adapter.refuses_secret_name(&action.name, &arguments))
     }) {
         return Err(why);
     }
@@ -2463,11 +2472,12 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             "connection.share" => share(&daemon, params).await,
             "connection.browsers" => Ok(views::list(&daemon, &params)),
             "connection.show_browser" => show_browser(&daemon, &params).await,
-            "connection.refresh_browser" => named(&params).map(|name| {
+            "connection.refresh_browser" => named(&params).and_then(|name| {
+                let session = browser_session(&params)?;
                 // The look runs beside the answer: the window draws the card when it changes.
                 let daemon = daemon.clone();
-                tokio::spawn(async move { client::refresh(&daemon, &name).await });
-                json!({})
+                tokio::spawn(async move { client::refresh(&daemon, &name, &session).await });
+                Ok(json!({}))
             }),
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
@@ -2493,16 +2503,30 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     })
 }
 
-/// `connection.show_browser {name, shown}`: the user shows the browser of the connection, or
-/// hides it (#1691).
+/// `connection.show_browser {name, session?, shown}`: the user shows a browser of the connection,
+/// or hides it (#1691), its first one when no `session` names another.
 async fn show_browser(daemon: &Arc<Daemon>, params: &Value) -> std::result::Result<Value, Failure> {
     let name = named(params)?;
+    let session = browser_session(params)?;
     let shown = params["shown"]
         .as_bool()
         .ok_or_else(|| Failure::refused("`shown` is required: true shows it, false hides it"))?;
-    client::show(daemon, &name, shown)
+    client::show(daemon, &name, &session, shown)
         .await
         .map_err(Failure::refused)
+}
+
+/// The browser of the connection a method names (`session`), its first one when it names none.
+fn browser_session(params: &Value) -> std::result::Result<String, Failure> {
+    let given = params
+        .get("session")
+        .filter(|session| !session.is_null())
+        .map(|session| json!({ adapters::SESSION: session }));
+    match given {
+        Some(given) => adapters::session_of(given.as_object().expect("an object"))
+            .map_err(|why| Failure::refused(&why)),
+        None => Ok(adapters::FIRST_SESSION.to_owned()),
+    }
 }
 
 fn named(params: &Value) -> std::result::Result<String, Failure> {
@@ -3038,7 +3062,7 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, now, &proposed, config, in_clear),
+        "adapter": adapter_said(declaration, now, config, in_clear),
     })
 }
 
@@ -3048,7 +3072,6 @@ fn diff(
 fn adapter_said(
     declaration: &Declaration,
     now: &Listing,
-    proposed: &BTreeMap<String, String>,
     config: &std::path::Path,
     in_clear: &[String],
 ) -> Value {
@@ -3058,28 +3081,7 @@ fn adapter_said(
                 "Flottille's adapter for {} {} applies.",
                 adapter.server, adapter.range
             );
-            // login comes beside an action the user turned on before it, with no new review.
-            let scripts_on = adapter.scripts_on(
-                proposed
-                    .iter()
-                    .filter(|(_, setting)| *setting != "off")
-                    .map(|(action, _)| action.as_str()),
-            );
-            if !scripts_on.is_empty() {
-                let verb = if scripts_on.len() == 1 { "is" } else { "are" };
-                said.push_str(&format!(
-                    " {} {verb} on: a page script can read what login types.",
-                    scripts_on.join(", ")
-                ));
-            }
-            if let Reach::Command(words) = &declaration.reach
-                && let Some(why) = adapter
-                    .own_config(words)
-                    .or_else(|| adapter.sends_elsewhere(words, &declaration.env))
-                    .or_else(|| adapter.unsafe_start(words, &declaration.env))
-                    .or_else(|| adapter.moves_folders(words, &declaration.env))
-                    .or_else(|| adapter.launched(words, &declaration.env))
-            {
+            if let Some(why) = adapter.sends_elsewhere(&declaration.env) {
                 said.push_str(&format!(" {why}."));
             }
             for why in in_clear {
@@ -3095,6 +3097,11 @@ fn adapter_said(
             "Flottille has no adapter for this version: its adapter for {} knows {} alone, so \
              this is a generic connection.",
             adapter.server, adapter.range
+        )}),
+        adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
+        "retired": true, "said": format!(
+            "Flottille no longer drives {}: {}. Until then this connection does not start.",
+            retired.server, retired.instead
         )}),
         adapters::Found::None => Value::Null,
     }
@@ -3316,6 +3323,30 @@ mod tests {
         assert!(!unread(Some(&pin), &listing("1.1.0", "Finds notes.")));
         assert!(unread(Some(&pin), &listing("1.1.0", "Deletes notes.")));
         assert!(unread(Some(&pin), &listing("1.0.0", "Deletes notes.")));
+    }
+
+    #[test]
+    fn a_version_the_adapter_does_not_apply_to_is_no_version_move() {
+        // Playwright's tools the same at a release the adapter was not checked on: its locks,
+        // its refusal of `file:` and of `filename` would go with the move, so it is read again.
+        let listing = |version: &str| Listing {
+            server: json!({"name": "Playwright", "version": version}),
+            actions: vec![Action {
+                name: "browser_navigate".into(),
+                description: "Opens a page.".into(),
+                schema: json!({"type": "object"}),
+                annotations: Value::Null,
+            }],
+            ..Listing::default()
+        };
+        let checked = listing("1.66.0-alpha-2026-11-18");
+        assert!(adapters::applying(&checked).is_some());
+        let later = listing("1.67.0-alpha-2026-12-24");
+        assert!(!version_only(&checked, &later));
+        assert!(unread(Some(&checked), &later));
+        assert!(!version_only(&later, &checked));
+        // Two versions the adapter does not apply to move as any server's do.
+        assert!(version_only(&later, &listing("1.68.0")));
     }
 
     fn parse(table: Value) -> std::result::Result<Declaration, String> {

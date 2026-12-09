@@ -2,7 +2,7 @@
 //! browser in the window"): one card per browser of a connection that is open, with its page's
 //! title and address, whether it is shown or headless, and a small picture of it. The daemon takes
 //! the picture itself, through the server it already drives (`client::looked`), never through
-//! agent-browser's stream, dashboard or DevTools port. The cards live in memory: a browser that
+//! any port of the browser's (it has none). The cards live in memory: a browser that
 //! closes takes its card with it, and a daemon that starts has none.
 //!
 //! A card belongs to the sessions whose agents used the browser: a session's rail lists its own
@@ -16,10 +16,6 @@ use serde_json::{Value, json};
 use crate::daemon::Daemon;
 use crate::place::Place;
 
-/// The session of agent-browser's the connection's server drives: its own, which no `--session`
-/// names.
-pub const SERVER_SESSION: &str = "default";
-
 /// The width of a card's picture, in pixels: light enough to cross the link after every action
 /// (a JPEG of about 19 KB, `docs/extensions.md`).
 pub const WIDTH: u32 = 480;
@@ -29,7 +25,8 @@ const QUALITY: u8 = 70;
 /// One browser open, as the window shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Card {
-    /// The session of agent-browser's it is.
+    /// The browser of the connection it is: `default`, its first, or a session an agent named
+    /// (`adapters::session_of`).
     pub session: String,
     pub title: String,
     pub url: String,
@@ -110,38 +107,12 @@ impl Views {
         self.cards.lock().unwrap().get(name)?.get(session).cloned()
     }
 
-    /// The cards of the connection `name`.
-    pub fn of(&self, name: &str) -> Vec<Card> {
-        self.cards
-            .lock()
-            .unwrap()
-            .get(name)
-            .map(|cards| cards.values().cloned().collect())
-            .unwrap_or_default()
-    }
-
     /// Every card, by connection.
     pub fn all(&self) -> Vec<(String, Card)> {
         let cards = self.cards.lock().unwrap();
         cards
             .iter()
             .flat_map(|(name, cards)| cards.values().map(|card| (name.clone(), card.clone())))
-            .collect()
-    }
-
-    /// The connection's cards of the sessions not in `open`, the server's own kept: they closed.
-    pub fn keep_sessions(&self, name: &str, open: &[String]) -> Vec<Card> {
-        let mut cards = self.cards.lock().unwrap();
-        let Some(of) = cards.get_mut(name) else {
-            return Vec::new();
-        };
-        let gone: Vec<String> = of
-            .keys()
-            .filter(|session| *session != SERVER_SESSION && !open.contains(session))
-            .cloned()
-            .collect();
-        gone.iter()
-            .filter_map(|session| of.remove(session))
             .collect()
     }
 
@@ -274,19 +245,18 @@ mod tests {
     #[test]
     fn a_card_belongs_to_the_sessions_of_its_roots() {
         let views = Views::default();
-        assert!(views.change("browser", SERVER_SESSION, |card| {
+        assert!(views.change("browser", "default", |card| {
             card.roots.insert("root-1".into());
         }));
-        assert!(!views.change("browser", SERVER_SESSION, |_| {}));
+        assert!(!views.change("browser", "default", |_| {}));
         assert_eq!(views.count_of("root-1"), 1);
         assert_eq!(views.count_of("root-2"), 0);
         views.change("browser", "work", |card| {
             card.roots.insert("root-1".into());
         });
         assert_eq!(views.count_of("root-1"), 2);
-        // A session that closed leaves; the server's own stays until the browser closes.
-        let gone = views.keep_sessions("browser", &[]);
-        assert_eq!(gone.len(), 1);
+        // A card that closed leaves; the other stays until its browser closes.
+        assert!(views.removed("browser", "work").is_some());
         assert_eq!(views.count_of("root-1"), 1);
         assert_eq!(views.closed("browser").len(), 1);
         assert_eq!(views.count_of("root-1"), 0);

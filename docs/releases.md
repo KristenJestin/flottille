@@ -241,11 +241,11 @@ The jobs of the whole suite's run:
   its own checkout of the repository (`--workspace-remap .`, for the files the tests read). A
   partition compiles nothing.
 - **`doc-tests`** runs the doc tests once (nextest does not), beside the partitions.
-- **`real-browser`** runs the tests that drive the real agent-browser (`connections::` of
-  `group_remote`: the vault's browser login, the browser's network, its kept profile), which no
-  other job can run: they need agent-browser at the version its adapter is checked on
-  (`npm install --global agent-browser@0.43.0`), passt's `pasta` and a Chrome (the runner's own: a
-  test's `HOME` has none), and print `skipped:` and pass without them. The job installs them
+- **`real-browser`** runs the tests that drive the real Playwright MCP (`connections::` of
+  `group_remote`: the vault's browser login, a `*.localhost` name on this machine's network),
+  which no other job can run: they need Playwright MCP at the version its adapter is checked on
+  (`npm install --global @playwright/mcp@0.0.86`) and its Chromium (`npx playwright install
+  chromium`), and print `skipped:` and pass without them. The job installs them
   (and Weston, for the headed tests of #1066, which start one of their own) and sets
   `FLOTTILLE_REAL_BROWSER=required`, which turns each of those skips into a failure, so that a
   change of the browser's sandbox never passes with them skipped; on a machine without the
