@@ -92,6 +92,8 @@ fn script() -> Value {
         "tools": tools,
         "pages": {"https://shop.example.com/": {"title": "Delivery · Invented shop",
             "lands_on": "https://shop.example.com/products"}},
+        // Its live view: the page sends sixty frames a second, for a second.
+        "live": {"burst": 60},
     })
 }
 
@@ -288,6 +290,54 @@ fn a_child_on_another_machine_shows_its_browser_in_its_root_s_rail(cx: &mut Test
     assert_eq!(card.url, "https://shop.example.com/products");
     assert_eq!(card.shown, Some(false));
     assert!(card.picture.is_some());
+}
+
+#[gpui_kit::test]
+fn a_session_on_another_machine_shows_the_same_live_view(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (id, mcp) = root(&pc);
+    let child = child_on_server(&server, &mcp);
+    let opened = child.call(
+        "conn_browser",
+        json!({"action": "browser_navigate",
+            "arguments": {"url": "https://shop.example.com/"}}),
+    );
+    assert!(!opened.error, "{}", opened.text);
+    let (shell, cx) = window(&pc, cx);
+    until(&shell, cx, "the root is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the root's page shows", |cx| {
+        page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == id))
+    });
+    let shown = page(&shell, cx).unwrap();
+    until(&shell, cx, "the rail has the child's card", |cx| {
+        cards(&shown, cx).iter().any(|card| card.via.is_some())
+    });
+    let card = cards(&shown, cx).into_iter().next().unwrap();
+    settle(cx);
+    // Its larger view streams from the machine the browser runs on, through the link.
+    cx.update(|window, cx| window.click(format!("browser-thumb-{}", card.key()), cx));
+    let heard = |cx: &mut VisualTestContext| {
+        shown.read_with(cx, |page, cx| {
+            page.browsers(cx).read(cx).live_frames_heard()
+        })
+    };
+    until(&shell, cx, "the live view's first frame", |cx| {
+        heard(cx) > 0
+    });
+    let began = Instant::now();
+    let first = heard(cx);
+    while began.elapsed() < Duration::from_millis(1500) {
+        until(&shell, cx, "a frame", |_| true);
+    }
+    let came = heard(cx) - first;
+    let most = (began.elapsed().as_millis() / 100) as usize + 2;
+    assert!(came <= most, "{came} frames in {:?}", began.elapsed());
+    // The page still sends: the stream goes on, ten a second at most.
+    assert!(heard(cx) >= 2, "{} frames", heard(cx));
+    assert!(server.user.path("browser-log.jsonl").exists());
 }
 
 /// The agent acts in its browser.

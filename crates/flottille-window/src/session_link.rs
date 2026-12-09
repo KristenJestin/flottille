@@ -576,6 +576,8 @@ pub enum SessionUpdate {
     OptionsRefused(String),
     /// The browsers its agents drive that are open (`connection.browsers`, #1691).
     Browsers(Vec<BrowserCard>),
+    /// What the live view of the browser viewed heard (#1734): a frame, or a refusal.
+    BrowserLive(crate::live_view::LiveNews),
 }
 
 /// Where the session works.
@@ -658,6 +660,11 @@ impl Drop for SessionLink {
 }
 
 static TOKENS: AtomicU64 = AtomicU64::new(1);
+
+/// A token no link has, for what else tells a page what it read (the live view of a browser).
+pub fn new_token() -> u64 {
+    TOKENS.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The events after which the tree is read again: those that move a state, a launch, a request.
 const TREE_EVENTS: &[&str] = &[

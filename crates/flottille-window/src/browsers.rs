@@ -4,10 +4,11 @@
 //! server it drives, its address and when the picture last changed and after what. A card unfolds
 //! when its browser opens and folds away when it closes; a new picture cross-fades over the old.
 //!
-//! The picture opens a larger view, read only: the kit's large dialog, the address with a lock,
-//! the state, Show/Hide and the picture letterboxed to the browser's aspect; its footer says that
-//! nothing typed there reaches the page and when it was refreshed. While a shown browser's view is
-//! open, the window asks the daemon to look again every two seconds (the user may be using it).
+//! The picture opens the larger view, live (#1734): the kit's large dialog, the address with a
+//! lock, the state, Show/Hide and the page itself, streamed by the daemon of its machine while the
+//! view is open (`live_view`), at the size of the view's box, which the page follows. What the user
+//! clicks, scrolls, types and pastes there acts in the page. A dialog the page opens is shown under
+//! the picture and answered there.
 //!
 //! The user and the agent are on an equal footing: Show and Hide start the browser again in that
 //! mode, as the agent's own `headed` does, and nothing refuses the agent's calls meanwhile. The
@@ -18,9 +19,14 @@
 //! A child of the session that runs on another machine drives its browsers there: their cards are
 //! read there and listed here, and their Show and Hide go there (`via`), as one of this machine's.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::input::{Input, InputState};
+use serde_json::json;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
@@ -29,21 +35,22 @@ use gpui_design_system::{
     presence_of, pressable, space,
 };
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, Task, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
+    Render, ScrollDelta, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, px,
 };
 use serde_json::Value;
 
+use crate::live_view::{Keyed, Live, LiveFrame, LiveNews, PageDialog, keyed, to_page, wheeled};
 use crate::session::{SessionPage, clock};
 
-/// How often a shown browser whose view is open is looked at again.
-pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 /// The thumbnail's size in the rail: 16:9, as a page usually is.
 const THUMB_HEIGHT: f32 = 132.;
-/// The larger view's picture, at most: its height follows the browser's aspect and the dialog's
-/// width below that.
-const VIEW_HEIGHT: f32 = 440.;
+/// The height of the live view's box: the page is given its size.
+const VIEW_HEIGHT: f32 = 480.;
+/// The shortest time between two moves of the mouse sent to the page.
+const MOVES: Duration = Duration::from_millis(40);
 
 /// A browser open, as `connection.browsers` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,18 +134,11 @@ impl BrowserCard {
         })
     }
 
-    /// The view's footer: that it is read only, and when it was refreshed.
+    /// The view's footer: that it is live, and what acts in the page.
     pub fn footer(&self) -> String {
-        let how = match self.shown == Some(true) {
-            true => {
-                "Refreshed after each action of the agent, and every 2 s while this view is open"
-            }
-            false => "Refreshed after each action of the agent",
-        };
-        match self.changed_line() {
-            Some(last) => format!("Read only. {how} · last {last}"),
-            None => format!("Read only. {how}"),
-        }
+        "Live. Your clicks, scrolls, keys and pastes act in the page, as the agent's actions do; \
+         a list's options are chosen with the arrow keys."
+            .to_owned()
     }
 
     /// What Show/Hide says; none for a session of its own, which the server cannot switch.
@@ -203,6 +203,45 @@ struct Frame {
     picture: String,
 }
 
+/// The live view of the card being viewed (#1734).
+struct Watching {
+    key: String,
+    /// Its threads, ended when it is dropped.
+    live: Live,
+    /// The newest frame, and the picture it drew.
+    frame: Option<LiveFrame>,
+    image: Option<Arc<gpui_kit::Image>>,
+    dialog: Option<PageDialog>,
+    /// Why the daemon refused to stream or to play the input.
+    failed: Option<SharedString>,
+    /// How many frames it was sent.
+    heard: usize,
+    /// Where the picture's box was drawn, in the window.
+    drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The page's size asked last.
+    asked: Option<(u32, u32)>,
+    moved_at: Instant,
+    focus: FocusHandle,
+    /// A prompt's answer, typed.
+    answer: Option<Entity<InputState>>,
+    /// The last dialog shown, drawn while it folds away.
+    last_dialog: Option<(PageDialog, Option<Entity<InputState>>)>,
+}
+
+impl Watching {
+    /// The point `position` of the window, in the page, inside the picture.
+    fn at(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
+        let drawn = self.drawn.get()?;
+        let frame = self.frame.as_ref()?;
+        let local = position - drawn.origin;
+        to_page(
+            (f32::from(local.x), f32::from(local.y)),
+            (f32::from(drawn.size.width), f32::from(drawn.size.height)),
+            (frame.width, frame.height),
+        )
+    }
+}
+
 /// The rail's Browser section.
 pub struct BrowserList {
     page: WeakEntity<SessionPage>,
@@ -223,8 +262,8 @@ pub struct BrowserList {
     open: bool,
     /// The card whose larger view is open.
     viewing: Option<String>,
-    /// Looks at a shown browser again while its view is open.
-    refresher: Option<Task<()>>,
+    /// Its live view.
+    watching: Option<Watching>,
     error: Option<SharedString>,
 }
 
@@ -241,7 +280,7 @@ impl BrowserList {
             pending: None,
             open: true,
             viewing: None,
-            refresher: None,
+            watching: None,
             error: None,
         }
     }
@@ -259,9 +298,24 @@ impl BrowserList {
         self.error.as_deref()
     }
 
-    /// Whether the daemon is asked to look at the viewed browser again every [`REFRESH_EVERY`].
-    pub fn refreshing_now(&self) -> bool {
-        self.refresher.is_some()
+    /// Whether the view's live picture streams now.
+    pub fn live_now(&self) -> bool {
+        self.watching.is_some()
+    }
+
+    /// The newest frame the live view drew.
+    pub fn live_frame(&self) -> Option<&LiveFrame> {
+        self.watching.as_ref()?.frame.as_ref()
+    }
+
+    /// How many frames the live view was sent since it opened.
+    pub fn live_frames_heard(&self) -> usize {
+        self.watching.as_ref().map_or(0, |watching| watching.heard)
+    }
+
+    /// The page's size the live view asked last.
+    pub fn live_size(&self) -> Option<(u32, u32)> {
+        self.watching.as_ref()?.asked
     }
 
     /// How many pictures the card `key` drew in its rail in the last frame.
@@ -311,7 +365,6 @@ impl BrowserList {
             self.close_view(cx);
         }
         self.cards = cards;
-        self.refreshing(cx);
         cx.notify();
     }
 
@@ -332,44 +385,217 @@ impl BrowserList {
         self.failed(refused, cx);
     }
 
-    /// The larger view of the card `key` opens.
+    /// The larger view of the card `key` opens, live.
     pub fn view(&mut self, key: &str, cx: &mut Context<Self>) {
         self.viewing = Some(key.to_owned());
-        self.refreshing(cx);
+        self.watch(cx);
         cx.notify();
     }
 
     pub fn close_view(&mut self, cx: &mut Context<Self>) {
         self.viewing = None;
-        self.refresher = None;
+        self.watching = None;
         cx.notify();
     }
 
-    /// While the view of a shown browser is open, the daemon looks at it again every
-    /// [`REFRESH_EVERY`]; otherwise nothing is asked.
-    fn refreshing(&mut self, cx: &mut Context<Self>) {
-        if self.viewing().is_none_or(|card| card.shown != Some(true)) {
-            self.refresher = None;
+    /// The viewed browser's frames read from the daemon of its machine, while its view is open.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.viewing().cloned() else {
+            self.watching = None;
+            return;
+        };
+        let key = card.key();
+        if self
+            .watching
+            .as_ref()
+            .is_some_and(|watching| watching.key == key)
+        {
             return;
         }
-        if self.refresher.is_some() {
+        let Some((connect, tell)) = self
+            .page
+            .upgrade()
+            .map(|page| page.read(cx).browser_reach(&card))
+        else {
             return;
-        }
-        let page = self.page.clone();
-        self.refresher = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(REFRESH_EVERY).await;
-                let Ok(Some(card)) = this.update(cx, |list, _| list.viewing().cloned()) else {
-                    break;
-                };
-                if page
-                    .update(cx, |page, cx| page.refresh_browser(&card, cx))
-                    .is_err()
-                {
-                    break;
+        };
+        let live = Live::start(connect, card.name.clone(), card.session.clone(), tell);
+        self.watching = Some(Watching {
+            key,
+            live,
+            frame: None,
+            image: None,
+            dialog: None,
+            failed: None,
+            heard: 0,
+            drawn: Rc::new(Cell::new(None)),
+            asked: None,
+            moved_at: Instant::now(),
+            focus: cx.focus_handle(),
+            answer: None,
+            last_dialog: None,
+        });
+    }
+
+    /// What the live view's threads said, through the page's updates.
+    pub fn heard(&mut self, news: LiveNews, cx: &mut Context<Self>) {
+        let Some(watching) = self.watching.as_mut() else {
+            return;
+        };
+        match news {
+            LiveNews::Frame(frame) => {
+                use base64::Engine as _;
+                watching.heard += 1;
+                if let Some(bytes) = frame.picture.as_deref().and_then(|picture| {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(picture)
+                        .ok()
+                }) {
+                    watching.image = Some(Arc::new(gpui_kit::Image::from_bytes(
+                        gpui_kit::ImageFormat::Jpeg,
+                        bytes,
+                    )));
                 }
+                if watching.dialog != frame.dialog {
+                    watching.answer = None;
+                }
+                watching.dialog = frame.dialog.clone();
+                watching.failed = None;
+                let frame = match (frame.picture.is_none(), watching.frame.take()) {
+                    // Only the dialog changed: the picture stays.
+                    (true, Some(last)) => LiveFrame {
+                        seq: frame.seq,
+                        dialog: frame.dialog,
+                        ..last
+                    },
+                    _ => frame,
+                };
+                watching.frame = Some(frame);
             }
-        }));
+            LiveNews::Failed(why) => watching.failed = Some(why.into()),
+        }
+        cx.notify();
+    }
+
+    /// The user's `input` sent to the page of the live view.
+    fn send(&mut self, input: serde_json::Value) {
+        if let Some(watching) = &self.watching {
+            watching.live.send(input);
+        }
+    }
+
+    /// A press, a release or a move of the mouse at `position` of the window, in the page: once
+    /// the page's size is known, and inside the picture.
+    fn pointer(&mut self, kind: &str, position: Point<Pixels>, button: MouseButton, count: usize) {
+        // While the page's dialog waits, the page takes nothing: the dialog is answered first.
+        let Some(watching) = self.watching.as_mut().filter(|w| w.dialog.is_none()) else {
+            return;
+        };
+        if kind == "move" {
+            if watching.moved_at.elapsed() < MOVES {
+                return;
+            }
+            watching.moved_at = Instant::now();
+        }
+        let Some(at) = watching.at(position) else {
+            return;
+        };
+        let button = match button {
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+            _ => "left",
+        };
+        self.send(json!({"kind": kind, "x": at.0, "y": at.1, "button": button,
+            "count": count.max(1)}));
+    }
+
+    /// The wheel turned over the picture.
+    fn wheel(&mut self, position: Point<Pixels>, delta: ScrollDelta) {
+        let Some(at) = self
+            .watching
+            .as_ref()
+            .filter(|watching| watching.dialog.is_none())
+            .and_then(|watching| watching.at(position))
+        else {
+            return;
+        };
+        let (dx, dy) = match delta {
+            ScrollDelta::Pixels(delta) => wheeled(f32::from(delta.x), f32::from(delta.y), false),
+            ScrollDelta::Lines(delta) => wheeled(delta.x, delta.y, true),
+        };
+        self.send(json!({"kind": "wheel", "x": at.0, "y": at.1, "dx": dx, "dy": dy}));
+    }
+
+    /// A key pressed while the view is open: to the page, unless a dialog of the page waits.
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self
+            .watching
+            .as_ref()
+            .is_none_or(|watching| watching.dialog.is_some())
+        {
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        let held = &keystroke.modifiers;
+        let Some(keyed) = keyed(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            (held.control, held.alt, held.shift, held.platform),
+        ) else {
+            return false;
+        };
+        let input = match keyed {
+            Keyed::Press(key) => json!({"kind": "press", "key": key}),
+            Keyed::Type(text) => json!({"kind": "type", "text": text}),
+            Keyed::Paste => {
+                let Some(text) = cx
+                    .read_from_clipboard()
+                    .and_then(|clipboard| clipboard.text())
+                else {
+                    return true;
+                };
+                json!({"kind": "paste", "text": text})
+            }
+        };
+        self.send(input);
+        true
+    }
+
+    /// The page's dialog answered: accepted (with the prompt's text) or cancelled.
+    fn answer(&mut self, accept: bool, cx: &mut Context<Self>) {
+        let Some(watching) = self.watching.as_mut() else {
+            return;
+        };
+        let text = watching
+            .answer
+            .as_ref()
+            .filter(|_| accept)
+            .map(|field| field.read(cx).value().to_string());
+        watching.dialog = None;
+        watching.answer = None;
+        self.send(json!({"kind": "dialog", "accept": accept, "text": text}));
+        cx.notify();
+    }
+
+    /// The page follows the size of the view's box, once it was drawn.
+    fn follow_size(&mut self) {
+        let Some(watching) = self.watching.as_mut() else {
+            return;
+        };
+        let Some(drawn) = watching.drawn.get() else {
+            return;
+        };
+        let size = (
+            f32::from(drawn.size.width).round().clamp(100., 4000.) as u32,
+            f32::from(drawn.size.height).round().clamp(100., 4000.) as u32,
+        );
+        if watching.asked == Some(size) {
+            return;
+        }
+        watching.asked = Some(size);
+        watching
+            .live
+            .send(json!({"kind": "resize", "width": size.0, "height": size.1}));
     }
 
     /// Show or Hide, for the browser of `card`: a quiet button `id`, its word fading into the
@@ -599,8 +825,8 @@ impl BrowserList {
             .into_any_element()
     }
 
-    /// The larger view of the card being viewed, read only: the kit's large dialog, open while
-    /// there is one.
+    /// The larger view of the card being viewed, live: the kit's large dialog, open while there is
+    /// one.
     fn view_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let card = self.viewing().cloned();
@@ -609,12 +835,8 @@ impl BrowserList {
             return crate::dialogs::modal(VIEW, "Browser", false, cx).into_any_element();
         };
         let key = card.key();
-        // The browser's aspect, 16:10 until a picture says it: the dialog's width decides the
-        // height, never a width assumed here.
-        let aspect = card
-            .size
-            .map(|(width, height)| width.max(1) as f32 / height.max(1) as f32)
-            .unwrap_or(16. / 10.);
+        // The page follows the box as it was last drawn.
+        self.follow_size();
         let address = div()
             .id("browser-view-address")
             .flex()
@@ -644,7 +866,27 @@ impl BrowserList {
         let pill = card
             .state_word()
             .map(|word| gpui_design_system::Tag::new("browser-view-state", word));
-        let picture = self.picture(&card, "view", window, cx);
+        let thumbnail = self.picture(&card, "view", window, cx);
+        let this = cx.entity().downgrade();
+        // The page's dialog is drawn over the top of the page, where a browser shows it.
+        let dialog = self.page_dialog(window, cx);
+        let live = self.live_box(&key, thumbnail, dialog, window, cx);
+        let failed = presence_of(
+            "browser-view-failed-block",
+            self.watching
+                .as_ref()
+                .and_then(|watching| watching.failed.clone()),
+            move |said| {
+                div()
+                    .id("browser-view-failed")
+                    .text_size(px(11.5))
+                    .text_color(p.fail)
+                    .aria_label(said.clone())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        );
         let footer = changing("browser-view-footer-fade", card.footer(), move |said| {
             div()
                 .id("browser-view-footer")
@@ -669,7 +911,7 @@ impl BrowserList {
                     .into_any_element()
             },
         );
-        let this = cx.entity().downgrade();
+        let keys = this.clone();
         crate::dialogs::modal(VIEW, SharedString::from(card.heading()), open, cx)
             .large()
             .under_title(Some(address))
@@ -681,6 +923,14 @@ impl BrowserList {
                     .children(pill)
                     .children(self.toggle(&card, "browser-view-toggle".to_owned(), cx)),
             )
+            .on_key(move |event: &KeyDownEvent, _, cx| {
+                let played = keys
+                    .update(cx, |list, cx| list.key(event, cx))
+                    .unwrap_or(false);
+                if played {
+                    cx.stop_propagation();
+                }
+            })
             .on_close(move |_, cx| {
                 this.update(cx, |list, cx| list.close_view(cx)).ok();
             })
@@ -690,27 +940,227 @@ impl BrowserList {
                     .flex()
                     .flex_col()
                     .gap(space::SM)
-                    .child(
-                        div()
-                            .id(ElementId::Name(
-                                format!("browser-view-picture-{key}").into(),
-                            ))
-                            .w_full()
-                            .aspect_ratio(aspect)
-                            .max_h(px(VIEW_HEIGHT))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(p.line)
-                            .bg(p.card)
-                            .overflow_hidden()
-                            .child(picture)
-                            .test_support(),
-                    )
+                    .child(live)
+                    .child(failed)
                     .child(footer)
                     .child(lost)
                     .test_support(),
             )
             .into_any_element()
+    }
+
+    /// The live picture's box, [`VIEW_HEIGHT`] high and as wide as the dialog: the page is given
+    /// its size, and what the user does on it acts in the page. Until the first frame comes, the
+    /// card's picture; the live one fades in over it.
+    fn live_box(
+        &mut self,
+        key: &str,
+        thumbnail: AnyElement,
+        dialog: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let list = cx.entity().downgrade();
+        let (image, drawn, focus) = match &self.watching {
+            Some(watching) => (
+                watching.image.clone(),
+                Some(watching.drawn.clone()),
+                Some(watching.focus.clone()),
+            ),
+            None => (None, None, None),
+        };
+        let shown = fade(
+            ElementId::Name(format!("browser-view-live-in-{key}").into()),
+            image.is_some(),
+            PANEL,
+            window,
+            cx,
+        );
+        let measured = canvas(
+            move |bounds, _, _| {
+                if let Some(drawn) = &drawn {
+                    drawn.set(Some(bounds));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let pressed = |kind: &'static str, button: MouseButton| {
+            let list = list.clone();
+            let focus = focus.clone();
+            move |position: Point<Pixels>, count: usize, window: &mut Window, cx: &mut App| {
+                if let Some(focus) = &focus {
+                    window.focus(focus, cx);
+                }
+                list.update(cx, |list, _| list.pointer(kind, position, button, count))
+                    .ok();
+            }
+        };
+        let mut picture = div()
+            .id(ElementId::Name(
+                format!("browser-view-picture-{key}").into(),
+            ))
+            .relative()
+            .w_full()
+            .h(px(VIEW_HEIGHT))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.card)
+            .overflow_hidden()
+            .cursor_default()
+            .child(measured)
+            .child(div().absolute().inset_0().child(thumbnail))
+            .children(image.map(|image| {
+                div()
+                    .id("browser-view-live")
+                    .absolute()
+                    .inset_0()
+                    .opacity(shown)
+                    .bg(p.card)
+                    .child(
+                        gpui_kit::img(image)
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    )
+                    .test_support()
+            }));
+        if let Some(focus) = &self
+            .watching
+            .as_ref()
+            .map(|watching| watching.focus.clone())
+        {
+            picture = picture.track_focus(focus);
+        }
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            let down = pressed("down", button);
+            let up = pressed("up", button);
+            picture = picture
+                .on_mouse_down(button, move |event, window, cx| {
+                    down(event.position, event.click_count, window, cx);
+                })
+                .on_mouse_up(button, move |event, window, cx| {
+                    up(event.position, event.click_count, window, cx);
+                });
+        }
+        let (moved, wheeled) = (list.clone(), list);
+        picture = picture.child(
+            div()
+                .absolute()
+                .top(space::SM)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(div().w(px(420.)).child(dialog)),
+        );
+        picture
+            .on_mouse_move(move |event: &gpui_kit::MouseMoveEvent, _, cx| {
+                moved
+                    .update(cx, |list, _| {
+                        list.pointer("move", event.position, MouseButton::Left, 1)
+                    })
+                    .ok();
+            })
+            .on_scroll_wheel(move |event: &gpui_kit::ScrollWheelEvent, _, cx| {
+                cx.stop_propagation();
+                wheeled
+                    .update(cx, |list, _| list.wheel(event.position, event.delta))
+                    .ok();
+            })
+            .test_support()
+            .into_any_element()
+    }
+
+    /// The dialog the page shows, over the top of the picture, answered there: it unfolds when
+    /// the page opens it and folds away once answered.
+    fn page_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let dialog = self
+            .watching
+            .as_ref()
+            .and_then(|watching| watching.dialog.clone());
+        // A prompt's field, made once per dialog, holding what the page offered.
+        if let (Some(dialog), Some(watching)) = (&dialog, self.watching.as_mut())
+            && dialog.asks_text()
+            && watching.answer.is_none()
+        {
+            let offered = dialog.default.clone();
+            let field = cx.new(|cx| crate::project_settings::styled_input("", window, cx));
+            field.update(cx, |field, cx| field.set_value(offered, window, cx));
+            watching.answer = Some(field);
+        }
+        let shown = match self.watching.as_mut() {
+            Some(watching) => {
+                if let Some(dialog) = &dialog {
+                    watching.last_dialog = Some((dialog.clone(), watching.answer.clone()));
+                }
+                watching.last_dialog.clone()
+            }
+            None => None,
+        };
+        let list = cx.entity().downgrade();
+        presence_of(
+            "browser-view-dialog-block",
+            dialog.map(|dialog| SharedString::from(dialog.message)),
+            move |_| {
+                let Some((dialog, answer)) = shown else {
+                    return div().into_any_element();
+                };
+                let (ok, cancel) = (list.clone(), list.clone());
+                // Over the page: what is pressed on it never reaches the page beneath.
+                div()
+                    .id("browser-view-dialog")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .p(space::SM)
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.card)
+                    .child(
+                        div()
+                            .id("browser-view-dialog-message")
+                            .text_size(px(13.))
+                            .aria_label(SharedString::from(dialog.message.clone()))
+                            .child(dialog.message.clone())
+                            .test_support(),
+                    )
+                    .children(answer.filter(|_| dialog.asks_text()).map(|field| {
+                        div()
+                            .id("browser-view-dialog-answer")
+                            .child(Input::new(&field))
+                            .test_support()
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(space::SM)
+                            .children(dialog.can_cancel().then(|| {
+                                Button::secondary("browser-view-dialog-cancel", "Cancel").on_click(
+                                    move |_, _, cx| {
+                                        cancel.update(cx, |list, cx| list.answer(false, cx)).ok();
+                                    },
+                                )
+                            }))
+                            .child(Button::primary("browser-view-dialog-ok", "OK").on_click(
+                                move |_, _, cx| {
+                                    ok.update(cx, |list, cx| list.answer(true, cx)).ok();
+                                },
+                            )),
+                    )
+                    .test_support()
+                    .into_any_element()
+            },
+        )
+        .into_any_element()
     }
 }
 
@@ -839,19 +1289,10 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_says_it_is_read_only_and_how_it_is_refreshed() {
+    fn the_footer_says_the_view_is_live_and_what_acts_in_the_page() {
         let footer = card(false).footer();
-        assert!(
-            footer.starts_with(
-                "Read only. Refreshed after each action of the agent · last after open · "
-            ),
-            "{footer}"
-        );
-        assert!(
-            card(true)
-                .footer()
-                .contains("every 2 s while this view is open")
-        );
+        assert!(footer.starts_with("Live. Your clicks, scrolls, keys and pastes act in the page"));
+        assert!(footer.contains("arrow keys"), "{footer}");
     }
 
     #[test]

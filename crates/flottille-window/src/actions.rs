@@ -775,12 +775,6 @@ pub enum Command {
         browser: String,
         shown: bool,
     },
-    /// Has the daemon look at the browser `browser` of the connection `name` again
-    /// (`connection.refresh_browser`): its view is open.
-    RefreshBrowser {
-        name: String,
-        browser: String,
-    },
     /// Ends a subscription of the session's agents, as the agent's own `unsubscribe` does.
     CancelSubscription {
         session: String,
@@ -1637,8 +1631,6 @@ pub enum Outcome {
         session: String,
         refused: Option<String>,
     },
-    /// The daemon was asked to look at a browser again: what it sees comes as its event.
-    BrowserRefreshed,
     /// A subscription was cancelled, or a following resumed, as asked, or the daemon refused with
     /// why.
     SubscriptionCancelled {
@@ -4419,15 +4411,6 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::BrowserShown { session, refused }
-        }
-        Command::RefreshBrowser { name, browser } => {
-            let _ = ask_alone(
-                connect,
-                "connection.refresh_browser",
-                json!({"name": name, "session": browser}),
-                bounds.quick,
-            );
-            Outcome::BrowserRefreshed
         }
         Command::CancelSubscription {
             session,

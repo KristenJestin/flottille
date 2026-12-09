@@ -456,6 +456,8 @@ struct Aside {
 struct Watch {
     /// Its machine (`None`: this one).
     machine: Option<String>,
+    /// The way to its machine, which the live view of its browsers reads through.
+    connect: Connect,
     /// Its id there, and its title.
     agent: String,
     title: String,
@@ -580,6 +582,9 @@ pub struct SessionPage {
     decisions: HashMap<u64, String>,
     /// The held launches this window allowed after sharing their files: how many it shared.
     shared: HashMap<RequestKey, usize>,
+    /// What the live view of a browser tells the page comes with this token, which no new link
+    /// changes (#1734).
+    live_token: u64,
     /// The launches of other machines of its tree, by their row's key, whose requests it holds.
     watches: HashMap<String, Watch>,
     /// The browsers of the page's own machine its agents drive (#1691).
@@ -804,6 +809,7 @@ impl SessionPage {
             vault_asks: Vec::new(),
             decisions: HashMap::new(),
             shared: HashMap::new(),
+            live_token: session_link::new_token(),
             watches: HashMap::new(),
             own_browsers: Vec::new(),
             opening_watches: HashSet::new(),
@@ -1130,6 +1136,7 @@ impl SessionPage {
     pub fn takes(&self, token: u64) -> bool {
         self.watches.values().any(|w| w.link.token() == token)
             || self.token() == Some(token)
+            || self.live_token == token
             || self
                 .aside
                 .as_ref()
@@ -1799,13 +1806,19 @@ impl SessionPage {
         self.perform_for(card, command, cx);
     }
 
-    /// The daemon of its machine looks at a browser again: its view is open while it is shown.
-    pub fn refresh_browser(&mut self, card: &BrowserCard, cx: &mut Context<Self>) {
-        let command = Command::RefreshBrowser {
-            name: card.name.clone(),
-            browser: card.session.clone(),
+    /// The way to the daemon of the machine of the browser of `card`, which its live view reads
+    /// through (the page's own, or that of the launch of the tree it is read from), and where it
+    /// tells the page what it heard.
+    pub fn browser_reach(&self, card: &BrowserCard) -> (Connect, crate::live_view::Tell) {
+        let connect = match card.via.as_ref().and_then(|key| self.watches.get(key)) {
+            Some(watch) => watch.connect.clone(),
+            None => self.follow.connect.clone(),
         };
-        self.perform_for(card, command, cx);
+        let tell = crate::live_view::Tell {
+            updates: self.follow.updates.clone(),
+            token: self.live_token,
+        };
+        (connect, tell)
     }
 
     /// `command` asked of the machine of the browser of `card`: the page's own, or that of the
@@ -2238,6 +2251,13 @@ impl SessionPage {
 
     /// What the page's link read or saw; what an older link sends is not for it.
     pub fn apply(&mut self, token: u64, update: SessionUpdate, cx: &mut Context<Self>) {
+        if let SessionUpdate::BrowserLive(news) = update {
+            if self.live_token == token {
+                let list = self.browsers(cx);
+                list.update(cx, |list, cx| list.heard(news, cx));
+            }
+            return;
+        }
         if let Some(key) = self
             .watches
             .iter()
@@ -2300,6 +2320,8 @@ impl SessionPage {
                     self.apply(token, update, cx);
                 }
             }
+            // Taken above.
+            SessionUpdate::BrowserLive(_) => {}
             SessionUpdate::Tree(tree) => self.set_tree(tree, cx),
             SessionUpdate::History { events, earlier } => {
                 self.histories += 1;
@@ -2515,6 +2537,7 @@ impl SessionPage {
                     follow.ghost.clone(),
                 );
                 let watch = Watch {
+                    connect: follow.connect.clone(),
                     machine,
                     agent: remote.agent.clone(),
                     title: remote.title.clone(),

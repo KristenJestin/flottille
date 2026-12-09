@@ -4673,7 +4673,6 @@ impl Shell {
                     page.update(cx, |page, cx| page.browser_answered(refused, cx));
                 }
             }
-            Outcome::BrowserRefreshed => {}
             Outcome::SubscriptionCancelled { session, refused } => {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
