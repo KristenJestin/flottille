@@ -7497,6 +7497,39 @@ fn real_user() -> Option<User> {
 /// `password` to `/signed-in`, whose body is sent on the channel, as is the path of every other
 /// request. It serves until the test ends.
 fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
+    let page = "<!doctype html><title>Sign in</title><form action=\"/signed-in\" \
+                method=\"post\"><label>Email <input type=\"email\" name=\"username\" \
+                autocomplete=\"username\"></label><label>Password <input type=\"password\" \
+                name=\"password\" autocomplete=\"current-password\"></label><button \
+                type=\"submit\">Sign in</button></form>";
+    let (address, received) = local_page(
+        page,
+        "/signed-in",
+        "<!doctype html><title>Signed in</title><p>Welcome.</p>",
+    );
+    (format!("{address}/login"), received)
+}
+
+/// A page with a file field on this machine: its button `Attach` opens the file chooser, and the
+/// file chosen is posted to `/uploaded` as `<name>:<text>`, the body sent on the channel.
+fn upload_page() -> (String, std::sync::mpsc::Receiver<String>) {
+    let page = "<!doctype html><title>Delivery proof</title><input type=\"file\" id=\"f\" \
+                hidden><button onclick=\"document.getElementById('f').click()\">Attach</button>\
+                <script>document.getElementById('f').onchange = async (e) => { const file = \
+                e.target.files[0]; await fetch('/uploaded', {method: 'POST', body: file.name + \
+                ':' + await file.text()}); };</script>";
+    let (address, received) = local_page(page, "/uploaded", "ok");
+    (format!("{address}/delivery"), received)
+}
+
+/// A server on this machine's loopback that answers `page` to a GET, and to a POST to `posted`
+/// sends its body on the channel and answers `after`; the path of every other request is sent
+/// too. It serves until the test ends: its address.
+fn local_page(
+    page: &'static str,
+    posted: &'static str,
+    after: &'static str,
+) -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -7520,19 +7553,14 @@ fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
                 }
             }
             let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
-            let body = if first.starts_with("POST /signed-in") {
-                let mut posted = vec![0; length];
-                let _ = reader.read_exact(&mut posted);
-                let _ = sent.send(String::from_utf8_lossy(&posted).into_owned());
-                "<!doctype html><title>Signed in</title><p>Welcome.</p>".to_owned()
+            let body = if first.starts_with(&format!("POST {posted}")) {
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let _ = sent.send(String::from_utf8_lossy(&body).into_owned());
+                after
             } else {
                 let _ = sent.send(path.clone());
-                "<!doctype html><title>Sign in</title><form action=\"/signed-in\" \
-                 method=\"post\"><label>Email <input type=\"email\" name=\"username\" \
-                 autocomplete=\"username\"></label><label>Password <input type=\"password\" \
-                 name=\"password\" autocomplete=\"current-password\"></label><button \
-                 type=\"submit\">Sign in</button></form>"
-                    .to_owned()
+                page
             };
             let _ = write!(
                 stream,
@@ -7542,7 +7570,7 @@ fn login_page() -> (String, std::sync::mpsc::Receiver<String>) {
             );
         }
     });
-    (format!("http://127.0.0.1:{port}/login"), received)
+    (format!("http://127.0.0.1:{port}"), received)
 }
 
 #[test]
@@ -7590,4 +7618,43 @@ fn the_real_browser_loads_a_localhost_name_served_by_a_local_proxy() {
     ));
     assert!(said.contains("Sign in"), "{said}");
     assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
+}
+
+#[test]
+fn the_real_browser_uploads_a_file_of_the_place_to_a_local_page() {
+    let Some(user) = real_user() else {
+        return;
+    };
+    let (url, received) = upload_page();
+    project(&user, "app");
+    std::fs::write(user.path("work/app/proof.txt"), "Delivered on Monday.").unwrap();
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "full");
+    let opened = done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ));
+    // The button's reference, from the snapshot the answer carries.
+    let target = opened
+        .lines()
+        .find(|line| line.contains("button \"Attach\""))
+        .and_then(|line| line.split("[ref=").nth(1))
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| panic!("no Attach button: {opened}"))
+        .to_owned();
+    let clicked = done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_click",
+            "arguments": {"element": "Attach", "target": target}}),
+    ));
+    assert!(clicked.contains("File chooser"), "{clicked}");
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_file_upload", "arguments": {"paths": ["proof.txt"]}}),
+    ));
+    assert!(!said.contains("upload-"), "the copy's path is said: {said}");
+    let sent = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(30)).ok())
+        .find(|body| body.contains(':') && !body.starts_with('/'))
+        .expect("the file was never posted");
+    assert_eq!(sent, "proof.txt:Delivered on Monday.");
 }
