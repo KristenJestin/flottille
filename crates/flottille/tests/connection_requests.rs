@@ -671,6 +671,44 @@ fn an_agent_binds_an_entry_of_the_same_host() {
 }
 
 #[test]
+fn a_connection_header_s_entry_matches_when_one_of_its_urls_is_the_connection_s_host() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    user.call(
+        "vault.set",
+        json!({"name": "notes-token", "secret": SECRET,
+            "url": ["https://wiki.example.com/", "https://notes.example.com/api"]}),
+    )
+    .unwrap();
+    let (_, mcp) = root(&user);
+
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "https://notes.example.com/mcp",
+            "headers": {"Authorization": "notes-token"}}),
+    ));
+    let proposed = user
+        .call("connection.proposed", json!({"number": number}))
+        .unwrap();
+    let line = &proposed["secrets"][0];
+    assert_eq!(line["entry_host"], "notes.example.com", "{proposed}");
+    assert_eq!(line["differs"], false, "{proposed}");
+    assert_eq!(line["to_bind"], false, "{proposed}");
+
+    // Neither of them is a third host's.
+    let sent = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "tracker", "about": "Tracker.",
+            "url": "https://tracker.example.com/mcp",
+            "headers": {"Authorization": "notes-token"}}),
+    ));
+    let why = waits(&user, sent);
+    assert!(why.contains("tracker.example.com"), "{why}");
+}
+
+#[test]
 fn a_failing_server_never_shows_its_secret() {
     let user = user();
     project(&user, "app");
@@ -1332,17 +1370,22 @@ fn an_agent_alone_cannot_share_or_bind_an_entry() {
         why.contains("app's alone") && why.contains("no address"),
         "{why}"
     );
-    // None of the agent's own calls changes the entry.
+    // None of the agent's own calls changes the entry: an ask that adds a URL to it is held for
+    // the user, as any vault write (#1760).
     for args in [
         json!({"action": "ask", "name": "hippocampe-key", "why": "the memory's key",
             "connection": "hippocampe"}),
-        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory's key",
-            "project": "every", "url": "http://127.0.0.1:7468"}),
         json!({"action": "set", "name": "hippocampe-key", "project": "every"}),
     ] {
         let answer = mcp.call("vault", args.clone());
         assert!(answer.error, "{args}: {}", answer.text);
     }
+    let held = mcp.call(
+        "vault",
+        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory's key",
+            "project": "every", "url": "http://127.0.0.1:7468"}),
+    );
+    assert!(held.text.contains("held for the user"), "{}", held.text);
     let edit = mcp.call(
         "connections",
         json!({"action": "edit", "name": "hippocampe", "about": "Another."}),

@@ -33,6 +33,7 @@ fn prefilled(ask: &VaultAsk) -> VaultEntry {
         name: ask.name.clone(),
         description: ask.description.clone(),
         url: ask.url.clone(),
+        more_urls: ask.more_urls.clone(),
         username: ask.username.clone(),
         project: (!ask.every).then(|| ask.project.clone()),
         bound: ask.bound.clone(),

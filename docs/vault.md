@@ -26,7 +26,7 @@ Never a file of Flottille's and never its store: the store keeps only the entrie
 | `name` | Required, unique: the handle agents use. Letters, digits, `.`, `_` and `-`, starting with a letter or a digit, 64 at most. |
 | `secret` | Required, 6 characters at least (a shorter one could not be masked without masking ordinary words). Write-only. |
 | `description` | What it is for, as agents read it. Optional. |
-| `url` | Where it is used. Optional. |
+| `url` | Where it is used: one address or several (`"url": [..]`), the first the one lists show (`+2` when there are more). Optional. |
 | `username` | The login that goes with it. Optional. |
 | `project` | The only project whose agents see it. Left out, every project's. Optional. |
 | `for` | The uses that read it, one or more (below). Left out, any feature that names it. Optional. |
@@ -35,6 +35,16 @@ An entry is tied to its project **by name**, not by its folder: a project that i
 its entries under the old name, seen by no agent, until they are set again with the new one; a
 project removed and added again under the same name sees them again. The window keeps naming an
 entry's project when no project of that name exists.
+
+The same account often signs in on several addresses (a dev and a staging realm of one sign-on
+page): an entry holds them all, and everywhere its URL is used, **any of its URLs counts, and
+nothing else** (a browser's login fills it on a page whose origin is one of them, a header goes
+to a connection on the host of one of them, `web` signs a call on the origin of one of them). The
+entry's dialog lists them under the URL's field: **New URL** (its row unfolds), **Remove** on
+each (it folds away), each checked as one is; a URL added widens where the secret can be sent,
+and the dialog says it in one line. They are kept one a line in the store's column, so an entry
+saved with one URL reads as before; `vault.list` gives `urls`, and `url` its first. An entry
+shared to another machine carries them all.
 
 An entry's `url` binds it to a site, and only the host of that site counts: the port and the path
 are left out, so `https://app.example.test:8443/api` binds the host `app.example.test`, and so does
@@ -178,7 +188,8 @@ the vault does not hold. It may ask the user to add **any new entry**: the ask i
 an entry to the vault, not a request with rules of its own.
 
 - **`vault {action: "ask", name, why, url?, username?, for?, project?, connection?}`.** `name` is
-  the new entry's name; `url` the address the secret is for, which the daemon reads as a
+  the new entry's name; `url` the address the secret is for (or a list of them, each read the
+  same way; the card says the first's host), which the daemon reads as a
   connection's `login` does (a backslash is a `/`, a domain is said in ASCII) and refuses when it
   is no `https` address, or `http` on this machine; `username` the account; `for` the use it is
   bound to, `worklog` (the agent's project's) or `connection:<name>` (a connection the user
@@ -199,7 +210,8 @@ an entry to the vault, not a request with rules of its own.
   "Connections"). A name
   the vault already holds is refused, naming it: the agent uses it (when its project sees it) or
   asks under another name; an ask with `for` for an entry its project sees is the proposal of
-  that use added to it (below), held for the user, never applied by itself. An entry a feature of Flottille names and the project misses (today
+  that use added to it (below), held for the user, never applied by itself; so is an ask with
+  `url` for such an entry, its URLs added to the entry's. An entry a feature of Flottille names and the project misses (today
   the tracker's `worklog_token`, `docs/tickets.md`, "Logging time") keeps the feature's prefill:
   its description and its use, the worklog.
 - **Offered with the refusal.** The call that needed the entry is refused as before, and the

@@ -54,6 +54,10 @@ pub fn connection_note(connection: &str) -> String {
 /// What the dialog says once a use is added to an entry: more of Flottille reads its secret.
 pub const WIDENS: &str = "A use added widens who reads this secret: its feature can use it too.";
 
+/// What the dialog says once a URL is added to an entry: its secret may go there too.
+pub const URL_WIDENS: &str = "A URL added widens where this secret can be sent: a login or a \
+                              connection may give it there too.";
+
 /// What the project select calls no project.
 pub const EVERY_PROJECT: &str = "Every project";
 
@@ -62,7 +66,10 @@ pub const EVERY_PROJECT: &str = "Every project";
 pub struct VaultEntry {
     pub name: String,
     pub description: Option<String>,
+    /// Its first URL, the one a list shows.
     pub url: Option<String>,
+    /// Its other URLs, in order.
+    pub more_urls: Vec<String>,
     pub username: Option<String>,
     pub project: Option<String>,
     /// The uses that read it (`docs/vault.md`, "Bound to its uses"); any feature that names it
@@ -82,6 +89,13 @@ impl VaultEntry {
             name: text("name").unwrap_or_default(),
             description: text("description"),
             url: text("url"),
+            more_urls: value["urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .skip(1)
+                .filter_map(|url| url.as_str().map(str::to_owned))
+                .collect(),
             username: text("username"),
             project: text("project"),
             bound: match value["uses"].as_array() {
@@ -157,6 +171,13 @@ pub struct VaultSection {
     bound_before: Vec<String>,
     /// The use rows as drawn: one removed folds away, one added unfolds.
     use_rows: Listing<String>,
+    /// The fields of the URLs after the first, each with its key, in order.
+    more_urls: Vec<(u64, Entity<InputState>)>,
+    /// The key the next URL field gets.
+    next_url: u64,
+    url_rows: Listing<u64>,
+    /// The URLs the entry had when the dialog opened on it: one added widens where it goes.
+    urls_before: Vec<String>,
     /// Why an agent asked for the new entry, when the dialog was opened from its request.
     why: Option<String>,
     /// The host the request's URL sends the secret to, as the daemon read it, and that URL: the
@@ -215,14 +236,15 @@ fn line(
 /// (or every project's), and one line of what it is for, never a value.
 pub fn entry_row(id: ElementId, entry: &VaultEntry, cx: &App) -> ListRow {
     let p = palette(cx);
-    let line = [
-        entry.description.clone(),
-        entry.url.clone(),
-        entry.username.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .next();
+    // The first URL, and how many more.
+    let url = entry.url.clone().map(|url| match entry.more_urls.len() {
+        0 => url,
+        more => format!("{url} +{more}"),
+    });
+    let line = [entry.description.clone(), url, entry.username.clone()]
+        .into_iter()
+        .flatten()
+        .next();
     let used = Some(flottille_core::vault::uses_said(&entry.bound)).filter(|used| !used.is_empty());
     let line = match (used, line) {
         (Some(used), Some(line)) => format!("For {used} alone · {line}"),
@@ -280,6 +302,10 @@ impl VaultSection {
             bound: Vec::new(),
             bound_before: Vec::new(),
             use_rows: Listing::default().at_rest(),
+            more_urls: Vec::new(),
+            next_url: 0,
+            url_rows: Listing::default().at_rest(),
+            urls_before: Vec::new(),
             why: None,
             host: None,
             connection: None,
@@ -345,6 +371,43 @@ impl VaultSection {
 
     pub fn url_field(&self) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|f| &f.url)
+    }
+
+    /// The fields of the URLs after the first, in order.
+    pub fn more_url_fields(&self) -> Vec<Entity<InputState>> {
+        self.more_urls
+            .iter()
+            .map(|(_, field)| field.clone())
+            .collect()
+    }
+
+    /// "New URL": one more field, empty, focused.
+    pub fn add_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.url_field_made("", window, cx);
+        window.focus(&field.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// A field of one more URL, holding `url`, at the end.
+    fn url_field_made(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let field = line_field("https://staging.example.com", window, cx);
+        let text = url.to_owned();
+        field.update(cx, |f, cx| f.set_value(text, window, cx));
+        // Typing clears what a refusal said.
+        self._subscriptions
+            .push(cx.subscribe(&field, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) && this.form_error.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        self.more_urls.push((self.next_url, field.clone()));
+        self.next_url += 1;
+        field
     }
 
     pub fn username_field(&self) -> Option<&Entity<InputState>> {
@@ -547,13 +610,32 @@ impl VaultSection {
         // An entry's form shows its uses, to change; a new one starts with none.
         self.bound = entry.map(|entry| entry.bound.clone()).unwrap_or_default();
         // What it has now, as the vault lists it: a proposal opens the form on more.
-        self.bound_before = self
+        let listed = self
             .listed
             .iter()
             .flatten()
-            .find(|listed| Some(&listed.name) == editing.as_ref())
+            .find(|listed| Some(&listed.name) == editing.as_ref());
+        self.bound_before = listed
             .map(|listed| listed.bound.clone())
             .unwrap_or_default();
+        self.urls_before = listed
+            .map(|listed| {
+                listed
+                    .url
+                    .iter()
+                    .chain(&listed.more_urls)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.more_urls.clear();
+        self.url_rows = Listing::default().at_rest();
+        for url in entry
+            .map(|entry| entry.more_urls.clone())
+            .unwrap_or_default()
+        {
+            self.url_field_made(&url, window, cx);
+        }
         self.use_rows = Listing::default().at_rest();
         self.why = None;
         self.host = None;
@@ -667,7 +749,11 @@ impl VaultSection {
             // An empty one on an entry that exists is the one it has, kept.
             secret: Some(secret).filter(|secret| !secret.is_empty()),
             description: value(&fields.description),
-            url: value(&fields.url),
+            urls: std::iter::once(&fields.url)
+                .chain(self.more_urls.iter().map(|(_, field)| field))
+                .map(value)
+                .filter(|url| !url.is_empty())
+                .collect(),
             username: value(&fields.username),
             project: self.project.clone(),
             bound: self.bound.clone(),
@@ -1039,6 +1125,116 @@ impl VaultSection {
             })
     }
 
+    /// The URLs after the first, one row each with its field and its Remove (a row folds away,
+    /// one added unfolds), "New URL", and the line a URL added says.
+    fn more_urls_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        self.url_rows.sync(
+            self.more_urls
+                .iter()
+                .map(|(key, _)| (key.to_string(), *key)),
+            now,
+            reduce,
+        );
+        let saving = self.saving;
+        let mut rows = div().id("vault-more-urls").flex().flex_col();
+        let drawn: Vec<_> = self
+            .url_rows
+            .rows()
+            .map(|row| (*row.value, row.placement))
+            .collect();
+        for (key, placement) in drawn {
+            // A row folding away keeps no field: it draws its place alone.
+            let field = self
+                .more_urls
+                .iter()
+                .find(|(own, _)| *own == key)
+                .map(|(_, field)| field.clone());
+            let this = cx.entity().downgrade();
+            let content = div()
+                .id(SharedString::from(format!("vault-url-row-{key}")))
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .children(field.map(|field| {
+                    div()
+                        .flex_1()
+                        .child(boxed(
+                            SharedString::from(format!("vault-url-{key}")),
+                            Input::new(&field),
+                            cx,
+                        ))
+                        .into_any_element()
+                }))
+                .child(
+                    Button::quiet(
+                        SharedString::from(format!("vault-url-remove-{key}")),
+                        "Remove",
+                    )
+                    .disabled(saving)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.more_urls.retain(|(own, _)| *own != key);
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                );
+            rows = rows.child(
+                Item::new(
+                    SharedString::from(format!("vault-url-item-{key}")),
+                    placement,
+                    content,
+                )
+                .gap(space::XS),
+            );
+        }
+        let typed: Vec<String> = self
+            .fields
+            .as_ref()
+            .map(|fields| fields.url.read(cx).value().trim().to_owned())
+            .into_iter()
+            .chain(
+                self.more_urls
+                    .iter()
+                    .map(|(_, field)| field.read(cx).value().trim().to_owned()),
+            )
+            .filter(|url| !url.is_empty())
+            .collect();
+        let widens = (matches!(self.form, Form::Editing(Some(_)))
+            && typed.iter().any(|url| !self.urls_before.contains(url)))
+        .then(|| SharedString::from(URL_WIDENS));
+        let mute = palette(cx).mute;
+        let this = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .child(rows)
+            .child(spaced(
+                space::XS,
+                Button::quiet("vault-url-add", "New URL")
+                    .leading(Icon::Plus)
+                    .disabled(saving)
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.add_url(window, cx)).ok();
+                    }),
+            ))
+            .child(
+                presence_of("vault-url-widens-block", widens, move |said| {
+                    div()
+                        .id("vault-url-widens")
+                        .aria_label(said.clone())
+                        .text_size(px(12.5))
+                        .text_color(mute)
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                })
+                .space(space::XS),
+            )
+    }
+
     /// The uses a select offers to add: each project's worklog and each connection the window
     /// knows, but those the entry has.
     fn uses_offered(&self, cx: &App) -> Vec<String> {
@@ -1244,6 +1440,7 @@ impl VaultSection {
         };
         let select = self.project_select(cx);
         let binding = self.binding(cx);
+        let more_urls = self.more_urls_block(cx);
         let goes_to = self.goes_to(cx);
         let error = problem_line("vault-error", self.form_error.clone(), space::LG, cx);
         let fields = self.fields.as_ref().expect("made when the form opens");
@@ -1303,7 +1500,8 @@ impl VaultSection {
                         )
                         .optional(),
                     )
-                    .child(goes_to),
+                    .child(goes_to)
+                    .child(more_urls),
             ))
             .child(spaced(
                 space::LG,

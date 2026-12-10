@@ -2150,7 +2150,7 @@ async fn signed_in(
         .unwrap_or_default()
     };
     let elsewhere = |page: &str, typed: &str| -> Option<Failed> {
-        (!same_origin(page, &login.url)).then(|| {
+        (!login.urls.iter().any(|own| same_origin(page, own))).then(|| {
             let shown = url::Url::parse(page)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))

@@ -271,7 +271,8 @@ struct Set {
     /// so, only the metadata is rewritten.
     secret: Option<String>,
     description: Option<String>,
-    url: Option<String>,
+    /// Its address, or the list of them; left out or empty, none.
+    url: Option<Uses>,
     username: Option<String>,
     project: Option<String>,
     /// A use, when it is made from a feature: an entry bound to others refuses it; or the list of
@@ -281,12 +282,29 @@ struct Set {
     bound: Option<Uses>,
 }
 
-/// What `for` says of an entry's uses.
+/// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Uses {
     One(String),
     All(Vec<String>),
+}
+
+impl Uses {
+    /// The texts it says, trimmed, each once, none empty.
+    fn listed(self) -> Vec<String> {
+        let all = match self {
+            Uses::One(one) => vec![one],
+            Uses::All(all) => all,
+        };
+        let mut listed: Vec<String> = Vec::new();
+        for text in all.iter().map(|text| text.trim()).filter(|t| !t.is_empty()) {
+            if !listed.iter().any(|kept| kept == text) {
+                listed.push(text.to_owned());
+            }
+        }
+        listed
+    }
 }
 
 #[derive(Deserialize)]
@@ -402,7 +420,7 @@ pub async fn call(
                 .find(|entry| entry.name == request.name)
             {
                 params = json!({"name": entry.name, "description": entry.description,
-                    "url": entry.url, "username": entry.username, "project": entry.project,
+                    "url": entry.urls, "username": entry.username, "project": entry.project,
                     "for": entry.bound});
             }
             for (field, change) in edit {
@@ -544,18 +562,10 @@ async fn set(
                 )));
             }
         },
-        Some(Uses::All(all)) => {
-            let mut bound = Vec::new();
-            for new in all.into_iter().filter_map(|new| given(Some(new))) {
-                if !bound.contains(&new) {
-                    bound.push(new);
-                }
-            }
-            bound
-        }
+        Some(all) => all.listed(),
     };
-    let url = given(asked.url);
-    let project = checked(daemon, &asked.name, project, &bound, url.as_deref())?;
+    let urls = asked.url.map(Uses::listed).unwrap_or_default();
+    let project = checked(daemon, &asked.name, project, &bound, &urls)?;
     let username = given(asked.username);
     let open = daemon
         .read(asks)
@@ -576,7 +586,7 @@ async fn set(
     let entry = Entry {
         name: asked.name,
         description: given(asked.description),
-        url,
+        urls,
         username,
         project,
         updated_at: now_ms(),
@@ -870,6 +880,8 @@ pub async fn receive(
         name: String,
         description: Option<String>,
         url: Option<String>,
+        /// All its addresses; a machine of an older version says its one in `url` alone.
+        urls: Option<Vec<String>>,
         username: Option<String>,
         project: Option<String>,
         #[serde(rename = "for")]
@@ -931,12 +943,15 @@ pub async fn receive(
              add the project here first"
         ));
     }
-    let project = checked(daemon, &name, shared.project, &bound, shared.url.as_deref())
-        .map_err(|failure| failure.message)?;
+    let urls = shared
+        .urls
+        .unwrap_or_else(|| shared.url.into_iter().collect());
+    let project =
+        checked(daemon, &name, shared.project, &bound, &urls).map_err(|failure| failure.message)?;
     let entry = Entry {
         name: name.clone(),
         description: shared.description,
-        url: shared.url,
+        urls,
         username: shared.username,
         project,
         updated_at: now_ms(),
@@ -1037,7 +1052,7 @@ pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
 /// it as it was.
 pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
-        entry.url = Some(origin.to_owned());
+        entry.urls = vec![origin.to_owned()];
         Ok(())
     })
     .await
@@ -1072,9 +1087,13 @@ fn checked(
     name: &str,
     project: Option<String>,
     bound: &[String],
-    url: Option<&str>,
+    urls: &[String],
 ) -> Result<Option<String>, Failure> {
     let mut project = project;
+    // Kept one a line: a line break would make two of one.
+    if let Some(url) = urls.iter().find(|url| url.contains(['\n', '\r'])) {
+        return Err(Failure::refused(no_web_address(url.trim())));
+    }
     if let Some(project) = &project {
         crate::projects::load_project(daemon, project)?;
     }
@@ -1082,7 +1101,7 @@ fn checked(
     // the project a worklog gives it is the one every other use is checked with.
     for _ in 0..2 {
         for bound in bound {
-            project = bound_checked(daemon, name, bound, project.as_deref(), url)?;
+            project = bound_checked(daemon, name, bound, project.as_deref(), urls)?;
         }
     }
     Ok(project)
@@ -1099,7 +1118,7 @@ fn bound_checked(
     name: &str,
     bound: &str,
     project: Option<&str>,
-    url: Option<&str>,
+    urls: &[String],
 ) -> Result<Option<String>, Failure> {
     let Some(said) = use_said(bound).filter(|_| !bound.contains('\n')) else {
         return Err(Failure::refused(format!(
@@ -1124,9 +1143,7 @@ fn bound_checked(
             ),
         }));
     }
-    if bound.starts_with("connection:")
-        && let Some(url) = url
-    {
+    for url in urls.iter().filter(|_| bound.starts_with("connection:")) {
         if let Some(host) = in_clear(url) {
             return Err(Failure::refused(format!(
                 "an entry for {said} cannot be on plain http to {host}, another machine: its \
@@ -1289,8 +1306,8 @@ struct Ask {
     name: String,
     why: String,
     description: Option<String>,
-    url: Option<String>,
-    /// The host the secret goes to, as a connection's login reads `url`.
+    urls: Vec<String>,
+    /// The host the secret goes to, as a connection's login reads its first URL.
     host: Option<String>,
     username: Option<String>,
     /// The use it is for, if any.
@@ -1311,7 +1328,7 @@ impl Ask {
     fn to_json(&self) -> Value {
         json!({"ask": self.number, "at": self.at, "agent": self.agent, "project": self.project,
             "name": self.name, "why": self.why, "description": self.description,
-            "url": self.url, "host": self.host, "username": self.username, "for": self.bound,
+            "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
             "every": self.every, "connection": self.connection,
             "takes_username": self.takes_username, "edit": self.edit,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
@@ -1387,7 +1404,13 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 name: text(data, "name"),
                 why: text(data, "why"),
                 description: given(data, "description"),
-                url: given(data, "url"),
+                urls: match data["urls"].as_array() {
+                    Some(urls) => urls
+                        .iter()
+                        .filter_map(|url| url.as_str().map(str::to_owned))
+                        .collect(),
+                    None => given(data, "url").into_iter().collect(),
+                },
                 host: given(data, "host"),
                 username: given(data, "username"),
                 bound: given(data, "for"),
@@ -1625,7 +1648,8 @@ struct Asked {
     action: String,
     name: Option<String>,
     why: Option<String>,
-    url: Option<String>,
+    /// An address, or several.
+    url: Option<Uses>,
     username: Option<String>,
     #[serde(rename = "for")]
     bound: Option<String>,
@@ -1667,10 +1691,9 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         if let Some(description) = &entry.description {
             text.push_str(&format!(": {description}"));
         }
-        for (label, value) in [("url", &entry.url), ("username", &entry.username)] {
-            if let Some(value) = value {
-                text.push_str(&format!("\n  {label}: {value}"));
-            }
+        let lines = entry.urls.iter().map(|url| ("url", url));
+        for (label, value) in lines.chain(entry.username.iter().map(|name| ("username", name))) {
+            text.push_str(&format!("\n  {label}: {value}"));
         }
         text.push('\n');
     }
@@ -1716,14 +1739,20 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         Err(error) => return Outcome::Failed(error.to_string()),
     };
     // An entry is never replaced from an ask; another project's is not described to this one.
-    // A use asked for one this project sees is an edit of it, held for the user as a proposal is:
-    // it widens what reads the secret.
+    // A use or a URL asked for one this project sees is an edit of it, held for the user as a
+    // proposal is: it widens what reads the secret, or where it may be sent. A URL is one more.
     if let Some(entry) = entries.iter().find(|entry| entry.name == name) {
-        if entry.seen_by(&project.name) && asked.bound.is_some() {
+        if entry.seen_by(&project.name) && (asked.bound.is_some() || asked.url.is_some()) {
+            let url = asked.url.map(|url| {
+                let mut urls = entry.urls.clone();
+                urls.extend(url.listed());
+                Uses::All(urls)
+            });
             let proposed = Asked {
                 action: "propose".to_owned(),
                 name: Some(name),
                 why: Some(why),
+                url,
                 ..asked
             };
             return propose(daemon, grant, proposed);
@@ -1816,18 +1845,25 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     let why = masked(why);
     let description = need.as_ref().map(|need| need.description.clone());
     let takes_username = need.as_ref().is_some_and(|need| need.takes_username);
-    let (url, username) = (
-        given(asked.url)
-            .map(masked)
-            .or_else(|| connection.as_ref().and_then(|(_, origin)| origin.clone())),
-        given(asked.username).map(masked),
-    );
+    let mut urls: Vec<String> = asked
+        .url
+        .map(Uses::listed)
+        .unwrap_or_default()
+        .into_iter()
+        .map(masked)
+        .collect();
+    if urls.is_empty()
+        && let Some(origin) = connection.as_ref().and_then(|(_, origin)| origin.clone())
+    {
+        urls.push(origin);
+    }
+    let username = given(asked.username).map(masked);
     let connection = connection.map(|(connection, _)| connection);
-    // Where the secret goes, as a connection's login reads the URL: the card says that host,
-    // never its own reading of the text.
-    let host = match url.as_deref() {
-        None => None,
-        Some(url) => match (in_clear(url), crate::extensions::site_of(url)) {
+    // Where the secret goes, as a connection's login reads each URL: the card says the first's
+    // host, never its own reading of the text.
+    let mut hosts = Vec::new();
+    for url in &urls {
+        match (in_clear(url), crate::extensions::site_of(url)) {
             (Some(host), _) => {
                 return Outcome::Refused(format!(
                     "refused: {url} is plain http to {host}, another machine: a secret would \
@@ -1837,9 +1873,10 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             (None, None) => {
                 return Outcome::Refused(format!("refused: {}", no_web_address(url)));
             }
-            (None, Some(host)) => Some(host),
-        },
-    };
+            (None, Some(host)) => hosts.push(host),
+        }
+    }
+    let host = hosts.into_iter().next();
     let for_connection = match &connection {
         Some(connection) => format!(", every project's, for the connection {connection}"),
         None => String::new(),
@@ -1871,7 +1908,8 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                     &grant.agent,
                     "vault.asked",
                     json!({"agent": grant.agent, "project": project.name, "name": name,
-                        "why": why, "description": description, "url": url, "host": host,
+                        "why": why, "description": description, "url": urls.first(),
+                        "urls": urls, "host": host,
                         "username": username, "for": bound, "every": every,
                         "connection": connection, "takes_username": takes_username}),
                     false,
@@ -1947,8 +1985,9 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     let text =
         |given: Option<String>| trimmed(given).map(|t| Some(masked(t)).filter(|t| !t.is_empty()));
     let mut after = entry.clone();
-    if let Some(url) = text(asked.url) {
-        after.url = url;
+    // One text is the URL now, a list all of them: an empty one clears them.
+    if let Some(url) = asked.url {
+        after.urls = url.listed().into_iter().map(masked).collect();
     }
     if let Some(username) = text(asked.username) {
         after.username = username;
@@ -2005,7 +2044,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     }
     let fields = |of: &Entry| {
         [
-            json!(of.url),
+            // One address on each side reads as before: a text.
+            match (entry.urls.len().max(after.urls.len()), of.urls.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.urls),
+            },
             json!(of.username),
             json!(of.description),
             json!(of.project),
@@ -2026,9 +2069,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     }
     // A new address is read as an ask reads it: the card says the host the secret would go to,
     // and never one in clear. The user's Save checks it again at Accept.
-    let host = match after.url.as_deref().filter(|_| edit.contains_key("url")) {
-        None => None,
-        Some(url) => match (in_clear(url), crate::extensions::site_of(url)) {
+    // Each new one; the card says the host of the first.
+    let mut host = None;
+    let new = after.urls.iter().filter(|url| !entry.urls.contains(url));
+    for url in new.filter(|_| edit.contains_key("url")) {
+        match (in_clear(url), crate::extensions::site_of(url)) {
             (Some(host), _) => {
                 return Outcome::Refused(format!(
                     "refused: {url} is plain http to {host}, another machine: a secret would \
@@ -2038,9 +2083,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             (None, None) => {
                 return Outcome::Refused(format!("refused: {}", no_web_address(url)));
             }
-            (None, Some(host)) => Some(host),
-        },
-    };
+            (None, Some(found)) => {
+                host.get_or_insert(found);
+            }
+        }
+    }
     let why = masked(why);
     let written = daemon.write(|store| {
         // One request a name: a second proposal would hide what the first one said.
@@ -2051,7 +2098,8 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             &grant.agent,
             "vault.asked",
             json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
-                "description": after.description, "url": after.url, "host": host,
+                "description": after.description, "url": after.urls.first(),
+                "urls": after.urls, "host": host,
                 "username": after.username, "for": after.bound.first(),
                 "every": after.project.is_none(),
                 "connection": null, "takes_username": false, "edit": edit}),
@@ -2081,7 +2129,7 @@ mod tests {
         Entry {
             name: name.into(),
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             project: project.map(str::to_owned),
             updated_at: 0,
@@ -2247,7 +2295,7 @@ mod tests {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].description.as_deref(), Some("Logs time on Jira"));
             assert_eq!(
-                entries[0].url.as_deref(),
+                entries[0].urls.first().map(String::as_str),
                 Some("https://tracker.example.org")
             );
             assert_eq!(
@@ -2296,7 +2344,7 @@ mod tests {
         .unwrap();
         ok(call(daemon.clone(), "vault.ask_accept", json!({"ask": proposed})).await);
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://id.example.invalid/realms/dev/account")
         );
         // The same item, the same secret.
@@ -2354,7 +2402,7 @@ mod tests {
             "the accept was written over the user's save"
         );
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://id.example.invalid/realms/dev/login")
         );
     }
@@ -2377,7 +2425,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://b.example.com")
         );
         assert_eq!(
@@ -2540,7 +2588,10 @@ mod tests {
             "{refused}"
         );
         let entries = listed(&daemon).await;
-        assert_eq!(entries[0].url.as_deref(), Some("https://own.example.com"));
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
         assert_eq!(entries[0].shared_from, None);
         assert_eq!(
             daemon.vault.read("tracker").await.unwrap().as_deref(),
@@ -2672,7 +2723,10 @@ mod tests {
             "the share is refused"
         );
         let entries = listed(&daemon).await;
-        assert_eq!(entries[0].url.as_deref(), Some("https://own.example.com"));
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
         assert_eq!(entries[0].shared_from, None);
         assert_eq!(
             daemon.vault.read("tracker").await.unwrap().as_deref(),
@@ -2704,7 +2758,7 @@ mod tests {
 
         let entries = listed(&daemon).await;
         assert_eq!(
-            entries[0].url.as_deref(),
+            entries[0].urls.first().map(String::as_str),
             Some("https://notes.example.com"),
             "the Save did not undo the bind"
         );

@@ -777,3 +777,88 @@ fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
     assert_eq!(entry["uses"], json!([]), "{entry}");
     assert_eq!(entry["project"], "app", "the project chosen stays");
 }
+
+#[gpui_kit::test]
+fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
+    const DEV: &str = "https://sso.example.com/realms/acme-dev/";
+    const STAGING: &str = "https://sso.example.com/realms/acme-staging/";
+    let user = User::new();
+    // A login's entry: a URL of plain http to another machine is refused, as for one URL.
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": DEV, "for": "connection:browser"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-sso", cx);
+    settle(cx);
+    assert!(!shown("vault-url-widens", cx), "nothing added yet");
+
+    // Added: its row unfolds, and one line says where else the secret may go.
+    click("vault-url-add", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    settle(cx);
+    let whole = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    assert!(
+        partway < whole,
+        "the URL unfolds: {partway:?} then {whole:?}"
+    );
+    let field = section.read_with(cx, |s, _| s.more_url_fields()[0].clone());
+    let plain = "http://sso.example.com/realms/acme-staging/";
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(plain, window, cx)));
+    settle(cx);
+    assert_eq!(
+        label_of("vault-url-widens", cx).as_deref(),
+        Some(flottille_window::vault::URL_WIDENS)
+    );
+    // Each checked: the refusal names it, and the form keeps it as typed.
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    let said = section.read_with(cx, |s, _| s.form_error().unwrap().to_owned());
+    assert!(said.contains("in clear"), "{said}");
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]), "nothing saved");
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(STAGING, window, cx)));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV, STAGING]));
+    // Its row shows the first, and how many more.
+    until(&shell, cx, "the row says one more", |cx| {
+        label_of("vault-sso-line", cx).is_some_and(|line| line.ends_with(&format!("{DEV} +1")))
+    });
+    settle(cx);
+
+    // Removed: its row folds away, and the entry keeps the first.
+    click("vault-sso", cx);
+    settle(cx);
+    let key = section.read_with(cx, |s, _| s.more_url_fields().len());
+    assert_eq!(key, 1);
+    let item = cx.update(|window, _| {
+        window
+            .try_find("vault-url-remove-1")
+            .map(|_| "1")
+            .unwrap_or("0")
+    });
+    click(&format!("vault-url-remove-{item}"), cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown(&format!("vault-url-item-{item}"), cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown(&format!("vault-url-item-{item}"), cx));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the URL is removed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]));
+}

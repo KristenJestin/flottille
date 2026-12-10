@@ -490,7 +490,13 @@ fn signed(
     entry
         .usable_for(USE)
         .map_err(|why| format!("refused: {why}{nothing}"))?;
-    let Some(entry_url) = &entry.url else {
+    // The URL of the entry's that is this one's origin, if any: any of them counts; else the
+    // first, which the refusal names.
+    let own = entry
+        .urls
+        .iter()
+        .find(|own| Url::parse(own).is_ok_and(|own| own.origin() == url.origin()));
+    let Some(entry_url) = own.or(entry.urls.first()) else {
         return Err(format!(
             "refused: the vault entry {name} has no url, so it is bound to no host its secret may \
              go to: the user sets its url in Settings, Vault{nothing}"

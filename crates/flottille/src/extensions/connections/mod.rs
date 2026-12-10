@@ -2515,7 +2515,7 @@ pub async fn receive(
                     .collect(),
             },
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             updated_at: 0,
             shared_from: None,

@@ -1677,7 +1677,9 @@ the browser itself.
 - **`login`** signs in with a vault entry bound to the connection, as before: only an entry of
   the calling agent's project (else no such entry), bound to this connection, with a URL that is
   a web address (`https`, or `http` on this machine), a username and a secret; the connection's
-  `env` setting a proxy refuses it (the session and the password would go through it). Under the
+  `env` setting a proxy refuses it (the session and the password would go through it). An entry
+  of several URLs opens the one `url` names (one of its own, else refused), or its first; a page
+  of the origin of any of them is the entry's own, and nothing is typed into another. Under the
   connection's turn, the daemon:
   1. reads the entry again, its secret masked everywhere from then on;
   2. keeps this visit's session cookies (below), stops the server, and starts it again with the

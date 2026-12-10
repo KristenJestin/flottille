@@ -95,6 +95,8 @@ mod vault_ask;
 mod vault_propose;
 #[path = "../vault_share.rs"]
 mod vault_share;
+#[path = "../vault_urls.rs"]
+mod vault_urls;
 #[path = "../vault_uses.rs"]
 mod vault_uses;
 #[path = "../web.rs"]

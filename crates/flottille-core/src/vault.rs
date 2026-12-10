@@ -10,8 +10,9 @@ pub struct Entry {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    /// Where it is used, one or more: the first is the one a list shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// The only project whose agents see it; every project's when `None`.
@@ -162,7 +163,8 @@ impl Entry {
 
     /// As every client and tool shows it: its metadata, each field present.
     pub fn to_json(&self) -> Value {
-        json!({"name": self.name, "description": self.description, "url": self.url,
+        json!({"name": self.name, "description": self.description, "url": self.urls.first(),
+            "urls": self.urls,
             "username": self.username, "project": self.project, "for": self.bound.first(),
             "uses": self.bound, "shared_from": self.shared_from})
     }

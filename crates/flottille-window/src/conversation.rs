@@ -146,8 +146,10 @@ pub struct VaultAsk {
     /// The entry is every project's, not that project's alone.
     pub every: bool,
     pub description: Option<String>,
-    /// The address the agent gave.
+    /// The address the agent gave: its first.
     pub url: Option<String>,
+    /// The others it gave, or a proposal leaves the entry with.
+    pub more_urls: Vec<String>,
     /// The host the secret goes to, as the daemon reads `url` (the way a login does).
     pub host: Option<String>,
     pub username: Option<String>,
@@ -210,6 +212,19 @@ impl VaultAsk {
     pub fn of(seq: u64, data: &Value) -> Self {
         let text = |field: &str| data[field].as_str().unwrap_or_default().to_owned();
         let option = |field: &str| data[field].as_str().map(str::to_owned);
+        let texts = |value: &Value| -> Option<Vec<String>> {
+            Some(
+                value
+                    .as_array()?
+                    .iter()
+                    .filter_map(|text| text.as_str().map(str::to_owned))
+                    .collect(),
+            )
+        };
+        // A proposal's are all of them as it leaves the entry.
+        let urls = texts(&data["edit"]["url"]["after"])
+            .or_else(|| texts(&data["urls"]))
+            .unwrap_or_else(|| option("url").into_iter().collect());
         VaultAsk {
             seq,
             agent: text("agent"),
@@ -217,7 +232,8 @@ impl VaultAsk {
             project: text("project"),
             every: data["every"] == true,
             description: option("description"),
-            url: option("url"),
+            url: urls.first().cloned(),
+            more_urls: urls.iter().skip(1).cloned().collect(),
             host: option("host"),
             username: option("username"),
             bound: match data["edit"]["for"]["after"].as_array() {
