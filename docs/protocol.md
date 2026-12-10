@@ -347,6 +347,20 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `inbox.list` | read |
 | `notifications.list` | read |
 | `notifications.read` | drive |
+| `notifications.status` | read |
+| `notifications.settings` | read |
+| `notifications.set_settings` | drive |
+| `notifications.unshown` | local |
+| `presence.set` | local |
+| `routine.list` | read |
+| `routine.show` | read |
+| `routine.add` | drive |
+| `routine.edit` | drive |
+| `routine.run` | drive |
+| `routine.pause` | drive |
+| `routine.resume` | drive |
+| `routine.remove` | drive |
+| `routine.open` | drive |
 | `usage.stats` | read |
 | `provider.list` | read |
 | `provider.enable` | drive |
@@ -3317,7 +3331,8 @@ A notification is:
   "excerpt": "Read .env",
   "read_at": null,
   "resolved": false,
-  "needs_you": true
+  "needs_you": true,
+  "request": 3
 }
 ```
 
@@ -3328,7 +3343,9 @@ about, one line of 120 characters at most, masked like every stored text, and ne
 arguments. `read_at` is when it was read, `null` while unread; `resolved` is `true` once what it
 waits for was answered, wherever it was answered, and resolving reads it. `needs_you` is `true` for
 the kinds that wait for the user's answer (`request`, `question`, `vault`), `false` for the kinds
-that tell: the daemon says it, so no client keeps a list of kinds.
+that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
+request a `request` row is about, absent on every other row: what a client answers from the row (the
+phone's Allow), never another request of the same session.
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
@@ -3363,6 +3380,217 @@ session or clicks a row; what arrives in the session already open stays unread, 
 perhaps open with nobody looking. Reading a request does not answer it: it stays `resolved:
 false` until it is decided. Every change is told by the event `notifications.changed`
 (`docs/events.md`), so that every client follows.
+
+### `notifications.status`
+
+No params. What the daemon says of the desktop and of the window (#1002):
+`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null}`. `shows` is
+`false` when the desktop shows none of Flottille's notifications (no session bus, or no notification
+server on it), and `why` says it (`no notification server answers on the session bus (…)`), which
+Settings words as "This desktop shows no notifications"; `sound` says why no sound is played (no
+sound server), `null` while there is one. `window` is the presence the daemon has: a focused
+window's, else any window's, `null` when no window is connected.
+
+### `notifications.settings`
+
+No params. What rings, and when (#1003; `docs/design.md`, §10 and §11), as `notifications.toml` of
+the configuration folder says it, the defaults for what it does not:
+
+```json
+{"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
+           "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
+           "daemon": "centre", "routine": "centre"},
+ "sound": {"on": true, "volume": 100, "kinds": {"request": true, "report": false}},
+ "quiet": {"on": false, "from": "22:00", "to": "08:00",
+           "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+ "do_not_disturb": {"on": false, "until": null},
+ "projects": {"app": {"report": "centre"}},
+ "muted": false}
+```
+
+Each kind is **`ring`** (kept in the centre, and rings: the desktop's notification or the window's
+toast, and a sound), **`centre`** (kept in the centre, nothing more) or **`off`** (not kept at
+all). The kinds are the notification centre's, `daemon` being what the daemon says of a run's
+agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
+`vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
+kind whether it rings with its sound; `sound.volume` is from 0 to 100. `quiet` is a daily range on
+the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
+morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
+(milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`
+holds only what a project sets itself, which wins over `kinds`. `muted` is `true` inside the quiet
+hours and while Do not disturb holds: nothing rings, everything goes to the centre. A file that
+cannot be read (a syntax error, a request set to `off`) answers `invalid-config` with the file and
+the key, and the daemon follows the defaults until it is fixed; its log says why, once for each
+reason. A project's own levels are `[projects.<name>.kinds]` in the file; `project.remove` takes them out.
+The project is its name (there is no rename), so a project whose file is renamed by hand is a new
+one, and its old levels stay under the old name until it is removed or the file is edited. What
+the quiet hours or Do not disturb held (the `N` of `N new while quiet`) is kept in the store, so
+the daemon restarting forgets none of it.
+
+### `notifications.set_settings`
+
+What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" |
+"off" | "default"}, "sound": {"on", "volume", "kinds": {"<kind>": true | false}}, "quiet": {"on",
+"from", "to", "days"}, "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds`
+alone to set that project's own levels (`default` removes its own, so that it follows the defaults
+again). `do_not_disturb` with `on: true` holds until turned off, or until `until`; with `on:
+false` it ends. Everything is checked before anything is written: an unknown kind, a level, a
+volume past 100, a time that is not `HH:MM`, a range from and to the same time, a day that is not
+`mon` … `sun`, an unknown project, and `off` for a request, a question or a vault ask are
+`invalid-params` and nothing is kept. Answers what `notifications.settings` answers, and says
+`notifications.settings_changed` (`docs/events.md`). No tool of an agent reaches these methods, and
+no proposal path: what rings is the user's alone.
+
+### `notifications.unshown`
+
+`{"id"}`. The window could not draw the toast of a notification the daemon rang in it
+(`notification.rang`): it lost the focus before the toast came. Answers `{}` at once; the desktop
+then shows that notification, as if no window had been focused, with no second sound. Nothing is
+done for a notification answered or read meanwhile, or already shown by the desktop. Only a client
+of this machine (`local`).
+
+### `presence.set`
+
+`{"focused", "session"?}`. A window tells the daemon its presence: whether it is the window the
+user is in, and the session its page shows (its root agent's id; none for another page). Answers
+`{}`. The presence belongs to **the connection that tells it** and goes with it: a window that
+closes, or dies, is no longer there, and the daemon counts the user as away. The window says it again
+on any change, and every 30 seconds, so that a daemon that started again is told; a focus not said
+again for 75 seconds (a window that hangs) counts as away. Only a client of
+this machine (`local`). With a focused window the daemon sends no system notification: it says
+`notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
+shows, it rings nothing (`docs/design.md`, §11).
+
+### The routine methods
+
+Routines (`docs/design.md`, "Routines"): work the daemon starts by itself, each run a new root
+session of the routine's project, at its time or when its event comes. A routine in a result:
+
+```json
+{"id": "a1b2c3d4e5f6", "name": "Tickets to review", "project": "app",
+ "prompt": "List the tickets waiting for my review",
+ "agent": {"provider": null, "model": null, "effort": null},
+ "schedule": "weekdays 08:30", "event": null, "zone": "Europe/Paris", "mode": "read_only",
+ "rings": "something", "paused": false, "missed_hours": 12,
+ "next_at": 1795000200000, "delayed": null, "created_at": 1794900000000,
+ "updated_at": 1794900000000, "made_by": null, "edited_by": null}
+```
+
+- `schedule`: days and an hour, never a cron line: `every day 07:00` (`daily 07:00`),
+  `weekdays 08:30`, `weekends 10:00`, a day of the week (`mondays 09:00`, `monday 09:00`).
+  `zone`: the IANA zone it is read in, the machine's when null. Null for a routine that runs on an
+  event.
+- `event`: what it runs on instead of a schedule, null for a scheduled one; a routine has one or
+  the other, never both:
+
+  ```json
+  {"kind": "workflow_run", "repository": null, "workflow": "nightly.yml", "branch": "dev",
+   "started_by": "schedule", "outcome": "failed",
+   "not_before": "08:00", "at_most_once": "day", "new_session": false}
+  ```
+
+  `kind` and its own fields: `workflow_run` (`repository`, `workflow`, `branch`, each null for any
+  of the project's; `started_by` one of `schedule`, `push`, `manual`, `pull_request`, `any`: `any`
+  is a schedule, a push or a run by hand, never a pull request's, and a fork's run never counts;
+  `outcome` `failed` or `any`), `review_requested` (`repository`, null for any), `mentioned` (`tracker_project`, null for
+  any), `assigned` (`tracker_project`, `type`, each null for any). A repository is named by its
+  path in the project or `owner/name`; a tracker's project by its Jira key (`ABC`), or the
+  `owner/name` of a tracker of GitHub issues. Every kind also has `not_before` (`HH:MM` in the
+  routine's zone, or null: an event earlier in the day is held until then), `at_most_once` (`day`,
+  `hour` or null: an event once a run started in that period is let go) and `new_session` (false:
+  an event while the last run's session is open is delivered to it). A field left out is its
+  default (null, `any`, false); a field that is not the kind's is `invalid-params`
+  (`docs/design.md`, "Routines").
+- `mode`: `read_only` (every call that writes is refused, in every mode of the session, whatever
+  the prompt says; reads go through), `ask` or `auto` (the gate as for any session in that mode).
+- `rings`: `something` (a notification when the run has something to say), `new` (only when its
+  result lists an item the last result did not) or `never` (its history only).
+- `agent`: the provider, model and effort each run starts on; null for those of a new session.
+- `next_at`: when the next run is due, null while it is paused and for a routine of an event;
+  `delayed`: why that is later than
+  the schedule says (the quota of its provider is spent: the run waits for the reset), null
+  otherwise.
+- `missed_hours`: a run missed while the daemon was off runs once at its next start when it was
+  due less than that many hours before (1 to 168, 12 by default); an older one is skipped.
+- `made_by`: the session whose agent made it with the tool `routine` (`docs/tools.md`,
+  "Routines"), `{"session", "title"}`, its title as it is now (null while it has none); null for
+  one the user made. Set when it is made, never changed: an edit, the user's or an agent's, keeps
+  it. The user edits and removes such a routine as any other. A run of such a routine starts no
+  higher than that session's mode at the time of the run: `auto` runs in Ask while it is in Ask
+  (an ended session's last mode; Ask when it is gone), and the run's `mode` says the one it got.
+- `edited_by`: the session whose agent edited it last with the tool `routine`, as `made_by`
+  is given; null while no agent has. The user's own edits leave it as it is.
+- `name`: unique across projects; one shaped as a routine's id (twelve hexadecimal digits) is
+  refused, since `routine` takes an id or a name.
+
+A run in a result: `{"id", "routine", "due_at", "started_at", "ended_at", "session", "mode",
+"outcome", "summary", "why", "trigger", "opened", "items", "left", "body"}`. `session` is its root session (null for a skipped run), kept once it
+ended; `mode` the routine's when it started; `outcome` is `running`, `something`, `nothing`,
+`goes_on` (it said something and its session goes on as any session), `skipped` or `failed`;
+`summary` the one line its result said; `why` why it was skipped or failed (`delivered to its
+session still open, <session>` for an event given to the last run's session instead); `trigger`
+what started a run of an event, as the forge or the tracker said it (masked), null otherwise; `opened` whether the
+user opened its result (`routine.open`). `items` is the list its result gave, in the agent's
+order (`routine_result`, `docs/tools.md`): each `{"id", "title", "link", "text", "tags", "group",
+"new"}`, `link`, `text` and `group` null when not given, `tags` an array, and `new` true when the
+routine's last result (the last run that gave one) did not list its id, which every item of a first
+result is; `left` is what that last result listed and this one does not, `[{"id", "title"}]`, said
+with this run only; `body` the markdown given beside the items, null without. Both lists are empty
+for a run with no list. The texts are masked and have no control character.
+
+#### `routine.list`
+
+`{"project"?}`: `{"routines": [...]}`, by name, each with `last`, its last run, null before the
+first.
+
+#### `routine.show`
+
+`{"routine"}`, its name or id: `{"routine", "runs"}`, its last 50 runs, the last first.
+`not-found` for none.
+
+#### `routine.add`
+
+`{"name", "project", "prompt", "schedule" | "event", "zone"?, "mode"?, "rings"?, "provider"?,
+"model"?, "effort"?, "missed_hours"?}`, a `schedule` or an `event`; `mode` is `read_only` and
+`rings` `something` when left out.
+Answers `{"routine"}`. `invalid-params` for both a schedule and an event, or neither, a schedule,
+event, zone, mode or ring it cannot read, an empty name or prompt; `not-found` for a project Flottille does not know; `refused` for a name another
+routine has, or an agent that cannot be chosen.
+
+#### `routine.edit`
+
+`{"routine", ...}` with any field of `routine.add`; `name` renames it. An empty `zone`,
+`provider`, `model` or `effort` goes back to the default. A new schedule or zone sets the next run
+again. A `schedule` replaces the routine's event, an `event` its schedule (the whole event: its
+fields left out are their defaults), and what the old event saw or held is forgotten; both at once
+are `invalid-params`. Answers `{"routine"}`.
+
+#### `routine.run`
+
+`{"routine"}`: starts a run now, whatever its schedule: `{"run"}`, its session given. `refused`
+while its last run is under way: a routine never runs twice at once.
+
+#### `routine.pause`, `routine.resume`
+
+`{"routine"}`: no run starts while it is paused (`next_at` null); resumed, its next run is the
+schedule's next. Answers `{"routine"}`.
+
+#### `routine.remove`
+
+`{"routine"}`: forgets it and its history; the sessions of its runs stay, as any session.
+`{"removed": "<name>"}`.
+
+#### `routine.open`
+
+`{"run"}`: the user opened the run's result (a window's result page): it is no longer unread.
+`{"run"}` with `opened` true, the first time's moment kept; opening it again changes nothing.
+`not-found` for no such run. A result with something to say (`something`, `goes_on`) that was not
+opened is **unread**: `routine.list` and `routine.show` give each routine's `unread`, how many
+there are, which a window shows as a dot and a count. A run that ended before results could be
+opened counts as opened. Emits `routine.opened`.
+
+Every change emits `routine.changed`, each run's outcome `routine.ran`, each result opened
+`routine.opened` (`docs/events.md`).
 
 ### `usage.stats`
 

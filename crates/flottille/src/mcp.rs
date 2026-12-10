@@ -114,7 +114,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 33] = [
+const SERVED: [Definition; 35] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -415,7 +415,7 @@ const SERVED: [Definition; 33] = [
         title: "Tickets",
         description: "The tracker's tickets (GitHub #123, Jira ABC-123), via the user's gh/acli \
             (never run them). list: by state (default open), label, assignee, updated_within; search (query), \
-            on Jira also in_comments, jql; show: a workspace's ticket (in \
+            on Jira also in_comments, jql, limit; me: the user's account; show: a workspace's ticket (in \
             main, name workspace) or ticket, with links; detail full adds comments, \
             with ids; Jira images and files are named, not shown; \
             types: a Jira project's work item types; fields: a type's (kind); link_types; \
@@ -432,7 +432,7 @@ const SERVED: [Definition; 33] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["list", "search", "show", "people", "types", "fields", "link_types", "sprints", "milestones", "progress", "subscribe", "unsubscribe", "create", "comment", "reply", "edit", "close", "reopen", "status", "link", "unlink", "comment_edit", "comment_delete", "milestone_create", "milestone_edit", "log_time", "worklog_edit", "worklog_delete", "time_spent", "worklogs"]},
+                "action": {"type": "string", "enum": ["list", "search", "show", "people", "me", "types", "fields", "link_types", "sprints", "milestones", "progress", "subscribe", "unsubscribe", "create", "comment", "reply", "edit", "close", "reopen", "status", "link", "unlink", "comment_edit", "comment_delete", "milestone_create", "milestone_edit", "log_time", "worklog_edit", "worklog_delete", "time_spent", "worklogs"]},
                 "ticket": {"type": "string", "description": "#123 or ABC-123; the workspace's when left out."},
                 "duration": {"type": "string", "description": "log_time (Jira): the time spent, in Jira's form: 2h 30m, 1d, 45m (weeks, days, hours, minutes). worklog_edit: the new time spent."},
                 "started": {"type": "string", "description": "log_time: when the work started, RFC 3339 with its offset (2026-11-06T09:00:00+01:00); the duration before now when left out. worklog_edit: the new start."},
@@ -445,10 +445,11 @@ const SERVED: [Definition; 33] = [
                 "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "list, search, milestones; milestone_edit: open or closed."},
                 "label": {"type": "string"},
                 "assignee": {"type": ["string", "null"], "description": "list, search: only those assigned to them. create, edit on Jira: whom to assign: \"me\" is the user you work for (\"assign it to me\", \"to the user\"), else an email or an account id, not a display name; edit: null removes the assignee."},
-                "detail": {"type": "string", "enum": ["short", "full"]},
+                "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with ids. search on Jira: full brings each ticket's status and its category, its comments (author, date, text, who they mention, as names with their account ids beside) and its links; the whole answer is read, every page."},
+                "limit": {"type": "integer", "minimum": 1, "description": "search on Jira: at most that many tickets; all those the JQL finds when left out."},
                 "fresh": {"type": "boolean", "description": "show: read the ticket again; one read in the last 30 s is given again otherwise (detail full always reads)."},
                 "title": {"type": "string"},
-                "body": {"type": "string", "description": "create, edit: description; comment, reply, comment_edit, log_time: the comment. Markdown, converted for Jira. Jira: [@Display Name](mention:<accountId>) notifies that person, an @Name alone does not (people, show give the ids); GitHub: @login."},
+                "body": {"type": "string", "description": "create, edit: description; comment, reply, comment_edit, log_time: the comment. Markdown, converted for Jira. Jira: [@Display Name](mention:<accountId>) notifies that person, an @Name alone does not (people gives the ids; show, detail full, says whom a comment mentions, with their account ids); GitHub: @login."},
                 "labels": {"type": "array", "items": {"type": "string"}, "description": "create, edit: labels to add."},
                 "reason": {"enum": ["completed", "not planned"], "description": "close: completed or not planned (GitHub)."},
                 "remove_labels": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to remove."},
@@ -569,6 +570,38 @@ const SERVED: [Definition; 33] = [
                 "pronouns": {"type": "string", "description": "set_about: how to refer to the user, one line, at most 100 characters; empty clears it."},
                 "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."},
                 "all": {"type": "boolean", "description": "set_about: true to change the values of all machines, which the user's device signs when they allow it (refused on a machine with no hub); left out, this machine's own."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "routine",
+        title: "The project's routines",
+        description: "This project's routines: work the daemon starts by itself, each run a new \
+            session asked the routine's prompt, on a schedule (`weekdays 08:30`) or an event. \
+            list, show and result read them; create, edit, pause, resume, run (now) and remove \
+            are done once the judge or the user allows them. A routine's mode (read_only, the \
+            default; ask; auto) is never above your session's: in Ask, read_only or ask. \
+            {\"action\": \"create\", \"name\": \"Tickets to review\", \"prompt\": \
+            \"List the tickets waiting for my review\", \"schedule\": \"weekdays 08:30\"}.",
+        read_only: false,
+        idempotent: false,
+        destructive: true,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["list", "show", "result", "create", "edit", "pause", "resume", "run", "remove"]},
+                "routine": {"type": "string", "description": "show, result, edit, pause, resume, run, remove: the routine's name."},
+                "name": {"type": "string", "description": "create: its name, unique; edit: its new name."},
+                "prompt": {"type": "string", "description": "create, edit: what each run's session is asked, the user's words."},
+                "schedule": {"type": "string", "description": "create, edit: days and an hour, `every day 07:00`, `weekdays 08:30`, `mondays 09:00`; or event."},
+                "event": {"type": "object", "description": "create, edit: the event it runs on instead of a schedule, {kind: workflow_run | review_requested | mentioned | assigned, ...its fields}, as `flottille routine add --on` takes it."},
+                "zone": {"type": "string", "description": "create, edit: the schedule's time zone (Europe/Paris); the machine's when left out."},
+                "mode": {"type": "string", "enum": ["read_only", "ask", "auto"], "description": "create, edit: what its runs may do; read_only by default."},
+                "rings": {"type": "string", "enum": ["something", "new", "never"], "description": "create, edit: when its result rings the user."},
+                "provider": {"type": "string"},
+                "model": {"type": "string"},
+                "effort": {"type": "string"},
+                "missed_hours": {"type": "integer", "minimum": 1, "maximum": 168, "description": "create, edit: a run missed while the machine was off runs within these hours."},
+                "date": {"type": "string", "description": "result: the day of the run, YYYY-MM-DD in the routine's zone; the last result when left out."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -849,6 +882,39 @@ const SERVED: [Definition; 33] = [
         },
     },
     Definition {
+        name: "routine_result",
+        title: "Give the routine's result",
+        description: "Ends a routine's run with its result: summary, one line (`4 tickets to \
+            review`); nothing: true when there is nothing to say (`Nightly green: nothing to \
+            do`), which does not ring the user; goes_on: true when your work goes on (a branch \
+            opened, not done): your session then stays open. Call it once, as your last action; \
+            without goes_on your session ends with this turn. When the result is a list (tickets, \
+            pull requests, failing tests), give it as items, in the order the user should read \
+            them: the user sees which are new since the last run, and which left; the id must be \
+            stable from one run to the next (a ticket's key). Markdown beside them goes in body.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "summary": {"type": "string"},
+                "nothing": {"type": "boolean"},
+                "goes_on": {"type": "boolean"},
+                "items": {"type": "array", "maxItems": 200, "items": {
+                    "type": "object", "properties": {
+                        "id": {"type": "string", "description": "Stable from one run to the next."},
+                        "title": {"type": "string"},
+                        "link": {"type": "string", "description": "A web address, http or https."},
+                        "text": {"type": "string", "description": "One sentence."},
+                        "tags": {"type": "array", "maxItems": 8, "items": {"type": "string"},
+                            "description": "Short labels: `blocks 3`, `urgent`."},
+                        "group": {"type": "string", "description": "A heading to list it under."}
+                    }, "required": ["id", "title"], "additionalProperties": false}},
+                "body": {"type": "string", "description": "Markdown shown beside the items."}
+            }, "required": ["summary"], "additionalProperties": false})
+        },
+    },
+    Definition {
         name: "ask",
         title: "Ask a question",
         description: ASK,
@@ -1049,15 +1115,31 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     held for the user. new_workspace: name its branch by the repository's convention. \
     provider, model and effort are yours when left out, and role is worker.";
 
+/// The whole description of `routine`, its guide (`docs/tools.md`, "Guides read on demand").
+const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by itself, each run a new \
+    session asked the routine's prompt, on a schedule (`weekdays 08:30`) or an event. \
+    list and show (its settings, next run and history, each run with its session, which \
+    session_read reads) read them; result gives a run's result (its summary, its items \
+    marked new since the run before, what left, its report), the last one or that of \
+    date (YYYY-MM-DD). create, edit, pause, resume, run (now) and remove are done once \
+    the judge or the user allows them. A routine's mode (read_only, the default; ask; \
+    auto) is never above your session's: in Ask, read_only or ask. A create, an edit or a \
+    resume that leaves a routine in ask or auto is the user's to decide, in every mode. \
+    A session a routine's run started reads routines and writes none, and a read-only \
+    routine's run writes nothing at all: both are refused. \
+    {\"action\": \"create\", \"name\": \"Tickets to review\", \"prompt\": \
+    \"List the tickets waiting for my review\", \"schedule\": \"weekdays 08:30\"}.";
+
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 6] = [
+const ON_DEMAND: [(&str, &str); 7] = [
     ("services", SERVICES_WHOLE),
     ("setup", SETUP_WHOLE),
     ("project", PROJECT_WHOLE),
     ("connections", CONNECTIONS_WHOLE),
     ("vault", VAULT_WHOLE),
     ("agent_launch", AGENT_LAUNCH_WHOLE),
+    ("routine", ROUTINE_WHOLE),
 ];
 
 /// What a family read on demand says of its guide, after its short description.
@@ -1827,7 +1909,7 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
 /// changed.
 pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Option<Agent> {
     let provider = providers::of(agent).ok()?;
-    let tools = crate::agents::tools_of(
+    let mut tools = crate::agents::tools_of(
         daemon,
         provider,
         project,
@@ -1838,6 +1920,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::extensions::launched(daemon, &agent.id)
             .map(|(extension, kind)| (extension.name, kind)),
     );
+    // A routine's session keeps the tool of its result, which its role alone does not give.
+    if crate::routines::is_run(daemon, &agent.id) {
+        tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
+    }
     // The same tools in another order are the same list: a new order would only cost the
     // session its prompt cache.
     let (now, had): (HashSet<&String>, HashSet<&String>) =
@@ -2724,6 +2810,15 @@ async fn played_whole(
         refused
     } else if let Some(why) = branch_refused {
         Outcome::Refused(why)
+    } else if let Some(why) = grant
+        .tools
+        .contains(&tool)
+        .then(|| crate::routines::refuses(daemon, &grant.agent, tool, &args))
+        .flatten()
+    {
+        // A read-only run's write is refused before anything is read or asked for it.
+        verdict = Some("deny");
+        Outcome::Refused(why)
     } else if let Err(why) = &asking {
         Outcome::Refused(why.clone())
     } else if shaped && matches!(asking, Ok(Some(_))) {
@@ -2841,6 +2936,7 @@ async fn played_whole(
                                 && !gate::asks_leave(&ask)
                                 && !crate::exceptions::asks(&ask)
                                 && !gate::asks_end(&ask)
+                                && !gate::asks_routine(&ask)
                                 && !gate::asks_launch_elsewhere(&ask)
                                 && !crate::services::stops(tool, &args)
                                 && !crate::extensions::held_for_the_user(tool, &args)
@@ -3151,6 +3247,13 @@ pub fn judged(
     tool: &str,
     args: &Value,
 ) -> (gate::Verdict, Vec<String>) {
+    // A read-only routine's session writes nothing, in every mode: refused before any class.
+    if let Some(why) = crate::routines::refuses(daemon, &grant.agent, tool, args) {
+        return (gate::Verdict::Deny(why), Vec::new());
+    }
+    if let Some(why) = crate::routine_tool::refuses_a_run(daemon, &grant.agent, tool, args) {
+        return (gate::Verdict::Deny(why), Vec::new());
+    }
     let first = match tool {
         "run" | "services" => crate::services::started_first(daemon, &grant.place, tool, args),
         _ => Vec::new(),
@@ -3224,6 +3327,10 @@ fn verdict_of(
         && let Some(refused) = gate::too_long("brief", &args["brief"])
     {
         return refused;
+    }
+    if tool == crate::routine_tool::TOOL && crate::routine_tool::leaves_running(daemon, grant, args)
+    {
+        return gate::routine_runs(classified(daemon, grant, tool, args));
     }
     let Some(steps) = crate::actions::plays(daemon, grant, tool, args) else {
         return with_services(
@@ -3916,6 +4023,8 @@ async fn performed_once(
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
+        crate::routines::TOOL => crate::routines::result(daemon, grant, args),
+        crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
@@ -4205,12 +4314,15 @@ mod tests {
             assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true);
             assert_eq!(tool["inputSchema"]["type"], "object");
             let name = format!("mcp__flottille__{}", definition.name);
-            // The old names of ask are answered, never listed to a new agent.
+            // The old names of ask are answered, never listed to a new agent; a routine's
+            // session alone gets its result's tool.
             assert!(
-                matches!(definition.name, "ask_user" | "ask_parent")
-                    || claude::PROVIDER
-                        .tools(true, false, true, true, true)
-                        .contains(&name)
+                matches!(
+                    definition.name,
+                    "ask_user" | "ask_parent" | "routine_result"
+                ) || claude::PROVIDER
+                    .tools(true, false, true, true, true)
+                    .contains(&name)
                     || claude::PROVIDER
                         .tools(false, false, true, true, true)
                         .contains(&name),
@@ -4677,6 +4789,12 @@ mod tests {
         ] {
             assert!(launch.contains(said), "agent_launch lost: {said}\n{launch}");
         }
+        // A routine is never above the session that makes it: said before the first call.
+        let routine = listed("routine");
+        assert!(
+            routine.contains("never above your session's"),
+            "routine lost: {routine}"
+        );
         // A secret never goes in a connection's variables or headers.
         let connections = listed("connections");
         assert!(
@@ -4715,16 +4833,14 @@ mod tests {
             one family tool with actions (as forge and tickets), guidance read on demand (as \
             skill_read), or tool search for rarely used families. A tool cannot be withheld by \
             context.";
-        // The tool `routine` of #1129 (#1289) comes to a root's list next: counted at its whole
-        // definition's size (2,915 characters, measured on that branch), before it is listed
-        // short as the other rarely used families are. The roots list is measured with the
-        // tool `vault` (an entry exists) and `routine` whole: 58,155 characters of the 60,000,
-        // a margin of 1,845 (measured on this branch, round 3, 2026-11-24; child 46,993, leaf
-        // 40,643). Round 2 left 130, and `workspace` took 190 with its `machine` argument (#1371),
-        // which made 60,060; `agent_launch` is listed short too, which gave 2,023 back, and the
-        // `propose` action of `vault` (listed short too) took 118. The limits are not raised, and
-        // no tool is trimmed.
-        const ROUTINE: usize = 2_915;
+        // The roots list is measured with the tool `vault` (an entry exists) and `routine`, both
+        // listed short as the other rarely used families are: 57,291 characters of the 60,000
+        // (measured on this branch, round 6, 2026-11-25; `routine` whole is 58,399). Round 5
+        // failed with 61,314 because `routine` was counted twice, by the list and by an
+        // allowance made before it joined the list. Round 2 left 130, and `workspace` took 190
+        // with its `machine` argument (#1371), which made 60,060; `agent_launch` is listed short,
+        // which gave 2,023 back, and the `propose` action of `vault` (listed short too) took
+        // 118. The limits are not raised, and no tool is trimmed.
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
@@ -4733,11 +4849,10 @@ mod tests {
         ] {
             let list = claude::PROVIDER.tools(root, at_depth_limit, true, true, true);
             let names = served(&claude::PROVIDER, &list);
-            let coming = if root { 1 } else { 0 };
             assert!(
-                names.len() + coming <= TOOLS,
+                names.len() <= TOOLS,
                 "{} tools for {role}, at most {TOOLS}. {advice}",
-                names.len() + coming
+                names.len()
             );
             let chars: usize = names
                 .into_iter()
@@ -4745,8 +4860,7 @@ mod tests {
                     let tool = serde_json::to_string(&tool_of(definition(name).unwrap(), true));
                     tool.unwrap().len()
                 })
-                .sum::<usize>()
-                + coming * ROUTINE;
+                .sum::<usize>();
             biggest = biggest.max(chars);
         }
         assert!(

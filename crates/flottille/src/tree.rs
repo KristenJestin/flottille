@@ -2936,6 +2936,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         remind_integrated(daemon, &agent);
+        crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;
     }
     if agent.reported_at.is_some() {
