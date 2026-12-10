@@ -175,9 +175,20 @@ pub fn sandbox() -> serde_json::Value {
     if let Err(why) = crate::extensions::browser_out_of_reach() {
         warnings.push(why);
     }
+    // Chrome's DevTools, in the network of the browser a connection runs: out of the runs' reach
+    // only in a namespace of its own (`docs/vault.md`, "The browser's network").
+    let browser = crate::extensions::browser_network_available();
+    if let Err(why) = &browser {
+        warnings.push(format!(
+            "the agent's browser (a connection to agent-browser) cannot run in a network of its \
+             own, where no run reaches its DevTools: {why}. Its login refuses to fill until \
+             then"
+        ));
+    }
     serde_json::json!({
         "landlock_abi": crate::landlock::abi(),
         "private_mounts": namespaces == Namespaces::Available,
+        "browser_network": browser.is_ok(),
         "ssh_lent": unlent.is_none(),
         "warnings": warnings,
     })

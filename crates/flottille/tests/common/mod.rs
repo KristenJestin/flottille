@@ -212,7 +212,16 @@ impl User {
         let mut user = User {
             dir,
             _runtime: runtime,
-            env: vec![("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs)],
+            // agent-browser's browser runs in a network of its own, which passt's `pasta` gives a
+            // way out (`docs/vault.md`, "The browser's network"): a test's stands on `true`, which
+            // gives none, so that no test needs passt. A test of the real one names `pasta`.
+            env: vec![
+                ("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs),
+                (
+                    "FLOTTILLE_TEST_PASTA".to_owned(),
+                    program("true").display().to_string(),
+                ),
+            ],
             closed: Arc::new(Mutex::new(false)),
             reaper: None,
         };
@@ -302,6 +311,30 @@ impl User {
         let dir = self.path("").display().to_string();
         self.with_playwright(fake_mcp)
             .with_env("FLOTTILLE_FAKE_MCP_DIR", &dir)
+    }
+
+    /// This user with the fake MCP server (`fake_mcp`) as `agent-browser` in its folder `bin`,
+    /// first in its `PATH`: the one program an agent-browser connection's command may name, by its
+    /// name or by the path of the file the daemon's `PATH` finds.
+    pub fn with_fake_agent_browser(self, fake_mcp: &Path) -> User {
+        self.with_agent_browser(fake_mcp)
+    }
+
+    /// This user with `program` as `agent-browser` in its folder `bin`, first in its `PATH`.
+    pub fn with_agent_browser(self, program: &Path) -> User {
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        std::os::unix::fs::symlink(program, self.path("bin/agent-browser")).unwrap();
+        let path = format!(
+            "{}:{}",
+            self.path("bin").display(),
+            self.env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+        );
+        self.with_env("PATH", &path)
     }
 
     /// This user with `program` as `playwright-mcp` in its folder `bin`, first in its `PATH`, as
