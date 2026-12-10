@@ -3185,6 +3185,11 @@ impl Shell {
             .entry(id.clone())
             .or_insert_with(|| cx.new(|_| crate::ask_dock::AskDock::new()))
             .clone();
+        // Its machine's providers, never read yet when no page of it read them: its picker offers
+        // what that machine does (#1784).
+        if !self.providers.known {
+            asks.send(Command::ReadProviders);
+        }
         let asked = (machine.clone(), asks);
         let page = cx.new(|cx| {
             SessionPage::new(this, opened, status, reply, dock, follow, asked, layout, cx)
@@ -5926,7 +5931,17 @@ impl Shell {
                 composer.set_providers(&providers, default, last, cx)
             });
         }
-        if let Some(page) = self.session_page.clone() {
+        // The session pages of the machine they were read from only: another machine's session
+        // offers what its own machine does (#1784).
+        let machine = self.pages_machine();
+        let pages: Vec<Entity<SessionPage>> = self
+            .session_page
+            .iter()
+            .chain(self.kept_pages.values())
+            .filter(|page| page.read(cx).machine() == machine.as_deref())
+            .cloned()
+            .collect();
+        for page in pages {
             page.update(cx, |page, cx| page.set_providers(&providers, cx));
         }
         // The notice of a judge Flottille picked comes and goes with them.

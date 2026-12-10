@@ -37,6 +37,9 @@ pub const WITH_NEXT: &str = "Applies with your next message";
 /// The dot over the picker while a change waits.
 const MARK: &str = "session-agent-pending";
 
+/// What says why the picker is held while the session's machine is off.
+const HELD: &str = "session-agent-held";
+
 pub struct SessionOptions {
     shell: WeakEntity<Shell>,
     /// How it asks its session's machine, given when its session's page is made (#1271).
@@ -272,22 +275,56 @@ impl Render for SessionOptions {
             },
         );
         let shown = self.shown();
-        div()
+        // Its machine is off: held as every control of an off machine's page, its ink faded, and
+        // a click says why rather than opening the menu (`docs/remote.md`, "Machines are one").
+        let off = crate::machines::held(cx)
+            .filter(|holding| holding.offline)
+            .map(|holding| {
+                let (name, state) = holding.line.split_once(' ').unwrap_or((&holding.line, ""));
+                format!("{name} is {state}: its model can be changed once it is back")
+            });
+        let faded = fade(HELD, off.is_some(), HOVER, window, cx);
+        // Without a picker (a provider no longer offered), what it runs on is only said.
+        let content = match picker {
+            Some(picker) => self.picker(picker, window, cx).into_any_element(),
+            None => div()
+                .px(space::SM)
+                .child(SharedString::from(shown.clone()))
+                .into_any_element(),
+        };
+        let model = div()
             .id("reply-model")
+            .relative()
             .h(px(28.))
             .flex()
             .items_center()
             .text_size(px(12.5))
             .text_color(p.mute)
-            .aria_label(SharedString::from(shown.clone()))
-            // Without a picker (a provider no longer offered), what it runs on is only said.
-            .child(match picker {
-                Some(picker) => self.picker(picker, window, cx).into_any_element(),
-                None => div()
-                    .px(space::SM)
-                    .child(SharedString::from(shown))
-                    .into_any_element(),
+            .aria_label(SharedString::from(shown))
+            // The ink fades inside: the tooltip that says why is drawn whole.
+            .child(div().opacity(1.0 - 0.45 * faded).child(content));
+        let Some(why) = off else {
+            return model.test_support().into_any_element();
+        };
+        let said = why.clone();
+        let model = model
+            .capture_any_mouse_down(move |_, _, cx| {
+                cx.stop_propagation();
+                gpui_design_system::toast(
+                    gpui_design_system::Toast::failure("The model cannot be changed")
+                        .detail(said.clone()),
+                    cx,
+                );
             })
-            .test_support()
+            .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id(HELD)
+                    .absolute()
+                    .size_0()
+                    .aria_label(SharedString::from(why.clone()))
+                    .test_support(),
+            );
+        gpui_design_system::tipped(model, why, 28., window, cx).into_any_element()
     }
 }
