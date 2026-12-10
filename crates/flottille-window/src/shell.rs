@@ -1769,7 +1769,14 @@ impl Shell {
     fn say_held(&mut self, cx: &mut Context<Self>) {
         let holding =
             crate::machines::holding(self.front.as_deref(), self.machines.read(cx).machines());
-        if crate::machines::held(cx) != holding {
+        let was = crate::machines::held(cx);
+        if was != holding {
+            // Back, its providers that could not be read while it was off are read now (#1784).
+            let back = was.is_some_and(|was| was.offline)
+                && !holding.as_ref().is_some_and(|holding| holding.offline);
+            if back && self.providers_unread() {
+                self.actions.send(Command::ReadProviders);
+            }
             cx.set_global(crate::machines::Held(holding));
             cx.refresh_windows();
         }
@@ -3111,6 +3118,10 @@ impl Shell {
                 kept.update(cx, |kept, cx| kept.set_leads(led, cx));
             }
             kept.update(cx, |kept, cx| kept.set_title(title, header, cx));
+            // Its machine's providers, when no read of them came yet (#1784).
+            if self.providers_unread() {
+                self.actions.send(Command::ReadProviders);
+            }
             self.chose_on(&kept, id, cx);
             self.session_page = Some(kept.clone());
             return Some(kept);
@@ -3187,7 +3198,7 @@ impl Shell {
             .clone();
         // Its machine's providers, never read yet when no page of it read them: its picker offers
         // what that machine does (#1784).
-        if !self.providers.known {
+        if self.providers_unread() {
             asks.send(Command::ReadProviders);
         }
         let asked = (machine.clone(), asks);
@@ -5950,6 +5961,12 @@ impl Shell {
         if self.judge_notice() != notice {
             cx.notify();
         }
+    }
+
+    /// Whether the providers of the pages in front were never listed: not read yet, or the read
+    /// was refused (their machine was off, say), so that a page of theirs reads them again.
+    fn providers_unread(&self) -> bool {
+        !self.providers.known || self.providers.error.is_some()
     }
 
     /// The providers as the daemon last listed them.

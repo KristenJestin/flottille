@@ -97,6 +97,10 @@ fn session(machine: &Machine, message: &str) -> String {
     id
 }
 
+fn on(machine: &Machine) {
+    machine.user.status();
+}
+
 fn off(machine: &Machine) {
     let stopped = machine.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", machine.log());
@@ -272,13 +276,24 @@ fn the_picker_offers_the_other_machine_s_models_not_this_machine_s(cx: &mut Test
     assert_eq!(offered(cx, &all), ["there-small", "there-large"]);
 }
 
-#[gpui_kit::test]
-fn a_session_on_a_machine_that_is_off_says_why_its_model_cannot_be_changed(
-    cx: &mut TestAppContext,
-) {
-    let (_hub, pc, server) = pc_and_server();
-    let there = session(&server, "Ship the server part");
-    let row = elsewhere_id("server", &there);
+/// What the toasts say: their titles and second lines.
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| {
+                (
+                    toast.title().to_owned(),
+                    toast.second_line().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    })
+}
+
+/// `pc` keeps `there`, of `server`, and its ghost: its page opens while `server` is off.
+fn kept_on_pc(pc: &Machine, there: &str) {
     eventually("pc keeps server's session and its ghost", || {
         pc.user
             .call(
@@ -287,10 +302,48 @@ fn a_session_on_a_machine_that_is_off_says_why_its_model_cannot_be_changed(
             )
             .is_ok_and(|kept| kept["events"].to_string().contains("Ship the server part"))
     });
+}
+
+/// `server` back, its session's picker offers its models again and a pick is made there.
+fn picks_again(
+    shell: &Entity<Shell>,
+    server: &Machine,
+    there: &str,
+    model: &str,
+    cx: &mut VisualTestContext,
+) {
+    until(shell, cx, "the picker is no longer held", |cx| {
+        !has(cx, "session-agent-held")
+    });
+    open_menu(shell, cx);
+    let choice = format!("session-agent-picker-model-claude-{model}");
+    until(shell, cx, "the server's models are offered again", |cx| {
+        has(cx, choice.clone())
+    });
+    cx.update(|window, cx| window.click(choice.clone(), cx));
+    settle(shell, cx);
+    // Made there: taken, or held for the next turn by a session its machine resumes.
+    eventually("the server's agent has the model", || {
+        let agent = shown(server, there);
+        agent["taken"]["model"] == model || agent["pending"]["model"] == model
+    });
+}
+
+#[gpui_kit::test]
+fn a_session_on_a_machine_that_is_off_says_why_its_model_cannot_be_changed(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let there = session(&server, "Ship the server part");
+    kept_on_pc(&pc, &there);
+    // Opened while the server is on: its picker is drawn.
+    let (shell, cx) = open_there(&pc, &there, cx);
+    until(&shell, cx, "the session's picker is drawn", |cx| {
+        has(cx, "session-agent-picker")
+    });
+
     off(&server);
     pc.wait_for("server", "offline");
-
-    let (shell, cx) = open_there(&pc, &there, cx);
     // Held as every control of a page of a machine that is off, saying why.
     until(
         &shell,
@@ -303,7 +356,7 @@ fn a_session_on_a_machine_that_is_off_says_why_its_model_cannot_be_changed(
             })
         },
     );
-    assert!(has(cx, session_id(&row)));
+    assert!(has(cx, "session-agent-picker"), "the picker is still drawn");
     // Hovered, it says why in its tooltip.
     cx.update(|window, cx| window.hover("reply-model", cx));
     settle(&shell, cx);
@@ -313,26 +366,41 @@ fn a_session_on_a_machine_that_is_off_says_why_its_model_cannot_be_changed(
         "{:?}",
         label(cx, "reply-model-tooltip")
     );
-    // A click opens nothing and says it again.
-    cx.update(|window, cx| window.click("reply-model", cx));
+    // A click on the picker itself opens no menu and says why.
+    cx.update(|window, cx| window.click("session-agent-picker", cx));
     settle(&shell, cx);
-    assert!(!has(cx, "session-agent-picker-menu"));
-    let said = shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .map(|toast| {
-                (
-                    toast.title().to_owned(),
-                    toast.second_line().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>()
-    });
+    assert!(!has(cx, "session-agent-picker-menu"), "the menu opened");
+    let said = toasts(&shell, cx);
     assert!(
         said.iter()
             .any(|(title, detail)| title == "The model cannot be changed"
                 && detail.starts_with("server is offline since ")),
         "{said:?}"
     );
+
+    // Back, the picker works again.
+    on(&server);
+    pc.wait_for("server", "online");
+    picks_again(&shell, &server, &there, "there-large", cx);
+}
+
+#[gpui_kit::test]
+fn a_session_first_opened_while_its_machine_is_off_gets_its_picker_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server();
+    let there = session(&server, "Ship the server part");
+    kept_on_pc(&pc, &there);
+    off(&server);
+    pc.wait_for("server", "offline");
+
+    let (shell, cx) = open_there(&pc, &there, cx);
+    until(&shell, cx, "the model is held", |cx| {
+        has(cx, "session-agent-held")
+    });
+    assert!(!has(cx, "session-agent-picker"), "no providers were read");
+
+    on(&server);
+    pc.wait_for("server", "online");
+    picks_again(&shell, &server, &there, "there-large", cx);
 }
