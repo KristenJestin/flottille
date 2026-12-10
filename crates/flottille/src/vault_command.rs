@@ -158,7 +158,12 @@ pub fn run(paths: &Paths, action: VaultAction) -> Result<ExitCode> {
             let edited = ask(
                 "vault.set",
                 json!({"name": name, "description": kept("description", description),
-                    "url": kept("url", url), "username": kept("username", username),
+                    // Every URL it has, unless the flag gives the one it is to have.
+                    "url": url.map(Value::from).unwrap_or_else(|| match &entry["urls"] {
+                        Value::Array(_) => entry["urls"].clone(),
+                        _ => entry["url"].clone(),
+                    }),
+                    "username": kept("username", username),
                     "project": kept("project", project)}),
             )?;
             let text = format!("Changed {name}; its secret is kept as it was.");

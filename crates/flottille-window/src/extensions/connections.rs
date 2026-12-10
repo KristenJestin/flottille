@@ -2464,7 +2464,7 @@ impl ConnectionsSection {
             .unwrap_or_default()
             .iter()
             .filter(|entry| entry.project.is_none())
-            .filter(|entry| entry.bound.as_ref().is_none_or(|b| *b == bound))
+            .filter(|entry| entry.bound.is_empty() || entry.bound.contains(&bound))
             .cloned()
             .collect()
     }
