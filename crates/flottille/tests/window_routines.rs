@@ -860,8 +860,9 @@ fn the_routines_tab_has_its_place_in_the_history(cx: &mut TestAppContext) {
         present(cx, "routine-Tickets to review")
     });
 
+    // Another page (Settings is a modal over the page, no place of the history).
     shell.update_in(cx, |s, window, cx| {
-        s.open(flottille_window::shell::Selection::Settings, window, cx)
+        s.open(flottille_window::shell::Selection::Services, window, cx)
     });
     settle(cx);
     assert!(!present(cx, "routine-Tickets to review"));

@@ -15,6 +15,7 @@ use std::sync::{Condvar, Mutex};
 
 use flottille_core::glob;
 use flottille_core::paths::Paths;
+use flottille_core::secrets::Secrets;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,6 +42,14 @@ const EDITS_MAX: usize = 50;
 /// many files per agent.
 const KEPT_BYTES: u64 = 256 * 1024;
 const KEPT_FILES: usize = 32;
+
+/// Whether "unchanged" can be said to an agent of `provider` at all: Flottille sees its
+/// compactions and its calls name themselves. Only the Claude bridge does both (`docs/agents.md`):
+/// Codex says its compactions but gives no call id, and any other provider says neither.
+pub(crate) fn told_unchanged(provider: &str) -> bool {
+    provider == "claude"
+}
+
 /// The pages each agent was shown that "unchanged" can answer, so many per agent.
 const SHOWN_PAGES: usize = 64;
 /// The tool calls of each agent the daemon remembers having seen.
@@ -323,15 +332,12 @@ impl Context<'_> {
             .map_err(|e| Outcome::Failed(e.to_string()))
     }
 
-    /// Whether "unchanged" can be said to this agent at all: Flottille sees its compactions and
-    /// its calls name themselves. Only the Claude bridge does both (`docs/agents.md`): Codex says
-    /// its compactions but gives no call id, and any other provider says neither.
     fn can_be_told_unchanged(&self) -> bool {
         let agent = self.daemon.read(|store| store.agent(self.agent));
-        matches!(
-            agent.ok().flatten().map(|agent| agent.provider).as_deref(),
-            Some("claude")
-        )
+        agent
+            .ok()
+            .flatten()
+            .is_some_and(|agent| told_unchanged(&agent.provider))
     }
 
     /// Whether "unchanged" is safe for this call: the switch is on, the provider is one that can
@@ -500,6 +506,9 @@ struct ReadArguments {
     /// Reads the page whole even when it is unchanged since the session read it.
     #[serde(default)]
     again: bool,
+    /// The declarations of a source file instead of a page of it.
+    #[serde(default)]
+    outline: bool,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +541,20 @@ pub fn fs_read(cx: &Context, args: Value) -> Outcome {
         Ok(args) => args,
         Err(refusal) => return refusal,
     };
+    if args.outline && args.again {
+        return Outcome::Refused(
+            "refused: an outline is not a page: give no again, and read the part you want from \
+             its offset with fs_read"
+                .into(),
+        );
+    }
+    if args.outline && args.range.is_some() {
+        return Outcome::Refused(
+            "refused: an outline lists the whole file: give no range, and read the part you \
+             want from its offset with fs_read"
+                .into(),
+        );
+    }
     let (offset, length) = match page_of(args.range.as_ref()) {
         Ok(page) => page,
         Err(refusal) => return refusal,
@@ -540,6 +563,13 @@ pub fn fs_read(cx: &Context, args: Value) -> Outcome {
         Ok(path) => path,
         Err(refusal) => return refusal,
     };
+    if args.outline {
+        // The same path checks as a read, then none of what makes a read one: no fingerprint.
+        return match outline_of(cx, &path) {
+            Ok(outcome) => outcome,
+            Err(error) => failed(&path, error),
+        };
+    }
     if offset == 0
         && let Some(outcome) = image_read(cx, &path)
     {
@@ -552,6 +582,88 @@ pub fn fs_read(cx: &Context, args: Value) -> Outcome {
     match page(Some(cx), &path, (offset, length), budget, args.again) {
         Ok(outcome) => outcome,
         Err(error) => failed(&path, error),
+    }
+}
+
+/// The most bytes of a file an outline is made of.
+const OUTLINE_BYTES: u64 = 512 * 1024;
+
+/// The outline of a source file (`docs/tools.md`, "Files"). It is not a read: the session is not
+/// given the file's fingerprint, so what it needs to write the file is still to read a page.
+fn outline_of(cx: &Context, path: &Resolved) -> std::io::Result<Outcome> {
+    let mut file = match open_regular(&path.path) {
+        Err(error) if error.kind() == ErrorKind::IsADirectory => {
+            return Ok(Outcome::Refused(format!(
+                "refused: {} is a folder: list it with fs_list",
+                path.shown
+            )));
+        }
+        Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(not_regular(path)),
+        opened => opened?,
+    };
+    if !crate::results::offers_outline(&cx.daemon.paths) {
+        return Ok(Outcome::Refused(
+            "refused: outlines are turned off by the user; read it with fs_read".into(),
+        ));
+    }
+    let extension = path.path.extension();
+    let Some(language) = extension
+        .and_then(|e| e.to_str())
+        .and_then(crate::outline::Language::of)
+    else {
+        return Ok(Outcome::Refused(no_outline_for(extension)));
+    };
+    let too_large = |size: u64| {
+        Outcome::Refused(format!(
+            "refused: {} is {size} bytes: too large for an outline ({} KiB at most); read it a \
+             page at a time with fs_read",
+            path.shown,
+            OUTLINE_BYTES / 1024
+        ))
+    };
+    let size = file.metadata()?.len();
+    if size > OUTLINE_BYTES {
+        return Ok(too_large(size));
+    }
+    // A file that grew since its size was read is not read whole: one byte past the limit says it.
+    let mut source = Vec::new();
+    file.by_ref()
+        .take(OUTLINE_BYTES + 1)
+        .read_to_end(&mut source)?;
+    if source.len() as u64 > OUTLINE_BYTES {
+        return Ok(too_large(file.metadata()?.len()));
+    }
+    // Masked here, entry by entry, before an entry is cut (the result is masked again as any).
+    let secrets = flottille_core::secrets::Secrets::new(
+        &std::env::vars_os().collect(),
+        &cx.place.secret_values(),
+    );
+    Ok(
+        match crate::outline::describe(
+            &path.shown,
+            language,
+            &source,
+            &|text| secrets.mask(text),
+            crate::outline::PARSE_TIME,
+        ) {
+            Ok(text) => Outcome::Done(text),
+            Err(crate::outline::Failure::TooLong) => Outcome::Refused(format!(
+                "refused: {} took too long for an outline; read it with fs_read",
+                path.shown
+            )),
+            Err(crate::outline::Failure::Failed(why)) => Outcome::Failed(why),
+        },
+    )
+}
+
+/// Why a file with this extension has no outline.
+fn no_outline_for(extension: Option<&std::ffi::OsStr>) -> String {
+    match extension {
+        Some(extension) => format!(
+            "refused: no outline for {} files; read it with fs_read",
+            extension.to_string_lossy()
+        ),
+        None => "refused: no outline for files without an extension; read it with fs_read".into(),
     }
 }
 
@@ -1040,6 +1152,7 @@ fn search_in(place: &Place, own: &[PathBuf], base: &Resolved, args: &SearchArgum
         Err(error) => return failed(base, error),
     }
 
+    let secrets = Secrets::new(&std::env::vars_os().collect(), &place.secret_values());
     let needle = args.pattern.to_lowercase();
     let mut hits = Vec::new();
     let mut hits_size = 0;
@@ -1102,7 +1215,10 @@ fn search_in(place: &Place, own: &[PathBuf], base: &Resolved, args: &SearchArgum
             scanned += line.len();
             let text = String::from_utf8_lossy(&line);
             if text.to_lowercase().contains(&needle) {
-                let hit = format!("{shown}:{number}: {}", cut_chars(text.trim(), HIT_CHARS));
+                let hit = format!(
+                    "{shown}:{number}: {}",
+                    cut_hit(text.trim(), HIT_CHARS, &secrets)
+                );
                 hits_size += hit.len() + 1;
                 hits.push(hit);
             }
@@ -1156,6 +1272,16 @@ fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.split('/').cmp(b.split('/'))
 }
 
+/// A hit's line cut at `limit`, masked whole first. One that fits is left as it is, for the mask
+/// of the whole result.
+fn cut_hit(line: &str, limit: usize, secrets: &Secrets) -> String {
+    match line.chars().nth(limit) {
+        Some(_) => cut_chars(&secrets.mask(line), limit),
+        None => line.to_owned(),
+    }
+}
+
+/// Never given a text still to be masked: a cut inside a secret leaves a part no mask knows.
 fn cut_chars(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -1448,7 +1574,7 @@ fn fresh_against(
                 .and_then(|_| std::io::read_to_string(&mut file));
             let what = match (kept, after) {
                 (Some(before), Ok(after)) if sha256(before.as_bytes()) == known => {
-                    crate::mcp::masked(&diff(&before, &after), place)
+                    diff(&before, &after, |lines| crate::mcp::masked(lines, place))
                 }
                 _ => "the version it read is no longer kept, so what changed cannot be shown"
                     .to_owned(),
@@ -1464,7 +1590,7 @@ fn fresh_against(
 
 /// The lines that differ between two texts, at most `DIFF_LINES`: what is between their common
 /// start and their common end.
-fn diff(before: &str, after: &str) -> String {
+fn diff(before: &str, after: &str, mask: impl Fn(&str) -> String) -> String {
     let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
     let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let end = old[start..]
@@ -1475,12 +1601,17 @@ fn diff(before: &str, after: &str) -> String {
         .count();
     let lines: Vec<String> = old[start..old.len() - end]
         .iter()
-        .map(|line| format!("-{}", cut_chars(line, DIFF_LINE_CHARS)))
+        .map(|line| format!("-{line}"))
         .chain(
             new[start..new.len() - end]
                 .iter()
-                .map(|line| format!("+{}", cut_chars(line, DIFF_LINE_CHARS))),
+                .map(|line| format!("+{line}")),
         )
+        .collect();
+    // Masked together, as a private key block spans lines, and before a line is cut.
+    let lines: Vec<String> = mask(&lines.join("\n"))
+        .lines()
+        .map(|line| cut_chars(line, 1 + DIFF_LINE_CHARS))
         .collect();
     let mut shown = lines[..lines.len().min(DIFF_LINES)].join("\n");
     if lines.len() > DIFF_LINES {
@@ -2019,11 +2150,11 @@ mod tests {
     #[test]
     fn a_diff_shows_only_what_changed() {
         assert_eq!(
-            diff("one\ntwo\nthree\n", "one\nTWO\nthree\n"),
+            diff("one\ntwo\nthree\n", "one\nTWO\nthree\n", str::to_owned),
             "@@ line 2 @@\n-two\n+TWO"
         );
         let long: String = (0..30).map(|n| format!("{n}\n")).collect();
-        let shown = diff("", &long);
+        let shown = diff("", &long, str::to_owned);
         assert!(shown.ends_with("… and 10 more lines"), "{shown}");
     }
 
@@ -2474,5 +2605,24 @@ mod at_once {
 
         assert!(!kept.shown.lock().unwrap().contains_key("a"));
         assert!(!kept.calls.lock().unwrap().contains_key("a"));
+    }
+
+    #[test]
+    fn an_extension_that_is_not_utf8_is_named_not_said_missing() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let odd = OsStr::from_bytes(b"\xff\xfe");
+        let said = no_outline_for(Some(odd));
+        assert!(!said.contains("without an extension"), "{said}");
+        assert!(said.contains("fs_read"), "{said}");
+        assert_eq!(
+            no_outline_for(None),
+            "refused: no outline for files without an extension; read it with fs_read"
+        );
+        assert_eq!(
+            no_outline_for(Some(OsStr::new("md"))),
+            "refused: no outline for md files; read it with fs_read"
+        );
     }
 }

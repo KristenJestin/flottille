@@ -383,7 +383,7 @@ pub struct AgentImage {
 #[serde(deny_unknown_fields)]
 pub struct AgentFile {
     pub agent: String,
-    /// The number of the `agent.link_shown` event.
+    /// The number of the `agent.link_shown` or `agent.picture_shown` event.
     pub shown: u64,
     #[serde(default)]
     pub offset: u64,

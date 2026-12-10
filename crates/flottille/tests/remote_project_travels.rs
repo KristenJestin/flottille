@@ -6,6 +6,7 @@
 //! in-memory keyring and fake agents; throwaway repositories.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -446,7 +447,22 @@ fn another_machine_never_takes_over_a_project_made_for_one() {
 
 #[test]
 fn two_launches_of_a_new_project_at_once_both_start() {
+    two_launches_at_once(false);
+}
+
+#[test]
+fn two_launches_whose_code_is_received_at_once_clone_a_new_repository_once() {
+    two_launches_at_once(true);
+}
+
+/// Two launches of `app` on the server, which has no such project, one from pc and one from a
+/// laptop at once; with `slow_receive`, the server is slow to take their code, so that each
+/// offer of it comes before the other's repository is made.
+fn two_launches_at_once(slow_receive: bool) {
     let (hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    if slow_receive {
+        std::fs::write(server.user.path("slow-receive"), "").unwrap();
+    }
     // Two machines, each sending one thing at a time: their launches meet in the making.
     let laptop = laptop(&hub, &pc, &server);
     laptop.register("");
@@ -479,6 +495,85 @@ fn two_launches_of_a_new_project_at_once_both_start() {
     assert_eq!(titled(&server, "One")["project"], "app");
     assert_eq!(titled(&server, "Two")["project"], "app");
     assert_eq!(names(&server), ["app"]);
+}
+
+#[test]
+fn a_launch_whose_offer_outlives_a_link_let_go_goes_on_the_kept_one() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    no_branch_prefix(&pc);
+    signed_in_there(&pc);
+    // The server holds the code it read before taking it: the launch's offer stays under way.
+    let held = Held(server.user.path("held-receive"));
+    std::fs::write(&held.0, "").unwrap();
+    let (_root, mcp) = pc.root("auto");
+    // The launch is answered once its code travelled: asked aside, its answer waited for below.
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = launched(
+            &mcp,
+            json!({"kind": "led", "machine": "server", "title": "Kept",
+                "brief": "Kept, whole."}),
+        );
+        let _ = answered.send(answer);
+    });
+    eventually("the code held there", || {
+        server.log().contains("holds the code of launch")
+    });
+
+    // The machine that dialled the link dials again, as one whose link is gone unnoticed: both
+    // let the old link go for the new one, and cut it once its wait is over, the offer on it.
+    // Each side says the second link once it let the first go (`linked to`): from then on the
+    // first is cut within its wait of ten seconds, the offer still held on it.
+    let links = |machine: &Machine, other: &str| {
+        machine
+            .log()
+            .matches(&format!("linked to {other} (protocol "))
+            .count()
+    };
+    let before = (links(&pc, "server"), links(&server, "pc"));
+    let again = [pc.user.path("dial-again"), server.user.path("dial-again")];
+    for file in &again {
+        std::fs::write(file, "").unwrap();
+    }
+    eventually("a link made again", || {
+        links(&pc, "server") > before.0 && links(&server, "pc") > before.1
+    });
+    for file in &again {
+        let _ = std::fs::remove_file(file);
+    }
+    std::thread::sleep(Duration::from_secs(13));
+    drop(held);
+
+    // The offer went again on the link kept, and the launch started there, once.
+    let answer = answer
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the launch was not answered within a minute of its code let go");
+    done(&answer);
+    let session = titled(&server, "Kept");
+    assert!(folder_of(&session).join("b.txt").exists(), "{session:#}");
+    let kept = server
+        .agents()
+        .into_iter()
+        .filter(|agent| agent["title"] == "Kept")
+        .count();
+    assert_eq!(kept, 1);
+    // The code was taken twice: by the offer cut with its link, whose answer was lost, and by
+    // the one sent again on the link kept.
+    let received = server
+        .log()
+        .matches("received . of project app from pc for launch")
+        .count();
+    assert_eq!(received, 2, "{}", server.log());
+}
+
+/// The file that holds the code a machine read: removed when the test ends, failed or not, so
+/// that its daemon is not left holding it as it stops.
+struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// `machine`'s project `app` with no branch prefix of its own: the one a project made for it

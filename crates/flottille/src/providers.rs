@@ -285,6 +285,24 @@ pub enum Version {
     Ask,
 }
 
+/// What a warning of a provider is about (`warning_kinds` of `provider.list`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarningKind {
+    /// A version of its program other than the one this Flottille was checked against.
+    Version,
+    /// A sign-in the provider lacks, or refused its models for.
+    SignIn,
+}
+
+impl WarningKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WarningKind::Version => "version",
+            WarningKind::SignIn => "sign_in",
+        }
+    }
+}
+
 /// What is known of a provider on this machine: whether it is enabled, its program, its login.
 pub struct Check {
     pub provider: &'static Provider,
@@ -414,15 +432,27 @@ impl Check {
     /// What may stop its agents that the daemon cannot tell for sure: a version other than the
     /// one this Flottille was checked against, no sign-in it can see.
     pub fn warnings(&self) -> Vec<String> {
+        self.warnings_of_kind()
+            .into_iter()
+            .map(|(_, warning)| warning)
+            .collect()
+    }
+
+    /// Each of its warnings with what it is about, as the daemon tells it: the window shows the
+    /// ones that are the user's to act on where they are, never by reading the text.
+    pub fn warnings_of_kind(&self) -> Vec<(WarningKind, String)> {
         let provider = self.provider;
         let mut warnings = Vec::new();
         if let Some(version) = self.version.as_deref()
             && !self.qualified(version)
             && !self.version_refused()
         {
-            warnings.push(format!(
-                "{} is {version}, and this Flottille was checked against {}: {}",
-                provider.program, provider.checked, provider.may_change
+            warnings.push((
+                WarningKind::Version,
+                format!(
+                    "{} is {version}, and this Flottille was checked against {}: {}",
+                    provider.program, provider.checked, provider.may_change
+                ),
             ));
         }
         if self.enabled
@@ -431,10 +461,13 @@ impl Check {
             && !self.login_present
             && self.api_key.is_none()
         {
-            warnings.push(format!(
-                "{} is not signed in where Flottille can see it, and its agents fail if it is not \
-                 signed in at all: {}",
-                provider.title, provider.sign_in
+            warnings.push((
+                WarningKind::SignIn,
+                format!(
+                    "{} is not signed in where Flottille can see it, and its agents fail if it is \
+                     not signed in at all: {}",
+                    provider.title, provider.sign_in
+                ),
             ));
         }
         warnings
@@ -1602,6 +1635,37 @@ fn set_judge(paths: &Paths, judge: Option<&Judge>) -> Result<bool, Failure> {
     })
 }
 
+/// Drops this machine's own `[new_session]`: all machines' applies again.
+pub(crate) fn forget_new_session(paths: &Paths) -> Result<(), Failure> {
+    set_new_session(paths, None).map(drop)
+}
+
+/// Drops this machine's own judge, or its choice of none: all machines' applies again.
+pub(crate) fn forget_judge(paths: &Paths) -> Result<(), Failure> {
+    edit_judge(paths, |_, document| document.remove("judge").is_some()).map(drop)
+}
+
+/// Why this machine cannot run `model` of `provider`, as far as it knows: the provider is not
+/// ready here, or the models it said it offers have none of that name nor of its family.
+pub fn lacks(daemon: &Daemon, provider: &str, model: Option<&str>) -> Option<String> {
+    let settings = Settings::load(&daemon.paths).ok()?;
+    let provider = get(provider)?;
+    let check = Check::of(provider, &settings, Version::Known);
+    if let Some(why) = check.why_not() {
+        return Some(format!("provider {} {why}", provider.name));
+    }
+    let model = model?;
+    let models = known_models(daemon, &Check::of(provider, &settings, Version::Skip))?;
+    let offered = models.iter().filter_map(|m| m["id"].as_str());
+    match provider::resolved_model(offered, model) {
+        Some(_) => None,
+        None => Some(format!(
+            "this machine's {} offers no model {model}",
+            provider.name
+        )),
+    }
+}
+
 /// Sets `[new_session]` in `providers.toml`, or removes it when `chosen` is none: new sessions
 /// follow what the provider proposes again. The rest of the file is kept as the user wrote it.
 /// Whether it changed.
@@ -1710,7 +1774,12 @@ const PICKED: &str = "# Picked by Flottille as the Auto judge: the smallest mode
 /// a judge is picked again.
 pub fn pick_judge(daemon: &Daemon) -> Option<Judge> {
     let chose_none = match chose_none(daemon) {
-        Ok(chose_none) => chose_none,
+        // While all machines say a judge, this machine's old "no judge" is not written back: it
+        // would stand over theirs, as when its user chose to use all machines' value.
+        Ok(chose_none) => {
+            chose_none
+                && flottille_core::all_machines::value(&daemon.paths, provider::JUDGE).is_none()
+        }
         Err(error) => {
             unpicked(&error.to_string());
             return None;
@@ -1998,7 +2067,12 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
         .iter()
         .map(|check| {
             let mut entry = check.to_json();
-            entry["warnings"] = json!(check.warnings());
+            let mut warnings = check.warnings_of_kind();
+            // A listing of its models the provider refused for no login.
+            warnings.extend(crate::models::refused(check).map(|line| (WarningKind::SignIn, line)));
+            entry["warnings"] = json!(warnings.iter().map(|(_, w)| w).collect::<Vec<_>>());
+            entry["warning_kinds"] =
+                json!(warnings.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
             let last = last_models(daemon, check);
             entry["models_outdated"] = json!(last.as_ref().is_some_and(|(_, current)| !current));
             entry["models"] = json!(last.map(|(models, _)| models));

@@ -1,0 +1,37 @@
+---
+/**
+ * The demo in the hero: the film of Flottille's window on a wide screen that allows motion, the
+ * slideshow of screenshots (ShotDemo) otherwise, below `lg` (1024 px, where the nav folds into
+ * its menu and the film's 13.5 px text would be drawn under 9 px) or under reduced motion.
+ *
+ * Which one shows is CSS alone (`lg:motion-safe:`); the other is `display: none`, which takes it
+ * out of the accessibility tree and keeps what it would load from loading:
+ * - the film is an island woken by `client:visible`, whose IntersectionObserver never reports a
+ *   child that is not displayed: its script is fetched only once it is shown and in view. Its
+ *   first instant is in the static HTML, in a box the stage's aspect ratio reserves, so nothing
+ *   moves when it wakes;
+ * - the slideshow's pictures are all lazy, and a lazy picture that is not displayed is never
+ *   fetched.
+ */
+import ShotDemo from './ShotDemo.astro';
+import type { Locale } from '@/data/content';
+import Film from '@/demo/Film.svelte';
+import { homeLabels } from '@/demo/labels';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+
+<div class="hidden lg:motion-safe:block" data-film>
+  <Film client:visible locale={locale} />
+  <p class="mx-auto mt-4 max-w-2xl text-center font-mono text-2xs leading-relaxed text-faint">
+    {homeLabels[locale].note}
+  </p>
+</div>
+
+<div class="lg:motion-safe:hidden" data-film-fallback>
+  <ShotDemo locale={locale} lazy />
+</div>

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::ending::{Ending, Rerun};
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
-    blocks, commit_hash, gh_time, masked, method_refused, run, run_within,
+    blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
 };
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
@@ -88,10 +88,7 @@ pub(super) async fn text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "bkt {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("bkt {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err(missing()),
         Err(Gh::Failed(why)) => Err(format!("bkt {shown}: {why}")),
@@ -1644,6 +1641,51 @@ fn dc_closing(state: &str, activities: &[Value]) -> Option<Comment> {
         })
 }
 
+/// What the pull request `id` says of who closed, merged or reopened it, as the events of the
+/// history `who` reads (`event`, `at` in milliseconds, `actor.login`), oldest first. Cloud's page
+/// names who closed the pull request (`closed_by`, which `cloud_closing` reads too) and when it
+/// was last updated; Data Center's activities say `MERGED`, `DECLINED` and `REOPENED` with their
+/// user and time. What neither says is not here.
+pub(crate) async fn history(forge: &Forge, id: &str) -> Result<Vec<Value>, String> {
+    let context = Contexts::default().of(forge).await?;
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    let event = |event: &str, at: Option<u64>, login: String| json!({"event": event, "at": at, "actor": {"login": login, "type": "User"}});
+    if cloud(forge) {
+        let page = json(&["api", &cloud_page(forge, id), "--context", &context]).await?;
+        let closed = match page["state"].as_str() {
+            Some("MERGED") => "merged",
+            Some("DECLINED") => "closed",
+            _ => return Ok(Vec::new()),
+        };
+        if !page["closed_by"].is_object() {
+            return Ok(Vec::new());
+        }
+        let login = person(&page["closed_by"], &["display_name", "nickname"]);
+        let at = page["updated_on"]
+            .as_str()
+            .and_then(crate::session_read::form);
+        return Ok(vec![event(closed, at, login)]);
+    }
+    let path = format!("/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}/activities");
+    let activities = dc_values(&context, &path, COMMENTS, &[]).await?;
+    Ok(activities
+        .iter()
+        .rev()
+        .filter_map(|activity| {
+            let named = match activity["action"].as_str()? {
+                "MERGED" => "merged",
+                "DECLINED" => "closed",
+                "REOPENED" => "reopened",
+                _ => return None,
+            };
+            let login = person(&activity["user"], &["displayName", "name"]);
+            Some(event(named, activity["createdDate"].as_u64(), login))
+        })
+        .collect())
+}
+
 /// The comments among a Data Center pull request's activities, replies after what they answer.
 fn dc_comments(activities: &[Value]) -> Vec<Comment> {
     fn walk(comment: &Value, out: &mut Vec<Comment>) {
@@ -1760,6 +1802,47 @@ pub(super) async fn branch_exists(forge: &Forge, name: &str) -> Result<(), Strin
     json(&["api", &path, "--context", &context])
         .await
         .map(|_| ())
+}
+
+/// The path of a Data Center repository, for `bkt api`.
+fn dc_repository(forge: &Forge) -> String {
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    format!("/rest/api/1.0/projects/{owner}/repos/{name}")
+}
+
+/// Whether a Data Center repository has the branch `name`, among those the server lists as holding
+/// that text. A listing that fails, or is cut before the branch is seen, says nothing.
+pub(super) async fn dc_has_branch(forge: &Forge, name: &str) -> Result<bool, String> {
+    let context = Contexts::default().of(forge).await?;
+    let path = format!("{}/branches", dc_repository(forge));
+    let filter = format!("filterText={name}");
+    let (listed, cut) = dc_values_cut(&context, &path, ALL, &[&filter]).await?;
+    let found = listed.iter().any(|branch| branch["displayId"] == name);
+    match cut && !found {
+        true => Err(format!(
+            "{} lists too many branches to say whether it has {}",
+            forge.slug(),
+            masked(name)
+        )),
+        false => Ok(found),
+    }
+}
+
+/// The default branch of a repository, Cloud's `mainbranch` or Data Center's; none when it could
+/// not be read.
+pub(super) async fn default_branch(forge: &Forge) -> Option<String> {
+    let context = Contexts::default().of(forge).await.ok()?;
+    let (path, name) = match cloud(forge) {
+        true => (cloud_repository(forge), "/mainbranch/name"),
+        false => (
+            format!("{}/default-branch", dc_repository(forge)),
+            "/displayId",
+        ),
+    };
+    let said = json(&["api", &path, "--context", &context]).await.ok()?;
+    said.pointer(name)?.as_str().map(str::to_owned)
 }
 
 /// The base of the merged pull request of `branch`, from the repository itself.
@@ -1971,12 +2054,19 @@ pub(super) async fn write(
                 flags.extend(["--message", message.as_str()]);
             }
             let args = command(forge, context, &["pr", "merge", &number], &flags);
+            let merged = |daemon: &Daemon| {
+                let on = (project, "bitbucket", path, number.as_str());
+                crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
+            };
             match merging(&args).await {
-                Merging::Merged => Outcome::Done(format!(
-                    "The pull request #{number} of {branch} was merged by {method} into {base} \
-                     in {slug}{}.",
-                    kept.said(branch)
-                )),
+                Merging::Merged => {
+                    merged(daemon);
+                    Outcome::Done(format!(
+                        "The pull request #{number} of {branch} was merged by {method} into \
+                         {base} in {slug}{}.",
+                        kept.said(branch)
+                    ))
+                }
                 Merging::Failed(why) => Outcome::Failed(why),
                 // It may have gone through: the page of the pull request tells before anything
                 // else is said.
@@ -1984,10 +2074,13 @@ pub(super) async fn write(
                     let slow = format!("the merge did not answer within {} s", gh_time().as_secs());
                     let check = "it may have happened; check the pull request";
                     match page_now(forge, pull.id).await {
-                        Ok(("merged", _)) => Outcome::Done(format!(
-                            "The pull request #{number} of {branch} was merged into {base} in \
-                             {slug}: {slow}, and its page, read back, says merged."
-                        )),
+                        Ok(("merged", _)) => {
+                            merged(daemon);
+                            Outcome::Done(format!(
+                                "The pull request #{number} of {branch} was merged into {base} \
+                                 in {slug}: {slow}, and its page, read back, says merged."
+                            ))
+                        }
                         Ok((state, _)) => Outcome::Failed(format!(
                             "{slow}: {check}; its page, read back, says the pull request \
                              #{number} is still {state}, so it was not merged (yet)"

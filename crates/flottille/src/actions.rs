@@ -103,6 +103,13 @@ struct ProjectCall {
     text: Option<String>,
     /// set_rules: whether the project's agents get its rules alone.
     rules_alone: Option<bool>,
+    /// set_about: About you's fields, as `about.set` takes them.
+    name: Option<String>,
+    pronouns: Option<String>,
+    notes: Option<String>,
+    /// set_about: the values of all machines (`about.share`), which the user's device signs on
+    /// Allow, rather than this machine's own.
+    all: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +186,7 @@ pub fn family(tool: &str, args: &Value) -> Option<&'static str> {
         ("commands", "add" | "edit" | "remove") => Some("commands"),
         ("project", "set_settings") => Some("settings"),
         ("project", "set_rules") => Some("rules"),
+        ("project", "set_about") => Some("about"),
         ("workspace", "create" | "prepare") => Some("workspace"),
         ("workspace", "link_ticket") => Some("ticket"),
         ("services", "add" | "edit" | "remove") => Some("services"),
@@ -196,6 +204,7 @@ pub fn asked(family: &str) -> String {
         "skills" => "it adds, changes or removes a skill of the project",
         "commands" => "it adds, changes or removes a command of the project",
         "rules" => "it changes how the project's agents are told to work",
+        "about" => "it changes About you, which every agent started after it reads",
         "workspace" => {
             "it makes a workspace ready, playing setup steps that run without the gate, each \
              judged as its run"
@@ -542,8 +551,12 @@ pub async fn prepared(
             match call.action.as_str() {
                 "settings" => Ok(Vec::new()),
                 "set_settings" => settings_says(&project, &call),
-                "rules" => Ok(Vec::new()),
+                "rules" | "about" => Ok(Vec::new()),
                 "set_rules" => rules_say(&project, &call),
+                "set_about" => {
+                    about_shown_whole(&call, &grant.place)?;
+                    about_says(daemon, &call)
+                }
                 other => Err(unknown("project", other, PROJECT_ACTIONS)),
             }
         }
@@ -921,7 +934,7 @@ pub(crate) fn is_root_agent(daemon: &Daemon, agent: &str) -> bool {
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .is_some_and(|agent| agent.parent.is_none() && agent.depth == 0)
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0)
 }
 
 /// A task in words: its line, where it runs and what it is.
@@ -1582,8 +1595,14 @@ async fn performed(
                 crate::tasks::call(daemon, method, params).map_err(refusal)
             };
             let task = call.name.clone().unwrap_or_default();
+            let unread = |error: flottille_core::Error| Outcome::Failed(error.to_string());
             match call.action.as_str() {
-                "list" => Ok(tasks_text(&project)),
+                "list" => {
+                    let running =
+                        crate::runs::running_elsewhere(daemon, &grant.agent, &grant.place)
+                            .map_err(unread)?;
+                    Ok(tasks_text(&project, &running))
+                }
                 "show" => {
                     let shown = project.tasks.get(&task).ok_or_else(|| {
                         Outcome::Refused(format!(
@@ -1591,8 +1610,11 @@ async fn performed(
                             listed(project.tasks.keys())
                         ))
                     })?;
+                    let history =
+                        crate::runs::history_said(daemon, &grant.agent, &grant.place, &task)
+                            .map_err(unread)?;
                     Ok(format!(
-                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.",
+                        "Task {task}: {}\nRun it with run {{\"task\": \"{task}\"}}.{history}",
                         task_said(shown)
                     ))
                 }
@@ -1858,6 +1880,31 @@ async fn performed(
                     Ok(format!("Saved.\n{}", settings_text(&saved, &settings)))
                 }
                 "rules" => Ok(rules_text(&project, &daemon.paths)),
+                "about" => {
+                    let shown = crate::about::show(daemon).map_err(refusal)?;
+                    Ok(format!("{ABOUT_READ}\n{shown}"))
+                }
+                // The values were shared by the user's device on Allow, and the approval checked
+                // that all machines carry them (`about_carried`): nothing is left to write.
+                "set_about" if call.all == Some(true) => {
+                    about_says(daemon, &call)?;
+                    Ok(
+                        "Saved for all machines. About you reaches the agents started from now \
+                         on, on every project and every machine that does not hold its own; you, \
+                         and the agents already started, keep what you were started with."
+                            .to_owned(),
+                    )
+                }
+                "set_about" => {
+                    about_says(daemon, &call)?;
+                    crate::about::call(daemon, "about.set", about_given(&call)).map_err(refusal)?;
+                    Ok(
+                        "Saved. About you reaches the agents started from now on, on every \
+                         project; you, and the agents already started, keep what you were \
+                         started with."
+                            .to_owned(),
+                    )
+                }
                 "set_rules" => {
                     rules_say(&project, &call)?;
                     crate::rules::set_project(
@@ -2527,7 +2574,181 @@ fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     text
 }
 
-const PROJECT_ACTIONS: &str = "settings, set_settings, rules and set_rules";
+const PROJECT_ACTIONS: &str = "settings, set_settings, rules, set_rules, about and set_about";
+
+/// What `about` says before what `about.show` answers.
+const ABOUT_READ: &str = "About you, as about.show answers it: what every agent started from now \
+    on reads (yours is in your instructions). set_about proposes a change of this machine's, which \
+    only the user can allow; set_about with all: true proposes the values of all machines, which \
+    the user's device signs when they allow it.";
+
+/// The fields of a `set_about`, as `about.set` takes them.
+fn about_given(call: &ProjectCall) -> Value {
+    let mut params = json!({});
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        if let Some(text) = text {
+            params[key] = json!(text);
+        }
+    }
+    params
+}
+
+/// Whether a call proposes a change of the values of all machines (`set_about {all: true}`): the
+/// user's Allow is the device's signed `about.share`, so its approval is checked against the
+/// values all machines then carry ([`about_carried`]), not against its card's words, whose
+/// "Before" the share itself changes.
+pub fn sets_about_for_all(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "set_about" && args["all"] == true
+}
+
+/// The fields a `set_about {all: true}` proposes, whole: what the window signs on Allow, which the
+/// request's recorded arguments (cut to their length) could not carry.
+pub fn about_fields(args: &Value) -> Vec<(&'static str, String)> {
+    ["name", "pronouns", "notes"]
+        .into_iter()
+        .filter_map(|key| Some((key, args[key].as_str()?.to_owned())))
+        .collect()
+}
+
+/// Whether the values of all machines carry what a `set_about {all: true}` proposed, as a machine
+/// keeps each field: else why its approval stands for nothing.
+pub fn about_carried(daemon: &Daemon, args: &Value) -> Result<(), String> {
+    let shown = crate::about::show(daemon).map_err(|failure| failure.message)?;
+    let missing: Vec<&str> = about_fields(args)
+        .into_iter()
+        .filter(|(key, text)| {
+            crate::about::received(key, text).as_deref() != shown["all"][*key].as_str()
+        })
+        .map(|(key, _)| key)
+        .collect();
+    match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "the values of all machines do not carry it ({}): they change only as the request \
+             the user's device signs on Allow, in the window",
+            missing.join(", ")
+        )),
+    }
+}
+
+/// Whether the user reads each field of a `set_about` on its card as it would be kept: a field
+/// the card masks (a secret, a value of the environment or the vault) would be shown, and signed
+/// for all machines, as other than what the agent proposed; an invisible character (zero width,
+/// a bidi control) would hide or reorder what the user reads. Refused at once, never saying the
+/// value.
+fn about_shown_whole(call: &ProjectCall, place: &Place) -> Result<(), Outcome> {
+    for (key, text) in [
+        ("name", &call.name),
+        ("pronouns", &call.pronouns),
+        ("notes", &call.notes),
+    ] {
+        let Some(text) = text else { continue };
+        let holds = match key {
+            "notes" => "hold",
+            _ => "holds",
+        };
+        if text.chars().any(invisible) {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} an invisible character (zero width or a \
+                 direction control), which the user could not see on the card: send the text \
+                 without it"
+            )));
+        }
+        if crate::mcp::masked(text, place) != *text {
+            return Err(Outcome::Refused(format!(
+                "refused: set_about's {key} {holds} a value Flottille masks (a secret, or a value of \
+                 the environment or the vault), which the user could not read on the card: keep \
+                 secrets in the vault and name the entry instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A character that takes no width or changes the direction of what follows it.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// What `set_about` changes, each field before and after, or the refusal `about.set` would give
+/// (`about.share`'s without a hub, for all machines).
+fn about_says(daemon: &Daemon, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
+    if call.text.is_some()
+        || call.rules_alone.is_some()
+        || call.repositories.is_some()
+        || call.tracker.is_some()
+    {
+        return Err(Outcome::Refused(
+            "refused: set_about takes name, pronouns and notes only".into(),
+        ));
+    }
+    let (name, pronouns, notes) = crate::about::given(about_given(call)).map_err(refusal)?;
+    if name.is_none() && pronouns.is_none() && notes.is_none() {
+        return Err(Outcome::Refused(
+            "refused: set_about needs name, pronouns or notes: {\"action\": \"set_about\", \
+             \"notes\": \"Answer in French.\"}, each the field whole; about reads the current \
+             ones"
+                .into(),
+        ));
+    }
+    let all = call.all == Some(true);
+    if all {
+        crate::about::hub(daemon).map_err(refusal)?;
+    }
+    let shown = crate::about::show(daemon).map_err(refusal)?;
+    let mut says = Vec::new();
+    for (key, what, text) in [
+        ("name", "the user's name", name),
+        ("pronouns", "how to refer to the user", pronouns),
+        ("notes", "what every agent should know", notes),
+    ] {
+        let Some(text) = text else { continue };
+        let said = |text: &str| match text.trim().is_empty() {
+            true => "nothing".to_owned(),
+            false => text.trim_end().to_owned(),
+        };
+        if all {
+            says.push(format!(
+                "Change {what}, in About you for all machines: every agent started after it reads \
+                 it, on every project and every machine that does not hold its own."
+            ));
+            says.push(format!(
+                "Before: {}",
+                said(shown["all"][key].as_str().unwrap_or_default())
+            ));
+            says.push(format!("After: {}", said(&text)));
+            continue;
+        }
+        // A field cleared on a machine with a hub follows all machines' value again.
+        let after = match (text.trim().is_empty(), shown["all"][key].as_str()) {
+            (true, Some(all)) => format!("the value of all machines, {}", said(all)),
+            _ => said(&text),
+        };
+        says.push(format!(
+            "Change {what}, in About you on this machine: every agent started after it reads it, \
+             on every project."
+        ));
+        says.push(format!(
+            "Before: {}",
+            said(shown[key].as_str().unwrap_or_default())
+        ));
+        says.push(format!("After: {after}"));
+    }
+    Ok(says)
+}
 
 /// What `set_rules` changes, in words, or the refusal of a call that does not fit.
 fn rules_say(project: &Project, call: &ProjectCall) -> Result<Vec<String>, Outcome> {
@@ -2575,6 +2796,7 @@ fn rules_text(project: &Project, paths: &flottille_core::paths::Paths) -> String
     let (rules, cuts) = crate::rules::resolved(paths, project);
     let global = match rules.source {
         crate::rules::Source::Global => "the user's rules for all projects",
+        crate::rules::Source::All => "the user's rules for all projects, on all their machines",
         crate::rules::Source::Default => "Flottille's default rules",
     };
     let has_own = !rules.own.trim().is_empty();
@@ -2789,7 +3011,7 @@ fn text_of(daemon: &Daemon, project: &Project, name: &str, skill: &Skill) -> Opt
     })
 }
 
-fn tasks_text(project: &Project) -> String {
+fn tasks_text(project: &Project, running: &BTreeMap<String, String>) -> String {
     if project.tasks.is_empty() {
         return format!(
             "Project {} has no task: run a line with run {{\"line\": …}}; tasks {{\"action\": \
@@ -2802,7 +3024,8 @@ fn tasks_text(project: &Project) -> String {
         project.name
     );
     for (name, task) in &project.tasks {
-        text.push_str(&format!("- {name}: {}\n", task_said(task)));
+        let running = running.get(name).map_or("", String::as_str);
+        text.push_str(&format!("- {name}: {}{running}\n", task_said(task)));
     }
     text
 }
@@ -2967,7 +3190,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         };
 
         for kind in ["led", "handed"] {

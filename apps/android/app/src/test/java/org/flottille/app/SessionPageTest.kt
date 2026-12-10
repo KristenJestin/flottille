@@ -26,6 +26,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.ui.FillColour
 import org.flottille.app.ui.Palette
+import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskOption
 import org.flottille.core.AskQuestion
@@ -135,7 +136,8 @@ class SessionPageTest {
         always: String = if (base) "Flottille always asks you for this, in Ask and in Auto: it may lose work." else "",
         source: String = "asked by the conversation · #$number",
         judgement: String = "",
-    ) = Request("server", number, "a1", tool, kind, call, base, judgement, why, always, source, emptyList())
+        arguments: List<Argument> = listOf(Argument("command", call)),
+    ) = Request("server", number, "a1", tool, kind, call, base, judgement, why, always, source, emptyList(), arguments = arguments)
 
     private fun ask(asked: Long = 12) = Ask(
         "server",
@@ -328,14 +330,15 @@ class SessionPageTest {
 
     @Test
     fun a_request_is_allowed_or_denied() {
-        val phone = phone(requests = listOf(request(4, "rm -rf build", base = true), request(5, "fs_read {\"path\":\".env\"}")))
+        val phone = phone(requests = listOf(request(4, "rm -rf build", base = true), request(5, "fs_read .env", tool = "fs_read", arguments = listOf(Argument("path", ".env")))))
         start(phone)
         open()
 
         // The call as the daemon gave it, never re-summarised, and the strong warning of a base one.
         assertHas("request:4", "rm -rf build")
         assertHas("request:4", "Always asks")
-        assertHas("request:5", "fs_read {\"path\":\".env\"}")
+        assertHas("request:5", "fs_read")
+        assertHas("request:5", ".env")
         rule.onAllNodesWithText("Always asks", substring = true).assertCountEquals(1)
     }
 

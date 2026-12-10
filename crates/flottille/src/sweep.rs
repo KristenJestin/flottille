@@ -2,7 +2,8 @@
 //! A note not taken in time goes as a prompt; a child stuck in a turn is replaced; a lead whose
 //! children run while nothing happens is told how they are; a child that reported and stays in
 //! its turn is stopped; a led session's integration check that had to wait, or found its work
-//! not integrated yet, runs again; an ended
+//! not integrated yet, runs again; an agent whose request is still unanswered past the delay is
+//! reminded once (`unanswered`); an ended
 //! root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
 //!
 //! Every time is read from the store's clock, which a test moves ahead (`test.advance`).
@@ -54,6 +55,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::inactive::check(daemon);
     crate::quota::check(daemon);
     crate::routines::check(daemon);
+    crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);
     let agents = daemon.read(Store::live_agents).unwrap_or_default();
@@ -87,7 +89,7 @@ fn forget_runs(daemon: &Daemon) {
             for id in with_runs {
                 let mut at = store.agent(&id)?;
                 while let Some(agent) = at {
-                    match &agent.parent {
+                    match agent.parent_here() {
                         Some(parent) => at = store.agent(parent)?,
                         None => {
                             if agent.state.is_final() && !tree::keeps_session(&agent) {
@@ -215,6 +217,10 @@ fn children_status(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, n
 #[serde(deny_unknown_fields)]
 struct Advance {
     ms: u64,
+    /// `test.hold` only: the store held by a thread of its own, as an agent's holds it, the
+    /// runtime left free: the request answers once the thread holds it.
+    #[serde(default)]
+    aside: bool,
 }
 
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
@@ -227,6 +233,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
     {
         let asked: Advance = serde_json::from_value(params)?;
+        if asked.aside {
+            let (held, holding) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                daemon.hold_store_then(Duration::from_millis(asked.ms), held)
+            });
+            let _ = holding.await;
+            return Ok(json!({}));
+        }
         // Said before it holds, with no await between: once a test reads it, the runtime runs
         // nothing else, not even an accept.
         eprintln!("flottille daemon: test.hold: the runtime is held");

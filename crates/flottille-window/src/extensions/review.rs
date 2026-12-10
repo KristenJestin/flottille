@@ -251,7 +251,7 @@ pub fn checks(
     let model = |setting: &Setting, on_line: Option<&OnLine>| {
         let global = setting.value.clone();
         let own = match side {
-            None => setting.set.then(|| global.clone()),
+            None => setting.chosen(),
             Some(side) => side.settings.get(&setting.key).cloned(),
         };
         super::worded_control(

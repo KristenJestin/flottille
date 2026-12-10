@@ -10,7 +10,7 @@
 //! it recorded of the launch: a delivery only for the agent that launched it, a call only from
 //! that agent, for the session it started.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,32 +31,6 @@ use crate::tree::named;
 /// How long a message waits for its machine before it is dropped.
 pub(crate) const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The tools of the tree a session on another machine answers.
-const CALLED: [&str; 6] = [
-    "agent_send",
-    "agent_status",
-    "agent_stop",
-    "session_send",
-    "session_read",
-    "approval_answer",
-];
-
-/// The kinds of delivery a session on another machine sends the agent that started it.
-const KINDS: [&str; 12] = [
-    "child-report",
-    "child-question",
-    "child-asks",
-    MEANWHILE,
-    "child-failed",
-    "child-idle",
-    "child-stuck",
-    "child-replaced",
-    "child-ended",
-    "session-turn-ended",
-    DETACHED,
-    crate::tree::LED_INTEGRATED,
-];
-
 /// The kind of the delivery that tells a pilot of another machine the user detached the session
 /// it led here.
 pub(crate) const DETACHED: &str = "detached";
@@ -64,6 +38,12 @@ pub(crate) const DETACHED: &str = "detached";
 /// The tool a pilot's machine calls to say whether its pilot still follows the session it leads
 /// here (`on`, `paused` or `ended`): no agent's tool, its daemon's.
 const FOLLOWING: &str = "following";
+
+/// The kind of the delivery that tells a pilot of another machine the user wrote to the session
+/// it leads here: there, where its following is, the count starts again and a paused following
+/// resumes, as `subscriptions::user_wrote` does for a session led on one machine. Nothing is
+/// delivered to the pilot.
+const USER_WROTE: &str = "user-wrote";
 
 /// The longest body of a delivery or text of a call another machine sends, in characters.
 const LONGEST: usize = 64_000;
@@ -135,6 +115,14 @@ pub(crate) fn playing_slow_call() -> bool {
             .is_some_and(|file| std::path::Path::new(&file).exists())
 }
 
+/// Whether a test plays a machine slow to take a delivery another machine kept for it, as behind a
+/// backlog: in a test build, while the file `FLOTTILLE_TEST_SLOW_DELIVER_FILE` names exists.
+fn playing_slow_deliver() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_DELIVER_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+}
+
 /// The calls of this machine's agents sent to another machine whose answer is not back yet, by
 /// that machine's key and the caller, each with how many: the answer of a request held there may
 /// come before the call's own answer, which says what is awaited.
@@ -185,6 +173,43 @@ impl Drop for Sent {
 
 /// The machines whose kept messages are being sent now, each with whether more were kept since.
 static SENDING: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+/// Told whenever a kept message is sent, or the sending to a machine stops (`before_live`).
+static SENT: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The machines that could not take what is kept for them now, until it is sent again (`retry`).
+static BACKING_OFF: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// How long a live call waits at most for what was kept before it (`before_live`). A machine that
+/// takes its messages answers each in well under a second, so a full backlog (`MOST_KEPT`) is sent
+/// within it; a sending that lasts longer is stuck, and a call is not held for ever behind it: it
+/// goes as it would with nothing kept.
+const LIVE_WAIT: Duration = Duration::from_secs(60);
+
+/// Whether a test plays a short `LIVE_WAIT`, of a second: in a test build, while the file
+/// `FLOTTILLE_TEST_SHORT_LIVE_WAIT_FILE` names exists.
+fn playing_short_live_wait() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SHORT_LIVE_WAIT_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+}
+
+/// The sending to a machine while it runs: it leaves `SENDING` however it ends, a panic included,
+/// so that no live call waits on a sending that is gone.
+struct Sender {
+    machine: String,
+    left: bool,
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        if !self.left {
+            SENDING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.machine);
+        }
+        SENT.notify_waiters();
+    }
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -216,12 +241,24 @@ fn launch_here(daemon: &Daemon, agent: &str) -> Option<Launch> {
 /// Whether `agent` is a child an agent of another machine launched here: it reports to that
 /// parent as a child does to one here.
 pub(crate) fn remote_child(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "child")
+    agent.parent_here().is_none()
+        && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "child")
+}
+
+/// The parent of `agent`: the one it records, or, for a child an agent of another machine
+/// launched here and stored before it had its parent here, that agent stood in for here.
+pub(crate) fn parent_of(daemon: &Daemon, agent: &Agent) -> Option<String> {
+    if agent.parent.is_some() {
+        return agent.parent.clone();
+    }
+    launch_here(daemon, &agent.id)
+        .filter(|launch| launch.kind == "child")
+        .map(|launch| format!("{}@{}", launch.caller, launch.machine))
 }
 
 /// Whether `agent` is a session an agent of another machine leads.
 pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
+    agent.parent_here().is_none() && launch_here(daemon, &agent.id).is_some_and(|l| l.kind == "led")
 }
 
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
@@ -244,7 +281,7 @@ pub(crate) fn starter(
     agent: &Agent,
     kind: &str,
 ) -> Option<Result<String, String>> {
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         return None;
     }
     let launch = launch_here(daemon, &agent.id).filter(|launch| launch.kind == kind)?;
@@ -258,12 +295,63 @@ pub(crate) fn starter(
 
 /// The id of the agent of another machine that started `agent` here as a `kind`, linked or not.
 pub(crate) fn caller_of(daemon: &Daemon, agent: &Agent, kind: &str) -> Option<String> {
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         return None;
     }
     launch_here(daemon, &agent.id)
         .filter(|launch| launch.kind == kind)
         .map(|launch| launch.caller)
+}
+
+/// The agent of this machine that launched the caller of another machine stood in for here as
+/// `stand_in` (`<agent>@<machine's key>`): the one it writes to as a session writes to the agent
+/// that started it on one machine. `None` for any other agent, a child among them: a child writes
+/// to its parent with its own tools, never as a session writes to its starter; and a session the
+/// user detached, theirs alone, as one machine clears its `launched_by`.
+pub(crate) fn launcher_here(daemon: &Daemon, stand_in: &str) -> Option<String> {
+    let (agent, machine) = stand_in.split_once('@')?;
+    daemon
+        .read(|store| store.launches("out", Some(machine), LaunchFilter::Agent(agent)))
+        .ok()?
+        .into_iter()
+        .find(|launch| {
+            launch.state != "refused" && launch.kind != "child" && launch.asked["detached"] != true
+        })
+        .map(|launch| launch.caller)
+}
+
+/// How long a call of another machine waits for a launch sent there to be recorded here: one
+/// round trip, the workspace made there.
+const RECORDING_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits while `call` of the machine of key `machine` (named `name`), stood in for as
+/// `stand_in`, may be the first call of a session a launch of this machine starts there and whose
+/// answer naming it is not recorded here yet (`launches::Placings::holds`): that session may write
+/// to its launcher in its first turn, the answer and the call coming apart, and is then judged as
+/// the session its launcher started (`launcher_here`). Any other call goes on at once. At most
+/// [`RECORDING_WAIT`].
+async fn launches_recorded(
+    daemon: &Daemon,
+    call: &Call,
+    stand_in: &str,
+    machine: &str,
+    name: &str,
+) {
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return;
+    };
+    let waits = || {
+        remote.placing.holds(machine, &call.caller, &call.agent)
+            && launcher_here(daemon, stand_in).is_none()
+    };
+    if !waits() {
+        return;
+    }
+    eprintln!("flottille daemon: a call of {name} waits for its launches there to be recorded");
+    let until = std::time::Instant::now() + RECORDING_WAIT;
+    while waits() && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// This machine's name among the user's, as the member list says it.
@@ -281,11 +369,14 @@ pub(crate) fn asks_parent(daemon: &Arc<Daemon>, request: &Request) -> bool {
     let Ok(Some(child)) = daemon.read(|store| store.agent(&root)) else {
         return false;
     };
+    // Its parent there, stood in for here, holds it; or that agent's id, for a child stored
+    // before it had its parent here.
+    let held = (is_stand_in(&request.held_by)
+        && child.parent.as_deref() == Some(request.held_by.as_str()))
+        || caller_of(daemon, &child, "child").as_ref() == Some(&request.held_by);
     match starter(daemon, &child, "child") {
-        Some(Ok(caller)) if caller == request.held_by => {}
-        Some(Err(name))
-            if caller_of(daemon, &child, "child").as_ref() == Some(&request.held_by) =>
-        {
+        Some(Ok(_)) if held => {}
+        Some(Err(name)) if held => {
             to_user(daemon, request.number, &request.held_by, &name);
             return true;
         }
@@ -361,14 +452,20 @@ pub(crate) fn unlinked(daemon: &Arc<Daemon>, machine: &str, name: &str) {
                 crate::tree::questions_to_user(daemon, &agent, &launch.caller, Some(name));
             }
             "child" => {
+                // Held by its parent stood in for here, or by that agent's id for a child stored
+                // before it had its parent here.
+                let holder = agent
+                    .parent
+                    .clone()
+                    .unwrap_or_else(|| launch.caller.clone());
                 let held = daemon
-                    .read(|store| store.pending_requests(&launch.caller))
+                    .read(|store| store.pending_requests(&holder))
                     .unwrap_or_default();
                 for request in held
                     .iter()
                     .filter(|request| crate::tree::root_of(daemon, &request.agent) == agent.id)
                 {
-                    to_user(daemon, request.number, &launch.caller, name);
+                    to_user(daemon, request.number, &holder, name);
                 }
             }
             _ => {}
@@ -523,6 +620,70 @@ pub(crate) fn tell(
     true
 }
 
+/// Tells the agent of another machine that leads `agent` how the user answered a request here,
+/// `line`: while that machine is off, one message per launch waits for it, the latest listing every
+/// answer not sent yet (each once, the newest that fit), so that answers given meanwhile never fill
+/// what may wait there and push out a report. While it is linked, each answer is a message of its
+/// own: one waiting may be on its way already.
+///
+/// `what` (`call`, `question`, …) is in the id: a pilot there refuses a late answer of its own to a
+/// question the user answered, never to a request.
+pub(crate) fn tell_answered(daemon: &Arc<Daemon>, agent: &str, kind: &str, what: &str, line: &str) {
+    let Some(launch) = launch_here(daemon, agent) else {
+        return;
+    };
+    if launch.kind != "led" {
+        return;
+    }
+    let prefix = format!("{kind}-{}-{what}-", launch.launch);
+    let id = format!(
+        "{prefix}{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let merged = |waiting: Vec<String>| {
+        let mut lines: Vec<String> = waiting
+            .iter()
+            .flat_map(|told| told.lines().map(str::to_owned))
+            .collect();
+        lines.push(line.to_owned());
+        let mut listed = std::collections::HashSet::new();
+        lines.retain(|told| listed.insert(told.clone()));
+        // The newest answers, when all of them would not fit.
+        while lines.len() > 1
+            && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() > LONGEST
+        {
+            lines.remove(0);
+        }
+        lines.join("\n")
+    };
+    // Linked, the waiting message may be on its way already: each answer is one of its own.
+    let replacing = (!linked_now(daemon, &launch.machine)).then_some(Replacing {
+        prefix: &prefix,
+        merged: &merged,
+    });
+    kept_replacing(
+        daemon,
+        &launch,
+        Some(id),
+        kind,
+        line,
+        approval::BETWEEN_TURNS,
+        false,
+        false,
+        replacing.as_ref(),
+    );
+}
+
+/// Whether the machine of key `machine` is linked to this one now.
+fn linked_now(daemon: &Daemon, machine: &str) -> bool {
+    let (Ok(remote), Some(key)) = (crate::link::remote_of(daemon), key_of(machine)) else {
+        return false;
+    };
+    remote
+        .name_of(&key)
+        .is_some_and(|name| remote.link_to(&name).is_ok())
+}
+
 /// Tells the agent of another machine that leads `agent` that a turn of it ended with nothing to
 /// ask or report: kept as a delivery of `kind`, but one per launch, the latest replacing the one
 /// still waiting for that machine, so that the turns of a session that runs while its pilot's
@@ -543,17 +704,12 @@ pub(crate) fn tell_plain_turn_end(
     // Each one has an id of its own, which the receiver stores once; the prefix finds the one
     // still waiting.
     let prefix = format!("{kind}-plain-{}-", launch.launch);
-    let waiting = daemon
-        .read(|store| store.outgoing(Some(&launch.machine)))
-        .unwrap_or_default();
-    for old in waiting.iter().filter(|old| old.id.starts_with(&prefix)) {
-        let _ = daemon.write(|store| store.forget_outgoing(&old.id).map(|()| ((), None)));
-    }
     let id = format!(
         "{prefix}{}",
         flottille_core::agent::new_id().unwrap_or_default()
     );
-    kept_for_caller(
+    let latest = |_: Vec<String>| body.to_owned();
+    kept_replacing(
         daemon,
         &launch,
         Some(id),
@@ -562,8 +718,43 @@ pub(crate) fn tell_plain_turn_end(
         approval::BETWEEN_TURNS,
         false,
         false,
+        Some(&Replacing {
+            prefix: &prefix,
+            merged: &latest,
+        }),
     );
     true
+}
+
+/// The user wrote to `agent`, a session an agent of another machine leads here: that machine is
+/// told, where the following is, one waiting at most per launch (`USER_WROTE`).
+pub(crate) fn user_wrote(daemon: &Arc<Daemon>, agent: &str) {
+    let Some(launch) = launch_here(daemon, agent)
+        .filter(|launch| launch.kind == "led" && launch.asked["following"] != "ended")
+    else {
+        return;
+    };
+    let prefix = format!("{USER_WROTE}-{}-", launch.launch);
+    let id = format!(
+        "{prefix}{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let body = format!("the user wrote to the session agent {agent} you lead.");
+    let latest = |_: Vec<String>| body.clone();
+    kept_replacing(
+        daemon,
+        &launch,
+        Some(id),
+        USER_WROTE,
+        &body,
+        approval::BETWEEN_TURNS,
+        false,
+        false,
+        Some(&Replacing {
+            prefix: &prefix,
+            merged: &latest,
+        }),
+    );
 }
 
 /// Tells the agent of another machine that asked the held `launch` the user's answer here, as a
@@ -634,6 +825,23 @@ fn kept_for_caller(
     back: bool,
     ended: bool,
 ) {
+    kept_replacing(daemon, launch, id, kind, body, urgency, back, ended, None);
+}
+
+/// As [`kept_for_caller`], the messages `replacing` finds forgotten in the same write, which then
+/// counts against nothing: a message that replaces others never fills what waits.
+#[allow(clippy::too_many_arguments)]
+fn kept_replacing(
+    daemon: &Arc<Daemon>,
+    launch: &Launch,
+    id: Option<String>,
+    kind: &str,
+    body: &str,
+    urgency: &str,
+    back: bool,
+    ended: bool,
+    replacing: Option<&Replacing>,
+) {
     let id = id.unwrap_or_else(|| {
         format!(
             "{kind}-{}",
@@ -665,7 +873,7 @@ fn kept_for_caller(
         true => Err(format!(
             "a delivery to another machine is {LONGEST} characters at most, this one {length}"
         )),
-        false => keep(
+        false => keep_replacing(
             daemon,
             &launch.machine,
             &launch.launch,
@@ -674,6 +882,7 @@ fn kept_for_caller(
             &message,
             back,
             answer,
+            replacing,
         ),
     };
     if let Err(why) = kept {
@@ -727,23 +936,86 @@ fn keep(
     back: bool,
     beyond: bool,
 ) -> Result<(), String> {
-    let outgoing = outgoing(machine, launch, name, id, message, back);
-    let waiting = daemon
-        .read(|store| store.outgoing(Some(machine)))
-        .map_err(|error| format!("it cannot be kept: {error}"))?
-        .len();
-    let waiting = waiting.max(playing_kept_full().unwrap_or(0));
+    keep_replacing(
+        daemon, machine, launch, name, id, message, back, beyond, None,
+    )
+}
+
+/// The messages that wait for a machine and a new one takes the place of: those whose id starts
+/// with `prefix`, forgotten in the write that keeps it, and `merged` says the body it keeps from
+/// theirs, in the order they wait.
+struct Replacing<'a> {
+    prefix: &'a str,
+    merged: &'a dyn Fn(Vec<String>) -> String,
+}
+
+/// As [`keep`], what `replacing` finds forgotten in the same write that reads it, so that two
+/// messages kept at once never both take the same one; never refused when it replaces one, as a
+/// close is (`keep_close`).
+#[allow(clippy::too_many_arguments)]
+fn keep_replacing(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    launch: &str,
+    name: &str,
+    id: String,
+    message: &MachineMessage,
+    back: bool,
+    beyond: bool,
+    replacing: Option<&Replacing>,
+) -> Result<(), String> {
+    let played = playing_kept_full().unwrap_or(0);
     let most = if beyond {
         MOST_KEPT_WITH_ANSWERS
     } else {
         MOST_KEPT
     };
-    if waiting >= most {
-        return Err(format!("{most} messages wait for {name} already"));
-    }
-    daemon
-        .write(|store| store.keep_outgoing(&outgoing).map(|()| ((), None)))
+    let kept = daemon
+        .write(|store| {
+            let waiting = store.outgoing(Some(machine))?;
+            let old: Vec<&Outgoing> = waiting
+                .iter()
+                .filter(|old| replacing.is_some_and(|r| old.id.starts_with(r.prefix)))
+                .collect();
+            if old.is_empty() && waiting.len().max(played) >= most {
+                return Ok((
+                    Err(format!("{most} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            let mut message = message.clone();
+            if let (Some(replacing), MachineMessage::Deliver(deliver)) = (replacing, &mut message) {
+                let told = old
+                    .iter()
+                    .filter_map(|old| {
+                        match serde_json::from_value::<MachineMessage>(old.message.clone()) {
+                            Ok(MachineMessage::Deliver(told)) => Some(told.body),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                deliver.body = (replacing.merged)(told);
+                let length = deliver.body.chars().count();
+                if length > LONGEST {
+                    return Ok((
+                        Err(format!(
+                            "a delivery to another machine is {LONGEST} characters at most, \
+                             this one {length}"
+                        )),
+                        None,
+                    ));
+                }
+            }
+            let forgotten: Vec<String> = old.iter().map(|old| old.id.clone()).collect();
+            store
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, launch, name, id, &message, back),
+                )
+                .map(|()| (Ok(()), None))
+        })
         .map_err(|error| format!("it cannot be kept: {error}"))?;
+    kept?;
     send_kept(daemon, machine);
     Ok(())
 }
@@ -777,18 +1049,9 @@ pub(crate) fn keep_close(
     agent: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
-    let id = close_id(machine, agent);
-    let kept = daemon
-        .read(|store| store.outgoing(Some(machine)))
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
-    // A close kept for this session is replaced: the latest is the user's word now.
-    let replacing = kept.iter().any(|outgoing| outgoing.id == id);
-    if !replacing && kept.len() >= MOST_KEPT {
-        return Err(format!("{MOST_KEPT} messages wait for {name} already"));
-    }
     let outgoing = Outgoing {
         seq: 0,
-        id,
+        id: close_id(machine, agent),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -796,12 +1059,23 @@ pub(crate) fn keep_close(
         back: false,
         at: now_ms(),
     };
+    // Read, checked and kept in one write: two closes kept at once never both take the last place.
     daemon
         .write(|store| {
-            store.forget_outgoing(&outgoing.id)?;
-            store.keep_outgoing(&outgoing).map(|()| ((), None))
+            let kept = store.outgoing(Some(machine))?;
+            // A close kept for this session is replaced: the latest is the user's word now.
+            let replacing = kept.iter().any(|kept| kept.id == outgoing.id);
+            if !replacing && kept.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            store
+                .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
+                .map(|()| (Ok(()), None))
         })
-        .map_err(|error| format!("it cannot be kept: {error}"))?;
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
     send_kept(daemon, machine);
     Ok(())
 }
@@ -827,8 +1101,10 @@ pub(crate) fn closing(daemon: &Daemon) -> std::collections::HashSet<(String, Str
 /// Sends what is kept for `machine` again in a while: it could not take it now.
 fn retry(daemon: &Arc<Daemon>, machine: &str) {
     let (daemon, machine) = (Arc::downgrade(daemon), machine.to_owned());
+    BACKING_OFF.lock().unwrap().insert(machine.clone());
     tokio::spawn(async move {
         tokio::time::sleep(RETRY).await;
+        BACKING_OFF.lock().unwrap().remove(&machine);
         if let Some(daemon) = daemon.upgrade() {
             send_kept(&daemon, &machine);
         }
@@ -848,18 +1124,73 @@ pub(crate) fn send_kept(daemon: &Arc<Daemon>, machine: &str) {
     }
     let (daemon, machine) = (daemon.clone(), machine.to_owned());
     tokio::spawn(async move {
+        let mut sender = Sender {
+            machine,
+            left: false,
+        };
         loop {
-            send_each(&daemon, &machine).await;
+            send_each(&daemon, &sender.machine).await;
             let mut sending = SENDING.lock().unwrap();
-            match sending.get_mut(&machine) {
+            match sending.get_mut(&sender.machine) {
                 Some(again) if *again => *again = false,
                 _ => {
-                    sending.remove(&machine);
+                    // Left under the lock: one kept meanwhile starts a sending of its own.
+                    sending.remove(&sender.machine);
+                    sender.left = true;
                     return;
                 }
             }
         }
     });
+}
+
+/// Waits until what was kept for `machine` before now is sent, while it is being sent: a live
+/// call to that machine never overtakes a message kept before it on the one link, as the user's
+/// message to a led session never comes after the session's write back to its pilot (#1600).
+/// What is kept later is not waited for; nor is what that machine cannot take now (`later`), whose
+/// time to be sent again is kept, or what waits for a link: the sending stops, and the call goes
+/// as it would. Nor is a sending that lasts beyond `LIVE_WAIT`.
+async fn before_live(daemon: &Arc<Daemon>, machine: &str) {
+    let wait = match playing_short_live_wait() {
+        true => Duration::from_secs(1),
+        false => LIVE_WAIT,
+    };
+    if tokio::time::timeout(wait, after_kept(daemon, machine))
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "flottille daemon: what is kept for another machine is still not sent after {}s: a \
+             call to it goes without waiting more",
+            wait.as_secs()
+        );
+    }
+}
+
+async fn after_kept(daemon: &Arc<Daemon>, machine: &str) {
+    let kept = |daemon: &Daemon| {
+        daemon
+            .read(|store| store.outgoing(Some(machine)))
+            .unwrap_or_default()
+    };
+    let Some(last) = kept(daemon).last().map(|outgoing| outgoing.seq) else {
+        return;
+    };
+    if !BACKING_OFF.lock().unwrap().contains(machine) {
+        send_kept(daemon, machine);
+    }
+    loop {
+        let sent = SENT.notified();
+        tokio::pin!(sent);
+        sent.as_mut().enable();
+        let waiting = kept(daemon)
+            .first()
+            .is_some_and(|outgoing| outgoing.seq <= last);
+        if !waiting || !SENDING.lock().unwrap().contains_key(machine) {
+            return;
+        }
+        sent.await;
+    }
 }
 
 async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
@@ -942,6 +1273,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
 
 fn forget(daemon: &Daemon, id: &str) {
     let _ = daemon.write(|store| store.forget_outgoing(id).map(|()| ((), None)));
+    SENT.notify_waiters();
 }
 
 /// The delivery `message`, its commits gone back to `name` (`came`): named under its body.
@@ -1095,6 +1427,9 @@ pub(crate) async fn serve_deliver(
     received: Received,
     deliver: Box<Deliver>,
 ) {
+    while playing_slow_deliver() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let answer = serving(&remote).and_then(|daemon| delivered(&daemon, &remote, &from, *deliver));
     received.answer(answer_of(answer, "a delivery"));
 }
@@ -1109,13 +1444,44 @@ fn delivered(
         .name_of(from)
         .ok_or_else(|| "it is no machine of the user's".to_owned())?;
     let machine = hex(from.as_bytes());
-    if !an_id(&deliver.id) || !an_id(&deliver.launch) {
-        return Err("a delivery and its launch are named by short words"
-            .to_owned()
-            .into());
+    if !an_id(&deliver.id) || !an_id(&deliver.launch) || !agent_word(&deliver.kind) {
+        return Err(
+            "a delivery, its launch and its kind are named by short words"
+                .to_owned()
+                .into(),
+        );
+    }
+    // What the user or a parent of this machine says is never another machine's to say.
+    if ["user", "parent"].contains(&deliver.kind.as_str()) {
+        return Err(format!(
+            "a delivery of kind {} is said by the user or a parent here, never by another machine",
+            deliver.kind
+        )
+        .into());
+    }
+    // Nor what this machine's daemon alone makes for its own agents.
+    if deliveries::OWN_DAEMON_KINDS.contains(&deliver.kind.as_str()) {
+        return Err(format!(
+            "a delivery of kind {} is made by this machine's daemon for its own agent, never by \
+             another machine",
+            deliver.kind
+        )
+        .into());
+    }
+    // A reminder of what is unanswered comes from the machine that holds the request, to the
+    // agent that asked there through its stand-in (#1739): by no launch.
+    if deliver.kind == crate::unanswered::KIND && deliver.launch != STOOD_IN {
+        return Err(format!(
+            "a delivery of kind {} comes only for a call this machine's agent made there",
+            deliver.kind
+        )
+        .into());
     }
     if deliver.launch.starts_with("request-") {
         return delivered_answer(daemon, remote, &machine, &name, &deliver);
+    }
+    if deliver.launch == STOOD_IN {
+        return delivered_stood_in(daemon, remote.role_of(from), &machine, &deliver);
     }
     let launch = daemon
         .read(|store| store.launches("out", Some(&machine), LaunchFilter::Named(&deliver.launch)))
@@ -1132,24 +1498,15 @@ fn delivered(
         })?;
     // The user's answer there to a launch held for them.
     let decided = deliver.kind == "approval";
-    // An extension tells a lead of another machine under its own name, as it does one here.
-    let extension = crate::extensions::tells_across(&deliver.kind);
-    if !KINDS.contains(&deliver.kind.as_str()) && !extension && !decided {
+    // The user's answer to a request is told a pilot, never the starter of a child.
+    if deliver.kind == crate::subscriptions::REQUEST_ANSWERED && launch.kind != "led" {
         return Err(format!(
-            "no delivery of kind {:?} is taken from another machine",
-            deliver.kind
+            "a {} is taken for a led session only",
+            crate::subscriptions::REQUEST_ANSWERED
         )
         .into());
     }
-    if ![approval::URGENT, approval::BETWEEN_TURNS].contains(&deliver.urgency.as_str()) {
-        return Err(format!("there is no urgency {:?}", deliver.urgency).into());
-    }
-    let length = deliver.body.chars().count();
-    if length > LONGEST {
-        return Err(
-            format!("a delivery is {LONGEST} characters at most, this one {length}").into(),
-        );
-    }
+    fits(&deliver)?;
     // Its id never starts with the launch's name: the answer is not what the session said
     // (`Store::launches_shown`).
     let id = match decided {
@@ -1172,23 +1529,17 @@ fn delivered(
             .into()),
         };
     }
-    // An agent removed since is no one to deliver to: dropped, not kept in the queue.
-    let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
-        format!(
-            "there is no agent {} on this machine",
-            deliver.agent.chars().take(64).collect::<String>()
-        )
-    })?;
-    let body = delivered_body(daemon, &agent, &deliver.body);
-    deliveries::deliver(
-        daemon,
-        &deliver.agent,
-        &deliver.kind,
-        Some(id),
-        &body,
-        &deliver.urgency,
-    )
-    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    // The user wrote to the session there: its following here starts its count again, and
+    // resumes, by the code that does it for a session of this machine.
+    if deliver.kind == USER_WROTE {
+        if launch.kind == "led"
+            && let Some(session) = &launch.agent
+        {
+            crate::subscriptions::user_wrote(daemon, session);
+        }
+        return Ok(json!({}));
+    }
+    stored(daemon, &deliver, id)?;
     if decided {
         let state = match deliver.ended {
             true => "refused",
@@ -1240,6 +1591,87 @@ fn delivered(
     Ok(json!({}))
 }
 
+/// Refused: a delivery of an urgency there is none of, or longer than a link carries.
+fn fits(deliver: &Deliver) -> Result<(), Refused> {
+    if ![approval::URGENT, approval::BETWEEN_TURNS].contains(&deliver.urgency.as_str()) {
+        return Err(format!("there is no urgency {:?}", deliver.urgency).into());
+    }
+    let length = deliver.body.chars().count();
+    if length > LONGEST {
+        return Err(
+            format!("a delivery is {LONGEST} characters at most, this one {length}").into(),
+        );
+    }
+    Ok(())
+}
+
+/// Stores `deliver` under `id` for its agent of this machine, masked here, and wakes it as a
+/// delivery made here would.
+fn stored(daemon: &Arc<Daemon>, deliver: &Deliver, id: String) -> Result<(), Refused> {
+    // An agent removed since is no one to deliver to: dropped, not kept in the queue.
+    let agent = agent_here(daemon, &deliver.agent)?.ok_or_else(|| {
+        format!(
+            "there is no agent {} on this machine",
+            deliver.agent.chars().take(64).collect::<String>()
+        )
+    })?;
+    let body = delivered_body(daemon, &agent, &deliver.body);
+    // The user's answer there rings no one, as here: it is read with what wakes the lead next.
+    match deliver.kind == crate::subscriptions::REQUEST_ANSWERED {
+        true => deliveries::queue(daemon, &deliver.agent, &deliver.kind, Some(id), &body),
+        false => deliveries::deliver(
+            daemon,
+            &deliver.agent,
+            &deliver.kind,
+            Some(id),
+            &body,
+            &deliver.urgency,
+        ),
+    }
+    .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
+    Ok(())
+}
+
+/// What the daemon of the machine of key `machine` delivered to the stand-in there of an agent of
+/// this machine, after a call that agent made there (its run, its subscription, its vault ask):
+/// delivered to that agent as it is delivered here, once. The answer of a request comes by its
+/// own route (`request-<n>`), which knows the agent waits for it.
+fn delivered_stood_in(
+    daemon: &Arc<Daemon>,
+    role: Option<flottille_link::Role>,
+    machine: &str,
+    deliver: &Deliver,
+) -> Result<Value, Refused> {
+    // Only a runner runs agents: only its stand-ins run, subscribe or ask the vault.
+    if role != Some(flottille_link::Role::Runner) {
+        return Err(
+            "only a runner's machine delivers what followed a call of an agent of this one"
+                .to_owned()
+                .into(),
+        );
+    }
+    // A stand-in here is told on its own machine, by the machine that holds it: never relayed.
+    if is_stand_in(&deliver.agent) {
+        return Err(format!(
+            "there is no agent {} on this machine",
+            deliver.agent.chars().take(64).collect::<String>()
+        )
+        .into());
+    }
+    if deliver.kind == "approval" {
+        return Err(
+            "the answer of a request of another machine names its request"
+                .to_owned()
+                .into(),
+        );
+    }
+    fits(deliver)?;
+    // The sender's ids are its own: another machine's may be the same.
+    let from: String = machine.chars().take(12).collect();
+    stored(daemon, deliver, format!("{STOOD_IN}-{from}-{}", deliver.id))?;
+    Ok(json!({}))
+}
+
 /// Whether a delivery of `kind` for `agent` is of `launch`: one its agent started, not refused,
 /// or the user's answer to it, which `delivered` takes on a refused launch only as the one stored.
 fn delivered_to(launch: &Launch, agent: &str, kind: &str) -> bool {
@@ -1251,8 +1683,9 @@ fn undecided(launch: &Launch) -> bool {
     matches!(launch.state.as_str(), "held" | "accepted")
 }
 
-/// A `call` the machine of `from` sent: done as the tool would be here, only when the agent that
-/// calls started that very session on that machine.
+/// A `call` the machine of `from` sent: every call of one of its agents is played as the same
+/// call of one of this machine's agents, the caller its full stand-in here (`session_call`);
+/// what its daemon says of the sessions and children its agents started here is its own.
 pub(crate) async fn serve_call(
     remote: Arc<Remote>,
     from: PublicKey,
@@ -1261,68 +1694,36 @@ pub(crate) async fn serve_call(
 ) {
     let answer = match serving(&remote) {
         Err(refused) => Err(refused),
-        // A session its agent did not start: served as a call of this machine's agents is.
-        Ok(daemon) if call.launch.is_empty() && call.tool != "approval_answer" => {
-            session_call(&daemon, &remote, &from, *call, None, false, None).await
-        }
-        // The removal of the workspace of a session or child its agent started here: judged by
-        // the same gate and done by the same tool as one of this machine's agents' removals.
-        Ok(daemon) if call.tool == "workspace" => {
-            match own_launch(&daemon, &remote, &from, &call) {
-                Ok(launch) => removal(&daemon, &remote, &from, *call, &launch).await,
-                Err(refused) => Err(refused),
-            }
-        }
-        // The review of a session its agent leads here: served as the same call of a pilot of
-        // this machine, and only that review.
-        Ok(daemon) if call.tool == REVIEW => match led_review(&daemon, &remote, &from, &call) {
-            Ok(()) => session_call(&daemon, &remote, &from, *call, None, true, None).await,
-            Err(refused) => Err(refused),
-        },
-        // A read of a session or child its agent started here: served by the same tool as one it
-        // did not start, that session or child read as its starter reads it on one machine.
-        Ok(daemon) if READS.contains(&call.tool.as_str()) => {
-            match own_launch(&daemon, &remote, &from, &call) {
-                Ok(launch) => {
-                    session_call(&daemon, &remote, &from, *call, launch.agent, false, None).await
-                }
-                Err(refused) => Err(refused),
-            }
+        // No agent's call: whether its pilot still follows a session it leads here, and the close
+        // of the tree of what its agent started here, which its end ends.
+        Ok(daemon) if call.tool == FOLLOWING || closes(&call) => {
+            called(&daemon, &remote, &from, *call)
         }
         // What a led session's workspace holds that is not saved, for its pilot's End
         // confirmation: read here, where it is.
         Ok(daemon) if call.tool == LOSSES => losses_here(&daemon, &remote, &from, &call).await,
-        Ok(daemon) => called(&daemon, &remote, &from, *call),
+        Ok(daemon) => session_call(&daemon, &remote, &from, *call).await,
     };
     received.answer(answer_of(answer, "a call"));
 }
 
-/// The review tool, which the pilot of a session of this machine calls from another machine to
-/// start that session's review, and for nothing else.
-const REVIEW: &str = "review";
-
-/// Whether `call`, a `review` of the machine of `from`, is the one it may send: the start of the
-/// review of the session its agent leads here, `{"action": "start", "agent": <that session>}`.
-/// Its own change, a pull request, a pass and a report are no review of that session.
-fn led_review(
-    daemon: &Daemon,
-    remote: &Remote,
-    from: &PublicKey,
-    call: &Call,
-) -> Result<(), Refused> {
-    let launch = own_launch(daemon, remote, from, call)?;
-    let asked: Value = serde_json::from_str(&call.arguments)
-        .map_err(|_| "the call's arguments are not JSON".to_owned())?;
-    if launch.kind != "led" || asked != json!({"action": "start", "agent": call.agent}) {
-        return Err(
-            "from another machine, review only starts the review of a session its pilot leads \
-             here: {\"action\": \"start\", \"agent\": \"<that session>\"}"
-                .to_owned()
-                .into(),
-        );
-    }
-    Ok(())
+/// Whether `call` is the close a machine sends of the tree of a session or child its agent
+/// started here, when that agent ends (`keep_stop`): an `agent_stop` that says why, and carries no
+/// tools. Every agent's call carries its caller's tools (`call_of`), which its arguments cannot
+/// change: an agent's `agent_stop` that says why is still its call, judged by the gate.
+fn closes(call: &Call) -> bool {
+    call.tool == "agent_stop"
+        && call.tools.is_empty()
+        && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|args| {
+            matches!(
+                args["why"].as_str(),
+                Some(PARENT_STOPPED | PARENT_FAILED | PILOT_ENDED)
+            )
+        })
 }
+
+/// The tool a pilot's machine calls to start the review of a session it leads on another machine.
+const REVIEW: &str = "review";
 
 /// `review {start, agent}` of `lead` aimed at `id`, a session it leads on another machine: sent
 /// there and judged there, as the same call of a pilot of that machine; its findings go to that
@@ -1386,6 +1787,8 @@ fn older_review(outcome: Outcome, name: &str) -> Outcome {
     }
 }
 
+/// What the daemon of the machine of `from` says of the session or child its agent started here:
+/// whether that agent still follows it, or its tree's close.
 fn called(
     daemon: &Arc<Daemon>,
     remote: &Remote,
@@ -1395,31 +1798,8 @@ fn called(
     let name = remote
         .name_of(from)
         .ok_or_else(|| "it is no machine of the user's".to_owned())?;
-    let machine = hex(from.as_bytes());
-    // An answer to a request names no launch: the request's tree says which of the caller's.
-    let answer = call.tool == "approval_answer";
-    if !an_id(&call.id) || !(answer || an_id(&call.launch)) {
-        return Err("a call and its launch are named by short words"
-            .to_owned()
-            .into());
-    }
     let caller = call.caller.chars().take(64).collect::<String>();
-    if answer {
-        let args: Value = serde_json::from_str(&call.arguments)
-            .map_err(|_| "the call's arguments are not JSON".to_owned())?;
-        let launch = holding(daemon, &machine, &call.caller, &args).ok_or_else(|| {
-            format!(
-                "request #{} is not held by agent {caller} of {name}: it answers only the pending \
-                 requests that reached it as [flottille:child-asks]",
-                args["request_id"]
-            )
-        })?;
-        return answered_request(daemon, &launch, &name, &args).map(|text| json!({"text": text}));
-    }
     let launch = own_launch(daemon, remote, from, &call)?;
-    if !CALLED.contains(&call.tool.as_str()) && call.tool != FOLLOWING {
-        return Err(format!("{:?} is not a tool another machine calls", call.tool).into());
-    }
     let agent = daemon
         .read(|store| store.agent(&call.agent))
         .map_err(|error| Refused::Now(error.to_string()))?
@@ -1431,98 +1811,31 @@ fn called(
             .map(|text| json!({"text": text}));
     }
     let child = launch.kind == "child";
-    let text = match call.tool.as_str() {
-        "agent_send" | "session_send" => {
-            let (field, fits) = match call.tool.as_str() {
-                "agent_send" => ("message", child),
-                _ => ("text", !child),
-            };
-            if !fits {
-                return Err(format!(
-                    "{} is {}: {} is not its tool",
-                    named(&agent),
-                    if child { "a child" } else { "a session" },
-                    call.tool
-                )
-                .into());
-            }
-            let text = args[field].as_str().unwrap_or_default();
-            if text.trim().is_empty() {
-                return Err("the message is empty".to_owned().into());
-            }
-            if text.chars().count() > LONGEST {
-                return Err(format!("a message is {LONGEST} characters at most").into());
-            }
-            if agent.state.is_final() {
-                return Err(format!("{} has {}", named(&agent), agent.state.as_str()).into());
-            }
-            // What another machine wrote, masked of the secrets of the place of whom it is
-            // written to, as every delivery from afar is.
-            let text = &masked_for(daemon, &agent, text, false);
-            match child {
-                true => deliveries::deliver(
-                    daemon,
-                    &agent.id,
-                    "parent",
-                    Some(format!("{}-{}", launch.launch, call.id)),
-                    text,
-                    approval::URGENT,
-                ),
-                // Its id names the pilot, as a `session_send` of one here does: it answers the
-                // questions asked of it.
-                false => deliveries::deliver(
-                    daemon,
-                    &agent.id,
-                    "session",
-                    Some(format!(
-                        "session-{}-{}-{}",
-                        launch.caller, launch.launch, call.id
-                    )),
-                    &format!(
-                        "agent {caller} of {name}{}\n\n{text}",
-                        crate::tree::SESSION_WROTE
-                    ),
-                    approval::URGENT,
-                ),
-            }
-            .ok_or_else(|| Refused::Now("the message could not be stored".to_owned()))?;
-            format!("Sent to {} on this machine.", named(&agent))
+    let text = if agent.state.is_final() {
+        format!("{} has {} already.", named(&agent), agent.state.as_str())
+    } else {
+        // Still held for the user, it never started: withdrawn, said as its caller's end.
+        let held = launch.state == "held";
+        let withdrawn =
+            |how: &str| format!("withdrawn: agent {caller} of {name}, which asked for it, {how}");
+        let reason = match (child, args["why"].as_str()) {
+            (_, Some(PARENT_STOPPED | PILOT_ENDED)) if held => withdrawn("ended"),
+            (_, _) if held => withdrawn("failed"),
+            (true, Some(PARENT_STOPPED)) => crate::tree::ITS_PARENT_STOPPED.to_owned(),
+            (true, _) => crate::tree::ITS_PARENT_FAILED.to_owned(),
+            (false, _) => crate::tree::ITS_PILOT_ENDED.to_owned(),
+        };
+        crate::tree::stop_tree(daemon, &agent.id, &reason);
+        match child {
+            true => format!(
+                "Stopped {} and its own children. Its workspace stays.",
+                named(&agent)
+            ),
+            false => format!(
+                "Ended the session {} with its tree. Its workspace stays.",
+                named(&agent)
+            ),
         }
-        "agent_stop" => {
-            if agent.state.is_final() {
-                format!("{} has {} already.", named(&agent), agent.state.as_str())
-            } else {
-                // Still held for the user, it never started: withdrawn, said as its caller's end.
-                let held = launch.state == "held";
-                let withdrawn = |how: &str| {
-                    format!("withdrawn: agent {caller} of {name}, which asked for it, {how}")
-                };
-                let reason = match (child, args["why"].as_str()) {
-                    (_, Some(PARENT_STOPPED | PILOT_ENDED)) if held => withdrawn("ended"),
-                    (_, Some(PARENT_FAILED)) if held => withdrawn("failed"),
-                    (true, Some(PARENT_STOPPED)) => crate::tree::ITS_PARENT_STOPPED.to_owned(),
-                    (true, Some(PARENT_FAILED)) => crate::tree::ITS_PARENT_FAILED.to_owned(),
-                    (true, _) => format!("stopped by its parent, agent {caller} of {name}"),
-                    (false, Some(PILOT_ENDED)) => crate::tree::ITS_PILOT_ENDED.to_owned(),
-                    (false, _) => {
-                        format!("ended by the session that led it, agent {caller} of {name}")
-                    }
-                };
-                crate::tree::stop_tree(daemon, &agent.id, &reason);
-                match child {
-                    true => format!(
-                        "Stopped {} and its own children. Its workspace stays.",
-                        named(&agent)
-                    ),
-                    false => format!(
-                        "Ended the session {} with its tree. Its workspace stays.",
-                        named(&agent)
-                    ),
-                }
-            }
-        }
-        // Reads go to `session_call`, answered by the tools themselves.
-        _ => unreachable!("the tools are checked above"),
     };
     Ok(json!({"text": text}))
 }
@@ -1837,7 +2150,8 @@ pub(crate) async fn losses_there(
     until: tokio::time::Instant,
 ) -> Option<(String, Vec<String>)> {
     let name = machine_name(daemon, launch);
-    let (link, _) = crate::link::remote_of(daemon).ok()?.link_to(&name).ok()?;
+    let remote = crate::link::remote_of(daemon).ok()?;
+    let (link, _) = remote.link_to(&name).ok()?;
     let call = Call {
         id: format!(
             "call-{}",
@@ -1851,7 +2165,7 @@ pub(crate) async fn losses_there(
         ..Call::default()
     };
     let message = Message::Machine(MachineMessage::Call(Box::new(call)));
-    let answer = tokio::time::timeout_at(until, link.send(&message))
+    let answer = tokio::time::timeout_at(until, remote.send(&link, &message))
         .await
         .ok()?
         .ok()?;
@@ -1923,29 +2237,6 @@ fn own_launch(
     Ok(launch)
 }
 
-/// The live launch, from the machine `machine`, of `caller`'s child whose tree asked the request
-/// an `approval_answer` names. `None` when the request is of no such tree.
-fn holding(daemon: &Daemon, machine: &str, caller: &str, args: &Value) -> Option<Launch> {
-    let number = args["request_id"].as_u64()?;
-    let request = daemon.read(|store| store.request(number)).ok()??;
-    let root = crate::tree::root_of(daemon, &request.agent);
-    let live = daemon
-        .read(|store| store.agent(&root))
-        .ok()
-        .flatten()
-        .is_some_and(|agent| !agent.state.is_final());
-    if !live {
-        return None;
-    }
-    daemon
-        .read(|store| store.launches("in", Some(machine), LaunchFilter::Agent(&root)))
-        .ok()?
-        .into_iter()
-        .find(|launch| {
-            launch.caller == caller && launch.kind == "child" && launch.state != "refused"
-        })
-}
-
 /// What an agent's `approval_answer` says, checked: the request's number, the decision (`deny`
 /// or `forward`: no agent allows a request, ever) and the why.
 fn decision_of(args: &Value) -> Result<(u64, bool, String), String> {
@@ -1972,89 +2263,13 @@ fn decision_of(args: &Value) -> Result<(u64, bool, String), String> {
     Ok((number, deny, why.to_owned()))
 }
 
-/// The parent of another machine (`launch.caller` of `name`) answers a request of its child's
-/// tree it holds: denied, the agent that asked is told; forwarded, the user of this machine holds
-/// it. The text it is answered.
-fn answered_request(
-    daemon: &Arc<Daemon>,
-    launch: &Launch,
-    name: &str,
-    args: &Value,
-) -> Result<String, Refused> {
-    let (number, deny, why) = decision_of(args)?;
-    let why = flottille_core::secrets::mask(&why, &std::env::vars_os().collect());
-    let child = launch.agent.clone().unwrap_or_default();
-    let held = daemon
-        .read(|store| store.request(number))
-        .map_err(|error| Refused::Now(error.to_string()))?
-        .filter(|request| {
-            request.held_by == launch.caller
-                && request.state == approval::RequestState::Pending
-                && crate::tree::root_of(daemon, &request.agent) == child
-        });
-    let Some(held) = held else {
-        return Err(format!(
-            "request #{number} is not held by agent {} of {name}: it answers only the pending \
-             requests that reached it as [flottille:child-asks]",
-            launch.caller
-        )
-        .into());
-    };
-    let by = format!("agent {} of {name}", launch.caller);
-    if deny {
-        // The agent that asked reads it: masked of the secrets of its place too, before the
-        // denial is recorded (a store that cannot be read is sent again, a denial recorded is not).
-        let why = match agent_here(daemon, &held.agent)? {
-            Some(asker) => masked_for(daemon, &asker, &why, false),
-            None => why,
-        };
-        let decided = daemon
-            .write(|store| {
-                Ok(
-                    match store.decide(number, approval::Decision::Deny, &launch.caller)? {
-                        Some((request, event)) => (Some(request), Some(event)),
-                        None => (None, None),
-                    },
-                )
-            })
-            .map_err(|error| Refused::Now(error.to_string()))?
-            .ok_or_else(|| format!("request #{number} was answered meanwhile"))?;
-        crate::approvals::store_answer(
-            daemon,
-            &decided,
-            "refused",
-            &format!(
-                "Request #{number} ({}) was refused by your parent, {by}: {why}. Nothing was done.",
-                decided.tool
-            ),
-        );
-        return Ok(format!(
-            "Request #{number} is refused; the agent that asked is told why."
-        ));
-    }
-    daemon
-        .write(|store| {
-            Ok(
-                match store.forward(number, &launch.caller, &why, approval::USER)? {
-                    Some((request, event)) => (Some(request), Some(event)),
-                    None => (None, None),
-                },
-            )
-        })
-        .map_err(|error| Refused::Now(error.to_string()))?
-        .ok_or_else(|| format!("request #{number} was answered meanwhile"))?;
-    Ok(format!(
-        "Request #{number} went to the user, with your why. Its answer comes to the agent that \
-         asked."
-    ))
-}
-
 // The machine of the agent that started it.
 
 /// The launch of `caller` that started the agent a call of `tool` aims at, on another machine:
 /// `None` for an agent of this machine, or any other.
 pub(crate) fn aimed(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Launch> {
-    if !CALLED.contains(&tool) {
+    // A following is kept where its follower runs (`subscriptions`): what it names is no target.
+    if tool == "subscriptions" {
         return None;
     }
     // A request held for it on another machine: named by that machine, the child's. Any launch
@@ -2167,27 +2382,27 @@ pub(crate) async fn call(
     let name = machine_name(daemon, &launch);
     let refused = |text: String| Some(Outcome::Refused(text));
     let child = launch.kind == "child";
-    // An answer to a request names the request and the machine only: which child's tree it is,
-    // that machine finds from the request.
-    let answer = tool == "approval_answer";
+    // The local call, whole: an answer to a request names the machine only to come here, and is
+    // answered there as by a parent of that machine (its children there are all its own).
+    let mut sent = args.clone();
+    if let Some(sent) = sent.as_object_mut() {
+        sent.remove("machine");
+    }
+    let tools = carried(daemon, caller);
     let message = |id: String| {
-        MachineMessage::Call(Box::new(Call {
+        MachineMessage::Call(Box::new(call_of(
+            daemon,
+            caller,
+            tools.clone(),
             id,
-            launch: if answer {
-                String::new()
-            } else {
-                launch.launch.clone()
-            },
-            caller: caller.id.clone(),
-            agent: if answer { String::new() } else { agent.clone() },
-            tool: tool.to_owned(),
-            arguments: args.to_string(),
-            ..Call::default()
-        }))
+            (&launch.launch, &agent),
+            tool,
+            &sent,
+        )))
     };
     let link = crate::link::remote_of(daemon)
         .map_err(|failure| failure.message)
-        .and_then(|remote| remote.link_to(&name).map(|(link, _)| link));
+        .and_then(|remote| remote.link_to(&name).map(|(link, _)| (remote, link)));
     match tool {
         "agent_send" | "session_send" => {
             let (field, fits) = match tool {
@@ -2224,6 +2439,20 @@ pub(crate) async fn call(
             if !child && crate::subscriptions::paused(daemon, &caller.id, &agent) {
                 return refused(crate::subscriptions::PAUSED.to_owned());
             }
+            // As for a session here: the user answered its question, and what it writes may be
+            // its own answer, which the session would get twice.
+            if !child
+                && let Some(told) = crate::subscriptions::remote_pilot_answer_refusal(
+                    daemon,
+                    &caller.id,
+                    &launch.launch,
+                )
+            {
+                return refused(format!(
+                    "refused: {told}\n\nNothing was sent: if you still have something to say, \
+                     send it again."
+                ));
+            }
             let id = flottille_core::agent::new_id().unwrap_or_default();
             let kept = keep(
                 daemon,
@@ -2241,7 +2470,7 @@ pub(crate) async fn call(
                 ));
             }
             if !child {
-                crate::subscriptions::exchanged(daemon, &caller.id, &agent, false);
+                crate::subscriptions::exchanged(daemon, &caller.id, &agent);
             }
             Some(Outcome::Done(match link {
                 Ok(_) => format!(
@@ -2260,7 +2489,7 @@ pub(crate) async fn call(
             {
                 return refused(format!("refused: {why}"));
             }
-            let link = match link {
+            let (remote, link) = match link {
                 Ok(link) => link,
                 Err(why) => {
                     return refused(format!(
@@ -2273,16 +2502,30 @@ pub(crate) async fn call(
                 "call-{}",
                 flottille_core::agent::new_id().unwrap_or_default()
             );
-            let sent = link.send(&Message::Machine(message(id))).await;
-            if tool == "agent_stop"
-                && let Ok(answer) = &sent
+            before_live(daemon, &launch.machine).await;
+            let _sent = Calling::sent(&remote, &launch.machine, &caller.id);
+            let sent = remote.send(&link, &Message::Machine(message(id))).await;
+            if let Ok(answer) = &sent
                 && !answer["later"].is_string()
             {
-                let _ = daemon.write(|store| {
-                    store
-                        .end_launch(&launch.machine, &launch.launch)
-                        .map(|()| ((), None))
-                });
+                // Held there for its user: its answer comes back as the `approval` delivery it
+                // would be on one machine.
+                if let Some(number) = answer["request"].as_u64() {
+                    let _ = daemon.write(|store| {
+                        store
+                            .await_answer(&launch.machine, number, &caller.id)
+                            .map(|()| ((), None))
+                    });
+                }
+                if tool == "agent_stop"
+                    && answer["outcome"].as_str().is_none_or(|word| word == "ok")
+                {
+                    let _ = daemon.write(|store| {
+                        store
+                            .end_launch(&launch.machine, &launch.launch)
+                            .map(|()| ((), None))
+                    });
+                }
             }
             Some(call_answered(sent, &name, &agent, place))
         }
@@ -2304,8 +2547,14 @@ fn call_answered(
             answer["later"].as_str().unwrap_or_default()
         )),
         Ok(answer) => {
-            let text = answer["text"].as_str().unwrap_or_default();
-            Outcome::Done(format!("On {name}: {text}"))
+            let text = answer["text"].as_str().unwrap_or_default().to_owned();
+            // Played there as the same call of one of its agents: its outcome is that call's.
+            match answer["outcome"].as_str() {
+                Some("refused") => Outcome::Refused(text),
+                Some("held") => Outcome::Held(text),
+                Some("failed") => Outcome::Failed(text),
+                _ => Outcome::Done(format!("On {name}: {text}")),
+            }
         }
         Err(LinkError::Declined { reason, .. }) => {
             Outcome::Refused(format!("refused by {name}: {reason}"))
@@ -2361,20 +2610,12 @@ pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 
-/// The tools of the tree that address a session, as a caller of another machine is given them:
-/// those #1250 names, and no other. A tool added to the tree later reaches no caller of another
-/// machine until it is written here. (`approval_answer` keeps its own path, `called`.)
-const STAND_IN_TOOLS: [&str; 5] = [
-    "session_read",
-    "session_send",
-    "agent_status",
-    "agent_send",
-    "agent_stop",
-];
-
-/// The tools of the tree that address a session, as a caller of another machine is given them.
-pub(crate) fn stand_in_tools() -> Vec<&'static str> {
-    STAND_IN_TOOLS.to_vec()
+/// The tools `agent` has, by Flottille's names, as its call or its launch carries them to another
+/// machine: its stand-in there has them all (`docs/remote.md`, "Machines are one").
+pub(crate) fn carried(daemon: &Daemon, agent: &Agent) -> Vec<String> {
+    crate::mcp::grant_of(daemon, agent)
+        .map(|grant| grant.tools.iter().map(|tool| (*tool).to_owned()).collect())
+        .unwrap_or_default()
 }
 
 /// The place of a caller of another machine whose project this machine has not: a folder under
@@ -2386,6 +2627,30 @@ fn no_place(daemon: &Daemon) -> std::path::PathBuf {
 /// The tools that only read: all a `viewer` device's agents may call on another machine
 /// (`docs/remote.md`, "Roles").
 const READS: [&str; 2] = ["session_read", "agent_status"];
+
+/// The tools that drive without running: all a `controller` device's agents may call on another
+/// machine, as the controller itself may (`docs/remote.md`, "Roles"): read, send messages, answer
+/// requests, stop and review the sessions there. It runs no agent, so nothing of it runs, writes
+/// or pushes there.
+const DRIVES: [&str; 7] = [
+    "session_read",
+    "agent_status",
+    "session_send",
+    "agent_send",
+    "approval_answer",
+    "agent_stop",
+    "review",
+];
+
+/// Whether an agent of a member of `role` may call `tool` here: a runner is the user, a
+/// controller drives without running, a viewer only reads.
+fn role_allows(role: flottille_link::Role, tool: &str) -> bool {
+    match role {
+        flottille_link::Role::Runner => true,
+        flottille_link::Role::Controller => DRIVES.contains(&tool),
+        flottille_link::Role::Viewer => READS.contains(&tool),
+    }
+}
 
 /// Whether `id` is a caller of another machine stood in for here (`<caller>@<machine's key>`):
 /// no id of this machine's holds an `@`.
@@ -2421,19 +2686,18 @@ fn project_nowhere(nowhere: &std::path::Path, name: &str) -> flottille_core::pro
     project
 }
 
-/// The grant of a caller of another machine stood in for here: the tools of the tree that
-/// address a session, in its project here when this machine has one of that name, in a place
-/// that does not exist otherwise (it reaches no file).
+/// The grant of a caller of another machine stood in for here: every tool of its caller, in its
+/// project here when this machine has one of that name, in a place that does not exist otherwise
+/// (it reaches no file).
 pub(crate) fn stand_in_grant(daemon: &Daemon, agent: &Agent) -> crate::mcp::Grant {
     let project = crate::projects::load_project(daemon, &agent.project)
         .unwrap_or_else(|_| project_nowhere(&no_place(daemon), &agent.project));
     crate::mcp::Grant {
         agent: agent.id.clone(),
         epoch: agent.epoch,
-        tools: stand_in_tools(),
+        tools: crate::mcp::named(agent.tools.iter().map(String::as_str)),
         place: crate::place::Place::main(&project, project.folder.clone()),
         launched: false,
-        reads: None,
     }
 }
 
@@ -2451,14 +2715,23 @@ fn one_line(text: &str, most: usize) -> bool {
 }
 
 /// The agent of the machine `machine` (named `name`) that `call` comes from, stood in for here:
-/// kept, its title, project and mode as the call says them now.
+/// kept, its title, project, mode and tools as the call says them now, those its machine's `role`
+/// allows. A machine of before sends no tools: its caller has the one it calls.
 fn stand_in(
     daemon: &Daemon,
     call: &Call,
-    machine: &str,
-    name: &str,
+    (machine, name, role): (&str, &str, flottille_link::Role),
     mode: flottille_core::agent::GateMode,
 ) -> Result<Agent, Refused> {
+    let carried = match call.tools.is_empty() {
+        true => std::slice::from_ref(&call.tool),
+        false => &call.tools[..],
+    };
+    let tools: Vec<String> = crate::mcp::named(carried.iter().map(String::as_str))
+        .into_iter()
+        .filter(|tool| role_allows(role, tool))
+        .map(str::to_owned)
+        .collect();
     let agent = stand_in_agent(
         daemon,
         format!("{}@{machine}", call.caller),
@@ -2466,13 +2739,15 @@ fn stand_in(
         &call.title,
         name,
         mode,
+        &tools,
     );
     keep_stand_in(daemon, &agent, name)
 }
 
-/// The pilot of the led session `launch` starts here, an agent of another machine: stood in for
-/// here (`<caller>@<machine's key>`), so that the session records who leads it as one led on this
-/// machine does. Kept as it is when it called here before: its title is the one its calls said.
+/// The caller of `launch`, an agent of another machine, the pilot of the session or the parent of
+/// the child it starts here: stood in for here (`<caller>@<machine's key>`), so that what it
+/// starts records who started it as one started on this machine does. Kept as it is when it
+/// called here before: its title is the one its calls said.
 pub(crate) fn pilot_stand_in(
     daemon: &Daemon,
     launch: &Launch,
@@ -2490,7 +2765,9 @@ pub(crate) fn pilot_stand_in(
             Err(error) => Err(error.to_string()),
         };
     }
-    let agent = stand_in_agent(daemon, id, project, "", name, mode);
+    let tools: Vec<String> =
+        serde_json::from_value(launch.asked["asked"]["tools"].clone()).unwrap_or_default();
+    let agent = stand_in_agent(daemon, id, project, "", name, mode, &tools);
     match keep_stand_in(daemon, &agent, name) {
         Ok(agent) => Ok(agent.id),
         Err(Refused::Never(why) | Refused::Now(why)) => Err(why),
@@ -2522,6 +2799,7 @@ fn stand_in_agent(
     title: &str,
     name: &str,
     mode: flottille_core::agent::GateMode,
+    tools: &[String],
 ) -> Agent {
     let now = now_ms();
     Agent {
@@ -2544,9 +2822,10 @@ fn stand_in_agent(
         native_id: None,
         agent_version: None,
         instructions: String::new(),
-        tools: stand_in_tools()
-            .iter()
-            .map(|tool| (*tool).to_owned())
+        // Its caller's tools this machine has, by their names here.
+        tools: crate::mcp::named(tools.iter().map(String::as_str))
+            .into_iter()
+            .map(str::to_owned)
             .collect(),
         parent: None,
         depth: 0,
@@ -2586,23 +2865,16 @@ fn stand_in_cap(name: &str) -> String {
     )
 }
 
-/// A `call` of the machine of `from` aimed at a session of this machine its agent did not start:
-/// served as the same call of an agent of this machine would be, by the same gate, the same
-/// judge and the same tool, the caller stood in for by an agent of its own (`stand_in`), in its
-/// tree's mode (Full only with the user's signed switch). A `viewer` device's agents only read.
-/// `reads`: the session or child of this machine the caller started, which it reads as its
-/// starter (`Grant::reads`). `review`: the call is the review of the session it leads here
-/// (`led_review`), the one call for which it is given the review tool. `removes`: the launch
-/// whose workspace the call removes, its commits sent back once the call is found to be one this
-/// machine plays, before it is played.
+/// A `call` of an agent of the machine of `from`: served as the same call of an agent of this
+/// machine is, by the same gate, the same judge and the same tool, the caller its full stand-in
+/// here (`stand_in`): its tree's mode, every tool it has, the parent of the child and the pilot of
+/// the session it started here. A `controller` device's agents only drive, a `viewer`'s only
+/// read.
 async fn session_call(
     daemon: &Arc<Daemon>,
     remote: &Arc<Remote>,
     from: &PublicKey,
     call: Call,
-    reads: Option<String>,
-    review: bool,
-    removes: Option<&Launch>,
 ) -> Result<Value, Refused> {
     let name = remote
         .name_of(from)
@@ -2612,6 +2884,7 @@ async fn session_call(
         || !agent_word(&call.caller)
         || !agent_word(&call.agent)
         || !(call.tree.is_empty() || agent_word(&call.tree))
+        || !(call.launch.is_empty() || an_id(&call.launch))
     {
         return Err(
             "a call, its caller and its session are named by short words"
@@ -2626,6 +2899,12 @@ async fn session_call(
         )
         .into());
     }
+    // A daemon of before names no project in a call of what its agent started here: its launch
+    // says them.
+    let call = match call.project.trim().is_empty() {
+        true => with_launch(daemon, &machine, call),
+        false => call,
+    };
     // A daemon that names no project is older than this one.
     if call.project.trim().is_empty() {
         return Err(format!(
@@ -2638,16 +2917,7 @@ async fn session_call(
             .to_owned()
             .into());
     }
-    let tools: Vec<&'static str> = stand_in_tools()
-        .into_iter()
-        .chain(review.then_some(REVIEW))
-        .chain(removes.map(|_| REMOVES))
-        .collect();
-    let tool = tools
-        .iter()
-        .copied()
-        .find(|tool| *tool == call.tool)
-        .ok_or_else(|| format!("{:?} is not a tool another machine calls", call.tool))?;
+    let tool = call.tool.as_str();
     let args: Value = serde_json::from_str(&call.arguments)
         .ok()
         .filter(Value::is_object)
@@ -2663,43 +2933,44 @@ async fn session_call(
     let member = members
         .by_machine(from)
         .ok_or_else(|| "it is no member's machine".to_owned())?;
-    if member.role == flottille_link::Role::Viewer && !READS.contains(&tool) {
+    if !role_allows(member.role, tool) {
+        let (may, who) = match member.role {
+            flottille_link::Role::Viewer => ("view", "a controller or a runner"),
+            _ => ("drive", "a runner"),
+        };
         return Ok(json!({"outcome": "refused", "text": format!(
-            "refused: {name} may only view: a controller or a runner may call {tool} on a \
-             session of another machine"
+            "refused: {name} may only {may}: {who} may call {tool} on a session of another \
+             machine"
         )}));
     }
-    let tree = match call.tree.is_empty() {
-        true => &call.caller,
-        false => &call.tree,
+    let mode = crate::launches::mode_taken(&call.mode, member.role);
+    let agent = stand_in(daemon, &call, (&machine, &name, member.role), mode)?;
+    launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
+    // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
+    // every delivery from afar is.
+    let args = match agent_here(daemon, &call.agent)? {
+        Some(aimed) => masked_args(&known_for(daemon, &aimed), args),
+        None => args,
     };
-    let mode = crate::launches::mode_taken(
-        &call.mode,
-        call.switch.as_deref(),
-        &member.name,
-        tree,
-        &members,
-    );
-    let agent = stand_in(daemon, &call, &machine, &name, mode)?;
-    let (grant, key, came) = match removes {
-        Some(launch) => {
-            let grant =
-                removal_grant(daemon, &agent, &args, &launch.launch).map_err(Refused::Never)?;
-            // What went back is the caller's: the removal is judged on what never reached it.
-            let came = crate::travel::send_back(daemon, &launch.launch).await;
-            (grant, removal_key(&launch.launch, &call.id), Some(came))
-        }
-        None => (
-            crate::mcp::Grant {
-                reads,
-                tools,
-                ..stand_in_grant(daemon, &agent)
-            },
-            call.id.clone(),
-            None,
+    // What a session or child it started here made goes back before the removal of its
+    // workspace: the removal is judged on what never reached the caller. Played and held under
+    // its launch's name with the call's id, so that the user's answer is done for that launch's
+    // workspace alone.
+    let removed = removed_launch(daemon, &agent, &call.launch, tool, &args);
+    let grant = Arc::new(stand_in_grant_for(
+        daemon,
+        &agent,
+        removed.as_ref().map(|launch| launch.launch.as_str()),
+        tool,
+        &args,
+    ));
+    let (key, came) = match &removed {
+        Some(launch) => (
+            format!("{}/{}", launch.launch, call.id),
+            Some(crate::travel::send_back(daemon, &launch.launch).await),
         ),
+        None => (call.id.clone(), None),
     };
-    let grant = Arc::new(grant);
     let played = crate::mcp::played_for(daemon, &grant, tool, args, &key).await;
     eprintln!(
         "flottille daemon: {tool} of agent {} of {name} on {}: {}",
@@ -2715,131 +2986,115 @@ async fn session_call(
     Ok(json!({"text": text, "outcome": played.word, "request": played.request}))
 }
 
-/// The key a removal asked from another machine is played and held under: its launch's name
-/// with the call's id, so that the user's answer is done for that launch's workspace alone.
-fn removal_key(launch: &str, id: &str) -> String {
-    format!("{launch}/{id}")
-}
-
-/// The launch a removal asked from another machine was held for, from its request's key.
-pub(crate) fn removal_launch(key: Option<&str>) -> &str {
-    key.and_then(|key| key.split_once('/'))
-        .map_or("", |(launch, _)| launch)
-}
-
-/// The tool a caller of another machine removes the workspace of a session or child it started
-/// here with: `workspace`, its action `remove` only.
-const REMOVES: &str = "workspace";
-
-/// The removal, asked by its caller on the machine of `from`, of the workspace this machine made
-/// for `launch`: once the call is found to be one this machine plays (its device's role, its
-/// words, its workspace the launch's), the commits of that workspace go back first, so that what
-/// the removal is judged to lose is what never reached the caller; then it is played as one of
-/// this machine's agents' removals is, by the same gate (held for the user as theirs is) and the
-/// same tool (refused while an agent works in it, nothing lost but by the user's answer to
-/// discard).
-async fn removal(
-    daemon: &Arc<Daemon>,
-    remote: &Arc<Remote>,
-    from: &PublicKey,
-    call: Call,
-    launch: &Launch,
-) -> Result<Value, Refused> {
-    let name = remote
-        .name_of(from)
-        .ok_or_else(|| "it is no machine of the user's".to_owned())?;
-    let args: Value = serde_json::from_str(&call.arguments)
+/// `call`, of a daemon of before that names no project, mode nor tree in a call of a session or
+/// child its agent started here: those of that launch.
+fn with_launch(daemon: &Daemon, machine: &str, call: Call) -> Call {
+    let Some(launch) = daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Named(&call.launch)))
         .ok()
-        .filter(Value::is_object)
-        .ok_or_else(|| "the call's arguments are not a JSON object".to_owned())?;
-    if args["action"] != "remove" {
-        return Err(format!(
-            "workspace {} is not called from another machine: only remove is",
-            args["action"]
-        )
-        .into());
-    }
-    let caller = call.caller.chars().take(64).collect::<String>();
-    let made = launch
-        .workspace_id
-        .and_then(|id| daemon.read(|store| store.workspace_by_id(id)).ok());
-    let workspace = match (made, args["name"].as_str()) {
-        (Some(made), Some(asked)) if made.name == asked => made,
-        (made, asked) => {
-            return Ok(json!({"outcome": "refused", "text": format!(
-                "refused: {}: agent {caller} of {name} removes here only the workspace made for \
-                 the session or child it started, {}",
-                match asked {
-                    Some(asked) => format!("the workspace {asked} is not the one of agent {}", call.agent),
-                    None => "name the workspace".to_owned(),
-                },
-                match made {
-                    Some(made) => format!("the workspace {}", made.name),
-                    None => "which is gone already".to_owned(),
-                }
-            )}));
-        }
+        .and_then(|launches| {
+            launches
+                .into_iter()
+                .find(|launch| launch.caller == call.caller)
+        })
+    else {
+        return call;
     };
-    let answer = session_call(daemon, remote, from, call, None, false, Some(launch)).await?;
-    eprintln!(
-        "flottille daemon: the removal of workspace {} of project {}, asked by agent {caller} of \
-         {name}: {}",
-        workspace.name, workspace.project, answer["outcome"]
-    );
-    Ok(answer)
+    let asked = &launch.asked["asked"];
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    Call {
+        project: word(&asked["project"]),
+        tree: word(&asked["tree"]),
+        mode: word(&launch.asked["mode"]),
+        ..call
+    }
 }
 
-/// The grant a caller of another machine stood in for here as `agent` removes, with `args`, the
-/// workspace this machine made for `launch`, a session or child it started: in the project that
-/// workspace is in, whatever the caller calls it. Refused for any other workspace, of the same
-/// name or not, another launch's included.
-pub(crate) fn removal_grant(
+/// `args` with every text in them masked of `known`.
+fn masked_args(known: &Secrets, args: Value) -> Value {
+    match args {
+        Value::String(text) => Value::String(cuts_masked(&text, known, false)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| masked_args(known, item))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, masked_args(known, value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The launch of a session or child the caller stood in for as `agent` started here whose
+/// workspace `tool` with `args` removes (`workspace` `remove`, by its name): the one `launch`
+/// names, when it names one.
+fn removed_launch(
     daemon: &Daemon,
     agent: &Agent,
-    args: &Value,
     launch: &str,
-) -> Result<crate::mcp::Grant, String> {
-    let (caller, machine) = agent
-        .id
-        .split_once('@')
-        .ok_or_else(|| format!("agent {} is of this machine", agent.id))?;
-    if args["action"] != "remove" {
-        return Err("a caller of another machine only removes a workspace here".to_owned());
+    tool: &str,
+    args: &Value,
+) -> Option<Launch> {
+    let named = launch;
+    if tool != "workspace" || args["action"] != "remove" {
+        return None;
     }
-    let asked = args["name"].as_str().unwrap_or_default();
-    let launches = daemon
-        .read(|store| store.launches("in", Some(machine), LaunchFilter::Named(launch)))
-        .map_err(|error| error.to_string())?;
-    let project = launches
-        .iter()
+    let (caller, machine) = agent.id.split_once('@')?;
+    let asked = args["name"].as_str()?;
+    daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::All))
+        .ok()?
+        .into_iter()
         .filter(|launch| {
             launch.caller == caller
-                && launch.kind != "handed"
                 && launch.state != "refused"
                 && launch.agent.is_some()
+                && (named.is_empty() || launch.launch == named)
         })
-        .filter_map(|launch| {
-            let id = launch.workspace_id?;
-            let made = daemon.read(|store| store.workspace_by_id(id)).ok()?;
-            (made.name == asked && made.project == launch.project).then_some(made.project)
+        .find(|launch| {
+            launch
+                .workspace_id
+                .and_then(|id| daemon.read(|store| store.workspace_by_id(id)).ok())
+                .is_some_and(|made| made.name == asked && made.project == launch.project)
         })
-        .next()
-        .ok_or_else(|| {
-            format!(
-                "{} made no workspace {asked} on this machine: it removes only the workspace of a \
-                 session or child it started here",
-                stand_in_name(agent).unwrap_or_else(|| agent.id.clone())
-            )
-        })?;
-    let project = crate::projects::load_project(daemon, &project).map_err(|f| f.message)?;
-    Ok(crate::mcp::Grant {
-        agent: agent.id.clone(),
-        epoch: agent.epoch,
-        tools: stand_in_tools().into_iter().chain([REMOVES]).collect(),
-        place: crate::place::Place::main(&project, project.folder.clone()),
-        launched: false,
-        reads: None,
-    })
+}
+
+/// The grant of the caller stood in for as `agent`, for `tool` with `args`: [`stand_in_grant`],
+/// in the project of the workspace it removes when a session or child it started here (of the
+/// launch named `launch`, when it names one) works in it, whatever its own project is called here.
+pub(crate) fn stand_in_grant_for(
+    daemon: &Daemon,
+    agent: &Agent,
+    launch: Option<&str>,
+    tool: &str,
+    args: &Value,
+) -> crate::mcp::Grant {
+    let grant = stand_in_grant(daemon, agent);
+    match removed_launch(daemon, agent, launch.unwrap_or_default(), tool, args)
+        .and_then(|launch| crate::projects::load_project(daemon, &launch.project).ok())
+    {
+        Some(project) => crate::mcp::Grant {
+            place: crate::place::Place::main(&project, project.folder.clone()),
+            ..grant
+        },
+        None => grant,
+    }
+}
+
+/// The tool an agent removes the workspace there of a session or child it started on another
+/// machine with: `workspace` `remove`, with `machine`.
+const REMOVES: &str = "workspace";
+
+/// The launch a removal asked from another machine was held for, from its request's key (its
+/// launch's name with the call's id); `None` for any other call.
+pub(crate) fn removal_launch(key: Option<&str>) -> Option<&str> {
+    key.and_then(|key| key.split_once('/'))
+        .map(|(launch, _)| launch)
 }
 
 /// The launch of a session or child `caller` started on another machine whose workspace there
@@ -3024,36 +3279,27 @@ async fn forward_to(
             ));
         }
     };
-    let (tree, mode, switch) = crate::launches::mode_sent(daemon, &caller);
-    let title: String = caller
-        .title
-        .as_deref()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(flottille_link::TITLE_LIMIT)
-        .collect();
-    let call = Call {
-        id: format!(
+    let call = call_of(
+        daemon,
+        &caller,
+        grant.tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        format!(
             "call-{}",
             flottille_core::agent::new_id().unwrap_or_default()
         ),
-        launch: aim.launch.to_owned(),
-        caller: caller.id.clone(),
-        agent: aim.agent.to_owned(),
-        tool: tool.to_owned(),
-        arguments: args.to_string(),
-        project: caller.project.clone(),
-        title,
-        tree,
-        mode: mode.to_owned(),
-        switch,
-    };
+        (aim.launch, aim.agent),
+        tool,
+        args,
+    );
     // Until what it awaits is recorded, or the call is given up: an answer that comes before is
     // sent again, one that comes after none is refused.
+    before_live(daemon, aim.machine).await;
     let _sent = Calling::sent(&remote, aim.machine, &caller.id);
-    let sent = link
-        .send(&Message::Machine(MachineMessage::Call(Box::new(call))))
+    let sent = remote
+        .send(
+            &link,
+            &Message::Machine(MachineMessage::Call(Box::new(call))),
+        )
         .await;
     if let Ok(answer) = &sent
         && !answer["later"].is_string()
@@ -3070,6 +3316,42 @@ async fn forward_to(
         }
     }
     answered(sent, &aim, &grant.place)
+}
+
+/// The call of `tool` with `args` that `caller`, which has `tools`, makes of `agent` on another
+/// machine (named by the `launch` that started it from here, empty for one it did not start), as
+/// its daemon sends it: what the machine there plays it as the same call of its own agents with.
+fn call_of(
+    daemon: &Daemon,
+    caller: &Agent,
+    tools: Vec<String>,
+    id: String,
+    (launch, agent): (&str, &str),
+    tool: &str,
+    args: &Value,
+) -> Call {
+    let (tree, mode) = crate::launches::mode_sent(daemon, caller);
+    Call {
+        id,
+        launch: launch.to_owned(),
+        caller: caller.id.clone(),
+        agent: agent.to_owned(),
+        tool: tool.to_owned(),
+        arguments: args.to_string(),
+        project: caller.project.clone(),
+        title: caller
+            .title
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(flottille_link::TITLE_LIMIT)
+            .collect(),
+        tree,
+        mode: mode.to_owned(),
+        switch: None,
+        tools,
+    }
 }
 
 /// Why `aim` cannot be reached now, then what the caller is to do: wait to be woken by one it
@@ -3317,6 +3599,73 @@ fn left_out(text: &str) -> Option<usize> {
     Some(text.len() - rest.len())
 }
 
+/// The route of what this machine delivers to the stand-in here of a caller of another machine,
+/// which no launch started: the caller is told there (`to_caller`).
+const STOOD_IN: &str = "stand-in";
+
+/// What is queued for `stand_in`, the full stand-in here of a caller of another machine, taken
+/// and kept for that machine, which delivers it to the caller as it would a delivery of its own:
+/// a stand-in is never woken here, its caller is. Masked here when it was stored, and cut to what
+/// a link carries.
+pub(crate) fn to_caller(daemon: &Arc<Daemon>, stand_in: &str) {
+    let Some((caller, machine)) = stand_in.split_once('@') else {
+        return;
+    };
+    // An approval goes by its own route (`answer_back`), and what this machine's daemon alone
+    // makes for its own agents the caller's machine would refuse: both stay here.
+    let queued: Vec<_> = daemon
+        .read(|store| store.deliveries(stand_in, "queued"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| {
+            d.kind != "approval" && !deliveries::OWN_DAEMON_KINDS.contains(&d.kind.as_str())
+        })
+        .collect();
+    let queued = crate::unanswered::drop_overtaken(daemon, stand_in, queued);
+    if queued.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
+    // Taken in one write: two rings at once never send one twice.
+    let moved = daemon
+        .write(|store| store.move_deliveries(stand_in, &ids, "queued", "sent", "across"))
+        .unwrap_or_default();
+    let name = daemon
+        .read(|store| store.agent(stand_in))
+        .ok()
+        .flatten()
+        .and_then(|agent| agent.brief)
+        .unwrap_or_else(|| "another machine".to_owned());
+    for delivery in queued.iter().filter(|d| moved.contains(&d.id)) {
+        // The stand-in's id names the caller's machine, which a link does not carry.
+        let id = format!(
+            "{}-{}",
+            delivery.kind,
+            flottille_core::agent::new_id().unwrap_or_default()
+        );
+        let message = MachineMessage::Deliver(Box::new(Deliver {
+            id: id.clone(),
+            launch: STOOD_IN.to_owned(),
+            agent: caller.to_owned(),
+            kind: delivery.kind.clone(),
+            body: crate::mcp::cut(&delivery.body, LONGEST),
+            urgency: delivery.urgency.clone(),
+            ended: false,
+        }));
+        if let Err(why) = keep(daemon, machine, STOOD_IN, &name, id, &message, false, false) {
+            eprintln!(
+                "flottille daemon: a {} for {name} is dropped: {why}",
+                delivery.kind
+            );
+            let outgoing = outgoing(machine, STOOD_IN, &name, String::new(), &message, false);
+            let _ = daemon.emit(
+                "remote.delivery_dropped",
+                dropped(daemon, &outgoing, None, Some(&why)),
+            );
+        }
+    }
+}
+
 /// The answer of request `request`, held for the user of this machine, of a caller of another
 /// machine stood in for here: kept for that machine, and delivered there to the agent that
 /// called, as an `approval` delivery is on one machine. True when the request was such a caller's.
@@ -3341,6 +3690,16 @@ pub(crate) fn answer_back(daemon: &Arc<Daemon>, request: &Request, body: &str) -
         urgency: approval::URGENT.to_owned(),
         ended: false,
     }));
+    // Sent by its own route: never again with what is queued for the stand-in (`to_caller`).
+    let _ = daemon.write(|store| {
+        store.move_deliveries(
+            &request.agent,
+            std::slice::from_ref(&id),
+            "queued",
+            "sent",
+            "across",
+        )
+    });
     // The user decided once: kept beyond the most as a launch's approval is (#1385), and past the
     // ceiling, or when the store cannot keep it, dropped with its inbox entry, never silently.
     if let Err(why) = keep(daemon, machine, &launch, &name, id, &message, false, true) {
@@ -3871,8 +4230,15 @@ mod tests {
 
     /// A session `id`, led by the stand-in `pilot`, in `state`.
     fn led_by(daemon: &Daemon, id: &str, pilot: &str, state: flottille_core::agent::AgentState) {
-        let mut session =
-            stand_in_agent(daemon, id.into(), "app", "", "laptop", Default::default());
+        let mut session = stand_in_agent(
+            daemon,
+            id.into(),
+            "app",
+            "",
+            "laptop",
+            Default::default(),
+            &[],
+        );
         session.launched_by = Some(pilot.to_owned());
         session.led = true;
         session.state = state;
@@ -3898,6 +4264,7 @@ mod tests {
                 "",
                 "laptop",
                 Default::default(),
+                &[],
             );
             keep_stand_in(&daemon, &pilot, "laptop").ok().unwrap();
             led_by(&daemon, &format!("old-{name}"), &pilot.id, Ended);
@@ -3910,6 +4277,7 @@ mod tests {
                 "",
                 "laptop",
                 Default::default(),
+                &[],
             );
             keep_stand_in(&daemon, &pilot, "laptop").ok().unwrap();
             led_by(&daemon, &format!("s{n}"), &pilot.id, Idle);
@@ -4023,6 +4391,7 @@ mod tests {
                         "",
                         "laptop",
                         Default::default(),
+                        &[],
                     );
                     session.launched_by = Some(pilot);
                     session.led = true;
@@ -4053,22 +4422,6 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_of_another_machine_is_given_only_the_session_tools_the_issue_names() {
-        // A tool of the tree added later reaches no caller of another machine until it is
-        // written here.
-        assert_eq!(
-            stand_in_tools(),
-            [
-                "session_read",
-                "session_send",
-                "agent_status",
-                "agent_send",
-                "agent_stop"
-            ]
-        );
-    }
-
-    #[test]
     fn a_stand_in_s_project_path_stays_in_its_folder() {
         // The caller's project name is the remote machine's word: whatever it holds, nothing built
         // from it leaves the stand-in's own folder.
@@ -4086,6 +4439,83 @@ mod tests {
                 project.workspaces_root.display()
             );
             assert_eq!(project.name, name);
+        }
+    }
+
+    #[test]
+    fn two_closes_kept_at_once_for_a_machine_one_short_of_its_budget_keep_one_and_refuse_the_other()
+    {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        std::fs::set_permissions(&keys, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let device = flottille_link::MachineKey::load_or_make(&keys)
+            .unwrap()
+            .public();
+        // The race is a matter of timing: rounds enough that a check outside the write is caught.
+        for round in 0..40 {
+            let machine = format!("{round:02}{}", "c1".repeat(31));
+            daemon
+                .write(|store| {
+                    for n in 0..MOST_KEPT - 1 {
+                        store.keep_outgoing(&outgoing(
+                            &machine,
+                            "l1",
+                            "laptop",
+                            format!("waiting-{round}-{n}"),
+                            &MachineMessage::Close(Box::new(close_request(device, "a0"))),
+                            false,
+                        ))?;
+                    }
+                    Ok(((), None))
+                })
+                .unwrap();
+            let at_once = Arc::new(std::sync::Barrier::new(2));
+
+            let kept: Vec<bool> = ["a1", "a2"]
+                .into_iter()
+                .map(|agent| {
+                    let (daemon, at_once, machine) =
+                        (daemon.clone(), at_once.clone(), machine.clone());
+                    let (handle, request) =
+                        (runtime.handle().clone(), close_request(device, agent));
+                    std::thread::spawn(move || {
+                        let _runtime = handle.enter();
+                        at_once.wait();
+                        keep_close(&daemon, &machine, "laptop", agent, request).is_ok()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect();
+
+            assert_eq!(
+                kept.iter().filter(|kept| **kept).count(),
+                1,
+                "round {round}: {kept:?}"
+            );
+            let waiting = daemon.read(|store| store.outgoing(Some(&machine))).unwrap();
+            assert_eq!(waiting.len(), MOST_KEPT, "round {round}");
+        }
+    }
+
+    /// A close as a device sends it, unsigned: what is kept is never checked here.
+    fn close_request(device: flottille_link::PublicKey, agent: &str) -> flottille_link::Request {
+        flottille_link::Request {
+            id: "r1".into(),
+            machine: "laptop".into(),
+            signed: flottille_link::Signed {
+                device,
+                nonce: flottille_link::Nonce([0; 16]),
+                at: now_ms(),
+                method: "agent.stop".into(),
+                params: json!({"agent": agent}).to_string(),
+            },
+            sig: flottille_link::Signature([0; 64]),
         }
     }
 

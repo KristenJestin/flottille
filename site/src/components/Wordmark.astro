@@ -1,0 +1,15 @@
+---
+/** The mark and the name, set as the window's top bar sets them: mono, upper case. */
+import Logo from './Logo.astro';
+
+interface Props {
+  class?: string;
+}
+
+const { class: className } = Astro.props;
+---
+
+<span class:list={['flex items-center gap-2.5', className]}>
+  <Logo class="size-7" />
+  <span class="font-mono text-compact font-medium tracking-mark">FLOTTILLE</span>
+</span>

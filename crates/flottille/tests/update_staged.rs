@@ -15,22 +15,22 @@ use common::User;
 use serde_json::{Value, json};
 
 /// The version every newer build here is published at: above any version this build can have.
-const NEWER: &str = "99.0.0";
+pub(crate) const NEWER: &str = "99.0.0";
 
 /// A user whose daemon reads the releases from `releases`, and checks them as everyone's does.
-fn checking(releases: &Releases) -> User {
+pub(crate) fn checking(releases: &Releases) -> User {
     User::new()
         .with_update_check()
         .with_env("FLOTTILLE_RELEASES", &releases.api())
 }
 
 /// The folder a build is staged in, beside the binary.
-fn staging(binary: &Path) -> PathBuf {
+pub(crate) fn staging(binary: &Path) -> PathBuf {
     binary.with_file_name("flottille.next")
 }
 
 /// The daemon started through `binary`, as the window or a command does: it then runs from it.
-fn start_through(user: &User, binary: &Path) -> Value {
+pub(crate) fn start_through(user: &User, binary: &Path) -> Value {
     let output = user
         .command_through(binary, &["status", "--json"])
         .output()
@@ -41,7 +41,7 @@ fn start_through(user: &User, binary: &Path) -> Value {
 
 /// The daemon whose status is `status` runs from `binary`, the copy in a folder of its own: a
 /// daemon of the shared test binary would download or restart beside it.
-fn runs_from(status: &Value, binary: &Path) {
+pub(crate) fn runs_from(status: &Value, binary: &Path) {
     let pid = status["pid"].as_u64().unwrap_or_else(|| panic!("{status}"));
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
     assert_eq!(
@@ -52,7 +52,7 @@ fn runs_from(status: &Value, binary: &Path) {
 }
 
 /// `update.show` until `check` holds of it, 20 s at most.
-fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+pub(crate) fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let shown = user.call("update.show", json!({})).unwrap();
@@ -66,7 +66,7 @@ fn shown_until(user: &User, what: &str, check: impl Fn(&Value) -> bool) -> Value
 
 /// A program standing for a newer build that runs the daemon: it notes each of its starts in
 /// `marker`, then is the real binary, so that a daemon started from it serves.
-fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
+pub(crate) fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
     let path = dir.join("flottille-newer");
     std::fs::write(
         &path,
@@ -82,7 +82,7 @@ fn runs_the_daemon(dir: &Path, marker: &Path) -> PathBuf {
 }
 
 /// A stable release at `NEWER` whose binary is `program`, listed with its notes too.
-fn newer_stable(releases: &Releases, program: &Path) -> Value {
+pub(crate) fn newer_stable(releases: &Releases, program: &Path) -> Value {
     let stable = releases.release(&format!("v{NEWER}"), NEWER, program, None);
     releases.put(
         "/repos/o/r/releases/latest",
@@ -93,13 +93,13 @@ fn newer_stable(releases: &Releases, program: &Path) -> Value {
 }
 
 /// `flottille update --stage` through `binary`.
-fn stage(user: &User, binary: &Path) -> std::process::Output {
+pub(crate) fn stage(user: &User, binary: &Path) -> std::process::Output {
     user.command_through(binary, &["update", "--stage"])
         .output()
         .unwrap()
 }
 
-fn requests(releases: &Releases) -> Vec<String> {
+pub(crate) fn requests(releases: &Releases) -> Vec<String> {
     releases.asked.lock().unwrap().clone()
 }
 
@@ -639,7 +639,7 @@ fn a_plain_update_installs_the_latest_and_removes_the_staged_build() {
 }
 
 /// A user whose fake agent works long on "work long", with a project to start it in.
-fn with_a_long_turn(releases: &Releases) -> User {
+pub(crate) fn with_a_long_turn(releases: &Releases) -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_RELEASES", &releases.api());
     user.fake_script(
         json!({"turns": [{"when": "work long", "do": [{"wait": 4000}, {"say": "done"}]}]}),
@@ -868,6 +868,104 @@ fn back_to_stable_keeps_a_newer_beta_until_a_stable_passes_it() {
     assert_eq!(shown["ahead_of"], Value::Null);
 }
 
+/// A beta machine: the beta `old` listed, then the stable `NEWER` (the latest), the user's channel
+/// set to beta through the window's way. Its daemon runs from `binary`, a copy of its own: what
+/// is downloaded is staged beside the binary the daemon runs from, never beside the shared one.
+fn beta_machine_with_a_newer_stable(
+    releases: &Releases,
+    programs: &Path,
+    old: &str,
+    binary: &Path,
+) -> User {
+    let beta = releases.release(&format!("v{old}"), old, &standing_for(programs, old), None);
+    let stable = releases.release(
+        &format!("v{NEWER}"),
+        NEWER,
+        &standing_for(programs, NEWER),
+        None,
+    );
+    releases.put(
+        "/repos/o/r/releases/latest",
+        stable.to_string().into_bytes(),
+    );
+    releases.list_as_github(&[&stable, &beta]);
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    runs_from(&start_through(&user, binary), binary);
+    user.call("update.set", json!({"channel": "beta"})).unwrap();
+    user
+}
+
+#[test]
+fn a_beta_machine_that_took_a_stable_stays_on_the_beta_channel() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = installed();
+    let user =
+        beta_machine_with_a_newer_stable(&releases, programs.path(), "98.0.0-beta.3", &binary);
+
+    // The check, which the window's Check now is, offers the stable above the latest beta.
+    let shown = shown_until(&user, "the check", |shown| shown["latest"] == NEWER);
+    assert_eq!(shown["channel"], "beta");
+    user.call("update.download", json!({})).unwrap();
+    let shown = shown_until(&user, "the download", |shown| shown["staged"] == NEWER);
+
+    // The channel is the user's choice: the stable was only what it gave.
+    assert_eq!(shown["channel"], "beta");
+    assert_eq!(kept(&user)["channel"], "beta");
+}
+
+#[test]
+fn a_beta_machine_is_told_the_stable_s_notes_when_it_takes_the_stable() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = installed();
+    let user =
+        beta_machine_with_a_newer_stable(&releases, programs.path(), "98.0.0-beta.3", &binary);
+    shown_until(&user, "the check", |shown| shown["latest"] == NEWER);
+
+    user.call("update.download", json!({})).unwrap();
+
+    shown_until(&user, "the download", |shown| shown["staged"] == NEWER);
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(staging(&binary).join("staged.json")).unwrap())
+            .unwrap();
+    // The stable's own notes, not a beta's of the line before it.
+    let notes = manifest["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{manifest}");
+    assert_eq!(notes[0]["version"], NEWER);
+}
+
+#[test]
+fn a_stable_below_the_running_version_is_never_offered_to_the_check() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let old = releases.release(
+        "v0.0.4-beta.2",
+        "0.0.4-beta.2",
+        &standing_for(programs.path(), "0.0.4-beta.2"),
+        None,
+    );
+    let stable = releases.release(
+        "v0.0.5",
+        "0.0.5",
+        &standing_for(programs.path(), "0.0.5"),
+        None,
+    );
+    releases.put(
+        "/repos/o/r/releases/latest",
+        stable.to_string().into_bytes(),
+    );
+    releases.list(&[&old]);
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+
+    user.call("update.set", json!({"channel": "beta"})).unwrap();
+
+    // The highest of the two is the stable, which is below this build: it is only said.
+    let shown = shown_until(&user, "the check", |shown| !shown["ahead_of"].is_null());
+    assert_eq!(shown["ahead_of"], "0.0.5");
+    assert_eq!(shown["latest"], Value::Null);
+}
+
 #[test]
 fn an_alpha_build_shows_its_branch_and_offers_stable_or_beta() {
     let releases = Releases::serve();
@@ -911,4 +1009,101 @@ fn the_window_s_choice_of_channel_is_stable_or_beta_only() {
     );
     // A request that asks for nothing is not one.
     assert!(user.call("update.set", json!({})).is_err());
+}
+
+/// Waits until `path` was asked of the server: the command is past its first look for a daemon
+/// and downloads.
+fn asked_for(releases: &Releases, path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !requests(releases).iter().any(|asked| asked == path) {
+        assert!(Instant::now() < deadline, "{path} was never asked for");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn archive_of(version: &str) -> String {
+    format!("/download/v{version}/flottille-{version}-x86_64-linux.tar.gz")
+}
+
+/// `flottille <args>` through `binary` with no daemon running, a daemon started from the binary
+/// while it downloads `version` (an open window reconnects at once after `daemon stop`): its
+/// output and the daemon's status.
+fn updated_while_a_daemon_starts(
+    user: &User,
+    releases: &Releases,
+    binary: &Path,
+    version: &str,
+    args: &[&str],
+) -> (std::process::Output, Value) {
+    let hold = releases.hold(&archive_of(version));
+    let update = user
+        .command_through(binary, args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    asked_for(releases, &archive_of(version));
+    let status = start_through(user, binary);
+    runs_from(&status, binary);
+    hold.release();
+    (update.wait_with_output().unwrap(), status)
+}
+
+/// #1582: a daemon started while the update downloads: the build is staged, not renamed over the
+/// file the daemon runs from, and the next start applies it.
+#[test]
+fn an_update_while_the_daemon_runs_never_replaces_the_running_file() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let marker = user.path("started");
+    newer_stable(&releases, &runs_the_daemon(programs.path(), &marker));
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let (output, status) =
+        updated_while_a_daemon_starts(&user, &releases, &binary, NEWER, &["update"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(sha256(&binary), before, "the running file is left as it is");
+    // The daemon still runs from it: not from a file that is gone.
+    assert_eq!(user.status()["pid"], status["pid"]);
+    runs_from(&status, &binary);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        said.contains("Flottille is running (its daemon holds its lock)"),
+        "{output:?}"
+    );
+    assert!(said.contains("applied at the next start"), "{output:?}");
+    assert!(said.contains("daemon stop"), "{output:?}");
+    assert_eq!(
+        user.call("update.show", json!({})).unwrap()["staged"],
+        NEWER
+    );
+    user.run(&["daemon", "stop"]);
+    start_through(&user, &binary);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "daemon");
+}
+
+/// #1582: what cannot be staged (an older build, forced) replaces nothing under a daemon started
+/// while it downloaded, and says why.
+#[test]
+fn a_forced_older_build_is_not_installed_over_a_daemon_started_meanwhile() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    stable_at(&releases, programs.path(), "0.0.1");
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let (output, _) =
+        updated_while_a_daemon_starts(&user, &releases, &binary, "0.0.1", &["update", "--force"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("nothing was replaced"), "{output:?}");
+    assert!(said.contains("close its window"), "{output:?}");
+    assert!(said.contains("daemon stop"), "{output:?}");
+    assert_eq!(sha256(&binary), before);
+    assert!(!staging(&binary).exists());
 }

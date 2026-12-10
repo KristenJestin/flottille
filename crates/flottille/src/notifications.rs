@@ -416,7 +416,7 @@ fn resolve(daemon: &Daemon, source: &str, at: u64) -> flottille_core::Result<Vec
 fn root(daemon: &Daemon, id: Option<&str>) -> Option<String> {
     let id = id?;
     let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
-    agent.parent.is_none().then_some(agent.id)
+    agent.parent_here().is_none().then_some(agent.id)
 }
 
 /// [`root`] for what a session's own says, its report and its failure: a child an agent of

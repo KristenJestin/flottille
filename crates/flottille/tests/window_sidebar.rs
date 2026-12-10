@@ -20,9 +20,7 @@ use flottille_window::session::{Reply, SessionPage};
 use flottille_window::shell::Selection;
 use flottille_window::state::AgentState;
 use flottille_window::state::icon_id;
-use flottille_window::tree::{
-    ended_id, project_id, session_end_id, session_id, session_menu_id, session_resume_id,
-};
+use flottille_window::tree::{ended_id, project_id, session_end_id, session_id, session_resume_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::toggle_id;
 use gpui_kit::base::input::Position;
@@ -508,15 +506,8 @@ fn a_session_row_ends_its_session_from_its_menu_without_opening_it(cx: &mut Test
     let id = start(&user, "app", "hello");
     let (shell, cx) = tree_of(&user, &[&id], cx);
 
-    // The menu is there while the pointer is on the row, not at rest.
-    assert!(!has_id(session_menu_id(&id), cx), "no menu at rest");
-    cx.update(|window, cx| window.hover(session_id(&id), cx));
-    settle(cx);
-    assert!(
-        has_id(session_menu_id(&id), cx),
-        "the row offers its menu under the pointer"
-    );
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    // A right click on the row opens its menu (#1536).
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     assert!(
         !has_id(session_resume_id(&id), cx),
@@ -539,7 +530,7 @@ fn a_session_row_ends_its_session_from_its_menu_without_opening_it(cx: &mut Test
     // Confirmed, it ends and moves to Ended.
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_end_id(&id), cx));
     settle(cx);
@@ -579,7 +570,7 @@ fn an_ended_session_row_resumes_from_its_menu_when_its_agent_can(cx: &mut TestAp
     });
     cx.update(|window, cx| window.hover(session_id(&id), cx));
     settle(cx);
-    cx.update(|window, cx| window.click(session_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(session_id(&id), cx));
     settle(cx);
     assert!(
         !has_id(session_end_id(&id), cx),
@@ -1122,7 +1113,12 @@ fn a_session_becoming_active_slides_to_the_top_and_stays_selected(cx: &mut TestA
         "the selection stays where the user put it"
     );
     assert!(
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some()),
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some_and(
+            |p| !p
+                .read(cx)
+                .id()
+                .starts_with(flottille_window::shell::STARTING)
+        )),
         "and its page stays open"
     );
 }

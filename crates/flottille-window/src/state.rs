@@ -25,6 +25,9 @@ pub enum AgentState {
     NeedsYou,
     /// A sub-agent waiting on its parent.
     Waiting,
+    /// A session at rest that waits on a person: a review asked of them, a ticket assigned to
+    /// them.
+    Blocked,
     Completed,
     Idle,
     Denied,
@@ -43,6 +46,8 @@ pub enum Mark {
     Hollow,
     /// A clock: waits for something outside, nothing for the user to do.
     Clock,
+    /// A person's silhouette: waits on someone else.
+    Person,
     /// A check in a round.
     Check,
     /// A cross in a round.
@@ -50,10 +55,11 @@ pub enum Mark {
 }
 
 impl AgentState {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Running,
         Self::NeedsYou,
         Self::Waiting,
+        Self::Blocked,
         Self::Completed,
         Self::Idle,
         Self::Denied,
@@ -67,6 +73,7 @@ impl AgentState {
             Self::Running => "RUNNING",
             Self::NeedsYou => "NEEDS YOU",
             Self::Waiting => "WAITING",
+            Self::Blocked => "BLOCKED",
             Self::Completed => "COMPLETED",
             Self::Idle => "IDLE",
             Self::Denied => "DENIED",
@@ -80,6 +87,7 @@ impl AgentState {
             Self::Running => Mark::Spinner,
             Self::NeedsYou => Mark::Pulse,
             Self::Waiting => Mark::Clock,
+            Self::Blocked => Mark::Person,
             Self::Idle | Self::Denied | Self::Stopped => Mark::Hollow,
             Self::Completed => Mark::Check,
             Self::Failed => Mark::Cross,
@@ -99,8 +107,28 @@ impl AgentState {
             Self::Completed => (p.ok, p.ok_bg),
             Self::Failed => (p.fail, p.fail_bg),
             Self::Waiting => (p.pend, p.pend_bg),
+            Self::Blocked => (p.away, p.away_bg),
             Self::Idle | Self::Denied | Self::Stopped => (p.faint, p.card2),
         }
+    }
+
+    /// The mark a folded project shows for what it holds: needs you, then a failure, running,
+    /// waiting, and last a session blocked by someone else (the person). A blocked session never
+    /// needs the user, so it never shows as that.
+    pub fn strongest_held(states: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let rank = |state: &Self| match state {
+            Self::NeedsYou => Some(5),
+            Self::Failed => Some(4),
+            Self::Running => Some(3),
+            Self::Waiting => Some(2),
+            Self::Blocked => Some(1),
+            _ => None,
+        };
+        states
+            .into_iter()
+            .filter_map(|state| rank(&state).map(|rank| (rank, state)))
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, state)| state)
     }
 
     /// The mark a folded level shows for what it holds: waiting for the user beats running, and
@@ -281,6 +309,20 @@ impl StateIcon {
     pub fn status(&self) -> &Entity<Status> {
         &self.shown.status
     }
+
+    /// The side its shape is drawn at in the frame being built: its mark's [`glyph`] times how
+    /// far the swap from the last state has come, a state not yet taken in starting its swap
+    /// from [`SWAP_FROM`]. A line that ties the icon to another meets it there while it swaps
+    /// (#1641).
+    pub fn drawn(&self, cx: &App) -> f32 {
+        let state = self.shown.status.read(cx).state();
+        let scale = match state == self.shown.state {
+            true => self.shown.swap.value(cx.background_executor().now()),
+            false if cx.reduce_motion() => 1.0,
+            false => SWAP_FROM,
+        };
+        glyph(state.mark()) * scale
+    }
 }
 
 /// The element id of a state's icon, the same everywhere (`state-icon-running`, …).
@@ -300,10 +342,22 @@ pub fn mark_id(mark: Mark) -> SharedString {
         Mark::Pulse => "pulse",
         Mark::Hollow => "hollow",
         Mark::Clock => "clock",
+        Mark::Person => "person",
         Mark::Check => "check",
         Mark::Cross => "cross",
     };
     format!("state-mark-{shape}").into()
+}
+
+/// The side of the shape a mark is drawn with, in its 16 px box at rest: what a line that ties
+/// it to another meets (#1641).
+pub fn glyph(mark: Mark) -> f32 {
+    match mark {
+        Mark::Spinner => 12.,
+        Mark::Pulse | Mark::Hollow => 8.,
+        Mark::Clock | Mark::Person => 13.,
+        Mark::Check | Mark::Cross => 15.,
+    }
 }
 
 fn slug(state: AgentState) -> String {
@@ -325,14 +379,16 @@ impl Render for StateIcon {
                 } else {
                     self.shown.phase(SPIN_TURN, cx)
                 };
-                spinner(p.run, turn).size(size(12.)).into_any_element()
+                spinner(p.run, turn)
+                    .size(size(glyph(Mark::Spinner)))
+                    .into_any_element()
             }
             Mark::Pulse => {
                 let t = if still { 0.0 } else { self.shown.pulse(cx) };
                 let ease = 1.0 - (1.0 - t).powi(2);
                 let halo = 8.0 + 14.0 * ease;
                 div()
-                    .size(size(8.))
+                    .size(size(glyph(Mark::Pulse)))
                     .relative()
                     .flex()
                     .items_center()
@@ -348,21 +404,25 @@ impl Render for StateIcon {
                     .into_any_element()
             }
             Mark::Hollow => div()
-                .size(size(8.))
+                .size(size(glyph(Mark::Hollow)))
                 .rounded_full()
                 .border(px(1.4))
                 .border_color(p.faint)
                 .into_any_element(),
             Mark::Clock => gpui_design_system::icon(Icon::Clock)
-                .size(size(13.))
+                .size(size(glyph(Mark::Clock)))
                 .text_color(p.pend)
                 .into_any_element(),
+            Mark::Person => gpui_design_system::icon(crate::glyphs::PERSON)
+                .size(size(glyph(Mark::Person)))
+                .text_color(p.away)
+                .into_any_element(),
             Mark::Check => round(p.ok_bg)
-                .size(size(15.))
+                .size(size(glyph(Mark::Check)))
                 .child(check(p.ok).size(relative(0.6)))
                 .into_any_element(),
             Mark::Cross => round(p.fail_bg)
-                .size(size(15.))
+                .size(size(glyph(Mark::Cross)))
                 .child(cross(p.fail).size(relative(0.5)))
                 .into_any_element(),
         };
@@ -565,6 +625,7 @@ mod tests {
         assert_eq!(Running.mark(), Mark::Spinner);
         assert_eq!(NeedsYou.mark(), Mark::Pulse);
         assert_eq!(Waiting.mark(), Mark::Clock);
+        assert_eq!(Blocked.mark(), Mark::Person);
         for quiet in [Idle, Denied, Stopped] {
             assert_eq!(quiet.mark(), Mark::Hollow);
         }
@@ -579,10 +640,34 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_project_shows_its_strongest_mark() {
+        use AgentState::*;
+        // Needs you, then a failure, running, waiting, and last the person.
+        let ranked = [NeedsYou, Failed, Running, Waiting, Blocked];
+        for (at, strongest) in ranked.iter().enumerate() {
+            let held = ranked[at..].iter().rev().copied();
+            assert_eq!(AgentState::strongest_held(held), Some(*strongest));
+        }
+        // What is at rest shows nothing, and a blocked session never makes the project need you.
+        assert_eq!(AgentState::strongest_held([Idle, Completed, Stopped]), None);
+        assert_eq!(AgentState::strongest_held([Blocked, Idle]), Some(Blocked));
+    }
+
+    #[test]
     fn waiting_on_a_parent_is_never_amber() {
         let p = Palette::base();
         assert_ne!(AgentState::Waiting.colors(&p).0, p.wait);
         assert_eq!(AgentState::NeedsYou.colors(&p).0, p.wait);
+    }
+
+    #[test]
+    fn blocked_by_someone_else_has_the_away_ink_in_both_shades() {
+        use gpui_design_system::theme::Shade;
+        for shade in [Shade::Dark, Shade::Light] {
+            let p = Palette::own(shade);
+            assert_eq!(AgentState::Blocked.colors(&p), (p.away, p.away_bg));
+            assert_ne!(p.away, p.pend, "{shade:?}: not what comes by itself");
+        }
     }
 
     #[test]

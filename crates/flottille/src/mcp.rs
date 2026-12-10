@@ -120,9 +120,13 @@ const SERVED: [Definition; 35] = [
         title: "Read a file",
         description: "Reads a text file of the place, a page at a time (32 KiB at most), lines \
             numbered. The end of the page names the offset of the next one: pass it as \
-            range.offset to read on. Reading a file is what lets fs_write and fs_edit change it \
+            range.offset to read on. A PNG, JPEG, GIF or WebP file, by its content and not its \
+            name, is shown to you as the image, scaled down or left out when too large: the line \
+            beside it says which. Reading a file is what lets fs_write and fs_edit change it \
             later. A page already read and unchanged since is answered in one line, unless again \
-            is true. Refused outside the place and for a folder (use fs_list).",
+            is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
+            Python or Go file with their lines and byte offsets, for range.offset: it is not a \
+            read. Refused outside the place and for a folder (use fs_list).",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -134,7 +138,8 @@ const SERVED: [Definition; 35] = [
                     "offset": {"type": "integer", "minimum": 0, "description": "The byte to start at; a page names the next one."},
                     "length": {"type": "integer", "minimum": 1, "maximum": files::READ_PAGE_BYTES}
                 }, "additionalProperties": false},
-                "again": {"type": "boolean", "description": "Send the page even when it is unchanged since you read it."}
+                "again": {"type": "boolean", "description": "Send the page even when it is unchanged since you read it."},
+                "outline": {"type": "boolean", "description": "The declarations of a source file with their lines and byte offsets, instead of a page. Not a read: fs_write and fs_edit still need a page read."}
             }, "required": ["path"], "additionalProperties": false})
         },
     },
@@ -287,7 +292,8 @@ const SERVED: [Definition; 35] = [
             started, by the run id run gave. action output (the default): its state and lines \
             of its output, the last tail lines (40 by default, 1000 at most) or those from \
             start; the answer says how to read the lines before or after; only the last 64 KiB \
-            of an output are kept. action stop: ends it with everything it started, asked to \
+            of an output are kept. Noise is filtered out and counted: raw true reads it as \
+            written. action stop: ends it with everything it started, asked to \
             end, then killed 5 seconds later, and answers once it ended; a run that already \
             ended is left as it is. {\"run\": \"a1b2c3\", \"action\": \"stop\"} action notify \
             with when ready: you are told when a run of a task that says when it is ready is: \
@@ -303,7 +309,8 @@ const SERVED: [Definition; 35] = [
                 "action": {"type": "string", "enum": ["output", "stop", "notify"], "description": "output by default."},
                 "when": {"type": "string", "enum": ["ready"], "description": "notify: what to be told of."},
                 "tail": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "output: the last lines."},
-                "start": {"type": "integer", "minimum": 1, "description": "output: the first line to show."}
+                "start": {"type": "integer", "minimum": 1, "description": "output: the first line to show."},
+                "raw": {"type": "boolean", "description": "output: the lines unfiltered."}
             }, "additionalProperties": false})
         },
     },
@@ -373,7 +380,7 @@ const SERVED: [Definition; 35] = [
                 "reviewers_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: reviewers to take off."},
                 "labels_add": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to put on (GitHub only)."},
                 "labels_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to take off (GitHub only)."},
-                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out, a workspace whose base branch was merged and deleted opens it into where that went, and says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
+                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
                 "comment": {"type": "string", "description": "close, reopen: posted on the pull request first."},
                 "verdict": {"type": "string", "enum": crate::forge::REVIEW_VERDICTS, "description": "review: comment, approve or request_changes; the last two wait for the user in every mode."},
                 "comments": {"type": "array", "description": "review: comments on lines of the diff.", "items": {"type": "object", "properties": {
@@ -538,7 +545,9 @@ const SERVED: [Definition; 35] = [
             tracker, rules how agents are told to work; set_settings and set_rules change them \
             once the judge or the user allows it (the tracker and the rules: the user). \
             set_rules replaces the project's text whole (text, at most 8000 characters): send \
-            every rule, never one alone. A forge is {kind: github | bitbucket-cloud, repository} \
+            every rule, never one alone. about reads About you, what every agent is told of the \
+            user; set_about {name?, pronouns?, notes?, all?} changes it on this machine, or with \
+            all: true for all machines, once the user allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
             or {kind: bitbucket-data-center, host, repository}, a tracker {kind: github, \
             repository} or {kind: jira, site, projects}. {\"action\": \"set_settings\", \"repositories\": [{\"path\": \"api\", \
             \"base\": [\"develop\", \"main\"], \"depends_on\": [\"lib\"]}]}.",
@@ -547,7 +556,7 @@ const SERVED: [Definition; 35] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules"]},
+                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about"]},
                 "repositories": {"type": "array", "items": {"type": "object", "properties": {
                     "path": {"type": "string"},
                     "forge": {"type": ["object", "null"], "description": "{kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, repository}."},
@@ -556,7 +565,11 @@ const SERVED: [Definition; 35] = [
                 }, "required": ["path"], "additionalProperties": false}},
                 "tracker": {"type": ["object", "null"], "description": "{kind: github, repository: <path>} or {kind: jira, site, projects}."},
                 "text": {"type": "string", "description": "set_rules: the project's rules, whole, at most 8000 characters; they replace its current ones and come after the global ones."},
-                "rules_alone": {"type": "boolean", "description": "set_rules: true to give the project's agents its rules alone, without the global ones; false for both. Text or rules_alone, at least one."}
+                "rules_alone": {"type": "boolean", "description": "set_rules: true to give the project's agents its rules alone, without the global ones; false for both. Text or rules_alone, at least one."},
+                "name": {"type": "string", "description": "set_about: what agents call the user, one line, at most 100 characters; empty clears it."},
+                "pronouns": {"type": "string", "description": "set_about: how to refer to the user, one line, at most 100 characters; empty clears it."},
+                "notes": {"type": "string", "description": "set_about: anything every agent should know, whole, at most 8000 characters; it replaces the current notes, empty clears them."},
+                "all": {"type": "boolean", "description": "set_about: true to change the values of all machines, which the user's device signs when they allow it (refused on a machine with no hub); left out, this machine's own."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1070,7 +1083,12 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     refused change saves nothing. rules reads how agents are told to work (the global \
     rules, then the project's); set_rules replaces the project's text whole \
     (text, at most 8000 characters), so send every rule, never one alone, and sets \
-    rules_alone, for the agents created after. A forge is \
+    rules_alone, for the agents created after. about reads About you, what every agent \
+    is told of the user, as about.show answers it; set_about {name?, pronouns?, notes?} \
+    changes this machine's, each field given whole (empty clears it), for the agents \
+    started after, once the user allows it, in every mode; with all: true it proposes the \
+    values of all machines instead, which the user's device signs when they allow it \
+    (refused on a machine with no hub). A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
@@ -1232,7 +1250,7 @@ fn ask_goes(daemon: &Daemon, agent: &str) -> String {
             "Yours goes to the agent that leads your session from another machine, which answers \
              with session_send; while that machine is off, to the user, in their inbox."
         }
-        Some(agent) if agent.parent.is_some() => {
+        Some(agent) if agent.parent_here().is_some() => {
             "Yours goes to your parent, the agent that launched you, which answers with \
              [flottille:parent]: what you need from it goes here."
         }
@@ -1262,7 +1280,12 @@ pub fn tool_of(definition: &Definition, always_load: bool) -> Tool {
     let mut description = definition.description.to_owned();
     if on_demand(definition.name).is_some() {
         without_sentences(&mut schema);
-        if let Some(actions) = schema["properties"]["action"]["enum"].as_array_mut() {
+        // Read, never indexed into: indexing would add `"action": {"enum": null}` to a family
+        // with no action, a schema Claude Code drops its tool for (#1509).
+        if let Some(actions) = schema
+            .pointer_mut("/properties/action/enum")
+            .and_then(Value::as_array_mut)
+        {
             actions.push("guide".into());
             description.push_str(GUIDE_SAID);
         } else {
@@ -1301,9 +1324,6 @@ pub struct Grant {
     pub place: Place,
     /// The agent is a root another agent started for the user: it starts none without the user.
     pub launched: bool,
-    /// A caller of another machine stood in for here, reading the session or child it started
-    /// here (`across::serve_call`): that agent, read without a leave, its child as its parent.
-    pub reads: Option<String>,
 }
 
 /// What a tool did.
@@ -1399,6 +1419,12 @@ pub fn full_detail(tool: &str, detail: Option<&str>) -> Result<bool, Outcome> {
 /// A text masked of the daemon's secrets and of those of the place's secret files.
 pub fn masked(text: &str, place: &Place) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), &place.secret_values())
+}
+
+/// `text` masked as `masked` does, then cut as `cut` does. The only order: a cut made first
+/// would leave a part of a secret too short to be known as one.
+pub fn masked_cut(text: &str, place: &Place, limit: usize) -> String {
+    cut(&masked(text, place), limit)
 }
 
 /// The server's state, held by the daemon.
@@ -1832,17 +1858,21 @@ fn base64url(bytes: &[u8]) -> String {
 /// The agent's tools that this server serves, in the agent's order: the agent holds them as its
 /// provider names them.
 fn served(provider: &Provider, tools: &[String]) -> Vec<&'static str> {
-    tools
-        .iter()
-        .filter_map(|tool| definition(provider.tool_of(tool)?))
+    named(tools.iter().filter_map(|tool| provider.tool_of(tool)))
+}
+
+/// The tools of `names` this machine serves, by Flottille's names: those of a caller of another
+/// machine, the others no tool here.
+pub(crate) fn named<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    names
+        .filter_map(definition)
         .map(|definition| definition.name)
         .collect()
 }
 
 /// The grant of an agent's process: its tools that are served, in its order, and its place.
 pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
-    // A caller of another machine has no process here: the tools of the tree that address a
-    // session, as it was given them.
+    // A caller of another machine has no process here: the tools its caller has.
     if crate::across::is_stand_in(&agent.id) {
         return Ok(crate::across::stand_in_grant(daemon, agent));
     }
@@ -1870,7 +1900,6 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
         tools,
         place,
         launched: crate::launches::launched(daemon, agent),
-        reads: None,
     })
 }
 
@@ -1885,7 +1914,7 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         provider,
         project,
         // A child an agent of another machine launched has no parent here, and is at depth 1.
-        agent.parent.is_none() && agent.depth == 0,
+        agent.parent_here().is_none() && agent.depth == 0,
         agent.depth,
         crate::vault::listed_to(daemon, project),
         crate::extensions::launched(daemon, &agent.id)
@@ -2694,6 +2723,7 @@ async fn played_whole(
     key: Option<&str>,
     cancelled: CancellationToken,
 ) -> Played {
+    let given_up = cancelled.clone();
     let started = Instant::now();
     let replaced = is_replaced(daemon, grant);
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
@@ -2836,7 +2866,16 @@ async fn played_whole(
                         Some(refused) => refused,
                         None => {
                             perform(
-                                daemon, grant, tool, args, cancelled, None, &first, key, &reads,
+                                daemon,
+                                grant,
+                                tool,
+                                args,
+                                cancelled,
+                                None,
+                                &[],
+                                &first,
+                                key,
+                                &reads,
                             )
                             .await
                         }
@@ -2886,8 +2925,8 @@ async fn played_whole(
                             // a session written to for the first time; so are a service stopped
                             // and a pull request approved or blocked, by `forge` or by a line,
                             // and the worklog's token sent to another site or entry, a
-                            // worklog deleted, a connection written, and a pull request's code
-                            // run by its review. So is, asked from another machine, a removal
+                            // worklog deleted, a connection written, a pull request's code
+                            // run by its review, and About you changed. So is, asked from another machine, a removal
                             // that would lose what did not go back there.
                             _ if mode == GateMode::Full
                                 && !removes_own_workspace(grant, tool, &args)
@@ -2904,6 +2943,7 @@ async fn played_whole(
                                 && !gate::asks_review(&ask)
                                 && !gate::asks_pull_request_code(&ask)
                                 && !gate::asks_worklog_delete(&ask)
+                                && !gate::asks_about(&ask)
                                 && !crate::actions::sends_a_worklog_token(
                                     daemon, grant, tool, &args,
                                 ) =>
@@ -2917,9 +2957,18 @@ async fn played_whole(
                                     crate::actions::remove_losing(daemon, grant, args).await
                                 } else {
                                     let approved = Some(ask.class);
+                                    // What Full passed is what the gate read when it asked.
                                     perform(
-                                        daemon, grant, tool, args, cancelled, approved, &first,
-                                        key, &reads,
+                                        daemon,
+                                        grant,
+                                        tool,
+                                        args,
+                                        cancelled,
+                                        approved,
+                                        &gate::pinned(ask.pin.as_deref()),
+                                        &first,
+                                        key,
+                                        &reads,
                                     )
                                     .await
                                 }
@@ -2948,14 +2997,24 @@ async fn played_whole(
                                         verdict = Some("judged");
                                         let approved = Some(gate::Class::Judge);
                                         perform(
-                                            daemon, grant, tool, args, cancelled, approved, &first,
-                                            key, &reads,
+                                            daemon,
+                                            grant,
+                                            tool,
+                                            args,
+                                            cancelled,
+                                            approved,
+                                            &gate::pinned(ask.pin.as_deref()),
+                                            &first,
+                                            key,
+                                            &reads,
                                         )
                                         .await
                                     }
                                 }
                             }
                             judged => {
+                                // What the call acts on is pinned with its request.
+                                let digest = digest.or_else(|| ask.pin.clone());
                                 let (outcome, number) = approvals::ask(
                                     daemon, grant, tool, &args, key, ask, says, judged, digest,
                                 );
@@ -3021,8 +3080,9 @@ async fn played_whole(
         ) => (masked(&text, &grant.place), RESULT_LIMIT),
         (false, outcome) => shown(outcome, &grant.place),
     };
-    // Notes left for the session that replaced this one are its own, not this late call's.
-    let notes = if is_replaced(daemon, grant) {
+    // Notes left for the session that replaced this one are its own, not this late call's; a
+    // call given up has no one to read them.
+    let notes = if is_replaced(daemon, grant) || given_up.is_cancelled() {
         Vec::new()
     } else {
         deliveries::take_notes(
@@ -3356,6 +3416,7 @@ fn verdict_of(
         reasons: base,
         class,
         kind: Kind::Action,
+        pin: None,
     })
 }
 
@@ -3575,6 +3636,7 @@ fn with_services(
                 base: 0,
                 class: gate::Class::Judge,
                 kind: Kind::Call,
+                pin: None,
             };
             found.push((said.clone(), gate::Verdict::Ask(ask)));
         }
@@ -3648,6 +3710,7 @@ fn with_services(
         base: count,
         class,
         kind,
+        pin: None,
     })
 }
 
@@ -3722,7 +3785,7 @@ fn removes_own_workspace(grant: &Grant, tool: &str, args: &Value) -> bool {
 }
 
 /// Performs a call the user allowed, of its class, recorded as the agent's: the request's answer.
-/// `discarding`, the losses of a workspace's removal the user said to make even with what would
+/// `pinned`, what the request pinned of what it acts on (`gate::Ask::pin`). `discarding`, the losses of a workspace's removal the user said to make even with what would
 /// be lost, and the workspace's state when it was asked. `first`, the services it was judged
 /// again to start first.
 #[allow(clippy::too_many_arguments)]
@@ -3733,6 +3796,7 @@ pub async fn performed(
     args: Value,
     request: u64,
     class: gate::Class,
+    pinned: &[String],
     first: &[String],
     discarding: Option<(Vec<String>, String)>,
 ) -> Outcome {
@@ -3752,6 +3816,7 @@ pub async fn performed(
                 args,
                 cancelled,
                 Some(class),
+                pinned,
                 first,
                 None,
                 &Reads::default(),
@@ -3793,6 +3858,8 @@ fn record(
     cut: Option<&crate::results::Cut>,
 ) {
     let duration = started.elapsed().as_millis() as u64;
+    // What the call took in hand, before `recorded` goes into the event.
+    let took = (tool, recorded.clone(), matches!(outcome, Outcome::Done(_)));
     let mut data = json!({"agent": grant.agent, "tool": tool, "call_key": key,
         "arguments": recorded, "gate": verdict, "judgement": judgement, "outcome": outcome.word(),
         "duration_ms": duration, "request": request});
@@ -3840,6 +3907,7 @@ fn record(
     }) {
         eprintln!("flottille daemon: agent {}: {error}", grant.agent);
     }
+    crate::subject::served(daemon, &grant.agent, took.0, &took.1, took.2);
 }
 
 /// What the agent is shown of an outcome, and its limit: its text escaped (what a file, an
@@ -3894,19 +3962,23 @@ async fn perform(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
+    pinned: &[String],
     first: &[String],
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
     if !matches!(tool, "web" | "tickets" | "forge") {
-        return performed_once(daemon, grant, tool, args, cancelled, approved, first, call).await;
+        return performed_once(
+            daemon, grant, tool, args, cancelled, approved, pinned, first, call,
+        )
+        .await;
     }
     // What a page, a search, a ticket or a pull request showed the agent, from its data and
     // never from the call's own arguments, it may read with `web`. The forge and tracker reads
     // it made are counted for the developer log.
     let (outcome, shown) = reads
         .counting(crate::web::showing(performed_once(
-            daemon, grant, tool, args, cancelled, approved, first, call,
+            daemon, grant, tool, args, cancelled, approved, pinned, first, call,
         )))
         .await;
     if let Outcome::Done(_) = &outcome {
@@ -3923,6 +3995,7 @@ async fn performed_once(
     args: Value,
     cancelled: CancellationToken,
     approved: Option<gate::Class>,
+    pinned: &[String],
     first: &[String],
     call: Option<&str>,
 ) -> Outcome {
@@ -3953,7 +4026,7 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
-            crate::extensions::perform(daemon, grant, tool, args).await
+            crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,
@@ -3999,11 +4072,12 @@ async fn performed_once(
     }
 }
 
-/// The arguments as a call is recorded: every text cut and masked.
+/// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
+/// would leave a part too short to be known as one.
 pub fn record_of(args: &Value, place: &Place) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
-            Value::String(text) => Value::String(mask(&cut(text, ARGUMENT_CHARS))),
+            Value::String(text) => Value::String(cut(&mask(text), ARGUMENT_CHARS)),
             Value::Array(items) => Value::Array(items.iter().map(|v| walk(v, mask)).collect()),
             Value::Object(map) => Value::Object(
                 map.iter()
@@ -4256,6 +4330,22 @@ mod tests {
                 definition.name
             );
         }
+    }
+
+    #[test]
+    fn every_served_definition_is_one_a_claude_client_offers() {
+        // Whatever an agent's role and project give it: a list held over HTTP shows only some.
+        let extensions = crate::extensions::definitions();
+        let tools: Vec<Value> = SERVED
+            .iter()
+            .chain(extensions.iter().copied())
+            .map(|definition| serde_json::to_value(tool_of(definition, true)).unwrap())
+            .collect();
+        for name in ["spec", "review"] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+        }
+        let dropped = crate::claude_drops::dropped(&tools);
+        assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
     #[test]
@@ -4801,7 +4891,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         }
     }
 

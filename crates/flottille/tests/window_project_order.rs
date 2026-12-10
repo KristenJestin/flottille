@@ -144,6 +144,18 @@ fn until(
     }
 }
 
+/// Waits for what the daemon keeps of the user's changes, the window going on while it waits: the
+/// window asks its changes one at a time and takes each answer in a poll, so a wait that only
+/// sleeps leaves the changes behind the first unasked, as soon as the daemon is slow to answer.
+fn kept_until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn() -> bool,
+) {
+    until(shell, cx, what, |_| check());
+}
+
 /// The clock and the frames of a window to the last frame of any motion.
 fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..60 {
@@ -304,7 +316,7 @@ fn a_project_is_dragged_to_its_place_and_the_order_is_kept(cx: &mut TestAppConte
     assert!(b < c && c < a, "the rows are drawn in the new order");
 
     // The daemon keeps it: a click on a row after a drag is no click, and the order is written.
-    eventually("the daemon keeps the order", || {
+    kept_until(&shell, cx, "the daemon keeps the order", || {
         strings(&kept(&user)["order"]) == ["bravo", "charlie", "alpha"]
     });
 }
@@ -331,7 +343,7 @@ fn a_group_is_made_and_projects_are_dragged_into_it(cx: &mut TestAppContext) {
         "the row is under its heading"
     );
 
-    eventually("the daemon keeps the group", || {
+    kept_until(&shell, cx, "the daemon keeps the group", || {
         let sidebar = kept(&user);
         sidebar["groups"][0]["name"] == "Work"
             && strings(&sidebar["groups"][0]["projects"]) == ["bravo"]
@@ -357,7 +369,7 @@ fn a_group_folds_and_unfolds_and_the_daemon_keeps_it(cx: &mut TestAppContext) {
     settle(&shell, cx);
     assert!(!present(cx, project_id("alpha")), "its rows folded away");
     assert_eq!(label(cx, group_count_id(&id)).as_deref(), Some("1"));
-    eventually("the daemon keeps the fold", || {
+    kept_until(&shell, cx, "the daemon keeps the fold", || {
         kept(&user)["groups"][0]["open"] == false
     });
 
@@ -388,7 +400,7 @@ fn groups_are_dragged_among_themselves(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(order(&shell, cx), names(&["Two", "One"]));
-    eventually("the daemon keeps the groups' order", || {
+    kept_until(&shell, cx, "the daemon keeps the groups' order", || {
         kept(&user)["groups"][0]["name"] == "Two"
     });
 }
@@ -416,7 +428,7 @@ fn removing_a_group_keeps_its_projects(cx: &mut TestAppContext) {
         3,
         "no project was removed"
     );
-    eventually("the daemon forgot the group", || {
+    kept_until(&shell, cx, "the daemon forgot the group", || {
         kept(&user)["groups"].as_array().is_some_and(Vec::is_empty)
     });
 }
@@ -470,7 +482,7 @@ fn the_arrangement_survives_a_restart_of_the_window(
     drag(project_id("bravo"), project_id("charlie"), 6., &shell, cx);
     cx.update(|window, cx| window.click(group_header_id(&id), cx));
     settle(&shell, cx);
-    eventually("the daemon keeps it", || {
+    kept_until(&shell, cx, "the daemon keeps it", || {
         let sidebar = kept(&user);
         strings(&sidebar["order"]) == ["charlie", "bravo"] && sidebar["groups"][0]["open"] == false
     });
@@ -512,7 +524,8 @@ fn a_new_groups_heading_unfolds_and_no_row_jumps(cx: &mut TestAppContext) {
         ys.push(y(cx));
     }
     let id = group_id(&shell, "Work", cx);
-    let heading = f32::from(bounds(cx, group_header_id(&id)).size.height);
+    // The heading and the space above it.
+    let heading = f32::from(bounds(cx, part(&id, "head")).size.height);
     let end = *ys.last().unwrap();
     assert_eq!(end - before, heading, "the rows made room for the heading");
     assert!(
@@ -621,14 +634,14 @@ fn groups_made_in_one_window_survive_a_sidebar_write_from_another(
     });
 
     new_group("Work", &one, cx_one);
-    eventually("the daemon keeps the group", || {
+    kept_until(&one, cx_one, "the daemon keeps the group", || {
         kept(&user)["groups"][0]["name"] == "Work"
     });
 
     // The other window, which never heard of the group, folds a project: it writes the sidebar.
     cx_two.update(|window, cx| window.click(toggle_id(project_id("alpha")), cx));
     settle(&two, cx_two);
-    eventually("the daemon keeps the fold", || {
+    kept_until(&two, cx_two, "the daemon keeps the fold", || {
         user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["projects"]["alpha"]
             == false
     });
@@ -691,14 +704,14 @@ fn a_window_that_never_heard_of_a_group_does_not_erase_it(
     settle(&two, cx_two);
 
     new_group("Work", &one, cx_one);
-    eventually("the daemon keeps the group", || {
+    kept_until(&one, cx_one, "the daemon keeps the group", || {
         kept(&user)["groups"][0]["name"] == "Work"
     });
 
     // The other window drags a project: what it writes is the daemon's arrangement with this
     // change, not its own copy.
     drag(project_id("alpha"), project_id("bravo"), 6., &two, cx_two);
-    eventually("the daemon keeps the order", || {
+    kept_until(&two, cx_two, "the daemon keeps the order", || {
         strings(&kept(&user)["order"]) == ["bravo", "alpha"]
     });
     assert_eq!(
@@ -918,14 +931,14 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, Opt
     })
 }
 
-/// A group's "⋯" menu opened and `entry` picked, nothing settled after it.
+/// A group's menu opened with a right click on its heading and `entry` picked, nothing settled after it.
 fn from_menu(
     group: &str,
     entry: gpui_kit::ElementId,
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
 ) {
-    cx.update(|window, cx| window.click(group_menu_id(group), cx));
+    cx.update(|window, cx| window.right_click(group_header_id(group), cx));
     settle(shell, cx);
     cx.update(|window, cx| window.click(entry, cx));
 }
@@ -948,6 +961,8 @@ fn a_group_is_renamed_from_its_menu(cx: &mut TestAppContext) {
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
     drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    // The dropped row slides into place over the heading: the right click waits for it (#1536).
+    settle(&shell, cx);
 
     from_menu(&id, group_rename_id(&id), &shell, cx);
     settle(&shell, cx);
@@ -984,7 +999,7 @@ fn a_group_is_renamed_from_its_menu(cx: &mut TestAppContext) {
         Some("Office"),
         "its heading says it"
     );
-    eventually("the daemon kept the name", || {
+    kept_until(&shell, cx, "the daemon kept the name", || {
         kept(&user)["groups"][0]["name"] == "Office"
     });
 }
@@ -1074,13 +1089,87 @@ fn removing_a_group_from_its_menu_keeps_its_projects_and_folds_it_away(cx: &mut 
             Some("Its 2 projects are back in the list.".to_owned())
         )]
     );
-    eventually("the daemon forgot the group", || {
+    kept_until(&shell, cx, "the daemon forgot the group", || {
         kept(&user)["groups"].as_array().is_some_and(Vec::is_empty)
     });
 }
 
+/// The id of a part of the heading of the group `id`: its `title`, `rule` or `mark-slot`.
+fn part(id: &str, name: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("projects-list-group-{id}-{name}").into())
+}
+
 #[gpui_kit::test]
-fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
+fn a_group_heading_is_a_divider_with_its_name_and_count(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha", "bravo"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    settle(&shell, cx);
+
+    let header = bounds(cx, group_header_id(&id));
+    assert_eq!(header.size.height, px(26.), "a light heading");
+    assert_eq!(
+        label(cx, part(&id, "title")).as_deref(),
+        Some("Work"),
+        "its name as typed"
+    );
+    assert_eq!(label(cx, group_count_id(&id)).as_deref(), Some("1"));
+    let (title, rule, count) = (
+        bounds(cx, part(&id, "title")),
+        bounds(cx, part(&id, "rule")),
+        bounds(cx, group_count_id(&id)),
+    );
+    assert!(
+        title.right() < rule.left() && rule.right() < count.left(),
+        "the name, a rule, the count: {title:?} {rule:?} {count:?}"
+    );
+    assert_eq!(rule.size.height, px(1.), "the rule is a line");
+    assert!(
+        header.right() - count.right() <= px(8.),
+        "the count at the right end: {count:?} in {header:?}"
+    );
+    // The divider says where the group starts: its projects sit where the others do.
+    assert_eq!(
+        bounds(cx, project_id("alpha")).left(),
+        bounds(cx, project_id("bravo")).left(),
+        "a project of a group at the indent of a project outside any"
+    );
+}
+
+#[gpui_kit::test]
+fn a_group_heading_has_no_menu_button(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    cx.update(|window, cx| window.hover(group_header_id(&id), cx));
+    settle(&shell, cx);
+    // A button on the heading is the kit's trailing element of the group: the "⋯" was one. The
+    // menu itself, a context menu, draws nothing until it opens.
+    assert!(
+        !present(cx, part(&id, "trailing")),
+        "no button on the hovered heading"
+    );
+    assert!(!present(cx, group_menu_id(&id)), "and no menu shown");
+}
+
+#[gpui_kit::test]
+fn a_group_s_menu_opens_with_a_right_click(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = with_projects(&user, &["alpha"], cx);
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    cx.update(|window, cx| window.right_click(group_header_id(&id), cx));
+    settle(&shell, cx);
+    assert!(present(cx, group_rename_id(&id)), "Rename… is offered");
+    assert!(present(cx, group_remove_id(&id)), "and Remove");
+    assert!(is_open(&shell, &id, cx), "a right click does not fold it");
+}
+
+#[gpui_kit::test]
+fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut TestAppContext) {
     let user = user();
     // The agent works until it is stopped.
     user.fake_script(json!({"turns": [{"when": "HANG", "do": [{"hang": true}]}]}));
@@ -1128,6 +1217,7 @@ fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
                 .any(|icon| header.contains(&icon.bounds().center()))
         })
     };
+    let name = bounds(cx, part(&id, "title"));
     cx.update(|window, cx| window.click(group_header_id(&id), cx));
     settle(&shell, cx);
     assert!(!is_open(&shell, &id, cx));
@@ -1135,6 +1225,20 @@ fn a_folded_group_shows_its_strongest_mark(cx: &mut TestAppContext) {
     assert!(
         in_heading(cx),
         "the strongest mark of its projects: running"
+    );
+    let (slot, mark) = (
+        bounds(cx, part(&id, "mark-slot")),
+        bounds(cx, group_mark_id(&id)),
+    );
+    assert_eq!(slot.size.width, px(14.), "in a slot of its own");
+    assert!(
+        slot.contains(&mark.center()) && slot.right() <= bounds(cx, group_count_id(&id)).left(),
+        "before the count: {mark:?} in {slot:?}"
+    );
+    assert_eq!(
+        bounds(cx, part(&id, "title")),
+        name,
+        "the name never moves for it"
     );
 
     cx.update(|window, cx| window.click(group_header_id(&id), cx));
@@ -1163,9 +1267,9 @@ fn the_window_draws_no_frame_at_rest_with_a_group_menu_opened_and_closed(cx: &mu
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
     drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
-    cx.update(|window, cx| window.click(group_menu_id(&id), cx));
+    cx.update(|window, cx| window.right_click(group_header_id(&id), cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(group_menu_id(&id), cx));
+    cx.update(|window, cx| window.press("escape", cx));
     quiet(&shell, cx);
     assert_eq!(
         frames_at_rest(&shell, cx),
@@ -1247,6 +1351,11 @@ impl Relay {
         self.held.load(Ordering::SeqCst)
     }
 
+    /// What was held goes on to the daemon, late.
+    fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
     /// The connections are lost: what was held never reaches the daemon.
     fn drop_connections(&self) {
         for (toward, outside) in self.open.lock().unwrap().drain(..) {
@@ -1305,4 +1414,35 @@ fn a_change_retried_after_a_lost_connection_keeps_the_user_s_order(cx: &mut Test
         names(&["alpha"]),
         "the window keeps it too"
     );
+}
+
+/// What the daemon keeps of the arrangement comes back to the window one change at a time, and
+/// each answer is taken by a poll of the window: a daemon that answers late (a loaded runner) must
+/// still be heard by a test that waits for it, which therefore keeps the window going.
+#[gpui_kit::test]
+fn removing_a_group_is_kept_when_the_daemon_answers_late(cx: &mut TestAppContext) {
+    let user = user();
+    for name in ["alpha", "bravo", "charlie"] {
+        project(&user, name);
+    }
+    let relay = Relay::default();
+    let (shell, cx) = window_through(&user, relay.connector(&user), cx);
+    until(&shell, cx, "the rows", |cx| {
+        present(cx, project_id("charlie"))
+    });
+    settle(&shell, cx);
+
+    // The creation of the group is stuck on its way: what the user does next waits behind it.
+    relay.hold();
+    new_group("Work", &shell, cx);
+    let id = group_id(&shell, "Work", cx);
+    drag(project_id("alpha"), group_header_id(&id), 0., &shell, cx);
+    shell.update_in(cx, |shell, window, cx| shell.remove_group(&id, window, cx));
+    settle(&shell, cx);
+    assert!(relay.holding(), "the first change is stuck in the relay");
+    relay.release();
+
+    kept_until(&shell, cx, "the daemon forgot the group", || {
+        kept(&user)["groups"].as_array().is_some_and(Vec::is_empty)
+    });
 }

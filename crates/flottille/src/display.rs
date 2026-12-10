@@ -5,9 +5,8 @@
 //! leaves this folder alone within its reach. A connection's browser uses it
 //! (`docs/extensions.md`), and so does a run of a project that lets its runs open windows
 //! (`docs/tools.md`). A connection's browser also gets a folder of its vault here, kept out of
-//! every run's reach as the rest of the runtime folder is: agent-browser's configuration and its
-//! daemon's socket, its login's token and the credential plugin's socket (`docs/extensions.md`,
-//! "Adapters").
+//! every run's reach as the rest of the runtime folder is: Playwright's configuration, its socket
+//! and its files, and a login's secrets pipe (`docs/extensions.md`, "Adapters").
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -65,11 +64,10 @@ pub fn clean(paths: &Paths) {
 }
 
 /// The folder `$XDG_RUNTIME_DIR/flottille/vault/<owner>` (mode 0700): where a connection's
-/// browser keeps what only it, its server and its login may reach: agent-browser's configuration
-/// and its daemon's socket, the login's token and the credential plugin's socket. Its browser is
-/// confined with it, held by its inode, and outlives the server, the login and the daemon itself:
-/// the folder is kept, never made again nor removed, so that the browser a daemon that died left
-/// is found by its socket and reaches its plugin (`connections::close_left_at_start`).
+/// browser keeps what only it, its server and its login may reach: Playwright's configuration,
+/// its socket and its files, and a login's secrets pipe. Its server is confined with it, held by
+/// its inode: the folder is kept while the daemon runs, never made again nor removed but with its
+/// connection.
 pub fn vault(paths: &Paths, owner: &str) -> Result<Folder, String> {
     let folder = paths.runtime.join("vault").join(named(owner)?);
     // A link planted at its place is refused, never followed.

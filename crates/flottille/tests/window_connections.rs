@@ -37,7 +37,7 @@ fn fake_mcp() -> PathBuf {
 }
 
 fn user() -> User {
-    let user = User::with_fake_agent().with_fake_agent_browser(&fake_mcp());
+    let user = User::with_fake_agent().with_fake_playwright(&fake_mcp());
     user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     user
@@ -72,14 +72,14 @@ fn write_script(user: &User, name: &str, script: &Value) {
 }
 
 /// The command of the fake server of the connection `name`: for `browser`, the fake run as
-/// `agent-browser`, the only program a browser connection's command may name.
+/// `playwright-mcp`, the only program a browser connection's command may name, with no option of
+/// its own (it finds its script by its connection's name).
 fn command_of(user: &User, name: &str) -> Vec<String> {
-    let program = match name {
-        "browser" => user.path("bin/agent-browser"),
-        _ => fake_mcp(),
-    };
+    if name == "browser" {
+        return vec!["playwright-mcp".into()];
+    }
     vec![
-        program.display().to_string(),
+        fake_mcp().display().to_string(),
         "--script".into(),
         script_file(user, name).display().to_string(),
         "--log".into(),
@@ -1102,7 +1102,7 @@ fn open_the_form_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, name: &st
 fn the_form_has_no_sites_field(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
+    playwright(&user, &["browser_click"], false);
     let (shell, cx) = window(&user, cx);
     open_the_form_of(&shell, cx, "browser");
     // The browser goes wherever the agent takes it: no host is added to a sign-in.
@@ -2291,20 +2291,20 @@ fn a_group_s_tick_under_a_search_leaves_hidden_rows_as_they_were(cx: &mut TestAp
 fn a_group_title_does_not_move_when_a_search_leaves_it_only_locked_rows(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    agent_browser(
+    playwright(
         &user,
         &[
-            "agent_browser_click",
-            "agent_browser_fill",
-            "agent_browser_auth_save",
-            "agent_browser_eval",
+            "browser_click",
+            "browser_type",
+            "browser_evaluate",
+            "browser_mouse_click_xy",
         ],
         true,
     );
     let (shell, cx) = window(&user, cx);
     open_the_review(&shell, cx, "browser", "connection-review-adapter");
     // The Off group holds a row with a box and the locked login.
-    choose(cx, "agent_browser_eval", "off");
+    choose(cx, "browser_mouse_click_xy", "off");
     let title = "connection-review-group-off-title";
     let left = |cx: &mut VisualTestContext| {
         cx.update(|window, _| f32::from(window.find(title).bounds().origin.x))
@@ -2312,13 +2312,13 @@ fn a_group_title_does_not_move_when_a_search_leaves_it_only_locked_rows(cx: &mut
     let before = left(cx);
 
     let field = search_field(&shell, cx);
-    type_in(&field, "auth_save", cx);
+    type_in(&field, "evaluate", cx);
     settle(cx);
     assert!(
-        rows_of(cx, "agent_browser_eval").is_empty(),
+        rows_of(cx, "browser_mouse_click_xy").is_empty(),
         "the search leaves the Off group the locked row only"
     );
-    assert!(!rows_of(cx, "agent_browser_auth_save").is_empty());
+    assert!(!rows_of(cx, "browser_evaluate").is_empty());
     assert_eq!(left(cx), before, "the title stays where it was");
 
     type_in(&field, "", cx);
@@ -2581,21 +2581,20 @@ fn the_review_dialog_keeps_a_readable_width(cx: &mut TestAppContext) {
     guard::assert_stays_inside(&shell, cx, "connection-review");
 }
 
-/// A connection `browser` to a server that says it is agent-browser 0.43.0 and serves `names`:
+/// A connection `browser` to a server that says it is Playwright MCP 0.0.86 and serves `names`:
 /// pinned on its first start, or, with `waiting`, added before its script is written, so that it
 /// waits for its first review.
-fn agent_browser(user: &User, names: &[&str], waiting: bool) {
+fn playwright(user: &User, names: &[&str], waiting: bool) {
     let tool = |name: &str| {
         json!({"name": name, "description": format!("{name} of the browser."),
             "inputSchema": {"type": "object", "properties": {}}})
     };
-    let script = json!({"server": {"name": "agent-browser", "version": "0.43.0"},
+    let script = json!({"server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
         "tools": names.iter().map(|name| tool(name)).collect::<Vec<_>>()});
     if !waiting {
         write_script(user, "browser", &script);
     }
-    let mut command = command_of(user, "browser");
-    command.push("mcp".into());
+    let command = command_of(user, "browser");
     user.call(
         "connection.add",
         json!({"name": "browser", "about": "A browser.", "command": command}),
@@ -2610,20 +2609,20 @@ fn agent_browser(user: &User, names: &[&str], waiting: bool) {
 fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    agent_browser(
+    playwright(
         &user,
         &[
-            "agent_browser_open",
-            "agent_browser_eval",
-            "agent_browser_auth_save",
-            "agent_browser_get_attr",
+            "browser_navigate",
+            "browser_mouse_click_xy",
+            "browser_evaluate",
+            "browser_hover",
         ],
         false,
     );
     // An action that reads the page, turned on: login stays offered beside it.
     user.call(
         "connection.accept",
-        json!({"name": "browser", "actions": {"agent_browser_get_attr": "judged"}}),
+        json!({"name": "browser", "actions": {"browser_hover": "judged"}}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -2632,7 +2631,7 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
     // That it applies: said above the bar, before Accept, and login is refused for no action.
     let said = label(cx, "connection-review-adapter").unwrap();
     assert!(
-        said.contains("Flottille's adapter for agent-browser 0.43.x applies"),
+        said.contains("Flottille's adapter for Playwright @playwright/mcp 0.0.86 applies"),
         "{said}"
     );
     assert!(!said.contains("login is refused while"), "{said}");
@@ -2657,15 +2656,16 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
 
     // Its own logins cannot be turned on: the pill is disabled, and the unfolded row says why.
     click(cx, "connection-review-unchanged");
-    let locked = row_of(cx, "agent_browser_auth_save");
-    assert_eq!(pill(cx, "agent_browser_auth_save").as_deref(), Some("Off"));
+    let locked = row_of(cx, "browser_evaluate");
+    assert_eq!(pill(cx, "browser_evaluate").as_deref(), Some("Off"));
     assert!(
         !present(cx, &format!("{locked}-locked")),
         "the reason waits for the row to unfold"
     );
     click(cx, &format!("{locked}-row"));
     let why = label(cx, &format!("{locked}-locked")).unwrap();
-    assert!(why.contains("vault"), "{why}");
+    assert!(why.contains("eval"), "{why}");
+    assert!(why.contains("runs a script"), "{why}");
     assert!(
         !present(cx, &format!("{locked}-choose-passes")),
         "no choice turns it on"
@@ -2683,7 +2683,7 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
     click(cx, &format!("{locked}-row"));
     assert!(!present(cx, &format!("{locked}-locked")));
     // Eval is off at its first pin, and the user's to turn on: its row has all four choices.
-    let eval = row_of(cx, "agent_browser_eval");
+    let eval = row_of(cx, "browser_mouse_click_xy");
     click(cx, &format!("{eval}-row"));
     assert!(present(cx, &format!("{eval}-choose-passes")));
     assert!(!present(cx, &format!("{eval}-locked")));
@@ -2694,13 +2694,13 @@ fn the_review_says_an_adapter_applies_and_why_an_action_stays_off(cx: &mut TestA
 fn a_locked_action_is_not_set_by_the_bulk_bar(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    agent_browser(
+    playwright(
         &user,
         &[
-            "agent_browser_click",
-            "agent_browser_fill",
-            "agent_browser_auth_save",
-            "agent_browser_eval",
+            "browser_click",
+            "browser_type",
+            "browser_evaluate",
+            "browser_mouse_click_xy",
         ],
         true,
     );
@@ -2708,15 +2708,11 @@ fn a_locked_action_is_not_set_by_the_bulk_bar(cx: &mut TestAppContext) {
     open_the_review(&shell, cx, "browser", "connection-review-adapter");
 
     // Every row that has a box is ticked: the locked one has none.
-    for name in [
-        "agent_browser_click",
-        "agent_browser_fill",
-        "agent_browser_eval",
-    ] {
+    for name in ["browser_click", "browser_type", "browser_mouse_click_xy"] {
         let row = row_of(cx, name);
         click(cx, &format!("{row}-pick"));
     }
-    let locked = row_of(cx, "agent_browser_auth_save");
+    let locked = row_of(cx, "browser_evaluate");
     assert!(!present(cx, &format!("{locked}-pick")));
     assert_eq!(
         label(cx, "connection-review-bulk-count").as_deref(),
@@ -2724,15 +2720,11 @@ fn a_locked_action_is_not_set_by_the_bulk_bar(cx: &mut TestAppContext) {
         "the locked one is not counted"
     );
     click(cx, "connection-review-bulk-passes");
-    for name in [
-        "agent_browser_click",
-        "agent_browser_fill",
-        "agent_browser_eval",
-    ] {
+    for name in ["browser_click", "browser_type", "browser_mouse_click_xy"] {
         assert_eq!(group_of(cx, name), Some("passes"), "{name}");
     }
     assert_eq!(
-        group_of(cx, "agent_browser_auth_save"),
+        group_of(cx, "browser_evaluate"),
         Some("off"),
         "the locked one stays off"
     );
@@ -2742,10 +2734,10 @@ fn a_locked_action_is_not_set_by_the_bulk_bar(cx: &mut TestAppContext) {
         !visible(cx, "connection-review")
     });
     for (name, setting) in [
-        ("agent_browser_click", "passes"),
-        ("agent_browser_fill", "passes"),
-        ("agent_browser_eval", "passes"),
-        ("agent_browser_auth_save", "off"),
+        ("browser_click", "passes"),
+        ("browser_type", "passes"),
+        ("browser_mouse_click_xy", "passes"),
+        ("browser_evaluate", "off"),
     ] {
         assert_eq!(pinned(&user, "browser", name), setting, "{name}");
     }
@@ -3186,7 +3178,7 @@ fn the_window_opens_only_an_https_or_a_local_http_address_to_sign_in(cx: &mut Te
 fn the_connection_form_has_no_show_the_browser_toggle(cx: &mut TestAppContext) {
     let user = user();
     turn_on(&user);
-    agent_browser(&user, &["agent_browser_click"], false);
+    playwright(&user, &["browser_click"], false);
     let (shell, cx) = window(&user, cx);
     open_the_form_of(&shell, cx, "browser");
     settle(cx);
@@ -3873,7 +3865,7 @@ fn the_connection_form_opens_in_its_resting_state(cx: &mut TestAppContext) {
         json!({"name": "browser-token", "secret": SECRET, "description": "The browser's token"}),
     )
     .unwrap();
-    agent_browser(&user, &["agent_browser_click"], false);
+    playwright(&user, &["browser_click"], false);
     let token = json!({"vault": "browser-token"});
     user.call(
         "connection.edit",
@@ -4363,4 +4355,33 @@ fn a_connection_s_client_id_is_set_in_its_dialog(cx: &mut TestAppContext) {
         connection(&user, "remote").unwrap()["client_id"],
         Value::Null
     );
+}
+
+/// What `update.show` says of the holds on this machine's update.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    assert_eq!(update_holds(&user), 0, "nothing is being filled");
+
+    click(cx, "new-connection");
+    until(&shell, cx, "the form opens", |cx| {
+        visible(cx, "connection-modal")
+    });
+
+    // An update installed once idle would lose what the user is typing: the window holds it.
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    click(cx, "connection-modal-cancel");
+    until(&shell, cx, "the form closes", |cx| {
+        !visible(cx, "connection-modal")
+    });
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }

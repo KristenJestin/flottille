@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1881,6 +1881,8 @@ fn install_sh_takes_the_most_recent_build_and_an_exact_version() {
     let programs = tempfile::tempdir().unwrap();
     three_channels(&releases, programs.path());
     betas(&releases, programs.path(), &STRAY);
+    // The stable is below these betas: the channel takes the highest of the two, by version.
+    stable_at(&releases, programs.path(), "0.1.0");
 
     // The latest published of the beta channel, not the highest version.
     let home = tempfile::tempdir().unwrap();
@@ -1964,6 +1966,167 @@ fn the_beta_channel_never_takes_a_next_or_rc_release() {
     assert_eq!(
         String::from_utf8_lossy(&said.stdout).trim(),
         "flottille 0.4.0-beta.3 (test, 000000000000)"
+    );
+}
+
+/// `flottille update --channel beta` through a fresh binary, which says the version it is then.
+fn updated_to_beta(user: &User, args: &[&str]) -> (Output, String) {
+    let binary = installed();
+    let output = user.command_through(&binary, args).output().unwrap();
+    let said = Command::new(&binary).arg("--version").output().unwrap();
+    (
+        output,
+        String::from_utf8_lossy(&said.stdout).trim().to_owned(),
+    )
+}
+
+#[test]
+fn the_beta_channel_takes_a_stable_newer_than_its_latest_beta() {
+    // v0.4.4 came out after the last beta of that version: a beta machine is not left behind.
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(
+        &releases,
+        programs.path(),
+        &[("0.4.4-beta.36", "2026-11-04T09:00:00Z")],
+    );
+    stable_at(&releases, programs.path(), "0.4.4");
+
+    let home = tempfile::tempdir().unwrap();
+    let output = install(home.path(), &releases, &["--channel", "beta"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        installed_version(home.path()),
+        "flottille 0.4.4 (test, 000000000000)"
+    );
+
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let (output, version) = updated_to_beta(&user, &["update", "--channel", "beta"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(version, "flottille 0.4.4 (test, 000000000000)");
+}
+
+#[test]
+fn the_beta_channel_takes_a_beta_newer_than_the_latest_stable() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(
+        &releases,
+        programs.path(),
+        &[
+            ("0.4.5-beta.1", "2026-11-04T10:00:00Z"),
+            ("0.4.4-beta.36", "2026-11-04T09:00:00Z"),
+        ],
+    );
+    stable_at(&releases, programs.path(), "0.4.4");
+
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let (output, version) = updated_to_beta(&user, &["update", "--channel", "beta"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(version, "flottille 0.4.5-beta.1 (test, 000000000000)");
+}
+
+#[test]
+fn a_beta_machine_that_took_a_stable_stays_on_the_beta_channel() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(
+        &releases,
+        programs.path(),
+        &[("0.4.4-beta.36", "2026-11-04T09:00:00Z")],
+    );
+    stable_at(&releases, programs.path(), "0.4.4");
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let (output, version) = updated_to_beta(&user, &["update", "--channel", "beta"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(version, "flottille 0.4.4 (test, 000000000000)");
+
+    // The channel is the user's choice: the stable was only what it gave.
+    let kept = user.path("state/flottille/update-channel.json");
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+    assert_eq!(kept["channel"], "beta");
+
+    // And a later beta above the stable is taken by a plain update, with no new choice.
+    betas(
+        &releases,
+        programs.path(),
+        &[
+            ("0.4.5-beta.1", "2026-11-04T11:00:00Z"),
+            ("0.4.4-beta.36", "2026-11-04T09:00:00Z"),
+        ],
+    );
+    let (output, version) = updated_to_beta(&user, &["update"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Following the channel last chosen: beta"),
+        "{output:?}"
+    );
+    assert_eq!(version, "flottille 0.4.5-beta.1 (test, 000000000000)");
+}
+
+#[test]
+fn a_stable_below_the_running_version_is_never_offered() {
+    // This build is 0.1.0: the stable and the beta are both below it, the stable the higher.
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(
+        &releases,
+        programs.path(),
+        &[("0.0.4-beta.2", "2026-11-04T09:00:00Z")],
+    );
+    stable_at(&releases, programs.path(), "0.0.5");
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let output = user
+        .command_through(&binary, &["update", "--channel", "beta"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("0.0.5 is the latest of beta"), "{said}");
+    assert!(said.contains("--force"), "{said}");
+    assert_eq!(sha256(&binary), before);
+}
+
+#[test]
+fn install_sh_beta_takes_a_newer_stable() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(
+        &releases,
+        programs.path(),
+        &[
+            ("0.4.4-beta.36", "2026-11-04T09:00:00Z"),
+            ("0.4.4-beta.35", "2026-11-04T08:00:00Z"),
+        ],
+    );
+    stable_at(&releases, programs.path(), "0.4.4");
+    let home = tempfile::tempdir().unwrap();
+
+    let output = install(home.path(), &releases, &["--channel", "beta"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        installed_version(home.path()),
+        "flottille 0.4.4 (test, 000000000000)"
+    );
+
+    // A beta above the stable is the beta's, and a stable below the latest beta is not taken.
+    betas(
+        &releases,
+        programs.path(),
+        &[("0.4.5-beta.1", "2026-11-04T11:00:00Z")],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let output = install(home.path(), &releases, &["--channel", "beta"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        installed_version(home.path()),
+        "flottille 0.4.5-beta.1 (test, 000000000000)"
     );
 }
 
@@ -2219,6 +2382,57 @@ fn install_sh_refuses_while_a_daemon_runs_and_says_to_stop_it_first() {
         .output()
         .unwrap();
     assert!(output.status.success(), "once stopped: {output:?}");
+}
+
+/// #1582: the daemon started while the archive downloads (an open window reconnects at once after
+/// `daemon stop`): `install.sh` renames nothing over the binary it runs from.
+#[test]
+fn install_sh_installs_nothing_over_a_daemon_started_during_its_download() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    three_channels(&releases, programs.path());
+    let user = User::new();
+    let installed = user.path("home/.local/bin/flottille");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::write(&installed, "the build installed before").unwrap();
+    let archive = "/download/v0.4.0/flottille-0.4.0-x86_64-linux.tar.gz";
+    let hold = releases.hold(archive);
+    let install = Command::new("sh")
+        .arg(tool("install.sh"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", user.path("home"))
+        .env("XDG_RUNTIME_DIR", user.path("runtime"))
+        .env("FLOTTILLE_RELEASES", releases.api())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !releases.asked.lock().unwrap().iter().any(|p| p == archive) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing was downloaded"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    user.status();
+    hold.release();
+    let output = install.wait_with_output().unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("nothing was installed"), "{output:?}");
+    assert!(said.contains("`flottille daemon stop`"), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&installed).unwrap(),
+        "the build installed before"
+    );
+    let left: Vec<String> = std::fs::read_dir(installed.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["flottille"]);
 }
 
 #[test]
@@ -3847,8 +4061,13 @@ fn update_remembers_the_channel_last_chosen() {
     // Nothing chosen: the channel of the build, and a local build takes stable.
     assert_eq!(plain_update_reads(), ["/repos/o/r/releases/latest"]);
 
+    // The beta channel reads the betas, and the latest stable beside them (the highest is taken).
+    let beta_reads = [
+        "/repos/o/r/releases?per_page=100",
+        "/repos/o/r/releases/latest",
+    ];
     choose(&["update", "--channel", "beta"]);
-    assert_eq!(plain_update_reads(), ["/repos/o/r/releases?per_page=100"]);
+    assert_eq!(plain_update_reads(), beta_reads);
 
     choose(&[
         "update",
@@ -5089,11 +5308,10 @@ fn the_rust_suite_always_runs_off_a_pull_request() {
 
 #[test]
 fn the_real_browsers_job_runs_for_the_files_of_its_sandbox_and_on_every_push() {
-    // The tests that drive the real agent-browser (#1395) are in a job of their own, which a pull
+    // The tests that drive the real Playwright MCP (#1395, #1718) are in a job of their own, which a pull
     // request runs when it changes what they exercise.
     for paths in [
-        &["crates/flottille/src/extensions/connections/network.rs"][..],
-        &["crates/flottille/src/extensions/connections/adapters.rs"],
+        &["crates/flottille/src/extensions/connections/adapters.rs"][..],
         &["crates/flottille/src/landlock.rs"],
         &["crates/flottille/src/mounts.rs"],
         &["crates/flottille/src/browsers.rs"],
@@ -5145,10 +5363,14 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
     assert!(job.contains("FLOTTILLE_REAL_BROWSER: required"), "{job}");
     let workflow = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
     assert_eq!(workflow.matches("FLOTTILLE_REAL_BROWSER: ").count(), 1);
-    for installed in ["passt", "weston", "FLOTTILLE_TEST_AGENT_BROWSER"] {
+    for installed in [
+        "weston",
+        "FLOTTILLE_TEST_PLAYWRIGHT",
+        "playwright install chromium",
+    ] {
         assert!(job.contains(installed), "{installed}: {job}");
     }
-    // The version the adapter is checked on (`range: "0.43.x"`), no other.
+    // The version the adapter is checked on (`range: "@playwright/mcp 0.0.86"`), no other.
     let adapters = std::fs::read_to_string(tool(
         "crates/flottille/src/extensions/connections/adapters.rs",
     ))
@@ -5156,12 +5378,10 @@ fn the_real_browsers_job_installs_what_its_tests_drive_and_fails_on_a_skip() {
     let range = adapters
         .lines()
         .find_map(|l| l.trim().strip_prefix("range: \""))
-        .and_then(|l| l.strip_suffix("x\","))
+        .and_then(|l| l.strip_suffix("\","))
         .expect("the adapter's range");
-    assert!(
-        job.contains(&format!("agent-browser@{range}0")),
-        "agent-browser@{range}0: {job}"
-    );
+    let pinned = range.replace(' ', "@");
+    assert!(job.contains(&pinned), "{pinned}: {job}");
     // The tests of `connections::` in `group_remote`, none filtered out.
     assert!(job.contains("connections::"), "{job}");
     assert!(job.contains("--test group_remote"), "{job}");
@@ -5289,7 +5509,7 @@ fn a_pull_request_runs_the_test_binaries_whose_files_it_changes() {
             &[],
             ""
         ),
-        "--test alerts --test families --test release"
+        "-p flottille -p flottille-core --lib --test alerts --test families --test release"
     );
 }
 
@@ -5605,7 +5825,7 @@ fn a_name_that_is_not_a_binary_name_is_never_passed_on() {
 }
 
 #[test]
-fn the_unit_tests_of_a_small_crate_run_when_no_binary_is_selected() {
+fn the_unit_tests_of_a_crate_run_when_its_src_changes() {
     let base = [
         "crates/flottille-core/src/lib.rs",
         "crates/flottille-protocol/src/lib.rs",
@@ -5628,15 +5848,31 @@ fn the_unit_tests_of_a_small_crate_run_when_no_binary_is_selected() {
     );
 }
 
+/// #991 changed the window's `conversation.rs` and broke one of its unit tests: its pull request
+/// was green, dev went red (#1678).
 #[test]
-fn the_unit_tests_do_not_run_beside_a_binary_nor_for_a_big_crate_nor_for_a_crate_with_no_library() {
-    let base = [
+fn a_change_to_the_window_source_selects_its_unit_tests() {
+    let base = ["crates/flottille-window/src/lib.rs"];
+    assert_eq!(
+        selected_tests(
+            &base,
+            &["crates/flottille-window/src/conversation.rs"],
+            &[],
+            ""
+        ),
+        "-p flottille-window --lib"
+    );
+}
+
+#[test]
+fn the_unit_tests_run_beside_the_selected_binaries() {
+    let mut base = grouped_crate();
+    base.extend([
         "crates/flottille-core/src/lib.rs",
-        "crates/flottille/src/lib.rs",
         "crates/flottille-window/src/lib.rs",
-        "crates/flottille-fake-gh/src/main.rs",
-    ];
-    // A binary is selected (by a file, or by the description): the crates' unit tests are not.
+        "crates/flottille-protocol/tests/words.rs",
+    ]);
+    // Each binary's crate is named, so that `--lib` builds the changed crates' libraries only.
     assert_eq!(
         selected_tests(
             &base,
@@ -5647,22 +5883,45 @@ fn the_unit_tests_do_not_run_beside_a_binary_nor_for_a_big_crate_nor_for_a_crate
             &[],
             ""
         ),
-        "--test families"
+        "-p flottille-core --lib --test families"
     );
+    // A grouped file is filtered: the unit tests are in the filter too.
+    assert_eq!(
+        selected_tests(
+            &base,
+            &[
+                "crates/flottille-window/src/conversation.rs",
+                "crates/flottille/tests/window_conversation.rs"
+            ],
+            &[],
+            ""
+        ),
+        "-p flottille -p flottille-window --lib --test group_window_session -E \
+binary(=group_window_session)&(test(/^window_conversation::/))|package(=flottille-window)&kind(lib)"
+    );
+    // The description's binaries: their crates are found by their files.
     assert_eq!(
         selected_tests(
             &base,
             &["crates/flottille-core/src/lib.rs"],
             &[],
-            "Tests: release"
+            "Tests: group_agents words"
         ),
-        "--test release"
+        "-p flottille -p flottille-core -p flottille-protocol --lib --test group_agents --test words"
     );
-    // flottille and the window are too big to build for their unit tests alone; a fake has no
-    // library.
+}
+
+#[test]
+fn the_unit_tests_do_not_run_for_flottille_nor_for_a_crate_with_no_library() {
+    let base = [
+        "crates/flottille/src/main.rs",
+        "crates/flottille-fake-gh/src/main.rs",
+    ];
+    // flottille is a binary, whose unit tests the guards run on every pull request; a fake has
+    // no library.
     for path in [
+        "crates/flottille/src/main.rs",
         "crates/flottille/src/lib.rs",
-        "crates/flottille-window/src/lib.rs",
         "crates/flottille-fake-gh/src/main.rs",
     ] {
         assert_eq!(selected_tests(&base, &[path], &[], ""), "", "{path}");

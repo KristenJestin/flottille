@@ -102,9 +102,46 @@ pub struct SessionView {
     pub last: u64,
     /// When it was made, in milliseconds since the Unix epoch: what orders the list.
     pub created: u64,
-    /// The session of the agent that leads it, on the same machine (the root of that agent's
-    /// tree); empty for a session no agent leads.
+    /// The session of the agent that leads it (the root of that agent's tree), on `pilot_machine`;
+    /// empty for a session that stands alone in the list: the user's own, one handed to the user,
+    /// and one whose launcher is no session the phone lists (yet). A session with a pilot is
+    /// never a row of its own, in any project or group: it shows under that pilot's row, which
+    /// is what the window's `Snapshot::launched` decides, and the only place that is decided.
     pub pilot: String,
+    /// The machine `pilot` is listed on: this session's own, or another when an agent of another
+    /// machine launched it; empty with no pilot.
+    pub pilot_machine: String,
+    /// What it is about, as its machine derives it (`docs/design.md` §10, "What a session is
+    /// about"); none while it never held anything: its row then says its title.
+    pub subject: Option<SubjectView>,
+    /// Whether the user named it: their title keeps the row's first line, the key goes to the
+    /// second.
+    pub renamed: bool,
+    /// At rest, it waits on someone else (`blocked`, as its machine derives it, `docs/design.md`
+    /// §10, "Blocked by others"); none otherwise.
+    pub blocked: Option<BlockedView>,
+}
+
+/// Whom a session blocked by someone else waits on, what for and since when.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BlockedView {
+    /// The people, by the names the forge or the tracker gives them.
+    pub by: Vec<String>,
+    /// What for, in words: `review of #12`, `ticket SHOP-12`.
+    pub why: String,
+    /// Since when, in milliseconds since the Unix epoch.
+    pub since: u64,
+}
+
+/// What a session is about, as its row says it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SubjectView {
+    /// `ticket`, `pull_request` or `free`.
+    pub kind: String,
+    /// `SHOP-60`, `#12`; empty when free.
+    pub key: String,
+    /// The words of the row's first line, the window's.
+    pub line: String,
 }
 
 /// The conversation of the session the app follows (`Core::follow`): its latest page of events,
@@ -207,11 +244,25 @@ pub struct RequestView {
     /// one that waited before the link, the daemon's time of it, else the link's.
     pub at: u64,
     /// The session whose tree asked: the root of `agent`, `agent` itself when it is a session or
-    /// an agent the phone does not know.
+    /// an agent the phone does not know; empty for a caller of another machine that no machine
+    /// of the phone lists, which has no page to open.
     pub session: String,
     /// The child that asked, by its title (`agent <id>` without one); empty when the session
     /// asked itself.
     pub child: String,
+    /// The machine `session` lives on: the one the request waits on, except for a caller of
+    /// another machine stood in for there, whose session the phone lists on its own machine.
+    pub session_machine: String,
+    /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
+    /// the daemon's sentence, never the call's JSON.
+    pub arguments: Vec<ArgumentView>,
+}
+
+/// One argument of a held call, laid out: its name and its value as text, line breaks kept.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ArgumentView {
+    pub name: String,
+    pub value: String,
 }
 
 /// A question of an agent's that waits for the user's answer.
@@ -321,11 +372,19 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
+    arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
+}
+
+/// What a session says of the launch it came from.
+struct Launch {
+    machine: String,
+    agent: String,
+    session: Option<String>,
 }
 
 struct Session {
@@ -334,8 +393,54 @@ struct Session {
     state: String,
     last: u64,
     created: u64,
-    /// The agent that leads it (`led_by`), of the same machine.
+    /// The agent that leads it (`led_by`): of the same machine, or the stand-in of one of
+    /// another (`<agent>@<machine's key>`).
     led_by: Option<String>,
+    /// The launch of a session launched from another machine (`launched_from`): the machine, the
+    /// agent that launched it and that agent's session there.
+    launched_from: Option<Launch>,
+    subject: Option<SubjectView>,
+    /// The user named it (`titled_by`).
+    renamed: bool,
+    blocked: Option<BlockedView>,
+}
+
+/// A session's `launched_from`: none for a session no agent of another machine launched.
+fn launch_of(from: &Value) -> Option<Launch> {
+    Some(Launch {
+        machine: from["machine"].as_str()?.to_owned(),
+        agent: text(&from["agent"]),
+        session: from["session"].as_str().map(str::to_owned),
+    })
+}
+
+/// A line's `subject` as the daemon gives it; none while it is `null`.
+fn subject_view(subject: &Value) -> Option<SubjectView> {
+    let kind = subject["kind"].as_str()?;
+    let key = subject["key"].as_str();
+    Some(SubjectView {
+        kind: kind.to_owned(),
+        key: key
+            .filter(|_| kind != "free")
+            .unwrap_or_default()
+            .to_owned(),
+        line: words::subject_line(kind, subject["title"].as_str(), key),
+    })
+}
+
+/// A line's `blocked` as the daemon gives it; none while it is `null` or names no one.
+fn blocked_view(blocked: &Value) -> Option<BlockedView> {
+    let by: Vec<String> = blocked["by"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    (!by.is_empty()).then(|| BlockedView {
+        by,
+        why: text(&blocked["why"]),
+        since: blocked["since"].as_u64().unwrap_or_default(),
+    })
 }
 
 /// The tunnels that ended kept in `tunnels_ended`, the newest.
@@ -549,6 +654,10 @@ impl View {
                     last,
                     created: agent["created_at"].as_u64().unwrap_or(last),
                     led_by: agent["led_by"].as_str().map(str::to_owned),
+                    launched_from: launch_of(&agent["launched_from"]),
+                    subject: subject_view(&agent["subject"]),
+                    renamed: agent["titled_by"] == "user",
+                    blocked: blocked_view(&agent["blocked"]),
                 },
             );
         }
@@ -709,8 +818,25 @@ impl View {
                         last: at,
                         created: at,
                         led_by: data["led_by"].as_str().map(str::to_owned),
+                        launched_from: None,
+                        subject: None,
+                        renamed: false,
+                        blocked: None,
                     },
                 );
+            }
+            // Only an update that says the subject changes it: others say other things.
+            "agent.updated" => {
+                if let Some(subject) = data.get("subject")
+                    && let Some(session) = self.sessions.get_mut(&key)
+                {
+                    session.subject = subject_view(subject);
+                }
+            }
+            "agent.blocked" => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.blocked = blocked_view(&data["blocked"]);
+                }
             }
             "agent.detached" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
@@ -720,6 +846,8 @@ impl View {
             "agent.titled" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
                     session.title = text(&data["title"]);
+                    // The store keeps a title of the user's over the agent's: none follows it.
+                    session.renamed = data["by"] == "user";
                 }
                 if let Some((_, title)) = self.children.get_mut(&key) {
                     *title = text(&data["title"]);
@@ -757,7 +885,10 @@ impl View {
         }
         let state = match name {
             "agent.started" | "agent.prompted" => Some("working"),
-            "agent.turn_ended" | "agent.released" => Some("idle"),
+            // `stopped` says the process of a session that ended is gone: still ended, never at
+            // rest (the list the window reads says `ended`, and so does the phone's).
+            "agent.released" if data["reason"] == "stopped" => None,
+            "agent.turn_ended" | "agent.released" | "agent.resumed" => Some("idle"),
             "agent.ended" | "agent.failed" => Some("ended"),
             _ => None,
         };
@@ -829,6 +960,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
+                arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
                     Some(kind) if !kind.is_empty() => kind.to_owned(),
@@ -858,6 +990,15 @@ impl View {
     /// How a request's card names an agent, as the window does: the followed session is the
     /// conversation, a child of its tree is its title, any other `agent <id>`.
     fn said_name(&self, machine: &str, id: &str) -> String {
+        // A caller of another machine is stood in for here by `<caller>@<its machine's key>`: its
+        // session's title when the phone lists it, never the id.
+        if let Some((caller, _)) = id.split_once('@') {
+            let title = self
+                .lives(caller)
+                .map(|(of, id)| self.title_of(&of, &id))
+                .filter(|title| !title.trim().is_empty());
+            return title.unwrap_or_else(|| "a session".to_owned());
+        }
         match &self.followed {
             Some(followed) if followed.machine == machine => {
                 if followed.agent == id {
@@ -872,6 +1013,26 @@ impl View {
             _ => {}
         }
         format!("agent {id}")
+    }
+
+    /// Where the agent `id` is listed, a session or a child, on any machine: the one a caller of
+    /// another machine is, which its stand-in names by `id` alone.
+    fn lives(&self, id: &str) -> Option<(String, String)> {
+        self.sessions
+            .keys()
+            .chain(self.children.keys())
+            .find(|(_, of)| of == id)
+            .cloned()
+    }
+
+    /// The title the phone lists for the session or child `id` of `machine`; empty when none.
+    fn title_of(&self, machine: &str, id: &str) -> String {
+        let key = (machine.to_owned(), id.to_owned());
+        match (self.sessions.get(&key), self.children.get(&key)) {
+            (Some(session), _) => session.title.clone(),
+            (None, Some((_, title))) => title.clone(),
+            (None, None) => String::new(),
+        }
     }
 
     /// The request as the app draws it.
@@ -892,6 +1053,16 @@ impl View {
             .iter()
             .map(|(by, _)| self.said_name(machine, by))
             .collect();
+        // The agent that asked, and the machine it is listed on: a stand-in's caller is a session
+        // or a child of another machine; one the phone does not list stays where it waits.
+        let (lives_on, caller) = match held.agent.split_once('@') {
+            Some((caller, _)) => self
+                .lives(caller)
+                .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
+            None => (machine.to_owned(), held.agent.clone()),
+        };
+        // A stand-in's id is no session: its card opens nothing, its answers are on the card.
+        let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
             machine: machine.to_owned(),
             number: held.number,
@@ -917,12 +1088,17 @@ impl View {
             ),
             why,
             at: held.at,
-            session: self.session_of(machine, &held.agent),
-            child: match self.children.get(&(machine.to_owned(), held.agent.clone())) {
+            session: match unresolved {
+                true => String::new(),
+                false => self.session_of(&lives_on, &caller),
+            },
+            child: match self.children.get(&(lives_on.clone(), caller.clone())) {
                 Some((_, title)) if !title.trim().is_empty() => title.clone(),
-                Some(_) => format!("agent {}", held.agent),
+                Some(_) => format!("agent {caller}"),
                 None => String::new(),
             },
+            session_machine: lives_on,
+            arguments: held.arguments.clone(),
         }
     }
 
@@ -939,10 +1115,74 @@ impl View {
         id
     }
 
+    /// The session that leads `session` of `machine`, and the machine it is listed on: the root
+    /// of its leader's tree, when that is a session the phone lists, in any project and in any
+    /// state (a launched session is under its launcher's row wherever that is, as the window's
+    /// `Snapshot::launched` has it). A leader of another machine is stood in for there by
+    /// `<agent>@<its machine's key>`: the session the launch names (`launched_from`) leads it,
+    /// else the root of the agent's tree, found by the agent's id alone, as a request's caller
+    /// is. None for a session no agent leads (the user's own, one handed to the user), and for
+    /// one whose leader the phone does not list: it keeps its own row until it does.
+    fn pilot_of(&self, machine: &str, session: &Session) -> Option<(String, String)> {
+        let lead = session.led_by.as_deref()?;
+        let key = match lead.split_once('@') {
+            None => (machine.to_owned(), self.root_of(machine, lead)),
+            Some((caller, _)) => match &session.launched_from {
+                Some(Launch {
+                    machine: from,
+                    agent,
+                    session: Some(root),
+                }) if agent == caller => (from.clone(), root.clone()),
+                from => {
+                    let named = from
+                        .as_ref()
+                        .map(|from| (from.machine.clone(), caller.to_owned()))
+                        .filter(|key| {
+                            self.sessions.contains_key(key) || self.children.contains_key(key)
+                        });
+                    let (of, caller) = named.or_else(|| self.lives(caller))?;
+                    (of.clone(), self.root_of(&of, &caller))
+                }
+            },
+        };
+        self.sessions.contains_key(&key).then_some(key)
+    }
+
+    /// The pilot of each session that has one: a launcher's row is wherever it is, and a loop of
+    /// launchers (bad data) drops the edge that closes it, so one of them keeps its row, as the
+    /// window does (`drop_pilot_loops`).
+    fn pilots(&self) -> BTreeMap<(String, String), (String, String)> {
+        let mut kept: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
+        for (key, session) in &self.sessions {
+            let Some(pilot) = self.pilot_of(&key.0, session) else {
+                continue;
+            };
+            // `kept` has no loop, so the walk ends.
+            let mut at = &pilot;
+            let closes = loop {
+                if at == key {
+                    break true;
+                }
+                match kept.get(at) {
+                    Some(next) => at = next,
+                    None => break false,
+                }
+            };
+            if !closes {
+                kept.insert(key.clone(), pilot);
+            }
+        }
+        kept
+    }
+
     /// The state the app draws.
     pub(crate) fn state(&self) -> ViewState {
         let mut projects: BTreeMap<&str, Vec<SessionView>> = BTreeMap::new();
+        let mut pilots = self.pilots();
         for ((machine, agent), session) in &self.sessions {
+            let (pilot_machine, pilot) = pilots
+                .remove(&(machine.clone(), agent.clone()))
+                .unwrap_or_default();
             projects
                 .entry(&session.project)
                 .or_default()
@@ -953,11 +1193,11 @@ impl View {
                     state: session.state.clone(),
                     last: session.last,
                     created: session.created,
-                    pilot: session
-                        .led_by
-                        .as_deref()
-                        .map(|lead| self.root_of(machine, lead))
-                        .unwrap_or_default(),
+                    pilot,
+                    pilot_machine,
+                    subject: session.subject.clone(),
+                    renamed: session.renamed,
+                    blocked: session.blocked.clone(),
                 });
         }
         let projects = projects
@@ -1278,6 +1518,72 @@ fn call_line(tool: &str, call: &Value) -> String {
     }
 }
 
+/// A call laid out by its arguments, as text: a command is its line, a connection's call its
+/// server, its action and the arguments of the action, any other tool the arguments it was given.
+fn arguments_of(tool: &str, call: &Value) -> Vec<ArgumentView> {
+    let argument = |name: &str, value: String| ArgumentView {
+        name: name.to_owned(),
+        value,
+    };
+    match (tool, call["line"].as_str()) {
+        ("run", Some(line)) => vec![argument("command", line.to_owned())],
+        (tool, _) if tool.starts_with(CONNECTION) => {
+            let mut laid = vec![
+                argument("connection", tool[CONNECTION.len()..].to_owned()),
+                argument("action", call["action"].as_str().unwrap_or("?").to_owned()),
+            ];
+            laid.extend(members(&call["arguments"]));
+            laid
+        }
+        _ => members(call),
+    }
+}
+
+/// The members of an object, each as text; any other value is one argument of its own.
+fn members(value: &Value) -> Vec<ArgumentView> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter_map(|(name, value)| {
+                plain(value).map(|value| ArgumentView {
+                    name: name.clone(),
+                    value,
+                })
+            })
+            .collect(),
+        other => plain(other)
+            .map(|value| ArgumentView {
+                name: "arguments".to_owned(),
+                value,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// A value as the text a person reads: a string as it is, a list one item to a line, an object
+/// one `name: value` to a line; nothing for `null`.
+fn plain(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(plain)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Value::Object(map) => Some(
+            map.iter()
+                .filter_map(|(name, value)| plain(value).map(|value| format!("{name}: {value}")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        other => Some(other.to_string()),
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1532,6 +1838,337 @@ mod tests {
         assert_eq!(pilots(&view)[2], pair("l2", ""));
     }
 
+    /// The sessions of the phone as `(machine, agent, pilot machine, pilot)`, every project.
+    fn placed(view: &View) -> Vec<(String, String, String, String)> {
+        let mut rows: Vec<_> = view
+            .state()
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .map(|s| {
+                (
+                    s.machine.clone(),
+                    s.agent.clone(),
+                    s.pilot_machine.clone(),
+                    s.pilot.clone(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn row(
+        machine: &str,
+        agent: &str,
+        pilot_machine: &str,
+        pilot: &str,
+    ) -> (String, String, String, String) {
+        (
+            machine.into(),
+            agent.into(),
+            pilot_machine.into(),
+            pilot.into(),
+        )
+    }
+
+    /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there
+    /// (the stand-in of `r1` is `r1@aa11`), with the user's own and a handed one.
+    fn two_runners() -> View {
+        let mut view = View::default();
+        let none = serde_json::json!({"requests": []});
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "r1", "parent": null, "depth": 0, "title": "Lead", "project": "atlas",
+                    "created_at": 10, "state": "idle"},
+                {"id": "c1", "parent": "r1", "depth": 1, "title": "Plan", "project": "atlas"},
+                {"id": "own", "parent": null, "depth": 0, "title": "Mine", "project": "atlas",
+                    "created_at": 11, "state": "idle"},
+            ]}),
+            &none,
+        );
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [
+                {"id": "s1", "parent": null, "depth": 0, "title": "Export", "project": "atlas",
+                    "created_at": 20, "state": "working", "led_by": "r1@aa11",
+                    "launched_from": {"machine": "laptop", "agent": "r1", "kind": "led",
+                        "session": "r1"}},
+                // Led by the lead's child: its row sits under that tree's root.
+                {"id": "s2", "parent": null, "depth": 0, "title": "Invoice", "project": "atlas",
+                    "created_at": 21, "state": "idle", "led_by": "c1@aa11",
+                    "launched_from": {"machine": "laptop", "agent": "c1", "kind": "led",
+                        "session": "r1"}},
+                // Handed to the user: theirs, whatever launched it.
+                {"id": "h1", "parent": null, "depth": 0, "title": "Handed", "project": "atlas",
+                    "created_at": 22, "state": "idle", "led_by": null,
+                    "launched_from": {"machine": "laptop", "agent": "r1", "kind": "handed",
+                        "session": "r1"}},
+                // A child of an agent of the laptop is no session of the phone.
+                {"id": "k1", "parent": null, "depth": 1, "title": "Read", "project": "atlas",
+                    "launched_from": {"machine": "laptop", "agent": "c1", "kind": "child",
+                        "session": "r1"}},
+                {"id": "u2", "parent": null, "depth": 0, "title": "Server's own",
+                    "project": "atlas", "created_at": 23, "state": "idle"},
+            ]}),
+            &none,
+        );
+        view
+    }
+
+    #[test]
+    fn a_session_led_from_another_machine_sits_under_its_launcher() {
+        let view = two_runners();
+
+        assert_eq!(
+            placed(&view),
+            [
+                row("laptop", "own", "", ""),
+                row("laptop", "r1", "", ""),
+                row("server", "h1", "", ""),
+                row("server", "s1", "laptop", "r1"),
+                row("server", "s2", "laptop", "r1"),
+                row("server", "u2", "", ""),
+            ]
+        );
+        // One project group for both machines.
+        assert_eq!(view.state().projects.len(), 1);
+    }
+
+    #[test]
+    fn a_session_led_from_another_machine_is_placed_when_it_is_created() {
+        let mut view = two_runners();
+
+        // Its event names the stand-in of its pilot only: no `launched_from` yet.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.created", "at": 30, "data": {"agent": "s3",
+                "parent": null, "depth": 0, "title": "Refunds", "project": "atlas",
+                "led_by": "r1@aa11"}}),
+        );
+
+        assert!(placed(&view).contains(&row("server", "s3", "laptop", "r1")));
+    }
+
+    #[test]
+    fn a_session_detached_from_its_launcher_across_machines_is_the_user_s() {
+        let mut view = two_runners();
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.detached", "at": 31,
+                "data": {"agent": "s1", "from": "r1@aa11"}}),
+        );
+
+        assert!(placed(&view).contains(&row("server", "s1", "", "")));
+    }
+
+    #[test]
+    fn an_ended_session_stays_ended_when_its_machine_lets_go_of_its_process() {
+        let mut view = two_runners();
+
+        // Ended, then its process is gone: `released` says `stopped`, which is no rest.
+        for name in ["agent.ended", "agent.released"] {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 40,
+                    "data": {"agent": "s1", "reason": "stopped"}}),
+            );
+        }
+
+        let state = view.state();
+        let s1 = state.projects[0]
+            .sessions
+            .iter()
+            .find(|session| session.agent == "s1")
+            .unwrap();
+        assert_eq!(s1.state, "ended");
+    }
+
+    #[test]
+    fn a_resumed_session_is_idle_again() {
+        let mut view = two_runners();
+        for name in ["agent.ended", "agent.resumed"] {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 40,
+                    "data": {"agent": "s1", "reason": "stopped"}}),
+            );
+        }
+
+        let state = view.state();
+        let s1 = state.projects[0]
+            .sessions
+            .iter()
+            .find(|session| session.agent == "s1")
+            .unwrap();
+        assert_eq!(s1.state, "idle");
+    }
+
+    /// The sessions of the phone that stand alone in its list (no pilot), as `machine:agent`,
+    /// whatever their project and their group.
+    fn top_level(view: &View) -> Vec<String> {
+        let mut rows: Vec<String> = view
+            .state()
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|s| s.pilot.is_empty())
+            .map(|s| format!("{}:{}", s.machine, s.agent))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// A root session of `project`, as the daemon lists it.
+    fn agent(id: &str, project: &str, state: &str, created: u64) -> serde_json::Value {
+        serde_json::json!({"id": id, "parent": null, "depth": 0, "title": id,
+            "project": project, "created_at": created, "state": state})
+    }
+
+    /// A session led by the stand-in of a session of the laptop (`aa11` is the laptop's key).
+    fn led_from_laptop(
+        id: &str,
+        project: &str,
+        state: &str,
+        by: &str,
+        session: &str,
+    ) -> serde_json::Value {
+        let mut led = agent(id, project, state, 20);
+        led["led_by"] = serde_json::json!(format!("{by}@aa11"));
+        led["launched_from"] = serde_json::json!({"machine": "laptop", "agent": by,
+            "kind": "led", "session": session});
+        led
+    }
+
+    /// The sessions the window's sidebar lists (`Snapshot::launched`, whose cases these are) are
+    /// the user's own and those handed to them; a session an agent launched is under its
+    /// launcher whenever the launcher's row is known, in any project and any group. The phone
+    /// has no Agents panel, so it puts a launched one under that launcher's row in the same
+    /// list: what stands alone, the sessions with no pilot, is exactly what the window lists.
+    #[test]
+    fn the_phone_lists_the_sessions_the_window_lists() {
+        let none = serde_json::json!({"requests": []});
+        let load = |laptop: Vec<serde_json::Value>, server: Vec<serde_json::Value>| {
+            let mut view = View::default();
+            view.load("laptop", &serde_json::json!({ "agents": laptop }), &none);
+            view.load("server", &serde_json::json!({ "agents": server }), &none);
+            view
+        };
+        let led = |id: &str, project: &str, state: &str, by: &str| {
+            let mut led = agent(id, project, state, 20);
+            led["led_by"] = serde_json::json!(by);
+            led
+        };
+
+        // The window's own case (`a_session_an_agent_launched_is_not_in_the_sidebar`): a live and
+        // an ended led session, a session handed to the user; the lead and the handed one stay.
+        let mut handed = agent("r3", "atlas", "idle", 21);
+        handed["launched_from"] =
+            serde_json::json!({"machine": "laptop", "agent": "r1", "kind": "handed"});
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("r2", "atlas", "idle", "r1"),
+                led("r4", "atlas", "ended", "r1"),
+                handed,
+            ],
+            vec![],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1", "laptop:r3"]);
+
+        // (a) A pilot of one project launches in another, on its machine and on another: the
+        // window shows it under its launcher only, so the phone has no row of its own for it.
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("l1", "docs", "idle", "r1"),
+            ],
+            vec![led_from_laptop("s1", "docs", "working", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // (b) A live lead with an ended launch: nothing of it in the window's "Ended".
+        let view = load(
+            vec![
+                agent("r1", "atlas", "idle", 10),
+                led("old", "atlas", "ended", "r1"),
+            ],
+            vec![led_from_laptop("gone", "docs", "ended", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // (c) A live launch of an ended launcher: hidden in the window, so no top-level row.
+        let view = load(
+            vec![
+                agent("r1", "atlas", "ended", 10),
+                led("l1", "atlas", "idle", "r1"),
+            ],
+            vec![led_from_laptop("s1", "docs", "idle", "r1", "r1")],
+        );
+        assert_eq!(top_level(&view), ["laptop:r1"]);
+
+        // A session whose launcher is no row (its machine is not read yet) keeps its own, until
+        // it is: on its machine, and across machines.
+        let view = load(
+            vec![agent("u1", "atlas", "idle", 10)],
+            vec![
+                led("s1", "atlas", "idle", "ghost"),
+                led_from_laptop("s2", "atlas", "idle", "r9", "r9"),
+            ],
+        );
+        assert_eq!(top_level(&view), ["laptop:u1", "server:s1", "server:s2"]);
+    }
+
+    /// The window finds the launcher of a session across machines from its `launched_from`
+    /// (`led_across`), never by climbing a tree it may not list: the launcher is the session the
+    /// launch names, when it is a row.
+    #[test]
+    fn a_session_names_its_launcher_by_its_launch() {
+        let none = serde_json::json!({"requests": []});
+        let mut view = View::default();
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [agent("r1", "atlas", "idle", 10)]}),
+            &none,
+        );
+        // Led by `c9`, a child of `r1` the phone does not list: its launch says `r1`.
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [led_from_laptop("s1", "docs", "idle", "c9", "r1")]}),
+            &none,
+        );
+
+        assert_eq!(
+            placed(&view),
+            [
+                row("laptop", "r1", "", ""),
+                row("server", "s1", "laptop", "r1")
+            ]
+        );
+    }
+
+    /// The window drops the edge that closes a loop of launchers, never both: one of the two
+    /// keeps its row, as the window's `a_pilot_loop_across_machines_hides_no_row`.
+    #[test]
+    fn a_loop_of_launchers_hides_no_row() {
+        let none = serde_json::json!({"requests": []});
+        let mut view = View::default();
+        let mut r1 = agent("r1", "atlas", "idle", 10);
+        r1["led_by"] = serde_json::json!("s1@bb22");
+        r1["launched_from"] = serde_json::json!({"machine": "server", "agent": "s1",
+            "kind": "led", "session": "s1"});
+        view.load("laptop", &serde_json::json!({"agents": [r1]}), &none);
+        view.load(
+            "server",
+            &serde_json::json!({"agents": [led_from_laptop("s1", "atlas", "idle", "r1", "r1")]}),
+            &none,
+        );
+
+        assert_eq!(top_level(&view).len(), 1, "{:?}", placed(&view));
+    }
+
     #[test]
     fn a_request_and_a_question_say_when_they_came() {
         let mut view = View::default();
@@ -1654,6 +2291,155 @@ mod tests {
                 (7, "a1", "Write"),
                 // An agent the phone does not know is taken for a session.
                 (8, "x9", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_caller_of_another_machine_is_named_by_its_session() {
+        let mut view = View::default();
+        view.load(
+            "laptop",
+            &serde_json::json!({"agents": [
+                {"id": "b1", "parent": null, "depth": 0, "title": "Release notes",
+                    "project": "docs"},
+                {"id": "b2", "parent": "b1", "depth": 1, "title": "Draft"},
+            ]}),
+            &serde_json::json!({"requests": []}),
+        );
+        let request = |number: u64, agent: &str| {
+            serde_json::json!({"number": number, "agent": agent, "tool": "session_send",
+                "call": {"session": "x1", "text": "hi"}})
+        };
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                request(4, "b1@d1caedbb9e00"),
+                request(5, "b2@d1caedbb9e00"),
+                request(6, "ff0@d1caedbb9e00"),
+            ]}),
+        );
+        let state = view.state();
+        let said: Vec<(u64, &str, &str, &str)> = state
+            .requests
+            .iter()
+            .map(|r| {
+                (
+                    r.number,
+                    r.session.as_str(),
+                    r.session_machine.as_str(),
+                    r.child.as_str(),
+                )
+            })
+            .collect();
+        // Who asked is said by its session, never by the stand-in's id.
+        let sources: Vec<&str> = state.requests.iter().map(|r| r.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            vec![
+                "asked by Release notes · #4",
+                "asked by Draft · #5",
+                "asked by a session · #6",
+            ]
+        );
+        assert_eq!(
+            said,
+            vec![
+                // A session of the laptop, which waits on the server's user.
+                (4, "b1", "laptop", ""),
+                // A child of that session names it and its session.
+                (5, "b1", "laptop", "Draft"),
+                // A caller no machine of the phone lists stays where it waits, with no page.
+                (6, "", "server", ""),
+            ]
+        );
+    }
+
+    /// A request of a caller no machine of the phone lists, as `server` holds it.
+    fn unresolved_state() -> ViewState {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 6, "agent": "ff0@d1caedbb9e00", "tool": "session_send",
+                    "call": {"session": "x1", "text": "hi"}},
+            ]}),
+        );
+        view.state()
+    }
+
+    #[test]
+    fn an_unresolved_caller_is_said_a_session() {
+        let state = unresolved_state();
+        // The words are the same on every machine (`docs/remote.md`, "Machines are one").
+        assert_eq!(state.requests[0].source, "asked by a session · #6");
+    }
+
+    #[test]
+    fn an_unresolved_card_opens_nothing_on_tap() {
+        let state = unresolved_state();
+        // No session to open: the stand-in's id is not one, and the card answers in place.
+        assert_eq!(state.requests[0].session, "");
+        assert_eq!(state.requests[0].session_machine, "server");
+    }
+
+    #[test]
+    fn a_call_is_laid_out_by_its_arguments_never_as_json() {
+        let mut view = View::default();
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                {"number": 4, "agent": "a1", "tool": "session_send", "call": {
+                    "session": "9732b1fad5b0",
+                    "text": "Done:\n\n- **F1** fixed",
+                    "urgent": true,
+                    "after": 3,
+                    "to": ["a", "b"],
+                    "options": {"mode": "full"},
+                    "empty": null,
+                }},
+                {"number": 5, "agent": "a1", "tool": "run", "call": {"line": "ls -la"}},
+                {"number": 6, "agent": "a1", "tool": "conn_wiki", "call": {
+                    "action": "read", "arguments": {"page": "Home"}}},
+            ]}),
+        );
+        let state = view.state();
+        let laid = |number: u64| -> Vec<(String, String)> {
+            state
+                .requests
+                .iter()
+                .find(|r| r.number == number)
+                .unwrap()
+                .arguments
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect()
+        };
+        let sent = laid(4);
+        let value = |name: &str| {
+            sent.iter()
+                .find(|(of, _)| of == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("session"), Some("9732b1fad5b0"));
+        // Text stays text: its line breaks and Markdown are the sender's, not escapes.
+        assert_eq!(value("text"), Some("Done:\n\n- **F1** fixed"));
+        assert_eq!(value("urgent"), Some("true"));
+        assert_eq!(value("after"), Some("3"));
+        assert_eq!(value("to"), Some("a\nb"));
+        assert_eq!(value("options"), Some("mode: full"));
+        assert_eq!(value("empty"), None);
+        assert!(sent.iter().all(|(_, value)| !value.contains('{')));
+        assert_eq!(laid(5), vec![("command".to_owned(), "ls -la".to_owned())]);
+        assert_eq!(
+            laid(6),
+            vec![
+                ("connection".to_owned(), "wiki".to_owned()),
+                ("action".to_owned(), "read".to_owned()),
+                ("page".to_owned(), "Home".to_owned()),
             ]
         );
     }

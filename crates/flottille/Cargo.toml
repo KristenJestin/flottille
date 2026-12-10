@@ -64,6 +64,14 @@ tokio = { version = "1.54.1", features = ["rt", "net", "io-util", "sync", "macro
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 tokio-util = "0.7.20"
 toml_edit = "0.25.17"
+# The outline of a source file `fs_read` gives (`docs/tools.md`, "Files"): the parser and the
+# official grammars of the languages it knows, and no other.
+tree-sitter = "0.27.2"
+tree-sitter-go = "0.25.0"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
 url = "2.5.8"
 # The desktop's notifications on the session bus (`org.freedesktop.Notifications`, #1002): the
 # library the vault's Secret Service already uses (oo7), with its default features: nothing more
@@ -80,11 +88,13 @@ flate2 = "1.1.10"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The window's scenarios run on GPUI's test platform, in front of a real daemon.
 flottille-window = { version = "0.1.0", path = "../flottille-window", features = ["test-support"] }
-gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.15" }
+gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.30" }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "test-support"] }
 rmcp = { version = "3.7.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 # Only to give reqwest, under rmcp's test client, the crypto provider it insists on even for http.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+# A large generated store, to start a daemon on (#1659).
+flottille-core = { version = "0.1.0", path = "../flottille-core", features = ["generated-store"] }
 # To take a store back to what an older version wrote (the scenarios of #519).
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 # The hub of the remote scenarios runs on a runtime of the test's own.

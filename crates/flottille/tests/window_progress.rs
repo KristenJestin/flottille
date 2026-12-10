@@ -988,7 +988,8 @@ fn back_and_forward_return_to_the_progress_tab(cx: &mut TestAppContext) {
         present(cx, "progress-milestone-github-1")
     });
 
-    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
+    // Another page (Settings is a modal over the page, no place of the history).
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Services, window, cx));
     settle(cx);
     assert!(!present(cx, "progress-milestone-github-1"));
 

@@ -165,6 +165,10 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         (it.machine to it.agent) in waiting,
                         created = it.created.toLong(),
                         pilot = it.pilot,
+                        pilotMachine = it.pilotMachine,
+                        subject = it.subject?.let { said -> Subject(said.key, said.line, free = said.kind == "free") },
+                        renamed = it.renamed,
+                        blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
                     )
                 },
             )
@@ -190,6 +194,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             Request(
                 it.machine, it.number.toLong(), it.agent, it.tool, it.kind, it.call, it.base, it.judgement, it.why, it.always, it.source, it.says,
                 at = it.at.toLong(), session = it.session, child = it.child,
+                sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

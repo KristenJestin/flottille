@@ -145,7 +145,6 @@ mod tests {
                 home: None,
             },
             launched: false,
-            reads: None,
         };
 
         let outcome = session_title(&daemon, &grant, json!({"title": "Rework the login page"}));

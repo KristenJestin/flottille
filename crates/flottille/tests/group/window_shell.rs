@@ -11,12 +11,20 @@ mod guard;
 #[path = "../remote/mod.rs"]
 mod remote;
 
+#[path = "../window_all_machines.rs"]
+mod window_all_machines;
+#[path = "../window_all_machines_settings.rs"]
+mod window_all_machines_settings;
+#[path = "../window_all_settings.rs"]
+mod window_all_settings;
 #[path = "../window_allow_files.rs"]
 mod window_allow_files;
 #[path = "../window_any_machine.rs"]
 mod window_any_machine;
 #[path = "../window_appearance.rs"]
 mod window_appearance;
+#[path = "../window_blocked.rs"]
+mod window_blocked;
 #[path = "../window_centre.rs"]
 mod window_centre;
 #[path = "../window_clicks.rs"]
@@ -45,6 +53,8 @@ mod window_first_frame;
 mod window_folds;
 #[path = "../window_health_check.rs"]
 mod window_health_check;
+#[path = "../window_hidden_projects.rs"]
+mod window_hidden_projects;
 #[path = "../window_instance.rs"]
 mod window_instance;
 #[path = "../window_link.rs"]
@@ -53,6 +63,8 @@ mod window_link;
 mod window_machines;
 #[path = "../window_menus.rs"]
 mod window_menus;
+#[path = "../window_modal_width.rs"]
+mod window_modal_width;
 #[path = "../window_notification_settings.rs"]
 mod window_notification_settings;
 #[path = "../window_notifications.rs"]
@@ -77,14 +89,20 @@ mod window_project_page;
 mod window_project_sessions;
 #[path = "../window_project_settings.rs"]
 mod window_project_settings;
+#[path = "../window_project_settings_machines.rs"]
+mod window_project_settings_machines;
 #[path = "../window_project_vault.rs"]
 mod window_project_vault;
 #[path = "../window_raise.rs"]
 mod window_raise;
+#[path = "../window_remote_blocked.rs"]
+mod window_remote_blocked;
 #[path = "../window_remote_tree.rs"]
 mod window_remote_tree;
 #[path = "../window_repositories.rs"]
 mod window_repositories;
+#[path = "../window_row_menus.rs"]
+mod window_row_menus;
 #[path = "../window_runners.rs"]
 mod window_runners;
 #[path = "../window_selection.rs"]
@@ -101,12 +119,18 @@ mod window_sidebar;
 mod window_sign_in;
 #[path = "../window_switcher.rs"]
 mod window_switcher;
+#[path = "../window_this_machine_behind.rs"]
+mod window_this_machine_behind;
+#[path = "../window_timings.rs"]
+mod window_timings;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]
 mod window_unconfigured;
 #[path = "../window_update.rs"]
 mod window_update;
+#[path = "../window_usage.rs"]
+mod window_usage;
 #[path = "../window_vault.rs"]
 mod window_vault;
 #[path = "../window_vault_ask.rs"]

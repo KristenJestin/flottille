@@ -13,7 +13,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -32,8 +32,8 @@ type Result<T> = std::result::Result<T, String>;
 
 /// How long a request of the machines' worker may wait: a setup or a change waits for the hub.
 const BOUND: Duration = Duration::from_secs(30);
-/// How often the machines are read again with no event: a machine that needs an update, or
-/// whose link waits, says it with no event of its own.
+/// How often the worker, with no event, looks whether the window is gone: nothing is read then,
+/// what changes the machines says it with an event.
 const AGAIN: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -284,6 +284,12 @@ pub struct Listed {
     /// and the agent's id there. Its row goes under that agent's only where the window can tell
     /// that row is that machine's (`Snapshot::with_lists`).
     pub pilot_elsewhere: Option<(String, String)>,
+    /// Its line, as its machine's `agent.list` says it, what its tree follows, as its
+    /// `subscription.list {tree}` does, and the sub-agents those are of, each with its parent, all
+    /// from its ghost (`remote.sessions`): `null` while this machine holds no ghost of it.
+    pub line: Value,
+    pub subscriptions: Value,
+    pub sub_agents: Value,
 }
 
 impl Listed {
@@ -300,6 +306,9 @@ impl Listed {
                 .as_str()
                 .zip(value["pilot_elsewhere"]["agent"].as_str())
                 .map(|(machine, agent)| (machine.to_owned(), agent.to_owned())),
+            line: value["line"].clone(),
+            subscriptions: value["subscriptions"].clone(),
+            sub_agents: value["sub_agents"].clone(),
         }
     }
 
@@ -605,6 +614,8 @@ pub struct Remote {
     local: Connect,
     device: Option<Device>,
     updates: UnboundedSender<Update>,
+    /// Whether another machine is in front: this machine's sessions are then its list's.
+    elsewhere: Arc<AtomicBool>,
 }
 
 impl Remote {
@@ -618,6 +629,7 @@ impl Remote {
             local,
             device,
             updates,
+            elsewhere: Arc::default(),
         };
         let watching = remote.clone();
         std::thread::Builder::new()
@@ -625,6 +637,29 @@ impl Remote {
             .spawn(move || watching.watch())
             .expect("a thread for the machines");
         remote
+    }
+
+    /// Says whether another machine is in front (`elsewhere`): this machine's sessions are then
+    /// shown from its list, read at once and again as they change.
+    pub fn front(&self, elsewhere: bool) {
+        if self.elsewhere.swap(elsewhere, Ordering::SeqCst) || !elsewhere {
+            return;
+        }
+        let remote = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("flottille-machines-front".into())
+            .spawn(move || remote.read_apart());
+    }
+
+    /// Reads the machines on a connection of its own, off the UI's thread: what changed is read at
+    /// once, not at the next event.
+    fn read_apart(&self) {
+        if let Ok(stream) = (self.local)()
+            && let Ok(mut conn) = Conn::new(stream)
+            && let Ok(read) = read(&mut conn)
+        {
+            self.tell(News::Read(Box::new(read)));
+        }
     }
 
     pub fn device(&self) -> Option<&Device> {
@@ -651,35 +686,61 @@ impl Remote {
         let stream = (self.local)().map_err(|error| error.to_string())?;
         let mut conn = Conn::new(stream).map_err(|error| error.to_string())?;
         conn.request("events.watch", json!({}))?;
-        let mut last = None;
+        let mut last: Option<Machines> = None;
+        // Since when what is shown is stale: read at the first quiet, once for every event that
+        // said it, as the main link does (#1740).
+        let mut stale = Some(std::time::Instant::now());
         loop {
-            let read = read(&mut conn)?;
-            if last.as_ref() != Some(&read) {
-                last = Some(read.clone());
-                if !self.tell(News::Read(Box::new(read))) {
-                    return Ok(());
+            let wait = crate::link::quiet_wait(stale).unwrap_or(AGAIN);
+            match conn.next_event(Some(wait))? {
+                Some(event) => {
+                    if !self.heard(&event, last.as_ref(), &mut stale) {
+                        return Ok(());
+                    }
                 }
-            }
-            if let Some(event) = conn.next_event(Some(AGAIN))? {
-                let data = &event.data;
-                let news = match event.name.as_str() {
-                    "remote.member_added" => Some(News::Added {
-                        name: text(&data["name"]),
-                        role: text(&data["role"]),
-                        added_by: text(&data["added_by"]),
-                        at: data["at"].as_u64().unwrap_or(event.at),
-                    }),
-                    _ => None,
-                };
-                if let Some(news) = news
-                    && !self.tell(news)
-                {
-                    return Ok(());
+                None if stale.take().is_some() => {
+                    let read = read(&mut conn)?;
+                    if last.as_ref() != Some(&read) {
+                        last = Some(read.clone());
+                        if !self.tell(News::Read(Box::new(read))) {
+                            return Ok(());
+                        }
+                    }
+                    // Those that came while it read: one more read for all of them, if any.
+                    while let Some(event) = conn.queued() {
+                        if !self.heard(&event, last.as_ref(), &mut stale) {
+                            return Ok(());
+                        }
+                    }
                 }
+                None => {}
             }
             if self.updates.is_closed() {
                 return Ok(());
             }
+        }
+    }
+
+    /// Takes `event`: what it tells is told, and what is shown marked stale when it changes it.
+    /// False once the window is gone.
+    fn heard(
+        &self,
+        event: &flottille_protocol::Event,
+        shown: Option<&Machines>,
+        stale: &mut Option<std::time::Instant>,
+    ) -> bool {
+        if changes(event, shown, self.elsewhere.load(Ordering::SeqCst)) {
+            stale.get_or_insert_with(std::time::Instant::now);
+        }
+        let data = &event.data;
+        match event.name.as_str() {
+            "remote.member_added" => self.tell(News::Added {
+                name: text(&data["name"]),
+                role: text(&data["role"]),
+                added_by: text(&data["added_by"]),
+                at: data["at"].as_u64().unwrap_or(event.at),
+            }),
+            _ => true,
         }
     }
 
@@ -712,13 +773,7 @@ impl Remote {
                 let kind = ask.kind();
                 let done = remote.perform(ask);
                 remote.tell(News::Done(kind, done));
-                // What changed is read again at once, not at the next event.
-                if let Ok(stream) = (remote.local)()
-                    && let Ok(mut conn) = Conn::new(stream)
-                    && let Ok(read) = read(&mut conn)
-                {
-                    remote.tell(News::Read(Box::new(read)));
-                }
+                remote.read_apart();
             })
             .expect("a thread for what is asked of the machines");
     }
@@ -879,6 +934,33 @@ impl Remote {
             }
         }
     }
+}
+
+/// Whether `event` changes what the window shows of the machines (`read`), `shown` being the last
+/// read and `elsewhere` whether another machine is in front. The machines, their link and their
+/// lists say it with `remote.*`; this machine's projects with `project.*`. This machine's own
+/// sessions are in its list, shown only while another machine is in front (its own link shows
+/// them otherwise), and in the launches its agents made on other machines.
+fn changes(event: &flottille_protocol::Event, shown: Option<&Machines>, elsewhere: bool) -> bool {
+    let name = event.name.as_str();
+    if name.starts_with("remote.") || name.starts_with("project.") {
+        return true;
+    }
+    if elsewhere && crate::link::matters(event) {
+        return true;
+    }
+    // A launch on another machine, which its row shows at once.
+    if name == "agent.tool_served" {
+        return event.data["tool"] == "agent_launch";
+    }
+    // What reaches the agent that launched, or its end, which the launch's row says.
+    let launcher = name.starts_with("delivery.")
+        || matches!(name, "agent.ended" | "agent.failed" | "agent.died");
+    let agent = event.data["agent"].as_str();
+    launcher
+        && agent.is_some_and(|agent| {
+            shown.is_some_and(|shown| shown.launches.iter().any(|l| l.caller == agent))
+        })
 }
 
 /// Everything the window shows of the machines, on one connection to this machine.
@@ -1359,12 +1441,55 @@ pub fn picker(
     on_toggle: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     on_choose: impl Fn(Option<String>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> gpui_kit::AnyElement {
-    use gpui_design_system::{Dropdown, MenuItem};
+    picker_of(
+        id, entries, choices, chosen, None, open, on_toggle, on_choose,
+    )
+}
+
+/// The entry of Settings' picker before the machines: the values every machine uses
+/// (`docs/remote.md`, "Settings for all machines"), whether it is chosen, and what choosing it
+/// does.
+pub struct AllMachines {
+    pub chosen: bool,
+    pub on_choose: OnAll,
+}
+
+/// What choosing All machines does.
+pub type OnAll = Box<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
+
+/// What the picker says of All machines, under its name.
+pub const ALL_MACHINES_DETAIL: &str = "What every machine uses, unless it changes it";
+
+/// [`picker`], All machines first when `all` is given: chosen, it is what the picker shows, and no
+/// machine is checked.
+#[allow(clippy::too_many_arguments)]
+pub fn picker_of(
+    id: &'static str,
+    entries: &'static str,
+    choices: &[Choice],
+    chosen: usize,
+    all: Option<AllMachines>,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    on_choose: impl Fn(Option<String>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> gpui_kit::AnyElement {
+    use gpui_design_system::{Dropdown, Icon, MenuItem};
     use gpui_kit::{IntoElement as _, div};
     let current = choices.get(chosen).or(choices.first());
     let Some(current) = current else {
         return div().into_any_element();
     };
+    let on_all = all.as_ref().is_some_and(|all| all.chosen);
+    let chosen = if on_all { usize::MAX } else { chosen };
+    let first = all.map(|all| {
+        let on_choose = all.on_choose;
+        MenuItem::new(format!("{entries}-all"), "All machines")
+            .leading(Icon::Lucide("network"))
+            .detail(ALL_MACHINES_DETAIL)
+            .selected(all.chosen)
+            .checked(all.chosen)
+            .on_click(move |window, cx| on_choose(window, cx))
+    });
     let on_choose = std::rc::Rc::new(on_choose);
     let items = choices.iter().enumerate().map(|(at, choice)| {
         let item = MenuItem::new(format!("{entries}-{}", choice.key()), choice.title.clone())
@@ -1385,12 +1510,16 @@ pub fn picker(
             }
         }
     });
-    Dropdown::new(id, current.title.clone())
-        .leading(crate::glyphs::device(&current.icon))
-        .tint(shade(&current.colour))
+    let dropdown = match on_all {
+        true => Dropdown::new(id, "All machines").leading(Icon::Lucide("network")),
+        false => Dropdown::new(id, current.title.clone())
+            .leading(crate::glyphs::device(&current.icon))
+            .tint(shade(&current.colour)),
+    };
+    dropdown
         .open(open)
         .on_toggle(on_toggle)
-        .items(items)
+        .items(first.into_iter().chain(items))
         .into_any_element()
 }
 
@@ -1456,14 +1585,34 @@ pub fn hold(
     hold_when(page, holding, window, cx)
 }
 
+/// Whether Settings or a project's settings are open as a modal over the page (#1145).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnderModal(pub bool);
+
+impl gpui_kit::Global for UnderModal {}
+
+/// As [`hold`], for a page that a modal may cover: under one, the modal's own page is held, and
+/// what is under it, out of reach behind the scrim, is not held a second time.
+pub fn hold_unless_covered(
+    page: gpui_kit::Stateful<gpui_kit::Div>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some() && !covered;
+    hold_when(page, holding, window, cx)
+}
+
 /// As [`hold`], but only for a machine that takes no change from this device (a viewer): one that
-/// is off leaves the page free, for what picks another machine to be reached.
+/// is off leaves the page free, for what picks another machine to be reached. Under a modal, as
+/// [`hold_unless_covered`], it is not held a second time.
 pub fn hold_unless_off(
     page: gpui_kit::Stateful<gpui_kit::Div>,
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let holding = held(cx).is_some_and(|holding| !holding.offline);
+    let covered = cx.try_global::<UnderModal>().is_some_and(|under| under.0);
+    let holding = held(cx).is_some_and(|holding| !holding.offline) && !covered;
     hold_when(page, holding, window, cx)
 }
 
@@ -1726,6 +1875,9 @@ mod tests {
             created_at: 1,
             pilot: None,
             pilot_elsewhere: None,
+            line: Value::Null,
+            subscriptions: Value::Null,
+            sub_agents: Value::Null,
         }
     }
 
@@ -1823,5 +1975,234 @@ mod tests {
             .map(|c| (c.icon, c.colour))
             .unwrap();
         assert_eq!((icon.as_str(), colour.as_str()), ("desktop", "grey"));
+    }
+}
+
+/// What the machines' worker asks of a daemon that counts the requests (#1740): it reads the
+/// machines when something about them changes, once for many, and never at rest.
+#[cfg(test)]
+mod follows {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use serde_json::{Value, json};
+
+    use super::Remote;
+    use crate::link::Update;
+
+    /// A daemon on socket pairs: it keeps each method asked, answers at once, and its watching
+    /// connection is where the test writes its events.
+    #[derive(Clone, Default)]
+    struct Daemon {
+        asked: Arc<Mutex<Vec<String>>>,
+        watching: Arc<Mutex<Option<UnixStream>>>,
+        /// What `remote.launches` answers.
+        launches: Arc<Mutex<Value>>,
+    }
+
+    impl Daemon {
+        fn connect(&self) -> crate::link::Connect {
+            let daemon = self.clone();
+            Arc::new(move || {
+                let (window, ours) = UnixStream::pair()?;
+                let daemon = daemon.clone();
+                std::thread::spawn(move || {
+                    let mut writer = ours.try_clone().unwrap();
+                    for line in BufReader::new(ours).lines() {
+                        let Ok(line) = line else { return };
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        let method = request["method"].as_str().unwrap().to_owned();
+                        daemon.asked.lock().unwrap().push(method.clone());
+                        let result = match method.as_str() {
+                            "remote.machines" => json!({"this": {"name": "pc"}, "machines": [
+                                {"name": "server", "state": "online", "reached": {}}],
+                                "hub": null, "proposed": {}}),
+                            "remote.launches" => {
+                                json!({"launches": daemon.launches.lock().unwrap().clone()})
+                            }
+                            _ => json!({}),
+                        };
+                        let answer = json!({"id": request["id"], "result": result});
+                        // The answer first, then the events: a watch starts once it is answered.
+                        let mut watching = daemon.watching.lock().unwrap();
+                        writeln!(writer, "{answer}").unwrap();
+                        if method == "events.watch" {
+                            *watching = Some(writer.try_clone().unwrap());
+                        }
+                    }
+                });
+                Ok(window)
+            })
+        }
+
+        /// How many times the machines were read.
+        fn reads(&self) -> usize {
+            self.count("remote.machines")
+        }
+
+        fn count(&self, method: &str) -> usize {
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|asked| *asked == method)
+                .count()
+        }
+
+        fn requests(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+
+        /// Writes the events `names`, with `data`, at once, to the watching connection.
+        fn say(&self, names: &[&str], data: Value) {
+            let mut watching = self.watching.lock().unwrap();
+            let stream = watching.as_mut().expect("a watch");
+            let mut out = String::new();
+            for (seq, name) in names.iter().enumerate() {
+                let event = json!({"event": {"seq": seq + 1, "at": 1, "name": name,
+                    "data": data}});
+                out.push_str(&format!("{event}\n"));
+            }
+            stream.write_all(out.as_bytes()).unwrap();
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The worker started on `daemon`, once its first read is done and its watch is on.
+    fn started(daemon: &Daemon) -> (Remote, UnboundedReceiver<Update>) {
+        let (sender, updates) = unbounded();
+        let remote = Remote::spawn(daemon.connect(), None, sender);
+        until("the first read", || {
+            daemon.count("remote.launches") == 1 && daemon.watching.lock().unwrap().is_some()
+        });
+        (remote, updates)
+    }
+
+    /// What a session of this machine says, again and again while it works.
+    const SESSION: [&str; 5] = [
+        "agent.message",
+        "agent.tool_call",
+        "agent.created",
+        "agent.turn_ended",
+        "agent.titled",
+    ];
+
+    fn session_events() -> Vec<&'static str> {
+        SESSION.iter().copied().cycle().take(50).collect()
+    }
+
+    #[test]
+    fn at_rest_the_worker_sends_no_request() {
+        let daemon = Daemon::default();
+        let _worker = started(&daemon);
+        let asked = daemon.requests();
+
+        // Longer than any wait of the worker's: nothing changed, nothing is asked.
+        std::thread::sleep(Duration::from_secs(6));
+        assert_eq!(
+            daemon.requests(),
+            asked,
+            "{:?}",
+            daemon.asked.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn an_event_about_a_session_of_this_machine_reads_no_machines_list() {
+        let daemon = Daemon::default();
+        let _worker = started(&daemon);
+
+        daemon.say(&session_events(), json!({"agent": "a1"}));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(daemon.reads(), 1, "{:?}", daemon.asked.lock().unwrap());
+    }
+
+    #[test]
+    fn a_burst_of_machine_events_gives_one_read_not_one_per_event() {
+        let daemon = Daemon::default();
+        let _worker = started(&daemon);
+
+        let burst: Vec<&str> = ["remote.connected", "remote.sessions", "remote.disconnected"]
+            .into_iter()
+            .cycle()
+            .take(50)
+            .collect();
+        daemon.say(&burst, json!({"name": "server"}));
+        until("the machines are read again", || daemon.reads() > 1);
+        std::thread::sleep(Duration::from_millis(500));
+        let reads = daemon.reads() - 1;
+        assert!((1..=2).contains(&reads), "{reads} reads for 50 events");
+    }
+
+    #[test]
+    fn this_machines_sessions_are_read_while_another_machine_is_in_front() {
+        let daemon = Daemon::default();
+        let (remote, _updates) = started(&daemon);
+
+        // Another machine in front: this machine's sessions are its list's, read at once.
+        remote.front(true);
+        until("this machine's list is read", || {
+            daemon.count("remote.sessions") == 2
+        });
+        daemon.say(&["agent.created"], json!({"agent": "a1"}));
+        until("a new session of this machine is read", || {
+            daemon.count("remote.sessions") == 3
+        });
+
+        // This machine in front again: its sessions are its own link's.
+        remote.front(false);
+        std::thread::sleep(Duration::from_millis(200));
+        let reads = daemon.reads();
+        daemon.say(&session_events(), json!({"agent": "a1"}));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(daemon.reads(), reads);
+    }
+
+    #[test]
+    fn what_reaches_an_agent_that_launched_on_another_machine_reads_its_launch() {
+        let daemon = Daemon::default();
+        *daemon.launches.lock().unwrap() = json!([{"machine": "server", "caller": "a1",
+            "kind": "child", "title": "Export", "agent": "c1", "state": "held", "at": 1}]);
+        let _worker = started(&daemon);
+
+        // Another agent's delivery shows nothing of the machines.
+        daemon.say(
+            &["delivery.queued"],
+            json!({"agent": "a2", "kind": "child-report"}),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(daemon.reads(), 1);
+
+        // The launcher's says how its launch goes.
+        daemon.say(
+            &["delivery.queued"],
+            json!({"agent": "a1", "kind": "child-report"}),
+        );
+        until("the launches are read again", || daemon.reads() == 2);
+        daemon.say(&["agent.ended"], json!({"agent": "a1"}));
+        until("the launcher's end is read", || daemon.reads() == 3);
+
+        // A launch on another machine, by any agent: its row shows at once.
+        daemon.say(
+            &["agent.tool_served"],
+            json!({"agent": "a3", "tool": "agent_launch", "outcome": "ok"}),
+        );
+        until("a new launch is read", || daemon.reads() == 4);
+        daemon.say(
+            &["agent.tool_served"],
+            json!({"agent": "a3", "tool": "fs_read"}),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(daemon.reads(), 4);
     }
 }

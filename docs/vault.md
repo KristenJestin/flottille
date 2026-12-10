@@ -55,7 +55,7 @@ An entry made for one precise feature is that feature's alone. `for` names it:
 | `for` | The use |
 |---|---|
 | `worklog:<project>` | The token the project's tracker logs time with (`docs/tickets.md`, "Logging time"), corrects and deletes worklogs with ("Correcting a worklog"), and reads worklogs and fields with, edits work items with (their fields, parent and fix version, `docs/tools.md`), posts a reply under a comment, and posts or changes a text that mentions someone, and looks the mentioned accounts up, with (`docs/tickets.md`, "Replies"), and searches the site's people with, for `people` (`docs/tickets.md`, "Mentions"). |
-| `connection:<name>` | What the server of a connection is given (`docs/extensions.md`, "Connections"), and the logins its adapter signs in with (agent-browser's `login`, "Adapters"). |
+| `connection:<name>` | What the server of a connection is given (`docs/extensions.md`, "Connections"), and the logins its adapter signs in with (the browser's `login`, "Adapters"). |
 
 - **Only its use reads it.** A feature reads an entry bound to it or an unbound one it names. An
   entry bound elsewhere is refused by every other feature and every tool, in the daemon where the
@@ -400,12 +400,12 @@ push the gate let through, and its checks' dry run, are the exception (below):
   links aside, which lead to where their target is ruled). It gets `no_new_privs` with it, so a
   setuid program it starts gains nothing. A connection's server that shows its browser, and its
   login (and its reload of the page), are also granted their display folder,
-  `$XDG_RUNTIME_DIR/flottille/display/<connection>`, which holds a hard link of the Wayland socket
+  `$XDG_RUNTIME_DIR/flottille/display/browser-<browser>` (never a run's `run-<id>`), which holds a hard link of the Wayland socket
   alone (`docs/extensions.md`, "Adapters"), without the right to link or move a file out of it.
-  An agent-browser connection's server, its login and its reload are granted its vault folder,
-  `$XDG_RUNTIME_DIR/flottille/vault/<connection>`, the same way (and `agent-browser close` too):
-  agent-browser's configuration and its daemon's socket, the login's one-time token and the
-  credential plugin's socket, which no run reaches. The folders are the ones the daemon made,
+  A browser connection's server is granted its vault folder,
+  `$XDG_RUNTIME_DIR/flottille/vault/<connection>`, the same way: Playwright's configuration, its
+  socket (its `XDG_RUNTIME_DIR` and `TMPDIR` are folders of it), its files and a login's secrets
+  pipe, which no run reaches. The folders are the ones the daemon made,
   never one a variable of the connection names;
 - Landlock's rules do not govern connecting to a socket by its path before its ninth ABI, so the
   process also starts in a **private mount namespace** of its own, where the kernel lets a user
@@ -748,8 +748,9 @@ doctor` says it in its warnings with how to fix it (`sandbox.ssh_lent` false in 
 - the git settings include a file that was not there at the daemon's start (a missing include is
   nothing, for git and for this judgement, until it is made), or one with a hard link; a file of
   them is no longer the one found at the
-  start (git replaces the file it edits: `git config --global` is followed by a restart of the
-  daemon);
+  start and holds other settings than it did then (git replaces the file it edits: `git config
+  --global` is followed by a restart of the daemon), the refusal naming the file where git looks
+  for it (`~/.config/git/config`), not the one a link led to;
 - another mount of the same files (a bind mount of the home elsewhere, the top of a Btrfs volume
   mounted beside its subvolumes), or a mount below them, which stays writable;
 - the kernel gives no user namespace to the commands Flottille confines (above), or no Landlock
@@ -821,9 +822,17 @@ The gaps, where the platform does not allow more:
   below Landlock's ninth ABI it connects to the bus and the other sockets of the runtime folder
   by their path, and it reaches X11's by theirs. The daemon's log says so at its start, and `flottille doctor` in its warnings
   (`sandbox.private_mounts` false in `--json`). That includes a connection's vault folder: it
-  cannot list it nor read the login's token or agent-browser's configuration, and agent-browser's
-  daemon's socket is in a folder of a random name it cannot guess, but it can connect to the
-  login's socket, whose name it can guess and which refuses a request without the token;
+  cannot list it, but `/proc/net/unix` names every socket bound in its network, the browser's
+  (`…/vault/<connection>/run/playwright/browser/browser-<hex>.sock`) and Chrome's singleton socket
+  among them, and it would connect to them: drive the browser with no gate, read its cookies, read
+  a password field as a login fills it. **The agent's browser is then not started at all**, nor
+  its login: a connection that runs Playwright MCP is refused before anything runs, and
+  `flottille doctor` says it among its warnings, with what lets it run (unprivileged user
+  namespaces, or a kernel whose Landlock rules connecting, its ninth ABI). The browser, not only
+  its login, since its profile keeps the sites the user signed in to, by a login or by hand in a
+  shown window. With Landlock below its second ABI a run would also list the vault
+  folder and open the pipe a login's secret goes through before the server does: the browser is
+  refused there too, user namespaces or not;
 - where a confined command may reach the session bus (the kernel refuses user namespaces, or
   the bus found at the start was replaced), it could own the notification server's name and say
   what the user clicked: the desktop's notifications of a request then offer Deny and Open, never
@@ -835,24 +844,11 @@ The gaps, where the platform does not allow more:
   lock beside `~/.gitconfig`) fails there. Default taken, to confirm: the sign-ins are kept out
   rather than the top of the home left open. Without Landlock either (below its second ABI), a
   run that does not name the path reaches the profiles: only the gate keeps them out;
-- **a browser of a connection is in the runs' network where it cannot have its own** ("The
-  browser's network", below): agent-browser 0.43 starts Chrome with `--remote-debugging-port=0`,
-  so Chrome's DevTools listens on the loopback, on a port of its choice, with no token, and
-  agent-browser's daemon listens on another. In its own network namespace neither is on the runs'
-  loopback. Where pasta is missing or the kernel refuses user namespaces (a distribution that
-  restricts them to programs its AppArmor profiles allow, Ubuntu from 23.10, included), the
-  browser still runs, in the runs' network: a run that finds the port (`/proc/net/tcp`, a scan)
-  drives it with no gate, reads its pages, the cookies and storage of every site signed in to.
-  The login refuses to fill a password then, and says to install passt; the daemon's log and
-  `flottille doctor` say the gap (`sandbox.browser_network` false in `--json`). Flottille never
-  hands the address to an agent (the adapter keeps `get_cdp_url` off). Where the user's runs
-  have no private mount namespace (above), a run is in the same user namespace as the daemon and
-  can enter the browser's (`setns`): the browser's network keeps it out only where runs have
-  theirs;
-- **below Landlock's second ABI the browser has no private network, even for ordinary browsing**
-  (since the check that a run stays out of the browser's reach is made each time a network is
-  used): the server's browser runs in the runs' network, as where pasta is missing, and the login
-  refuses;
+- **the browser's one way in is a socket, hidden by its folder.** Playwright runs Chrome on a pipe
+  and opens no TCP port (#1718: agent-browser's two untokened ports needed a network namespace of
+  their own, which is gone); the socket Playwright binds for the browser drives it with no gate,
+  and is kept from the runs by the vault folder alone, as above. The browser runs on the user's
+  own network, as the user's own browser does;
 - **a shown browser reads neither the user's fontconfig and GTK settings nor
   `~/.local/share/fonts`**, since Chrome's `XDG_*` folders are the vault folder's: it may look
   plainer than the user's other windows, and a certificate authority the user added to their own
@@ -865,26 +861,24 @@ The gaps, where the platform does not allow more:
 - **what the browser's server reads and writes is kept from the profile by its actions, not by
   its paths.** The server reaches the profile, so an action that reads or writes a file by a path
   the agent gives would follow a link a run planted to it; the adapter keeps those actions off or
-  refuses their path, any `url` argument is a web address, never a `file:` one, and an action
-  that runs other commands (`batch`, `flow_run`, `chat`) is off, as are `install` (root, through
-  sudo) and `upgrade` (out of the version the adapter was checked on; `docs/extensions.md`, "Adapters"): the
-  cookies, storage, saved state and a request's headers are no action's answer. What the user
-  turns on still reaches them: `eval` reads the page's storage and the part of `document.cookie`
-  that is not `HttpOnly`, and a HAR or a trace is written to agent-browser's own folder under the
-  home, which runs read and write: it holds the page's traffic, its cookies among it. Those
-  actions are off at every pin alike, a re-pin that switches the server's tools included, never
-  judged;
+  refuses their path, any `url` argument is a web address, never a `file:` one, and the actions
+  that run a script (`browser_evaluate`, `browser_run_code_unsafe`), read a request's headers or
+  write a trace are off and stay off (`docs/extensions.md`, "Adapters"): the cookies, storage and
+  a request's headers are no action's answer;
 - **the programs a connection's browser runs are within a run's reach.** A run in Ask or in Auto
-  can write what is the user's under the home: agent-browser itself where the user installed it
-  there (npm's global folder under the home, `~/.local`), and the Chrome it downloaded under
-  `~/.agent-browser/browsers/`. A run that replaced that Chrome, or agent-browser, has its own
+  can write what is the user's under the home: Playwright MCP itself where the user installed it
+  there (npm's global folder under the home, `~/.local`, npx's cache), and the Chromium it
+  downloaded under `~/.cache/ms-playwright/`. A run that replaced that Chromium, or Playwright, has its own
   program run as the browser the login fills, and with the connection's profile and the sign-ins
   it keeps. Chrome's certificate database is in the vault folder
   (`data/pki/nssdb`, above); a Chrome that still reads the older `~/.pki/nssdb`, where one is, would
   trust a certificate authority a run wrote there. Flottille does not
   check them: the owner is the user either way, and a hash recorded at first use could be taken
-  of a program a run had already replaced, and would refuse every update the user or agent-browser
-  makes (agent-browser downloads a new Chrome on its own). Installing agent-browser and its Chrome
+  of a program a run had already replaced, and would refuse every update the user makes.
+  The server runs in its vault folder, so that npx, which looks for a package in each folder
+  above the one it runs in, finds none a run planted (no run writes above the vault folder); a
+  connection's `env` that sets `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` or an
+  `npm_config_*` is refused. Installing Playwright MCP and its Chromium
   where root alone writes closes the programs' part; the rest needs a sandbox that keeps the
   home's programs read-only, a change of its own;
 - a session bus outside the runtime folders is hidden at its path only: where its socket is in
@@ -932,7 +926,25 @@ The gaps, where the platform does not allow more:
 - a file protected at the daemon's start is protected at the path it had then: a command started
   before the user replaced it (an editor that writes a new file, `git config --global`) still sees
   the new one writable, so the push is lent nothing until the daemon restarts, which ends every
-  run (`flottille daemon stop`: the next command starts another, which finds the settings again).
+  run (`flottille daemon stop`: the next command starts another, which finds the settings again:
+  nothing of them is kept from one daemon to the next). **Unless the file git reads now holds
+  what the file found at the start held, byte for byte**: the same settings, whatever file holds
+  them (a desktop or dotfiles update that moved `~/.config/git/config`'s link to a new version, an
+  editor that wrote the same back). At its start the daemon copies what each settings file holds
+  into its runtime folder (`$XDG_RUNTIME_DIR/flottille/git-settings/<n>`, the folder `0700`, each
+  copy `0600`, made anew at each start and removed when the daemon stops: a copy may hold what
+  the settings say, a token in `http.extraHeader` or an `insteadOf` among them), and such a push
+  reads the copy, not the file. Every command the daemon confines is given that folder back
+  read-only, in the runtime folder it is otherwise kept from (Landlock lets it read there and
+  nothing more, the namespace mounts it read-only), as it has the settings themselves: the git
+  that reads them for a push among them, never one that can write it. A run that can write the
+  new file, between the judgement and the read or after, changes nothing a push gets, and the
+  next push judges what it wrote. The files a copy includes are those git listed in the file at
+  the start, judged as that file's (found at the start, not replaced since). Not for a file that
+  names a file or a folder from its own place (a relative include, a `gitdir:./` or `gitdir/i:./`
+  condition), which its copy would read elsewhere, one git could not read at the start (what it
+  includes is then unknown), nor one larger than Flottille reads (above): those are judged as
+  below.
   **A settings file that leads elsewhere** is judged again at each push (`pushed::settle`). The
   start and the push share the judgement of **the links** (which folder may hold one: the same
   functions); the file itself is kept read-only at the start, whatever it is, and judged at the
@@ -1018,103 +1030,22 @@ hold for what is made there (above). And the missing `XAUTHORITY` does not keep 
 
 ## The browser's network
 
-agent-browser's daemon and its Chrome, for a connection the agent-browser adapter applies to
-(`docs/extensions.md`, "agent-browser"), run in a **network namespace of their own**, so that
-their loopback is not the runs': Chrome's DevTools, which has no token and drives the browser
-(the pages open, a password filled before it is sent, every cookie), and agent-browser's own
-port listen there, where no run connects. passt's `pasta` gives the namespace its way out:
+Replaced by Playwright MCP (#1718). agent-browser's daemon and its Chrome ran in a network
+namespace of their own, through passt's `pasta`, since Chrome's DevTools and agent-browser's stream
+listened on the loopback with no token; it broke the `*.localhost` names of the user's own servers
+(Chrome tries `::1` first, and pasta's forward reset it). Playwright MCP runs Chrome on
+`--remote-debugging-pipe`, with no TCP port: the browser runs on the user's own network, and its
+one way in, the Unix socket Playwright binds for it, is in the connection's vault folder ("The
+runtime folder", above). The holder (`flottille browser-network`), its record and `flottille
+doctor`'s `sandbox.browser_network` are gone; nothing needs passt.
 
-- the browser reaches the internet as the user does, through pasta, unprivileged;
-- the host's loopback ports are forwarded into the namespace (`-T auto -U auto`): a developer's
-  server on `localhost:<port>`, or one a run started, opens in the browser, and so does the
-  host's resolver on its loopback address;
-- nothing is forwarded in (`-t none -u none`): no port of the namespace is on the host's
-  loopback, DevTools' included.
-
-The namespace is held by a process of its own, `flottille browser-network`, started by the daemon
-in a user and a network namespace it makes (the user mapped to themself), and pasta set up on it
-by its pid. It outlives a server, as the browser does: the connection's vault folder records it
-(`network`, the holder's pid and its namespaces), and the next server, a login and `close` find it
-there and start each command of agent-browser's in it, before the rest of its sandbox (its private
-mount namespace is made inside). The vault folder's socket keeps working by its path: a socket by
-its path is no network's. It ends when the browser is closed (`close`, the daemon's stop, the
-connection's removal); pasta ends with it. A browser that answers on the socket folder from
-outside the namespace (started by a server that ran without one) is closed before a login or a
-server uses the namespace, and a login checks, once its page is loaded, that every browser that
-answers runs in it. Which process answers is asked of the kernel, by connecting to each socket of
-the socket folder and of the folders in it, never through a link (`SO_PEERCRED`; a namespace puts
-a session's socket in a subfolder, and `--namespace` is refused to the login all the same). The
-connection does not wait for a daemon to accept, and a socket it cannot connect to, whatever the
-error, counts as outside: one that stops accepting, one whose path is too long for a socket address,
-one whose mode refuses the connection, and one whose process is gone; so does what cannot be
-looked at (a folder or an entry that cannot be read, a link named as a socket, which agent-browser
-follows). One exception: a socket nobody listens on (the connection is refused) is a browser that
-crashed and left its file, in socket folders that are kept: it is removed before the count, and
-holds nothing. The pids are never read from
-agent-browser's `<session>.pid` files. The record is the holder's only while the process at its pid
-has the start time it records: a process that took the pid since is not the holder.
-
-**Chrome's profile is in the vault folder.** agent-browser makes the browser's profile (its
-cookies, Local Storage, History, and Chrome's `Default/Preferences`, which names a proxy) in the
-temporary folder, `/tmp/agent-browser-chrome-…`, and Chrome keeps its passwords there in the clear
-(`--password-store=basic`): in `/tmp`, which runs reach, a run would read them or plant a
-`Preferences` before Chrome reads it. Every command of agent-browser's (the server, `open`, `auth
-login`, `close`) is given `TMPDIR`, the folder `tmp` of the connection's vault folder (`0700`,
-denied to every run), so the profile and Chrome's own temporary files are there.
-
-Chrome also writes outside its profile, whatever profile it is given: its crash database
-(`Crash Reports`, whose dumps hold the page's memory, a password typed included) under its default
-configuration folder (`$XDG_CONFIG_HOME/google-chrome`, or the folder of the Chrome agent-browser
-runs, else `~/.config/…`), its certificate database (`$XDG_DATA_HOME/pki/nssdb`) and
-`mimeapps.list` under `$XDG_DATA_HOME`, and fontconfig's cache under `$XDG_CACHE_HOME`: a real
-login wrote all four there before this. The same commands
-are given `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME`, the folders `config`, `cache`
-and `data` of the vault folder, and never `CHROME_CONFIG_HOME` nor `BREAKPAD_DUMP_LOCATION`,
-which would move the configuration folder or the dumps elsewhere. These are set after the
-connection's own `env` on every start, and a login is refused while the `env` names one of them
-(the socket's, `TMPDIR` and the `XDG_*` folders included), so an edit of the connection's `env` an
-agent proposes cannot move them back within a run's reach. `HOME` stays the user's:
-agent-browser finds the Chrome it downloaded under `~/.agent-browser` ("The gaps" says what a run
-can do there).
-
-The vault folder is in the runtime folder, in memory on most systems: Chrome's HTTP disk cache is
-capped at 32 MiB (`--disk-cache-size`, in the `args` of the configuration Flottille writes). The
-cap is the HTTP cache's alone: what pages keep themselves (IndexedDB, Cache Storage, Local
-Storage) is not capped, so a site that stores much takes memory until the browser is closed. A
-folder on disk denied to runs would have needed a rule of its own in every run's sandbox; the
-vault folder already is one. A Chrome that crashed leaves its profile behind, which agent-browser
-never removes: closing the connection's browser (`close`, the daemon's stop, the connection's
-removal) empties the folder `tmp` when no browser answers on the socket folder any more (a close
-that did not end it, or the other sessions' browsers, keep their profiles), and so does the
-daemon's start where no browser was left running. A `tmp` that is a link is never emptied.
-
-**Nothing reads the browser's memory.** A run with the user's identity may attach to Chrome
-(`ptrace`) and read the page and the password filled, or open `/proc/<pid>/root` of a process of
-the user's outside its namespace, which leads to the vault folder, the browser's socket and its
-profile. Landlock from its second ABI (Linux 5.19) keeps a confined process from both: it attaches
-to none outside its domain and cannot open their `/proc/<pid>/root`. Yama's `ptrace_scope` keeps
-the attach alone, not `/proc/<pid>/root`, which needs only the right to read: it is no substitute.
-Where Landlock is missing or below its second ABI, the browser's isolation is unavailable and the
-login refuses, saying so and what lets it sign in.
-
-**Full mode.** The namespace keeps the browser from the runs Flottille confines, Ask's and
-Auto's. A run that reaches the vault folder or the user's other processes as the user does, as a
-run in Full mode may, can enter the namespace (`setns` into its holder) and reach DevTools: the
-browser's isolation is no defence against it.
-
-**After Flottille's program is updated in place**, the daemon that still runs cannot start the
-namespace's holder, which is its own program by its path, and the login refuses until the daemon
-is restarted.
-
-Without pasta on the `PATH`, where the kernel refuses user namespaces, or where Landlock is below
-its second ABI, the server still runs, its browser in the runs' network, and the **login refuses
-to fill**, saying why and its remedy: "install passt (pasta) to let the agent's browser sign in",
-the user namespaces to allow, or the kernel to update. Every other action of the connection works.
-`flottille doctor` says whether the browser's isolation is available (`sandbox.browser_network`),
-with the gap and its remedy, once, as a warning. passt is packaged by the main distributions, as
-`passt` (Arch, Debian, Fedora, Ubuntu); Ubuntu from 23.10 restricts unprivileged user namespaces
-through AppArmor, which refuses Flottille's own namespaces, the browser's included, until the user
-lifts the restriction or allows Flottille.
+**Chrome's files are in the vault folder.** Chrome writes outside its profile: its crash database
+(page memory, a password typed), its caches, its singleton socket. The server's `TMPDIR`,
+`XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` are folders of the vault folder (0700),
+`CHROME_CONFIG_HOME` and `BREAKPAD_DUMP_LOCATION` are removed, and a stop of the connection
+empties its temporary folder and its output folder. The profile itself is in the folder of the
+connection's browser (`$XDG_STATE_HOME/flottille/browsers/<connection>`), which every other command
+Flottille confines is kept out of.
 
 ## The tests' keyring
 

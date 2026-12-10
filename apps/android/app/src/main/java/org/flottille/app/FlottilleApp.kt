@@ -58,6 +58,8 @@ import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FlottilleTheme
+import org.flottille.app.ui.IconButton
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
@@ -192,6 +194,7 @@ fun FlottilleApp(
                             onToast = { toast = it },
                             onBack = { page = null },
                             tunnels = tunnels,
+                            now = now,
                         )
                     }
                 }
@@ -251,7 +254,7 @@ private fun Main(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label(tab.label, style = Type.Title, modifier = Modifier.weight(1f))
-            FButton("Settings", onSettings, kind = ButtonKind.Ghost, modifier = Modifier.testTag("open-settings"))
+            IconButton(Icons.Gear, "Settings", onSettings, modifier = Modifier.testTag("open-settings"))
         }
         // A picture shared to the app waits for the session it goes to.
         Row(

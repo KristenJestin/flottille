@@ -5,9 +5,11 @@
 pub mod about;
 pub mod actions;
 pub mod add_project;
+pub mod all_settings;
 pub mod arrange;
 pub mod ask_dock;
 pub mod attachments;
+pub mod browsers;
 pub mod check;
 pub mod claude;
 pub mod commands;
@@ -17,16 +19,22 @@ pub mod connection_review;
 pub mod conventions;
 pub mod conversation;
 pub mod device;
+pub mod diagram;
+pub mod dialogs;
+pub mod drawn_blocks;
 pub mod end_led;
 pub mod exceptions;
 pub mod extensions;
 pub mod findings;
 pub mod glyphs;
 pub mod group_name;
+pub mod hidden_projects;
 pub mod history;
+pub mod inline_pictures;
 pub mod instance;
 pub mod items;
 pub mod kept;
+pub mod leads;
 pub mod leaves;
 pub mod link;
 pub mod links_card;
@@ -62,20 +70,25 @@ pub mod session_link;
 pub mod session_options;
 pub mod settings;
 pub mod setup;
+pub mod shared_mark;
 pub mod shell;
 pub mod shown_files;
 pub mod sign_in;
 pub mod skills;
 pub mod state;
 pub mod steps;
+mod stream_markdown;
 pub mod subscriptions;
 pub mod tasks;
 pub mod text_viewer;
+pub mod timings;
 pub mod to_end;
 pub mod tokens;
 pub mod travelled_folder;
 pub mod tree;
 pub mod tunnels;
+pub mod update_bar;
+pub mod usage;
 pub mod vault;
 pub mod vault_ask;
 pub mod version;
@@ -112,6 +125,8 @@ pub fn init(cx: &mut gpui_kit::App) {
 /// [`init`] with the desktop described by `env` rather than read from the machine.
 pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_kit::App) {
     gpui_design_system::init(identity(env), cx);
+    // The window's own timings, which its views and its connections record to.
+    timings::window(cx);
 }
 
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.
@@ -130,18 +145,27 @@ pub use instance::Instance;
 pub use link::Connect;
 pub use shell::Shell;
 
-/// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
-/// starting it when nobody listens. The window comes to the front when `instance` is asked to
-/// raise it (`instance.rs`).
+/// The program the window runs Flottille's own commands with, asked when one is run. The binary
+/// gives it: a file an update replaced cannot be started by the name the system then gives it.
+pub type Program = std::sync::Arc<dyn Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync>;
+
 /// What the binary tells the window of itself: its `--version`, how it starts again from the
-/// binary that replaced it, and the page to open first.
+/// binary that replaced it, the program it runs its commands with, and the page to open first.
 pub struct Build {
     pub full: String,
     pub reexec: shell::Reexec,
+    pub program: Program,
     pub open: Option<String>,
+    /// The window started again from the build that replaced its own: it says the update.
+    pub updated: bool,
+    /// A connection to the daemon that only connects, never starting one: what holds the update
+    /// back while a dialog is open (`dialogs`), which must not start a daemon that was stopped.
+    pub hold: Connect,
 }
 
-/// The window, its requests on `connect`, signed with `device` for the user's other machines.
+/// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
+/// starting it when nobody listens; its requests are signed with `device` for the user's other
+/// machines. The window comes to the front when `instance` is asked to raise it (`instance.rs`).
 pub fn run(
     connect: Connect,
     device: Option<device::Device>,
@@ -172,8 +196,13 @@ pub fn run(
                 let shell = cx.new(|cx| {
                     let mut shell = Shell::new(connect, device, window, cx);
                     shell.set_build(build.full, build.reexec);
+                    shell.set_program(build.program);
                     if let Some(page) = &build.open {
                         shell.reopen(page);
+                    }
+                    shell.set_hold_connect(build.hold);
+                    if build.updated {
+                        shell.after_update(cx);
                     }
                     shell
                 });

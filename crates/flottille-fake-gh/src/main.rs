@@ -91,13 +91,26 @@
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
 //! lists (`{"acme/app": {"7": [{"event": "merged", "actor": {"login": "bob"}, "created_at":
 //! "2026-01-01T10:00:00Z"}]}}`), `[]` without; with a `--jq`, the `merged` and `closed` ones as
-//! tab-separated lines (`event`, login, time), the filter Flottille asks.
+//! tab-separated lines (`event`, login, time), the filter Flottille asks for a closing comment, or,
+//! when the filter names `assignee`, the events that say who made a change, one object a line.
+//! Each event is GitHub's as documented (`actor.type` is `User` or `Bot`; an `assigned` or `unassigned` one names its
+//! `assignee`). `events_fail` (`{"acme/app": "HTTP 403: Resource not accessible"}`) makes the
+//! events of that repository fail that way.
 //!
 //! The people of a repository (#795, `docs/tools.md`, "People"): `assignees` and `collaborators` give,
 //! by repository, what `gh api repos/<owner>/<name>/assignees` and `…/collaborators` list
 //! (`{"assignees": {"acme/app": [{"login": "jdoe"}]}}`), a page of `-F per_page=N -F page=M` at a time when asked; a repository with none is not found.
 //! The name a person set is on the pull requests (`author`, `reviews`, `reviewRequests`,
 //! `assignees`: `{"login": "jdoe", "name": "Jane Doe"}`), which `pr list --json` gives.
+//!
+//! `releases` (`{"acme/app": ["v0.4.5", {"tag": "v0.5.0-beta.1", "prerelease": true}]}`) is what
+//! `api repos/<owner>/<name>/releases?per_page=<n>&page=<p>` lists, newest first, a page at a
+//! time as the forge pages it (`per_page` at most 100, `page` from 1). A line is `tag`, `draft`
+//! and `prerelease` separated by tabs, which is what the `--jq` Flottille gives prints. `contains`
+//! (`{"acme/app": {"v0.4.5": ["abc123"]}}`) is the commits each tag holds, which `api
+//! repos/<owner>/<name>/compare/<commit>...<tag> --jq .status` says (`ahead`, or `diverged` for a
+//! commit the tag does not hold). A pull request's `mergeCommit` is part of the object `pulls`
+//! gives.
 //!
 //! `run_fail` (`{"acme/app": "HTTP 502: Bad Gateway"}`) makes `run list` alone fail that way, the
 //! pull request calls still working.
@@ -128,6 +141,9 @@
 //! 404)`, and the path is percent-decoded as a server does (`%25` is a `%` of the name; a `%`
 //! that starts no escape is `Bad Request (HTTP 400)`).
 //!
+//! `default_branch` (`{"acme/api": "develop"}`) is what `api repos/<owner>/<name> --jq
+//! .default_branch` answers; a repository it does not name is `Not Found (HTTP 404)`.
+//!
 //! `issue list` keeps the issues of `--state` (`open` by default), with a `--label` and an
 //! `--assignee` (`labels[].name`, `assignees[].login`) when given and, for `--search`, those whose
 //! title or body hold its words (a simplification of GitHub's search; an `in:title,body,comments`
@@ -151,6 +167,10 @@
 //! [{"id": "F_s", "name": "Status", "options": [{"id": "o1", "name": "Todo"}]}]}`); `project
 //! item-edit` answers nothing. `missing_scope: true` makes every `project` call, and an `issue
 //! view` asking `projectItems`, fail as `gh` does without the `project` scope.
+//!
+//! `scopes` (`["repo", "read:org"]`) is what `auth status` lists as `- Token scopes:` after the
+//! token, as gh does for a classic token; without it no such line is printed (a fine-grained
+//! token has none to list).
 //!
 //! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
 //! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
@@ -251,6 +271,16 @@ fn auth(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
                  true\n  - Git operations protocol: https\n  - Token: {token}",
                 login_name(script)
             );
+            // As gh lists a classic token's scopes; a token that has none to list (a fine-grained
+            // one) prints no line.
+            if let Some(scopes) = script["scopes"].as_array() {
+                let scopes: Vec<String> = scopes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|scope| format!("'{scope}'"))
+                    .collect();
+                eprintln!("  - Token scopes: {}", scopes.join(", "));
+            }
             0
         }
         ["auth", "login", ..] => sign_in::login(dir, script, args, |address, code| {
@@ -687,6 +717,67 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             }
             0
         }
+        ["api", path, rest @ ..]
+            if path.starts_with("repos/")
+                && path
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with("/releases")) =>
+        {
+            // The releases of a repository, newest first, one page of them (`releases`: see the
+            // top of this file), each as `tag<TAB>draft<TAB>prerelease`.
+            let _ = rest;
+            let (route, query) = path.split_once('?').unwrap_or((path, ""));
+            let parts: Vec<&str> = route.split('/').collect();
+            let [_, owner, name, "releases"] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some(releases) = script["releases"][format!("{owner}/{name}")].as_array() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            let number = |key: &str, default: usize| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(default)
+            };
+            let per_page = number("per_page", 30).clamp(1, 100);
+            let page = number("page", 1).max(1);
+            for release in releases.iter().skip((page - 1) * per_page).take(per_page) {
+                let (tag, draft, prerelease) = match release {
+                    Value::String(tag) => (tag.as_str(), false, false),
+                    object => (
+                        object["tag"].as_str().unwrap_or_default(),
+                        object["draft"].as_bool().unwrap_or(false),
+                        object["prerelease"].as_bool().unwrap_or(false),
+                    ),
+                };
+                println!("{tag}\t{draft}\t{prerelease}");
+            }
+            0
+        }
+        ["api", path, ..] if path.starts_with("repos/") && path.contains("/compare/") => {
+            // `repos/<owner>/<name>/compare/<commit>...<tag>`: the `--jq .status` of the tag
+            // against the commit, `ahead` when the script's `contains` says the tag holds the
+            // commit, `diverged` when it does not.
+            let parts: Vec<&str> = path.split('/').collect();
+            let [_, owner, name, "compare", range] = parts[..] else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let Some((commit, tag)) = range.split_once("...") else {
+                eprintln!("fake gh: api {path} is not a call Flottille makes");
+                return 2;
+            };
+            let held = script["contains"][format!("{owner}/{name}")][tag]
+                .as_array()
+                .is_some_and(|commits| commits.iter().any(|held| held == commit));
+            println!("{}", if held { "ahead" } else { "diverged" });
+            0
+        }
         ["api", "graphql", ..] => graphql(script, &words),
         ["api", path, ..] if path.starts_with("repos/") && path.ends_with("/actions/runs") => {
             // `repos/<owner>/<name>/actions/runs`: the same `runs` as `run list`, named as the
@@ -803,11 +894,47 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 return 2;
             };
             let key = format!("{owner}/{name}");
+            if let Some(failure) = script["events_fail"][&key].as_str() {
+                eprintln!("{failure}");
+                return 1;
+            }
             let events = script["events"][&key][number].clone();
             let events = if events.is_null() { json!([]) } else { events };
-            // The one `--jq` Flottille gives, which the fake does not run: the `merged` and
-            // `closed` events as `event`, the actor's login and the time, tab-separated.
-            if words.contains(&"--jq") {
+            // The two `--jq` Flottille gives, which the fake does not run. The one that names
+            // `assignee` keeps what says who made a change (`who`): each such event, as one
+            // object a line, with the fields it keeps.
+            let jq = words
+                .iter()
+                .position(|w| *w == "--jq")
+                .and_then(|at| words.get(at + 1))
+                .copied();
+            if jq.is_some_and(|jq| jq.contains("assignee")) {
+                let kept = [
+                    "closed",
+                    "reopened",
+                    "merged",
+                    "assigned",
+                    "unassigned",
+                    "ready_for_review",
+                    "convert_to_draft",
+                ];
+                for event in events.as_array().into_iter().flatten() {
+                    if event["event"].as_str().is_some_and(|e| kept.contains(&e)) {
+                        println!(
+                            "{}",
+                            json!({
+                                "event": event["event"],
+                                "created_at": event["created_at"],
+                                "actor": {"login": event["actor"]["login"],
+                                          "type": event["actor"]["type"]},
+                                "assignee": {"login": event["assignee"]["login"]}
+                            })
+                        );
+                    }
+                }
+            // The other: the `merged` and `closed` events as `event`, the actor's login and the
+            // time, tab-separated.
+            } else if jq.is_some() {
                 for event in events.as_array().into_iter().flatten() {
                     if matches!(event["event"].as_str(), Some("merged" | "closed")) {
                         println!(
@@ -862,6 +989,14 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             } else {
                 println!("{}", Value::from(users));
             }
+            0
+        }
+        ["api", path, .., "--jq", ".default_branch"] if path.starts_with("repos/") => {
+            let Some(branch) = script["default_branch"][&path["repos/".len()..]].as_str() else {
+                eprintln!("gh: Not Found (HTTP 404)");
+                return 1;
+            };
+            println!("{branch}");
             0
         }
         ["api", path, ..] if path.starts_with("repos/") && path.contains("/branches/") => {

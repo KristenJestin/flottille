@@ -78,6 +78,16 @@ pub struct Ask {
     pub class: Class,
     /// What the card shows: a call, or an action said in words.
     pub kind: Kind,
+    /// What the call would act on, read when it was asked, which what it does must still be: the
+    /// files an upload sends (`connections`), stored with the request (its `digest`) and compared
+    /// exactly, never through the words the user read.
+    pub pin: Option<String>,
+}
+
+/// The entries of a pin (`Ask::pin`, stored as a request's digest): none when it is no pin.
+pub fn pinned(pin: Option<&str>) -> Vec<String> {
+    pin.and_then(|pin| serde_json::from_str(pin).ok())
+        .unwrap_or_default()
 }
 
 impl Verdict {
@@ -268,6 +278,7 @@ impl Found {
                 base,
                 class: Class::Base,
                 kind,
+                pin: None,
             });
         }
         if !self.judge.is_empty() {
@@ -276,6 +287,7 @@ impl Found {
                 base: 0,
                 class: Class::Judge,
                 kind,
+                pin: None,
             });
         }
         Verdict::Allow
@@ -337,6 +349,8 @@ pub fn decide(call: &Call) -> Verdict {
                 "it only switches whether the project's agents also get the global rules"
             };
             found.base(what.into());
+        } else if family == "about" {
+            found.base(ABOUT_YOU.into());
         } else {
             found.judge(crate::actions::asked(family));
         }
@@ -637,6 +651,17 @@ pub fn creates_in_a_milestone(tool: &str, args: &Value) -> bool {
 /// a comment edited before the user allows it is not posted with words they never read.
 pub fn replies_to_a_comment(tool: &str, args: &Value) -> bool {
     tool == "tickets" && args["action"] == "reply"
+}
+
+/// Why `project set_about` comes to the user, every time: About you is read by every agent
+/// started after it, on every project, so a text an agent writes there is an instruction to all.
+pub const ABOUT_YOU: &str = "it changes About you, which every agent started after it reads, on \
+    every project: only the user changes it, in every mode, Full included";
+
+/// Whether a held call changes About you: held for the user in every mode, Full included, and
+/// never decided by the judge.
+pub fn asks_about(ask: &Ask) -> bool {
+    ask.reasons.iter().any(|reason| reason == ABOUT_YOU)
 }
 
 /// Why `tickets worklog_delete` comes to the user, every time: a worklog deleted cannot be got
@@ -5275,7 +5300,6 @@ mod tests {
                     home: Some(base.join("home")),
                 },
                 launched: false,
-                reads: None,
             };
             Fixture {
                 own: vec![base.join("xdg/data/flottille")],

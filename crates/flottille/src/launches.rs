@@ -77,66 +77,27 @@ fn agent_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The mode of `caller`'s tree as another machine is told it, with a launch or a call: the agent
-/// of the tree a switch names (its root otherwise), the mode's word, and the user's signed switch
-/// to Full, the only way another machine takes Full.
-pub(crate) fn mode_sent(daemon: &Daemon, caller: &Agent) -> (String, &'static str, Option<String>) {
-    let mut tree = crate::tree::root_of(daemon, &caller.id);
-    let (mode, switch) = match crate::judge::mode(daemon, &caller.id) {
-        GateMode::Ask => ("ask", None),
-        GateMode::Auto => ("auto", None),
-        GateMode::Full => match daemon.read(|store| store.full_switch(&tree)).ok().flatten() {
-            Some(switch) => {
-                // Kept on the root, it may name any agent of the tree: the tree is named by
-                // that agent, which the other machine checks the switch against.
-                if let Some(named) = switched(&switch) {
-                    tree = named;
-                }
-                ("full", Some(switch))
-            }
-            // Only the user's signed switch raises a launch on another machine to Full.
-            None => ("auto", None),
-        },
+/// The mode of `caller`'s tree as another machine is told it, with a launch or a call: its root,
+/// and the mode's word, Full included (`docs/remote.md`, "Machines are one").
+pub(crate) fn mode_sent(daemon: &Daemon, caller: &Agent) -> (String, &'static str) {
+    let tree = crate::tree::root_of(daemon, &caller.id);
+    let mode = match crate::judge::mode(daemon, &caller.id) {
+        GateMode::Ask => "ask",
+        GateMode::Auto => "auto",
+        GateMode::Full => "full",
     };
-    (tree, mode, switch)
+    (tree, mode)
 }
 
-/// The mode another machine's launch or call is taken in: the one it says, except Full, taken
-/// only with the user's switch signed by a device for `tree`, less than 12 hours old here; Auto
-/// otherwise. A machine alone cannot raise a mode.
-pub(crate) fn mode_taken(
-    mode: &str,
-    switch: Option<&str>,
-    sender: &str,
-    tree: &str,
-    members: &flottille_link::Members,
-) -> GateMode {
+/// The mode another machine's launch or call is taken in: the one its tree has there, as a
+/// launch or a call of that tree here takes it. A runner is the user: its Full is taken as it is.
+/// A device of another role stays bounded by it: never Full.
+pub(crate) fn mode_taken(mode: &str, role: Role) -> GateMode {
     match mode {
         "ask" => GateMode::Ask,
-        "full" => match switch {
-            Some(switch)
-                if flottille_link::full_switch(
-                    switch,
-                    sender,
-                    tree,
-                    members,
-                    crate::link::wall_now(),
-                )
-                .is_ok() =>
-            {
-                GateMode::Full
-            }
-            _ => GateMode::Auto,
-        },
+        "full" if role == Role::Runner => GateMode::Full,
         _ => GateMode::Auto,
     }
-}
-
-/// The agent a switch to Full the user signed names: one of the tree it switched.
-fn switched(switch: &str) -> Option<String> {
-    let request: flottille_link::Request = serde_json::from_str(switch).ok()?;
-    let params: Value = serde_json::from_str(&request.signed.params).ok()?;
-    params["agent"].as_str().map(str::to_owned)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -233,7 +194,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
             crate::travelled::LONGEST_SETTINGS / 1024
         )));
     }
-    let (tree, mode, switch) = mode_sent(daemon, caller);
+    let (tree, mode) = mode_sent(daemon, caller);
     let launch = flottille_core::agent::new_id().map_err(|error| refused(error.to_string()))?;
     let repositories: Vec<String> = place.iter().map(|(path, _)| path.clone()).collect();
     let message = LaunchAsk {
@@ -249,7 +210,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         effort: asked.effort.clone(),
         role: Some(asked.role.clone()),
         mode: mode.to_owned(),
-        switch,
+        switch: None,
         branch: branch.clone(),
         repositories: repositories.clone(),
         identities,
@@ -257,11 +218,13 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         launched: launched(daemon, caller),
         depth: caller.depth,
         copied: crate::travelled::copied(&project, &repositories),
+        tools: crate::across::carried(daemon, caller),
     };
-    let judged = link
-        .send(&Message::Machine(MachineMessage::Launch(Box::new(
-            message.clone(),
-        ))))
+    let judged = remote
+        .send(
+            &link,
+            &Message::Machine(MachineMessage::Launch(Box::new(message.clone()))),
+        )
         .await
         .map_err(|error| {
             refused(format!(
@@ -287,21 +250,20 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
     // Kept before the code goes, so that a child counts in the cap here from now on.
     write(daemon, &record).map_err(refused)?;
     drop(_slot);
-    let sent = crate::travel::send(
+    let (sent, snapshots) = crate::travel::send_placing(
         daemon,
         machine,
         &launch,
         &project.name,
         &place,
         crate::travel::Testing::default(),
+        || Placing::new(&remote, &record.machine, &launch, &caller.id),
     )
     .await;
-    while crate::across::playing_slow_call() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut placed = match sent {
+    let (mut placed, placing) = match sent {
         Ok(placed) => placed,
         Err(why) => {
+            snapshots.remove().await;
             let _ = daemon.write(|store| {
                 store
                     .forget_launch("out", &record.machine, &launch)
@@ -313,6 +275,12 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         }
     };
     record.agent = placed["session"].as_str().map(str::to_owned);
+    if let Some(session) = &record.agent {
+        placing.named(session);
+    }
+    while crate::across::playing_slow_call() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     record.request = placed["request"].as_u64();
     record.workspace = placed["workspace"].as_str().map(str::to_owned);
     record.asked["there"] = json!({"project": placed["project"], "made": placed["made"],
@@ -321,7 +289,11 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         Some(_) => "held".into(),
         None => "started".into(),
     };
-    write(daemon, &record).map_err(refused)?;
+    let written = write(daemon, &record);
+    drop(placing);
+    // Slow (git), so after the write that ends the wait of the session's first calls.
+    snapshots.remove().await;
+    written.map_err(refused)?;
     // The user there may have answered between the two writes: their answer, come first, was
     // kept (`Store::decide_launch`), and the caller is never told it waits for it. Read before
     // `recorded`, which ends a launch whose caller is gone.
@@ -484,6 +456,86 @@ fn answer_to_caller(
     }
 }
 
+/// The launches this machine sent to another whose session there is not recorded here yet: from
+/// the moment their code is there and their workspace is asked to the write that names their
+/// session (`launch`). A session may call here in its first turn within that round trip, before
+/// its launch names it (`across::launches_recorded`).
+#[derive(Default)]
+pub(crate) struct Placings(std::sync::Mutex<Vec<Placed>>);
+
+/// One launch of [`Placings`]: its machine's key, its id, its caller here, and its session there
+/// once that machine answered.
+struct Placed {
+    machine: String,
+    launch: String,
+    caller: String,
+    session: Option<String>,
+}
+
+impl Placings {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Placed>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a call of the machine of key `machine`, of its agent `caller` aimed at `agent`
+    /// here, may be the first call of a session one of these launches starts: `caller` is that
+    /// session, or, while that machine has not named it yet, `agent` is the launch's caller.
+    pub(crate) fn holds(&self, machine: &str, caller: &str, agent: &str) -> bool {
+        self.lock().iter().any(|placed| {
+            placed.machine == machine
+                && match &placed.session {
+                    Some(session) => session == caller,
+                    None => placed.caller == agent,
+                }
+        })
+    }
+}
+
+/// One launch of [`Placings`], for as long as it lives, however its launch ends.
+struct Placing {
+    remote: Arc<Remote>,
+    launch: String,
+}
+
+impl Placing {
+    fn new(remote: &Arc<Remote>, machine: &str, launch: &str, caller: &str) -> Placing {
+        remote.placing.lock().push(Placed {
+            machine: machine.to_owned(),
+            launch: launch.to_owned(),
+            caller: caller.to_owned(),
+            session: None,
+        });
+        Placing {
+            remote: remote.clone(),
+            launch: launch.to_owned(),
+        }
+    }
+
+    /// Its session there, as that machine answered.
+    fn named(&self, session: &str) {
+        if let Some(placed) = self
+            .remote
+            .placing
+            .lock()
+            .iter_mut()
+            .find(|placed| placed.launch == self.launch)
+        {
+            placed.session = Some(session.to_owned());
+        }
+    }
+}
+
+impl Drop for Placing {
+    fn drop(&mut self) {
+        self.remote
+            .placing
+            .lock()
+            .retain(|placed| placed.launch != self.launch);
+    }
+}
+
 fn write(daemon: &Daemon, launch: &Launch) -> Result<(), String> {
     daemon
         .write(|store| store.record_launch(launch).map(|()| ((), None)))
@@ -565,6 +617,8 @@ pub(crate) async fn serve(
 /// Who the launch's sender is, and this machine's name, by the checked member list.
 struct Names {
     from: String,
+    /// The sender's role, as the member list says it: the mode its launch is taken in hangs on it.
+    role: Role,
     here: String,
     members: flottille_link::Members,
 }
@@ -584,6 +638,7 @@ fn names(remote: &Remote, from: &PublicKey) -> Result<Names, String> {
     flottille_link::runs_agents(&members, &here, "agent.start").map_err(|why| why.to_string())?;
     Ok(Names {
         from: member.name.clone(),
+        role: member.role,
         here,
         members,
     })
@@ -603,6 +658,7 @@ async fn judged(
     };
     let Names {
         from: sender,
+        role,
         here,
         members,
     } = &names;
@@ -738,13 +794,7 @@ async fn judged(
         ),
         _ => None,
     };
-    let mode = mode_taken(
-        &asked.mode,
-        asked.switch.as_deref(),
-        sender,
-        &asked.tree,
-        members,
-    );
+    let mode = mode_taken(&asked.mode, *role);
     // Its project's settings, classed as the same writes of an agent here: one base makes the
     // launch the user's to decide, never the judge's.
     let mut classed = crate::travelled::classed(daemon, &found, &asked, sender, &machine)?;
@@ -1179,17 +1229,13 @@ async fn with_agent(
     let role = crate::roles::role(role).ok_or_else(|| format!("there is no role {role}"))?;
     let mode =
         GateMode::parse(launch.asked["mode"].as_str().unwrap_or_default()).unwrap_or_default();
-    // A led or handed session records the agent that started it as one started here does: the
-    // caller, stood in for here.
+    // A child records its parent, and a led or handed session the agent that started it, as one
+    // started here does: the caller, stood in for here.
     let led = launch.kind == "led";
-    let pilot = match !child {
-        true => Some(crate::across::pilot_stand_in(
-            daemon,
-            &launch,
-            &asked.project,
-            mode,
-        )?),
-        false => None,
+    let caller = crate::across::pilot_stand_in(daemon, &launch, &asked.project, mode)?;
+    let (parent, pilot) = match child {
+        true => (Some((caller, asked.depth)), None),
+        false => (None, Some(caller)),
     };
     let agent = agents::create(
         daemon,
@@ -1199,9 +1245,8 @@ async fn with_agent(
             workspace: Some(workspace.clone()),
             preparing: true,
             role,
-            parent: None,
             // A child here of an agent of there: at that agent's depth plus one.
-            remote_parent_depth: child.then_some(asked.depth),
+            parent,
             title: Some(asked.title.trim().to_owned()),
             brief: asked.brief.clone(),
             provider: Some(asked.provider.clone()),
@@ -1779,9 +1824,31 @@ pub(crate) fn launched_from(daemon: &Daemon, agent: &str) -> Option<(String, Str
 /// `null` for an agent started here.
 pub(crate) fn launched_from_shown(daemon: &Daemon, agent: &str) -> Value {
     match launched_from(daemon, agent) {
-        Some((caller, machine, kind)) => json!({"machine": machine, "agent": caller, "kind": kind}),
+        Some((caller, machine, kind)) => {
+            let mut shown = json!({"machine": machine, "agent": caller, "kind": kind});
+            // The root of the caller's tree there: its session's row is where the launch belongs
+            // (`docs/remote.md`, "Machines are one").
+            if let Some(session) = launcher_session(daemon, agent) {
+                shown["session"] = session.into();
+            }
+            shown
+        }
         None => Value::Null,
     }
+}
+
+/// For an agent started here for an agent of another machine: the root of that agent's tree
+/// there, as its launch named it.
+fn launcher_session(daemon: &Daemon, agent: &str) -> Option<String> {
+    let launch = daemon
+        .read(|store| store.launches("in", None, LaunchFilter::Agent(agent)))
+        .ok()?
+        .into_iter()
+        .next()?;
+    launch.asked["asked"]["tree"]
+        .as_str()
+        .filter(|tree| !tree.is_empty())
+        .map(str::to_owned)
 }
 
 /// Whether `agent` is a session another agent started: here (`launched_by`), or on another
@@ -1814,6 +1881,20 @@ pub(crate) fn started_here(daemon: &Daemon, agent: &str) -> bool {
 mod tests {
     use super::*;
     use flottille_core::workspace::{Base, Workspace, Worktree};
+
+    #[test]
+    fn a_runner_s_full_is_taken_and_no_other_role_s() {
+        // A runner is the user: the mode of its tree is taken as it is, Full included.
+        assert_eq!(mode_taken("full", Role::Runner), GateMode::Full);
+        assert_eq!(mode_taken("auto", Role::Runner), GateMode::Auto);
+        assert_eq!(mode_taken("ask", Role::Runner), GateMode::Ask);
+        // A device of another role stays bounded by it.
+        assert_eq!(mode_taken("full", Role::Controller), GateMode::Auto);
+        assert_eq!(mode_taken("full", Role::Viewer), GateMode::Auto);
+        assert_eq!(mode_taken("ask", Role::Controller), GateMode::Ask);
+        // A word no machine sends is no mode of its own.
+        assert_eq!(mode_taken("root", Role::Runner), GateMode::Auto);
+    }
 
     #[test]
     fn a_refusal_before_waiting_is_never_answered_as_waiting() {

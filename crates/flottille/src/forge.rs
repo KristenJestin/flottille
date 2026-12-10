@@ -219,13 +219,13 @@ async fn ssh_host(host: &str) -> Result<String, String> {
             })
             .filter(|real| !real.is_empty())
             .ok_or_else(|| not("no hostname line".into())),
-        Ok((false, _, stderr)) => Err(not(stderr
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("it failed")
-            .chars()
-            .take(200)
-            .collect())),
+        Ok((false, _, stderr)) => Err(not(masked_cut(
+            stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("it failed"),
+            200,
+        ))),
         Err(Gh::Missing) => Err(not("Flottille cannot find ssh".into())),
         Err(Gh::Failed(why)) => Err(not(why)),
     }
@@ -959,7 +959,11 @@ async fn run_for(
     remove: &[&str],
     args: &[&str],
 ) -> Result<(bool, String, String), Gh> {
-    match run_within(program, time, set, remove, args).await? {
+    let ran = crate::timings::waiting(
+        crate::timings::Part::Forge,
+        run_within(program, time, set, remove, args),
+    );
+    match ran.await? {
         Some(output) => Ok(output),
         None => Err(Gh::Failed(no_answer(time))),
     }
@@ -1011,10 +1015,7 @@ pub(crate) async fn gh_json(args: &[&str]) -> Result<Value, String> {
             .map_err(|error| format!("gh {shown} answered what is not JSON: {error}")),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
@@ -1047,6 +1048,12 @@ pub(crate) fn unmarked(text: &str) -> (&str, bool) {
 pub(crate) fn masked(text: &str) -> String {
     let env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     secrets::mask(text, &env)
+}
+
+/// `text` masked as `masked` does, then kept to its first `chars` characters. The only order: a
+/// cut made first would leave a part of a secret too short to be known as one.
+pub(crate) fn masked_cut(text: &str, chars: usize) -> String {
+    masked(text).chars().take(chars).collect()
 }
 
 /// What the protocol shows of a workspace's forges (`docs/protocol.md`, `workspace.forge`).
@@ -1315,6 +1322,10 @@ pub(crate) struct ForgeCall {
     /// of the agent's.
     #[serde(skip)]
     excepted: Excepted,
+    /// The agent that makes the call, so that what it changes is recorded as its own
+    /// (`posts::record_change`). Never an argument of the agent's.
+    #[serde(skip)]
+    pub(crate) agent: String,
     /// merge: `squash` (the default), `merge` or `rebase`; the gate refused any other.
     method: Option<String>,
     /// merge by squash: the squashed commit's message, its subject on the first line; the gate
@@ -1700,10 +1711,11 @@ fn method_refused(slug: &str, method: &str, allowed: &[&str], others: &[String])
 /// and written through the user's own `gh` or `bkt`. Never a repository outside the agent's
 /// place.
 pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value) -> Outcome {
-    let asked: ForgeCall = match arguments("forge", args) {
+    let mut asked: ForgeCall = match arguments("forge", args) {
         Ok(asked) => asked,
         Err(refusal) => return refusal,
     };
+    asked.agent = agent.to_owned();
     if asked.follow.is_some() && asked.action != "run" {
         return Outcome::Refused(format!(
             "refused: forge {} takes no follow: follow is for run",
@@ -1800,7 +1812,7 @@ async fn created(
         .ok()
         .flatten()
         // A child an agent of another machine launched has no parent here, and is no session.
-        .is_some_and(|agent| agent.parent.is_none() && agent.depth == 0);
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0);
     let events = crate::extensions::subscribed_on_create(daemon, &place.project);
     if !session || events.is_empty() {
         return String::new();
@@ -2997,6 +3009,10 @@ async fn forge_note(
             if let Some(body) = body {
                 crate::posts::record_body(daemon, on, body);
             }
+            if let Some(draft) = asked.draft {
+                let what = if draft { "state:draft" } else { "state:open" };
+                crate::posts::record_change(daemon, on, &asked.agent, what);
+            }
             let mut said = format!("Pull request #{number} of {slug} was changed.{reviewers_said}");
             if let (Some(head), Some(to)) = (retargeted, asked.base.as_deref()) {
                 let on = Retarget {
@@ -3327,15 +3343,20 @@ async fn forge_close(
     if let Err(why) = done {
         return Outcome::Failed(why);
     }
+    let on = (
+        place.project.as_str(),
+        forge.kind(),
+        checkout.path.as_str(),
+        numbered.as_str(),
+    );
+    let what = match action {
+        "close" => crate::who::CLOSED,
+        _ => "state:open",
+    };
+    crate::posts::record_change(daemon, on, agent, what);
     // Neither `gh pr close` nor `bkt pr decline` says the id of the comment it posted: the record
     // keeps its text.
     if let Some(comment) = comment {
-        let on = (
-            place.project.as_str(),
-            forge.kind(),
-            checkout.path.as_str(),
-            numbered.as_str(),
-        );
         crate::posts::record_comment(daemon, on, None, comment);
     }
     let verb = match (action, bitbucket) {
@@ -3662,9 +3683,9 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
             .any(|r| r.path == checkout.path && r.delete_branch_on_merge),
         keep_because,
     };
-    // The base a pull request goes into: the one a `create` asked for; else where the workspace's
-    // base went when that branch was merged and deleted on the forge (a stacked workspace); else
-    // the recorded one. A base that moved is recorded once the write is done.
+    // The base a pull request goes into: the one a `create` asked for; else, when the recorded
+    // one is gone from the forge, where it went or the project's base; else the recorded one. A
+    // base that moved is recorded once the write is done.
     let recorded = repository.base.branch.clone();
     let mut base = recorded.clone();
     let mut followed = None;
@@ -3677,7 +3698,11 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         }
         ("create" | "merge", _) => {
             let rule = &repository_rule(&project, &checkout.path);
-            if let Some(moved) = stacked::moved(&forge, &recorded, rule).await {
+            // A `merge` goes into a branch of the rule or nowhere: only a stacked base moves
+            // for it. A `create` has to open somewhere, whichever base is gone.
+            if (asked.action == "create" || !rule.contains(&recorded))
+                && let Some(moved) = stacked::moved(&forge, &recorded, rule).await
+            {
                 base = moved.to.clone();
                 followed = Some(moved);
             }
@@ -3688,19 +3713,23 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         let Some(followed) = &followed else {
             return forge_said.to_owned();
         };
-        let why = if followed.merged {
-            format!(
+        let taken = match followed.by {
+            stacked::By::Merged => None,
+            stacked::By::Rule => Some("the repository's base rule"),
+            stacked::By::Default => Some("the remote's default branch"),
+        };
+        let why = match taken {
+            None => format!(
                 "{} is gone from {}, merged and deleted",
                 masked(&recorded),
                 forge.slug()
-            )
-        } else {
-            format!(
-                "{} was not found on {} and no merged pull request says where it went, so the \
-                 repository's base rule is taken",
+            ),
+            Some(taken) => format!(
+                "{} was not found on {} and no merged pull request says where it went, so {taken} \
+                 is taken",
                 masked(&recorded),
                 forge.slug()
-            )
+            ),
         };
         let moved = workspaces::move_base(
             daemon,
@@ -3940,6 +3969,7 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
             }
             match gh_text(&args).await {
                 Ok(_) => {
+                    crate::posts::record_change(daemon, on, &asked.agent, crate::who::MERGED);
                     // `gh` was told to leave it, but the repository's own setting may not.
                     let said = match &kept {
                         Branch::Left(why) if own_deletion(&repo).await => format!(
@@ -4084,10 +4114,7 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
         Ok((true, stdout, _)) => Ok(masked(&stdout)),
         Ok((false, _, stderr)) => {
             let said = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            Err(format!(
-                "gh {shown} failed: {}",
-                masked(&said.chars().take(300).collect::<String>())
-            ))
+            Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
@@ -4350,7 +4377,7 @@ fn threads_text(text: &mut String, pull: &Pull, full: bool, again: &str) {
 /// alone. The checks, reviews and comments nested in a list of a whole history are what makes
 /// GitHub's GraphQL time out; they are read one pull request at a time (`Pulls::detail`).
 const LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
-    isCrossRepository,url,author,assignees,labels,updatedAt,createdAt";
+    isCrossRepository,url,author,assignees,labels,updatedAt,createdAt,reviewRequests";
 /// The most pull requests or issues one list asks `gh` for.
 pub(crate) const ALL: &str = "1000";
 const ALL_COUNT: usize = 1000;
@@ -4484,20 +4511,22 @@ impl Pulls {
         let pull = Pull::of(&viewed)
             .ok_or_else(|| format!("gh pr view {number} answered no pull request"))?;
         let read = fetched_pull(&self.path, "github", &pull, true);
+        // What the list said of it that `gh pr view` is not asked: whom a review waits on.
+        let requested = fetched.item.details["requested"].take();
         fetched.item.details = read.item.details;
-        // Whose review is asked: the logins of the people. A team's name is not a login, and a
-        // request to a team is not the user's (`docs/forges.md`, "Routines").
-        fetched.item.details["requested"] = viewed["reviewRequests"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|asked| asked["login"].as_str())
-            .map(masked)
-            .collect();
+        // Whose review is asked, as read now when `gh pr view` says it, else as the list said it.
+        let requested = match viewed["reviewRequests"].is_array() {
+            true => self::requested(&viewed["reviewRequests"]).into(),
+            false => requested,
+        };
+        if !requested.is_null() {
+            fetched.item.details["requested"] = requested;
+        }
         fetched.item.checks = github_checks(&viewed);
         fetched.comments = read.comments;
         fetched.reviews = read.reviews;
         fetched.detailed = true;
+        fetched.merged_by = read.merged_by;
         Ok(true)
     }
 
@@ -4535,10 +4564,33 @@ fn listed_pull(path: &str, value: &Value) -> Option<crate::items::Fetched> {
     item.assignees = names_of(&value["assignees"], "login");
     item.labels = names_of(&value["labels"], "name");
     item.updated_at = value["updatedAt"].as_str().map(masked);
+    item.details["requested"] = requested(&value["reviewRequests"]).into();
     fetched.created_at = value["createdAt"]
         .as_str()
         .and_then(crate::session_read::form);
     Some(fetched)
+}
+
+/// The people a review is asked of and not given yet, as `gh pr list --json reviewRequests` says
+/// them (GitHub drops a reviewer from it once they reviewed): each `{name, login}`, by the name
+/// they set, else their login, never their account's id or an e-mail. The login is only compared
+/// with the user's (`blocked`). A team or a bot is no person: gh says which (`__typename`).
+fn requested(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|who| who["__typename"].as_str().is_none_or(|kind| kind == "User"))
+        .filter(|who| who["login"].as_str().is_some_and(|login| !login.is_empty()) && !is_bot(who))
+        .map(|who| {
+            let login = masked(who["login"].as_str().unwrap_or_default());
+            let name = who["name"].as_str().unwrap_or_default();
+            let name = match name.is_empty() || name.contains('@') {
+                true => login.clone(),
+                false => masked(name),
+            };
+            json!({"name": name, "login": login})
+        })
+        .collect()
 }
 
 /// The stored open pull requests or issues (`kind`: `pr`, `issue`) of `repo` that its open list
@@ -4583,6 +4635,11 @@ pub(crate) async fn swept(
         found.push(alone.unwrap_or_else(|| crate::items::Fetched::removed(old.clone())));
     }
     Ok(found)
+}
+
+/// Who closed, merged or reopened the Bitbucket pull request `number` (`who`, "Who did it").
+pub(crate) async fn bitbucket_history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
+    bitbucket::history(forge, number).await
 }
 
 /// Whom the forge says the user is signed in as: GitHub's login, Bitbucket Cloud's display name
@@ -4656,6 +4713,7 @@ fn fetched_pull(path: &str, source: &str, pull: &Pull, detailed: bool) -> crate:
         reviews: pull.reviews.iter().map(crate::items::Said::of).collect(),
         created_at: None,
         detailed,
+        merged_by: pull.ended.as_ref().map(|(login, _)| login.clone()),
     }
 }
 

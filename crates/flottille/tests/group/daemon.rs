@@ -21,6 +21,8 @@ mod commit_message;
 mod daemon;
 #[path = "../daemon_at_rest.rs"]
 mod daemon_at_rest;
+#[path = "../daemon_start_wait.rs"]
+mod daemon_start_wait;
 #[path = "../desktop_entry.rs"]
 mod desktop_entry;
 #[path = "../desktop_notifications.rs"]
@@ -35,6 +37,10 @@ mod fake_records;
 mod families;
 #[path = "../images.rs"]
 mod images;
+#[path = "../inline_pictures.rs"]
+mod inline_pictures;
+#[path = "../large_store.rs"]
+mod large_store;
 #[path = "../no_leftovers.rs"]
 mod no_leftovers;
 #[path = "../notification_settings.rs"]
@@ -57,10 +63,14 @@ mod show_link;
 mod stream_load;
 #[path = "../subscriptions.rs"]
 mod subscriptions;
+#[path = "../timings.rs"]
+mod timings;
 #[path = "../tool_list_cost.rs"]
 mod tool_list_cost;
 #[path = "../update_staged.rs"]
 mod update_staged;
+#[path = "../update_when_idle.rs"]
+mod update_when_idle;
 #[path = "../whats_new.rs"]
 mod whats_new;
 #[path = "../window_parity.rs"]

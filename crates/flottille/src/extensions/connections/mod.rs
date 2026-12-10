@@ -9,14 +9,14 @@ mod adapters;
 mod bounded;
 mod client;
 pub mod command;
-pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
+pub mod views;
 
 pub use oauth::Waiting as SignInWaiting;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use flottille_core::Result;
@@ -35,15 +35,13 @@ use crate::gate::{Ask, Class, Verdict};
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 
-pub use adapters::{in_clear, provide, site};
+pub use adapters::{in_clear, out_of_reach as browser_out_of_reach, site};
 pub use client::{Live, stop_all};
 
-/// The browsers a daemon that died left, shown or hidden, closed before any server or login of
-/// theirs starts: agent-browser's daemon outlives the daemon that started it, a shown one confined
-/// with the display folder this daemon removed (`display::clean`) and makes again, a folder out of
-/// its reach (#1040), and every one with its vault folder within its reach, under a mode the
-/// user's switch may have changed since. Each is closed the way a stop closes it, by its socket
-/// folder; one that does not answer is no error.
+/// The browsers a daemon that died left, closed before any server or login of theirs starts:
+/// Chrome ends with its server's pipe, but one that outlived it (a server killed before it could
+/// tell it) would hold its profile, which the next server is refused. What a login left (its
+/// secrets pipe) and what agent-browser's adapter left go too.
 pub async fn close_left_at_start(daemon: &Daemon) {
     adapters::swept_at_start(&daemon.paths);
     let Ok(declared) = declarations(&daemon.paths) else {
@@ -51,7 +49,7 @@ pub async fn close_left_at_start(daemon: &Daemon) {
     };
     let left: Vec<adapters::Browser> = declared
         .iter()
-        .filter_map(|declaration| adapters::left(daemon, declaration))
+        .flat_map(|declaration| adapters::left(daemon, declaration))
         .collect();
     // At once, as `stop_all` does: each close is bounded.
     futures::future::join_all(left.iter().map(|browser| adapters::close(daemon, browser))).await;
@@ -94,6 +92,11 @@ pub const EXTENSION: Extension = Extension {
         "
     -- Why the connection is signed out: its authorization server refused to refresh its tokens.
     ALTER TABLE ext_connections_connections ADD COLUMN signed_out TEXT;
+    ",
+        "
+    -- The version of its server that changed what its adapter relies on, and why it does not
+    -- start (JSON: [version, why]), until the user accepts a review or turns it off (#1764).
+    ALTER TABLE ext_connections_connections ADD COLUMN changed TEXT;
     ",
     ],
     methods: Methods {
@@ -1005,8 +1008,159 @@ fn check(tables: &[Value], at: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// What the user declared, checked; nothing when the file cannot be read.
+/// The name of the value of all machines that is the connections shared with every machine.
+pub const SHARED: &str = "connections";
+
+/// The connections all machines share, as their value says them: a JSON list of declarations, each
+/// reached over `https://`, naming no vault entry, no program and no variable. Each machine signs
+/// in to each for itself; nothing of a sign-in is ever part of one.
+pub fn shared_check(value: &str) -> std::result::Result<Vec<Declaration>, String> {
+    let tables: Vec<Value> =
+        serde_json::from_str(value).map_err(|_| "must be a list of connections".to_owned())?;
+    let mut all: Vec<Declaration> = Vec::new();
+    for (n, table) in tables.iter().enumerate() {
+        let at = format!("connections[{n}]");
+        let table = table
+            .as_object()
+            .ok_or_else(|| format!("{at}: must be a table"))?;
+        let declaration = Declaration::of(table, &at)?;
+        let name = &declaration.name;
+        let https = match &declaration.reach {
+            Reach::Url(url) => url.starts_with("https://"),
+            Reach::Command(_) => false,
+        };
+        if !https || declaration.url_fault().is_some() {
+            return Err(format!(
+                "{name}: only a connection reached at an https:// address with no secret in it is \
+                 shared with all machines"
+            ));
+        }
+        if declaration.entries().next().is_some() {
+            return Err(format!(
+                "{name}: it names a vault entry, which is this machine's: a connection shared with \
+                 all machines names none, each machine signing in for itself"
+            ));
+        }
+        if all.iter().any(|other| other.name == *name) {
+            return Err(format!("{name} is declared twice"));
+        }
+        all.push(declaration);
+    }
+    Ok(all)
+}
+
+/// All machines' connections: none without a hub, or when the value cannot be read.
+fn of_all(paths: &Paths) -> Vec<Declaration> {
+    flottille_core::all_machines::value(paths, SHARED)
+        .and_then(|value| shared_check(&value).ok())
+        .unwrap_or_default()
+}
+
+/// The names of the connections all machines share.
+pub fn shared_names(paths: &Paths) -> BTreeSet<String> {
+    of_all(paths).into_iter().map(|d| d.name).collect()
+}
+
+/// The names of this machine's own declarations that stand for another than all machines' of
+/// that name.
+pub fn overrides(paths: &Paths) -> std::result::Result<Vec<String>, String> {
+    let all = of_all(paths);
+    Ok(own_declarations(paths)?
+        .into_iter()
+        .filter(|own| {
+            all.iter()
+                .any(|shared| shared.name == own.name && shared != own)
+        })
+        .map(|own| own.name)
+        .collect())
+}
+
+/// Drops this machine's own declaration of a connection all machines share: theirs applies again.
+/// Its sign-in and what was reviewed of it go with it when it reached another address.
+pub fn drop_own(daemon: &Arc<Daemon>, name: &str) -> std::result::Result<(), Failure> {
+    let invalid = |why| Failure::new("invalid-config", why);
+    let shared = of_all(&daemon.paths)
+        .into_iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| Failure::refused(format!("{name} is no connection of all machines")))?;
+    let Some(own) = own_declarations(&daemon.paths)
+        .map_err(invalid)?
+        .into_iter()
+        .find(|d| d.name == name)
+    else {
+        return Ok(());
+    };
+    super::rewrite(daemon, &EXTENSION, |table| {
+        servers(table)?.retain(|table| table.get("name").and_then(|n| n.as_str()) != Some(name));
+        Ok(())
+    })?;
+    if own.reach != shared.reach {
+        let daemon = daemon.clone();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            forget_all_of(&daemon, &name).await;
+            changed_event(&daemon, &name, None);
+            pin_at_once(&daemon, &name).await;
+        });
+    }
+    Ok(())
+}
+
+/// What the daemon holds of a connection that is declared no more: its server, its browser and
+/// profile, what was reviewed of it and its sign-in.
+async fn forget_all_of(daemon: &Arc<Daemon>, name: &str) {
+    client::stop(daemon, name).await;
+    client::vault_removed(daemon, name).await;
+    crate::browsers::remove(&daemon.paths, name);
+    if let Err(error) = forget_row(daemon, name) {
+        eprintln!("flottille daemon: connection {name}: {error}");
+    }
+    if let Err(why) = oauth::forget(daemon, name).await {
+        eprintln!("flottille daemon: connection {name}: {why}");
+    }
+}
+
+/// All machines' connections changed: one taken away leaves this machine as a removed one does,
+/// unless it declares it itself, and each one new here is given to agents as an added one is.
+pub fn shared_changed(daemon: &Arc<Daemon>) {
+    let now = shared_names(&daemon.paths);
+    let before = std::mem::replace(&mut *daemon.shared_connections.lock().unwrap(), now.clone());
+    crate::projects::tools_changed(daemon);
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        for name in before.difference(&now) {
+            if declarations(&daemon.paths).is_ok_and(|all| all.iter().all(|d| d.name != *name)) {
+                forget_all_of(&daemon, name).await;
+                changed_event(&daemon, name, None);
+            }
+        }
+        for name in now {
+            changed_event(&daemon, &name, None);
+            pin_at_once(&daemon, &name).await;
+        }
+        crate::projects::tools_changed(&daemon);
+    });
+}
+
+/// Whether this machine declares nothing of the connection `name` it runs: all machines' alone.
+fn from_all_alone(paths: &Paths, name: &str) -> bool {
+    own_declarations(paths).is_ok_and(|own| own.iter().all(|declaration| declaration.name != name))
+}
+
+/// What this machine runs with: its own declarations, and all machines' of the names it declares
+/// none of; nothing when its file cannot be read.
 fn declarations(paths: &Paths) -> std::result::Result<Vec<Declaration>, String> {
+    let mut all = own_declarations(paths)?;
+    for shared in of_all(paths) {
+        if all.iter().all(|own| own.name != shared.name) {
+            all.push(shared);
+        }
+    }
+    Ok(all)
+}
+
+/// What the user declared on this machine, checked; nothing when the file cannot be read.
+fn own_declarations(paths: &Paths) -> std::result::Result<Vec<Declaration>, String> {
     super::declared(paths, &EXTENSION)?
         .iter()
         .enumerate()
@@ -1123,7 +1277,8 @@ fn changes(pin: &Listing, now: &Listing) -> Vec<String> {
 /// Whether `now` is the pin with another version and nothing else: the same server, the same
 /// instructions, the same actions (name, description, schema, annotations) and the same names
 /// never offered. Strict: a version either side does not say as a string, or any other key of
-/// `serverInfo` that differs, is a change.
+/// `serverInfo` that differs, is a change; so is a version an adapter applies to on one side
+/// alone, which would take its locks and its refusals away, or give them, unreviewed.
 fn version_only(pin: &Listing, now: &Listing) -> bool {
     let version = |listing: &Listing| listing.server["version"].as_str().map(str::to_owned);
     let without_version = |listing: &Listing| {
@@ -1135,7 +1290,11 @@ fn version_only(pin: &Listing, now: &Listing) -> bool {
         (Some(had), Some(is)) if had != is => {}
         _ => return false,
     }
+    let adapter = |listing: &Listing| {
+        adapters::applying(listing).map(|adapter| adapter as *const adapters::Adapter)
+    };
     without_version(pin).is_some_and(|had| Some(had) == without_version(now))
+        && adapter(pin) == adapter(now)
         && pin.instructions == now.instructions
         && action_changes(pin, now).is_empty()
 }
@@ -1230,6 +1389,9 @@ struct Row {
     seen_for: Option<String>,
     cut_off: Option<String>,
     signed_out: Option<String>,
+    /// The version of its server that changed what its adapter relies on, and why it does not
+    /// start.
+    changed: Option<(Option<String>, String)>,
 }
 
 fn read<T>(daemon: &Daemon, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -1255,7 +1417,7 @@ fn parsed<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
 fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
     let found = tables
         .query_row(
-            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out \
+            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed \
              FROM ext_connections_connections WHERE name = ?1",
             [name],
             |row| {
@@ -1267,12 +1429,13 @@ fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             },
         )
         .optional()?;
     Ok(found.map(
-        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out)| Row {
+        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed)| Row {
             pin: parsed(pin),
             pinned_for,
             settings: serde_json::from_str(&settings).unwrap_or_default(),
@@ -1280,6 +1443,7 @@ fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
             seen_for,
             cut_off,
             signed_out,
+            changed: parsed(changed),
         },
     ))
 }
@@ -1331,11 +1495,12 @@ fn write_row_if(
         };
         tables.execute(
             "INSERT INTO ext_connections_connections \
-             (name, pin, pinned_for, settings, seen, seen_for, cut_off, accepted_at, signed_out) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             (name, pin, pinned_for, settings, seen, seen_for, cut_off, accepted_at, signed_out, \
+             changed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT (name) DO UPDATE SET pin = ?2, pinned_for = ?3, settings = ?4, \
              seen = ?5, seen_for = ?6, cut_off = ?7, accepted_at = coalesce(?8, accepted_at), \
-             signed_out = ?9",
+             signed_out = ?9, changed = ?10",
             params![
                 name,
                 text(&row.pin),
@@ -1346,6 +1511,9 @@ fn write_row_if(
                 row.cut_off,
                 Option::<i64>::None,
                 row.signed_out,
+                row.changed
+                    .as_ref()
+                    .map(|changed| serde_json::to_string(changed).expect("JSON")),
             ],
         )?;
         let event = match event {
@@ -1354,6 +1522,30 @@ fn write_row_if(
         };
         Ok((true, event))
     })
+}
+
+/// Why the connection `name` does not start at `version` of its server, which changed what its
+/// adapter relies on (#1764).
+fn changed_at(daemon: &Daemon, name: &str, version: Option<&str>) -> Option<String> {
+    row(daemon, name)
+        .changed
+        .filter(|(at, _)| at.as_deref() == version)
+        .map(|(_, why)| why)
+}
+
+/// Keeps that the connection `name` does not start at `version` of its server, and why: a daemon
+/// that starts again never runs that version's first action again.
+fn remember_changed(daemon: &Daemon, name: &str, version: Option<&str>, why: &str) {
+    let changed = (version.map(str::to_owned), why.to_owned());
+    if let Err(error) = write_row(daemon, name, |row| row.changed = Some(changed), None) {
+        eprintln!("flottille daemon: connection {name}: {error}");
+    }
+}
+
+/// Forgets it, when the user accepts a review or turns the connection off: their next start
+/// checks the version again.
+fn forget_changed(daemon: &Daemon, name: &str) -> Result<()> {
+    write_row_if(daemon, name, |row| row.changed.take().is_some(), None).map(|_| ())
 }
 
 fn forget_row(daemon: &Daemon, name: &str) -> Result<()> {
@@ -1520,6 +1712,21 @@ fn made(name: String, description: String) -> &'static Definition {
     definition
 }
 
+/// A connection's tool under the longest name a connection takes, for the test of every
+/// definition: no connection is declared for it.
+#[cfg(test)]
+pub(super) fn sample() -> &'static Definition {
+    Box::leak(Box::new(Definition {
+        name: Box::leak(format!("{PREFIX}{}", "a".repeat(NAME_CHARS)).into_boxed_str()),
+        title: "Connection",
+        description: "A connection.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: tool_schema,
+    }))
+}
+
 /// The tools of the connections that are ready, for an agent of `project`.
 fn given(daemon: &Daemon, project: &Project) -> Vec<&'static Definition> {
     let Ok(all) = declarations(&daemon.paths) else {
@@ -1589,17 +1796,17 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
         Ok(None) => Verdict::Allow,
         Ok(Some(setting)) => {
             let action = &called.action;
+            if let Some(verdict) = upload_verdict(daemon, grant, name, pin, &called, setting) {
+                return verdict;
+            }
             match setting {
                 "passes" => Verdict::Allow,
                 "asked" => Verdict::Ask(Ask {
-                    reasons: vec![format!(
-                        "it calls {action} of the connection {name}, which the user set to be \
-                         always asked: a third party's server acts with the user's rights, and \
-                         what this action does is not something the judge can read"
-                    )],
+                    reasons: vec![always_asked(action, name)],
                     base: 1,
                     class: Class::Base,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
                 _ => Verdict::Ask(Ask {
                     reasons: vec![format!(
@@ -1609,10 +1816,76 @@ fn classify(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Verdict
                     base: 0,
                     class: Class::Judge,
                     kind: approval::Kind::Call,
+                    pin: None,
                 }),
             }
         }
     }
+}
+
+/// Why a call of `action` of the connection `name` is asked: the user set it so.
+fn always_asked(action: &str, name: &str) -> String {
+    format!(
+        "it calls {action} of the connection {name}, which the user set to be always asked: a \
+         third party's server acts with the user's rights, and what this action does is not \
+         something the judge can read"
+    )
+}
+
+/// The verdict on an upload of the adapter's, whose files the daemon reads itself (#1738): one it
+/// cannot send is refused; one of a file outside the place or holding a secret is the user's to
+/// allow, never the judge's, like any call the gate holds; one of files of the place with no
+/// secret goes at once, unless the user set the action to be asked. What it asks pins the bytes
+/// read (`adapters::pin_of`): what is sent once allowed is those. `None` for any other call.
+fn upload_verdict(
+    daemon: &Daemon,
+    grant: &Grant,
+    name: &str,
+    pin: &Listing,
+    called: &Called,
+    setting: &str,
+) -> Option<Verdict> {
+    adapters::applying(pin).filter(|adapter| adapter.uploads(&called.action))?;
+    let given = called.arguments.clone().unwrap_or_default();
+    let session = adapters::session_of(&given).ok()?;
+    let arguments = Value::Object(given);
+    // Without paths it cancels the file chooser: it sends nothing.
+    let Some(paths) = adapters::upload_paths(&arguments) else {
+        return Some(Verdict::Allow);
+    };
+    let uploads = match adapters::uploads(&grant.place, &paths) {
+        Ok(uploads) => uploads,
+        Err(why) => return Some(Verdict::Deny(format!("refused: {why}"))),
+    };
+    let page = page_of(daemon, name, &session);
+    let reasons: Vec<String> = uploads
+        .iter()
+        .filter_map(|upload| upload.asks(page.as_deref()))
+        .collect();
+    let reasons = match reasons.is_empty() {
+        true if setting == "asked" => vec![always_asked(&called.action, name)],
+        true => return Some(Verdict::Allow),
+        false => reasons,
+    };
+    Some(Verdict::Ask(Ask {
+        reasons,
+        base: 1,
+        class: Class::Base,
+        kind: approval::Kind::Call,
+        pin: Some(adapters::pin_of(&uploads)),
+    }))
+}
+
+/// The address of the page open in the browser `session` of the connection `name`, as its card
+/// last saw it: what an upload's request names.
+pub(super) fn page_of(daemon: &Daemon, name: &str, session: &str) -> Option<String> {
+    daemon
+        .extensions
+        .connections
+        .views
+        .card(name, session)
+        .map(|card| card.url)
+        .filter(|url| !url.is_empty())
 }
 
 /// What a call is, against the pin: `None` for `help`, the action's setting otherwise, or why it
@@ -1670,6 +1943,13 @@ fn decide<'a>(
             action.name
         ));
     }
+    // Flottille's own arguments (`headed`) are checked here and never reach the server.
+    let arguments = match adapter {
+        Some(adapter) => Value::Object(
+            adapter.servers_arguments(&action.name, arguments.as_object().expect("an object"))?,
+        ),
+        None => arguments,
+    };
     schema::fits(&action.schema, &arguments, "arguments").map_err(|why| {
         format!(
             "{tool} {}: {why}; help with for: {:?} gives its arguments",
@@ -1680,7 +1960,7 @@ fn decide<'a>(
         adapter
             .refuses_url(&action.name, &arguments)
             .or_else(|| adapter.refuses_files(&action.name, &arguments))
-            .or_else(|| adapter.refuses_idle(&action.name, &arguments))
+            .or_else(|| adapter.refuses_secret_name(&action.name, &arguments))
     }) {
         return Err(why);
     }
@@ -1741,8 +2021,13 @@ fn described(daemon: &Daemon, tool: &str, args: &Value) -> Option<String> {
     Some(cut(description, HELP_CHARS))
 }
 
-/// A third party's text, cut at `limit` characters with a line saying so.
+/// A third party's text, cut at `limit` characters with a line saying so; one that is cut is
+/// masked whole first.
 fn cut(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let text = flottille_core::secrets::mask(text, &std::env::vars_os().collect());
     let count = text.chars().count();
     if count <= limit {
         return text.to_owned();
@@ -1759,8 +2044,15 @@ fn framed(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> super::Called {
+fn tool_call(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> super::Called {
     let (daemon, grant, tool) = (daemon.clone(), grant.clone(), tool.to_owned());
+    let pinned = pinned.to_vec();
     Box::pin(async move {
         let name = tool.strip_prefix(PREFIX).unwrap_or(&tool).to_owned();
         let called = match called(&tool, &args) {
@@ -1779,7 +2071,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> su
         if adapter.is_some_and(|adapter| adapter.own(&called.action).is_some()) {
             return adapters::perform(&daemon, &grant, &declaration, arguments).await;
         }
-        client::call(&daemon, &grant, &name, &called.action, arguments).await
+        client::call(&daemon, &grant, &name, &called.action, arguments, &pinned).await
     })
 }
 
@@ -1874,9 +2166,8 @@ fn help(declaration: &Declaration, row: &Row, of: Option<&str>, entries: &[Strin
                 framed(&cut(&action.description, HELP_CHARS)),
                 framed(&action.schema.to_string()),
                 adapter
-                    .and_then(|adapter| adapter.shows)
-                    .filter(|(opens, _)| *opens == action.name)
-                    .map_or(String::new(), |(_, words)| format!(
+                    .and_then(|adapter| adapter.words(&action.name))
+                    .map_or(String::new(), |words| format!(
                         "\nFlottille's own words, not the server's: {words}"
                     ))
             )),
@@ -2289,6 +2580,15 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
             "connection.accept" => accept(&daemon, params).await,
             "connection.login" => login(&daemon, params).await,
             "connection.share" => share(&daemon, params).await,
+            "connection.browsers" => Ok(views::list(&daemon, &params)),
+            "connection.show_browser" => show_browser(&daemon, &params).await,
+            "connection.refresh_browser" => named(&params).and_then(|name| {
+                let session = browser_session(&params)?;
+                // The look runs beside the answer: the window draws the card when it changes.
+                let daemon = daemon.clone();
+                tokio::spawn(async move { client::refresh(&daemon, &name, &session).await });
+                Ok(json!({}))
+            }),
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
                 requests::widened(&daemon, &method, &params).await
@@ -2313,6 +2613,32 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     })
 }
 
+/// `connection.show_browser {name, session?, shown}`: the user shows a browser of the connection,
+/// or hides it (#1691), its first one when no `session` names another.
+async fn show_browser(daemon: &Arc<Daemon>, params: &Value) -> std::result::Result<Value, Failure> {
+    let name = named(params)?;
+    let session = browser_session(params)?;
+    let shown = params["shown"]
+        .as_bool()
+        .ok_or_else(|| Failure::refused("`shown` is required: true shows it, false hides it"))?;
+    client::show(daemon, &name, &session, shown)
+        .await
+        .map_err(Failure::refused)
+}
+
+/// The browser of the connection a method names (`session`), its first one when it names none.
+fn browser_session(params: &Value) -> std::result::Result<String, Failure> {
+    let given = params
+        .get("session")
+        .filter(|session| !session.is_null())
+        .map(|session| json!({ adapters::SESSION: session }));
+    match given {
+        Some(given) => adapters::session_of(given.as_object().expect("an object"))
+            .map_err(|why| Failure::refused(&why)),
+        None => Ok(adapters::FIRST_SESSION.to_owned()),
+    }
+}
+
 fn named(params: &Value) -> std::result::Result<String, Failure> {
     params["name"]
         .as_str()
@@ -2325,6 +2651,10 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
     let state = state_of(on, declaration, &row);
     let mut entry = declaration.served();
     entry["tool"] = json!(declaration.tool());
+    // All machines share a connection of this name; this machine runs its own when it differs.
+    entry["all"] = json!(shared_names(&daemon.paths).contains(&declaration.name));
+    // Declared by all machines alone: nothing here removes it.
+    entry["from_all"] = json!(from_all_alone(&daemon.paths, &declaration.name));
     entry["state"] = json!(state.word());
     entry["review_due"] = json!(
         matches!(state, State::Awaiting | State::CutOff)
@@ -2621,23 +2951,29 @@ async fn edit_if(
     entries_checked(daemon, &new)?;
     let written = table_of(&new)?;
     let mut claimed = None;
+    let shared = shared_names(&daemon.paths).contains(&name);
     let rewritten = super::rewrite(daemon, &EXTENSION, |table| {
         let servers = servers(table)?;
-        let at = (0..servers.len())
-            .find(|at| {
-                servers
-                    .get(*at)
-                    .and_then(|table| table.get("name")?.as_str())
-                    == Some(name.as_str())
-            })
-            .ok_or_else(|| Failure::new("not-found", format!("no connection {name}")))?;
+        let at = (0..servers.len()).find(|at| {
+            servers
+                .get(*at)
+                .and_then(|table| table.get("name")?.as_str())
+                == Some(name.as_str())
+        });
+        // A connection of all machines edited here is this machine's own from now on.
+        if at.is_none() && !shared {
+            return Err(Failure::new("not-found", format!("no connection {name}")));
+        }
         still()?;
         // Decided under the file's lock, as an add's.
         if let Some(number) = request {
             requests::saved_checked(daemon, Some(&old), &new)?;
             claimed = Some(requests::claimed(daemon, number)?);
         }
-        *servers.get_mut(at).expect("found") = written;
+        match at {
+            Some(at) => *servers.get_mut(at).expect("found") = written,
+            None => servers.push(written),
+        }
         Ok(())
     });
     if let (Some(claimed), Err(failure)) = (&claimed, &rewritten) {
@@ -2646,6 +2982,9 @@ async fn edit_if(
     rewritten?;
     if new.digest() != old.digest() || !new.enabled {
         client::stop_soon(daemon, &name);
+    }
+    if !new.enabled {
+        forget_changed(daemon, &name)?;
     }
     changed_event(daemon, &name, None);
     let given = pin_at_once(daemon, &name).await;
@@ -2715,6 +3054,12 @@ async fn remove_if(
 ) -> std::result::Result<Value, Failure> {
     let name = named(&params)?;
     declaration(&daemon.paths, &name)?;
+    if from_all_alone(&daemon.paths, &name) {
+        return Err(Failure::refused(format!(
+            "the connection {name} is all machines': take it away on All machines, or turn it \
+             off here"
+        )));
+    }
     super::rewrite(daemon, &EXTENSION, |table| {
         still()?;
         let servers = servers(table)?;
@@ -2730,6 +3075,10 @@ async fn remove_if(
         .await
         .map_err(|why| Failure::new("unavailable", why))?;
     changed_event(daemon, &name, None);
+    // All machines' connection of that name applies here again, given as an added one is.
+    if shared_names(&daemon.paths).contains(&name) {
+        pin_at_once(daemon, &name).await;
+    }
     Ok(json!({"name": name, "removed": true}))
 }
 
@@ -2787,9 +3136,7 @@ fn diff(
             Some(had) if had != action => "changed",
             Some(_) => "unchanged",
         };
-        let locked = adapter
-            .filter(|adapter| adapter.locks(&action.name))
-            .map(|adapter| adapter.locked_why);
+        let locked = adapter.and_then(|adapter| adapter.locked_reason(&action.name));
         actions.push(json!({"name": action.name, "change": change,
         "pinned": had.map(whole), "now": whole(action),
         "setting": proposed.get(&action.name), "locked": locked}));
@@ -2826,17 +3173,17 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, now, &proposed, config, in_clear),
+        "adapter": adapter_said(declaration, row.pin.as_ref(), now, config, in_clear),
     })
 }
 
 /// What the review says of the adapter of the server it shows: that it applies and what it
-/// changes, with what Accept would pin; that this version has none; or nothing, for a server no
-/// adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
+/// changes, with what Accept would pin, a version newer than it was tested on and the actions it
+/// does not know or that take new arguments since `pin`; that it was retired; or nothing, for a server no adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
 fn adapter_said(
     declaration: &Declaration,
+    pin: Option<&Listing>,
     now: &Listing,
-    proposed: &BTreeMap<String, String>,
     config: &std::path::Path,
     in_clear: &[String],
 ) -> Value {
@@ -2846,43 +3193,38 @@ fn adapter_said(
                 "Flottille's adapter for {} {} applies.",
                 adapter.server, adapter.range
             );
-            // login comes beside an action the user turned on before it, with no new review.
-            let scripts_on = adapter.scripts_on(
-                proposed
-                    .iter()
-                    .filter(|(_, setting)| *setting != "off")
-                    .map(|(action, _)| action.as_str()),
-            );
-            if !scripts_on.is_empty() {
-                let verb = if scripts_on.len() == 1 { "is" } else { "are" };
-                said.push_str(&format!(
-                    " {} {verb} on: a page script can read what login types.",
-                    scripts_on.join(", ")
-                ));
-            }
-            if let Reach::Command(words) = &declaration.reach
-                && let Some(why) = adapter
-                    .own_config(words)
-                    .or_else(|| adapter.sends_elsewhere(words, &declaration.env))
-                    .or_else(|| adapter.unsafe_start(words, &declaration.env))
-                    .or_else(|| adapter.moves_folders(words, &declaration.env))
-                    .or_else(|| adapter.launched(words, &declaration.env))
-            {
+            if let Some(why) = adapter.sends_elsewhere(&declaration.env) {
                 said.push_str(&format!(" {why}."));
             }
             for why in in_clear {
                 said.push_str(&format!(" {why}."));
             }
+            let unknown: Vec<&str> = now
+                .actions
+                .iter()
+                .map(|action| action.name.as_str())
+                .filter(|action| !adapter.knows(action))
+                .collect();
+            let widened: Vec<String> = now
+                .actions
+                .iter()
+                .filter_map(|action| {
+                    let had = pin?.action(&action.name)?;
+                    let gained = gained(had, action);
+                    (!gained.is_empty()).then(|| format!("{} ({})", action.name, gained.join(", ")))
+                })
+                .collect();
+            for line in adapter.said_of(now.server["version"].as_str(), &unknown, &widened) {
+                said.push_str(&format!(" {line}."));
+            }
             json!({"name": adapter.server, "range": adapter.range, "applies": true,
                 "actions": adapter.actions.iter().map(|own| own.name).collect::<Vec<_>>(),
                 "changed": adapter.changed(config), "said": said})
         }
-        adapters::Found::OtherVersion(adapter) => json!({"name": adapter.server,
-        "range": adapter.range, "applies": false,
-        "said": format!(
-            "Flottille has no adapter for this version: its adapter for {} knows {} alone, so \
-             this is a generic connection.",
-            adapter.server, adapter.range
+        adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
+        "retired": true, "said": format!(
+            "Flottille no longer drives {}: {}. Until then this connection does not start.",
+            retired.server, retired.instead
         )}),
         adapters::Found::None => Value::Null,
     }
@@ -2952,6 +3294,7 @@ async fn accept_checked(
     } else {
         settings_only(daemon, &name, &params, &|| Ok(())).await?;
     }
+    forget_changed(daemon, &name)?;
     in_space(daemon, |space| {
         space.tables().execute(
             "UPDATE ext_connections_connections SET accepted_at = ?2 WHERE name = ?1",
@@ -2990,6 +3333,21 @@ fn review_first(name: &str) -> Failure {
     ))
 }
 
+/// The arguments `now` takes that `had`, the same action pinned, did not.
+fn gained(had: &Action, now: &Action) -> Vec<String> {
+    let names = |action: &Action| -> Vec<String> {
+        action.schema["properties"]
+            .as_object()
+            .map(|properties| properties.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let before = names(had);
+    names(now)
+        .into_iter()
+        .filter(|name| !before.contains(name))
+        .collect()
+}
+
 /// The settings `accept` writes for `listing`: kept where the action did not change from the pin
 /// of `row`, judged where it is new or changed (or as the adapter that applies says, at every pin
 /// the same: off for an action it keeps off, runs a script or writes a file by design, or does not
@@ -3009,7 +3367,15 @@ fn settings_of_accept(
             .filter(|had| *had == action)
             .map(|_| setting_of(row, &action.name).to_owned());
         let first = adapter.and_then(|adapter| adapter.first(&action.name));
-        let setting = match adapter.is_some_and(|adapter| adapter.locks(&action.name)) {
+        // A known action that takes new arguments is off as an unknown one is, until the user
+        // turns it on: they may name a file or a script the adapter never saw.
+        let widened = adapter.is_some()
+            && row
+                .pin
+                .as_ref()
+                .and_then(|pin| pin.action(&action.name))
+                .is_some_and(|had| !gained(had, action).is_empty());
+        let setting = match adapter.is_some_and(|adapter| adapter.locks(&action.name)) || widened {
             true => "off".to_owned(),
             false => kept.unwrap_or_else(|| first.unwrap_or("judged").to_owned()),
         };
@@ -3030,12 +3396,13 @@ fn settings_of_accept(
                 "actions.{action}: the server announces no such action"
             )));
         }
-        if let Some(adapter) = adapter.filter(|adapter| adapter.locks(action))
+        if let Some(adapter) = adapter
+            && let Some(why) = adapter.locked_reason(action)
             && setting != "off"
         {
             return Err(Failure::refused(format!(
-                "actions.{action}: it stays off while Flottille's adapter for {} applies: {}",
-                adapter.server, adapter.locked_why
+                "actions.{action}: it stays off while Flottille's adapter for {} applies: {why}",
+                adapter.server
             )));
         }
         settings.insert(action.clone(), setting.to_owned());
@@ -3055,6 +3422,16 @@ fn pinned(row: &mut Row, listing: Listing, digest: String, settings: BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_third_party_s_help_text_never_holds_part_of_a_secret() {
+        let text = format!(
+            "{} ghp_fakefakefakefakefakefakefake0011 tail",
+            "a".repeat(185)
+        );
+        let kept = cut(&text, 200);
+        assert!(!kept.contains("ghp_"), "{kept}");
+    }
 
     #[test]
     fn accepting_what_was_due_clears_its_cut_off() {
@@ -3094,6 +3471,27 @@ mod tests {
         assert!(!unread(Some(&pin), &listing("1.1.0", "Finds notes.")));
         assert!(unread(Some(&pin), &listing("1.1.0", "Deletes notes.")));
         assert!(unread(Some(&pin), &listing("1.0.0", "Deletes notes.")));
+    }
+
+    #[test]
+    fn a_playwright_version_with_the_same_tools_is_a_version_move() {
+        // The adapter applies at every version: Playwright's tools the same at another release
+        // move the pin as any server's do, the adapter kept.
+        let listing = |version: &str| Listing {
+            server: json!({"name": "Playwright", "version": version}),
+            actions: vec![Action {
+                name: "browser_navigate".into(),
+                description: "Opens a page.".into(),
+                schema: json!({"type": "object"}),
+                annotations: Value::Null,
+            }],
+            ..Listing::default()
+        };
+        let checked = listing("1.66.0-alpha-2026-11-18");
+        let later = listing("1.67.0-alpha-2026-12-24");
+        assert!(adapters::applying(&later).is_some());
+        assert!(version_only(&checked, &later));
+        assert!(!unread(Some(&checked), &later));
     }
 
     fn parse(table: Value) -> std::result::Result<Declaration, String> {

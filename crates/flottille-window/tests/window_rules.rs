@@ -161,7 +161,15 @@ fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
             function = Some((at, line.to_owned()));
             (dialog, segmented) = (false, None);
         }
-        if line.contains("Modal::new") || line.contains("Confirm::new") {
+        if [
+            "Modal::new",
+            "Confirm::new",
+            "dialogs::modal(",
+            "dialogs::confirm(",
+        ]
+        .iter()
+        .any(|made| line.contains(made))
+        {
             dialog = true;
         }
         if line.contains("Segmented::new") {
@@ -186,6 +194,64 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
     assert!(
         found.is_empty(),
         "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`:\n{}",
+        found.join("\n")
+    );
+}
+
+// ── A dialog open holds the update back (#1572) ───────────────────────────────────────────────
+
+/// The Settings modals of `page.rs`: they hold no input of their own (every edit in them is a
+/// dialog, which holds), so that Settings left open does not hold the update back for ever.
+const SETTINGS_MODALS: [&str; 2] = ["\"settings-dialog\"", "\"project-settings-dialog\""];
+
+/// What's new (`whats_new.rs`, its `DIALOG`): it holds no input, and it is opened from the
+/// update's own button; left open, it would hold back the install it describes.
+const WHATS_NEW: &str = "Modal::new(DIALOG";
+
+/// A dialog made with the kit's own `Modal::new` or `Confirm::new`, not through `dialogs`, which
+/// says it is open: the window would let its machine's update restart under it.
+fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
+    let lines: Vec<(usize, &str)> = code(source).collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, line))| line.contains("Modal::new(") || line.contains("Confirm::new("))
+        .filter(|(at, (_, line))| {
+            // Its id is on its line, or on the next one when the call is broken after `new(`.
+            let broken = line.ends_with("::new(");
+            let next = lines
+                .get(at + 1)
+                .filter(|_| broken)
+                .map_or("", |(_, next)| next);
+            let id = format!("{line} {next}");
+            !SETTINGS_MODALS.iter().any(|settings| id.contains(settings)) && !id.contains(WHATS_NEW)
+        })
+        .map(|(_, (at, line))| (*at, (*line).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_dialog_made_without_dialogs_is_found() {
+    let sample = "let modal = Modal::new(\"task-modal\", title)\n\
+                  Confirm::new(\"remove-task\", question)\n\
+                  Modal::new(\"settings-dialog\", \"Settings\")\n\
+                  crate::dialogs::modal(\"task-modal\", title, open, cx)";
+    assert_eq!(dialogs_not_said(sample).len(), 2);
+}
+
+#[test]
+fn every_dialog_of_the_window_says_it_is_open() {
+    let found = offenders_in(
+        window()
+            .into_iter()
+            .filter(|(file, _)| !file.ends_with("dialogs.rs"))
+            .collect(),
+        dialogs_not_said,
+    );
+    assert!(
+        found.is_empty(),
+        "a dialog is made with `crate::dialogs::modal` or `crate::dialogs::confirm`, which hold \
+         the update back while it is open:\n{}",
         found.join("\n")
     );
 }
@@ -429,9 +495,16 @@ fn the_composer_s_toggles_are_never_filled_with_the_accent() {
 /// one action of a view, and a tab of the project's settings holds several sections that each
 /// save apart, so they are secondary (rule 1). The rules editor is both the global one, whose
 /// Save may be primary, and a project's, drawn by the `Some(_)` arm of its match: only that arm
-/// is held.
+/// is held. A dialog's Save is the one action of its dialog, primary: a Save given to a modal's
+/// `.action(`, on its line or the one above, is not held (#1650).
 fn primary_saves(source: &str) -> Vec<(usize, String)> {
     let lines: Vec<(usize, &str)> = code(source).collect();
+    // Whether each line is a modal's action: `.action(` on it or ending the line above.
+    let in_dialog: Vec<bool> = (0..lines.len())
+        .map(|at| {
+            lines[at].1.contains(".action(") || at > 0 && lines[at - 1].1.ends_with(".action(")
+        })
+        .collect();
     // The `Some(_)` arm that follows each `match self.project {`: eight lines of it.
     let project_arms: Vec<usize> = lines
         .iter()
@@ -446,6 +519,7 @@ fn primary_saves(source: &str) -> Vec<(usize, String)> {
         .enumerate()
         .filter(|(at, (_, line))| {
             line.contains("Button::primary(id(\"save\")")
+                && !in_dialog[*at]
                 && (!source.contains("fn save_shown")
                     || project_arms.iter().any(|arm| (*arm..arm + 8).contains(at)))
         })
@@ -460,6 +534,17 @@ fn a_primary_save_beside_a_field_is_found() {
         1
     );
     assert!(primary_saves("Button::secondary(id(\"save\"), \"Save\")").is_empty());
+}
+
+#[test]
+fn a_dialog_s_primary_save_is_not_held_and_one_beside_its_field_is() {
+    let source = "fn dialog(&mut self) -> Modal {\n    crate::dialogs::modal(id(\"dialog\"), \"Prefix\", open, cx)\n\
+                  .child(Button::primary(id(\"save\"), \"Save\"))\n\
+                  .action(Button::primary(id(\"save\"), \"Save\"))\n\
+                  .action(\n    Button::primary(id(\"save\"), \"Save\"),\n)\n}";
+    let found = primary_saves(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, 3);
 }
 
 #[test]
@@ -804,7 +889,7 @@ const ADDS: [&str; 4] = [
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button
 /// only says "Add", its title says what is new).
 fn adding_creators(source: &str) -> Vec<(usize, String)> {
-    ["Button::", "Modal::new(", ".action("]
+    ["Button::", "Modal::new(", "dialogs::modal(", ".action("]
         .into_iter()
         .flat_map(|marker| calls(source, marker))
         .flat_map(|(at, call)| {

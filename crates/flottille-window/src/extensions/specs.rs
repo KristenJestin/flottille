@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, FilterChip, FilterChips, Icon, ListCard, ListRow, Listing,
-    Menu, Modal, PageHeader, RadioChoices, Section, Toast, changing, color, enter, hoverable, icon,
+    Button, EmptyLine, Field, FilterChip, FilterChips, Icon, ListCard, ListRow, Listing, Menu,
+    Modal, PageHeader, RadioChoices, Section, Toast, changing, color, enter, hoverable, icon,
     palette, presence, presence_of, space, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
@@ -590,12 +590,11 @@ impl SpecsTab {
 
     fn new_modal(&self, cx: &mut Context<Self>) -> Modal {
         let this = cx.weak_entity();
-        Modal::new("new-spec", "New spec")
+        crate::dialogs::modal("new-spec", "New spec", self.new_open, cx)
             .sentence(
                 "Say in a sentence what to build: a session reads the code, asks you what only \
                  you can decide, and writes the spec.",
             )
-            .open(self.new_open)
             .on_close({
                 let this = this.clone();
                 move |_, cx| {
@@ -870,28 +869,32 @@ impl Render for WriteSpec {
                     .ok();
                 }
             });
-        Modal::new("write-spec", format!("Write the spec of {ticket}"))
-            .sentence(format!(
-                "{title}. A session reads the ticket and the code, asks you what only you can \
+        crate::dialogs::modal(
+            "write-spec",
+            format!("Write the spec of {ticket}"),
+            self.open,
+            cx,
+        )
+        .sentence(format!(
+            "{title}. A session reads the ticket and the code, asks you what only you can \
                  decide, and writes the spec."
-            ))
-            .open(self.open)
-            .on_close({
-                let this = this.clone();
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.close(cx)).ok();
-                }
-            })
-            .action(
-                Button::primary("write-spec-start", "Write the spec").on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.start_chosen(cx)).ok();
-                }),
-            )
-            .child(Field::new(
-                "write-spec-mode-field",
-                "Where the spec lives",
-                modes,
-            ))
+        ))
+        .on_close({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            }
+        })
+        .action(
+            Button::primary("write-spec-start", "Write the spec").on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.start_chosen(cx)).ok();
+            }),
+        )
+        .child(Field::new(
+            "write-spec-mode-field",
+            "Where the spec lives",
+            modes,
+        ))
     }
 }
 
@@ -1605,11 +1608,11 @@ impl SpecPage {
             })
             .children(editor)
             .test_support();
+        let modal = crate::dialogs::modal("spec-edit-modal", title, self.editing.is_some(), cx);
         let error = problem_line("spec-edit-error", self.edit_error.clone(), px(0.), cx);
-        Modal::new("spec-edit-modal", title)
+        modal
             .wide()
             .sentence(sentence)
-            .open(self.editing.is_some())
             .on_close({
                 let this = this.clone();
                 move |_, cx| {
@@ -1692,9 +1695,8 @@ impl SpecPage {
                     .text_color(p.mute)
                     .child(SharedString::from(said))
             }));
-        Modal::new("spec-link-modal", "Link a ticket")
+        crate::dialogs::modal("spec-link-modal", "Link a ticket", self.link_open, cx)
             .sentence("The spec covers the ticket you pick, as the ones it has.")
-            .open(self.link_open)
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close_link(cx)).ok();
             })
@@ -3187,16 +3189,17 @@ impl Render for SpecPage {
             // Its own box, which the tests measure: the section's root is not an element they find.
             div().id("spec-sessions-box").child(section).test_support()
         };
-        let overwrite_confirm = Confirm::new(
+        let overwrite_confirm = crate::dialogs::confirm(
             "spec-ticket-confirm",
             format!("Write {title} over the change of its ticket?"),
+            self.overwriting,
+            cx,
         )
         .sentence(
             "What someone changed on the ticket since Flottille last read it is lost on the \
              tracker. The spec stays Ready.",
         )
         .action("Overwrite the ticket")
-        .open(self.overwriting)
         .on_confirm({
             let this = this.clone();
             move |_, cx| {
@@ -3214,25 +3217,27 @@ impl Render for SpecPage {
                 .ok();
             }
         });
-        let confirm = Confirm::new("spec-draft-confirm", format!("Send {title} back to Draft?"))
-            .sentence(
-                "Its development session is told, and no amendment is taken while it is a Draft.",
-            )
-            .action("Back to draft")
-            .open(self.confirming)
-            .on_confirm({
-                let this = this.clone();
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.send_back(cx)).ok();
-                }
+        let confirm = crate::dialogs::confirm(
+            "spec-draft-confirm",
+            format!("Send {title} back to Draft?"),
+            self.confirming,
+            cx,
+        )
+        .sentence("Its development session is told, and no amendment is taken while it is a Draft.")
+        .action("Back to draft")
+        .on_confirm({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.send_back(cx)).ok();
+            }
+        })
+        .on_cancel(move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.confirming = false;
+                cx.notify();
             })
-            .on_cancel(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.confirming = false;
-                    cx.notify();
-                })
-                .ok();
-            });
+            .ok();
+        });
         let failed = match &self.shown {
             Some(Err(why)) => Some(SharedString::from(format!(
                 "The spec cannot be read: {why}"

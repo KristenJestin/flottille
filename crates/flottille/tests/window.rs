@@ -26,7 +26,7 @@ use flottille_window::project_settings::{
 use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
-use flottille_window::state::icon_id;
+use flottille_window::state::{Mark, icon_id, mark_id};
 use flottille_window::tree::{project_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
@@ -3182,7 +3182,7 @@ fn the_header_has_no_editor_button_and_the_workspace_menu_opens_the_place_s_fold
 }
 
 #[gpui_kit::test]
-fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut TestAppContext) {
+fn ended_children_leave_the_panel(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let done = worker_doing(&mcp, "REPORT", "write the notes");
@@ -3210,45 +3210,21 @@ fn ended_children_are_gathered_under_a_folded_row_that_opens_on_a_click(cx: &mut
     });
     settle(cx);
 
-    // The running child keeps its place; the two ended ones are behind one folded row.
+    // The running child keeps its place; the ended ones have no row, and no `N ended` (#1537).
     cx.update(|window, _| {
         assert!(window.try_find(format!("rail-row-{lead}")).is_some());
         assert!(window.try_find(format!("rail-row-{running}")).is_some());
         assert!(window.try_find(format!("rail-row-{done}")).is_none());
         assert!(window.try_find(format!("rail-row-{stopped}")).is_none());
-        assert!(window.try_find(format!("rail-ended-{lead}")).is_some());
+        assert!(window.try_find(format!("rail-ended-{lead}")).is_none());
     });
     assert_eq!(
         page.read_with(cx, |p, cx| p.rail().read(cx).rows()),
         [
             RailRow::Agent(lead.clone()),
-            RailRow::Agent(running.clone()),
-            RailRow::Ended {
-                parent: lead.clone(),
-                count: 2,
-                open: false
-            }
+            RailRow::Agent(running.clone())
         ]
     );
-
-    // A click opens it, and the ended children come back; a second click folds it again.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| {
-        assert!(window.try_find(format!("rail-row-{done}")).is_some());
-        assert!(window.try_find(format!("rail-row-{stopped}")).is_some());
-    });
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, _| assert!(window.try_find(format!("rail-row-{done}")).is_none()));
-
-    // An ended child shown in the conversation stays reachable from the row.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    settle(cx);
-    cx.update(|window, cx| window.click(format!("rail-row-{stopped}"), cx));
-    until(&shell, cx, "the ended child's conversation", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.shown() == stopped)
-    });
 }
 
 /// Runs the clock `by` forward, a frame at a time, as the platform would.
@@ -3261,65 +3237,6 @@ fn run_for(by: Duration, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         gone += step;
     }
-}
-
-/// The height the ended children of `parent` take in the rail, once a frame is drawn; `None`
-/// when they are not drawn at all.
-fn ended_height(parent: &str, cx: &mut VisualTestContext) -> Option<f32> {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let group = window.try_find(format!("rail-ended-children-{parent}"))?;
-        Some(f32::from(group.bounds().size.height))
-    })
-}
-
-#[gpui_kit::test]
-fn the_ended_row_opens_and_folds_its_children_with_an_animation(cx: &mut TestAppContext) {
-    let user = team_user();
-    let (lead, mcp, _) = lead_in_w(&user);
-    let done = worker_doing(&mcp, "REPORT", "write the notes");
-    eventually("it has ended", || {
-        user.call("agent.show", json!({"agent": done})).unwrap()["agent"]["state"] == "ended"
-    });
-    let (shell, cx) = open_session(&user, &lead, 1280., cx);
-    let page = session_page(&shell, cx);
-    until(&shell, cx, "the rail knows the ended child", |cx| {
-        rail_ids(&page, cx).contains(&done)
-            && page.read_with(cx, |p, cx| {
-                matches!(
-                    p.state(&done, cx),
-                    Some(AgentState::Completed | AgentState::Stopped)
-                )
-            })
-    });
-    settle(cx);
-    assert_eq!(ended_height(&lead, cx), None, "folded, nothing is drawn");
-
-    // Opening: the child grows into place, then the rail asks for no more frames.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    let first = ended_height(&lead, cx).expect("drawn from the first frame");
-    run_for(Duration::from_millis(60), cx);
-    let part_way = ended_height(&lead, cx).unwrap();
-    run_for(Duration::from_millis(600), cx);
-    let open = ended_height(&lead, cx).unwrap();
-    assert!(
-        first < part_way && part_way < open,
-        "it grows: {first} then {part_way} then {open}"
-    );
-    assert!(open > 20., "a whole row: {open}");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
-
-    // Folding: still drawn part way, shrinking, gone once the animation ended.
-    cx.update(|window, cx| window.click(format!("rail-ended-{lead}"), cx));
-    run_for(Duration::from_millis(60), cx);
-    let leaving = ended_height(&lead, cx).expect("still drawn, leaving");
-    assert!(
-        leaving < open && leaving > 0.,
-        "it shrinks: {leaving} of {open}"
-    );
-    run_for(Duration::from_millis(600), cx);
-    assert_eq!(ended_height(&lead, cx), None, "gone once the fold ended");
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
 fn row_ids(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<gpui_kit::EntityId> {
@@ -3827,6 +3744,7 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let other = start(&user, "app", None, "another task");
+    let third = start(&user, "app", None, "a third task");
     // The daemon's answer to the click, and what a page reads of the conversation, reach the
     // window when the test lets them.
     let (connect, held) = holding_answers(&user, &["approval.approve", "agent.show"]);
@@ -3846,12 +3764,15 @@ fn an_answer_taken_before_a_page_has_read_its_conversation_finds_the_request_in_
     });
 
     // The session's page is opened again, its conversation not read yet; then the daemon's answer
-    // to the click reaches the window.
-    cx.update(|window, cx| window.click(session_id(&other), cx));
-    until(&shell, cx, "the other session's page", |cx| {
-        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
-    });
-    settle(cx);
+    // to the click reaches the window. Two other sessions shown meanwhile, the window no longer
+    // keeps its page.
+    for session in [&other, &third] {
+        cx.update(|window, cx| window.click(session_id(session), cx));
+        until(&shell, cx, "another session's page", |cx| {
+            session_page(&shell, cx).read_with(cx, |p, _| p.id() == *session)
+        });
+        settle(cx);
+    }
     held.lock().unwrap().insert("agent.show");
     cx.update(|window, cx| window.click(session_id(&lead), cx));
     until(&shell, cx, "the session's page, not read", |cx| {
@@ -3966,6 +3887,7 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
             "appearance",
             "workspaces",
             "developer",
+            "usage-summary",
             "notifications-kinds",
             "notifications-sound",
             "notifications-quiet",
@@ -4038,17 +3960,18 @@ fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
+fn settings_has_eight_tabs_in_order(cx: &mut TestAppContext) {
     assert_eq!(
         flottille_window::settings::SECTIONS[..],
         [
             ("agents", "Agents"),
             ("approvals", "Approvals"),
             ("features", "Features"),
+            ("notifications", "Notifications"),
             ("vault", "Vault"),
             ("machines", "Machines"),
+            ("usage", "Usage"),
             ("general", "General"),
-            ("notifications", "Notifications"),
         ]
     );
     let user = providers_user();
@@ -4063,13 +3986,255 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             .iter()
             .map(|key| window.find(format!("settings-tabs-{key}")).bounds().left())
             .collect();
-        assert_eq!(lefts.len(), 7);
+        assert_eq!(lefts.len(), 8);
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
         assert!(
             window.try_find("settings-tabs-guidance").is_none(),
             "the guidance has no tab of its own"
         );
     });
+}
+
+/// Whether Settings' modal is drawn open.
+fn settings_modal_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .try_find("settings-dialog-title")
+            .is_some_and(|title| title.visible())
+    })
+}
+
+#[gpui_kit::test]
+fn settings_open_as_a_modal_over_the_session_that_stays_behind(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let lead = start(&user, "atlas", None, "Hello");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    settle(cx);
+    let before = session_page(&shell, cx);
+
+    // The top bar's Settings: a modal over the session, which is still drawn behind it.
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "Settings is open", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx), "Settings is a modal");
+    assert!(
+        cx.update(|window, _| window.find("settings-dialog-scrim").visible()),
+        "over a scrim"
+    );
+    assert_eq!(
+        session_page(&shell, cx).entity_id(),
+        before.entity_id(),
+        "the session stays behind it"
+    );
+    cx.update(|window, _| {
+        assert!(window.find("settings-tabs-agents").visible());
+        assert!(window.find(session_id(&lead)).visible(), "the sidebar too");
+    });
+
+    // Escape closes it: the session is where it was, the same page.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx), "Escape closes it");
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected().cloned()),
+        Some(Selection::Session(lead.clone())),
+        "the session is the page again"
+    );
+
+    // Its close button closes it too.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    cx.update(|window, cx| window.click("settings-dialog-close", cx));
+    settle(cx);
+    assert!(!settings_modal_open(cx), "the close button closes it");
+    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
+}
+
+#[gpui_kit::test]
+fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
+    cx: &mut TestAppContext,
+) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let editor = page.read_with(cx, |p, _| p.about().clone());
+    until(&shell, cx, "About you is read", |cx| {
+        editor.read_with(cx, |e, _| e.shown().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let (dialog, settings) = cx.update(|window, _| {
+        (
+            window.find("about-dialog").bounds(),
+            window.find("settings-dialog").bounds(),
+        )
+    });
+    assert!(settings_modal_open(cx));
+    assert!(
+        dialog.size.width < settings.size.width,
+        "the dialog is over Settings"
+    );
+    let about_open = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("about-dialog-title")
+                .is_some_and(|title| title.visible())
+        })
+    };
+    assert!(about_open(cx), "About you's dialog is open");
+
+    // Escape closes the dialog on top, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!about_open(cx), "the dialog closed");
+    assert!(settings_modal_open(cx), "Settings is still open");
+    // Then Settings.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let (about, travelled, workspaces) = page.read_with(cx, |p, _| {
+        (
+            p.about().clone(),
+            p.travelled_folder().clone(),
+            p.workspaces_folder().clone(),
+        )
+    });
+    until(&shell, cx, "General is read", |cx| {
+        about.read_with(cx, |e, _| e.shown().is_some())
+            && travelled.read_with(cx, |s, _| s.shown().is_some())
+            && workspaces.read_with(cx, |s, _| s.shown().is_some())
+    });
+    settle(cx);
+    let focused = |field: gpui_kit::FocusHandle, cx: &mut VisualTestContext| {
+        cx.update(|window, _| field.is_focused(window))
+    };
+
+    // About you: its name.
+    cx.update(|window, cx| window.click("about-edit", cx));
+    settle(cx);
+    let name = about.read_with(cx, |e, cx| {
+        e.name_field().unwrap().read(cx).focus_handle(cx)
+    });
+    assert!(focused(name, cx), "About you's name has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // Projects from other machines: its folder.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    let folder = travelled.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(folder, cx), "the folder has the focus");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // A workspaces folder of one's own: its folder.
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+    settle(cx);
+    let own = workspaces.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
+    assert!(focused(own, cx), "the workspaces folder has the focus");
+    // Escape closes the dialog, and Settings stays.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(settings_modal_open(cx));
+}
+
+#[gpui_kit::test]
+fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
+    use flottille_window::settings::Reveal as At;
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let tab_of = |key: &str| settings_keys().iter().position(|k| *k == key).unwrap();
+    let close = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!settings_modal_open(cx));
+    };
+    let shown_tab = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .settings_page()
+                .map(|page| page.read(cx).tab())
+        })
+    };
+    // A link to a section: Machines, the version (General), the judge (Approvals).
+    for (at, key) in [
+        (At::Machines, "machines"),
+        (At::Version, "general"),
+        (At::Judge, "approvals"),
+    ] {
+        shell.update_in(cx, |s, window, cx| s.open_settings_at(at, window, cx));
+        settle(cx);
+        assert!(settings_modal_open(cx), "{key}");
+        assert_eq!(shown_tab(cx), Some(tab_of(key)), "{key}");
+        close(cx);
+    }
+    // A tab asked by its place (Usage).
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_tab(tab_of("usage"), window, cx)
+    });
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(tab_of("usage")));
+    close(cx);
+    // The top bar's button opens it on its first tab.
+    cx.update(|window, cx| window.click("settings", cx));
+    settle(cx);
+    assert!(settings_modal_open(cx));
+    assert_eq!(shown_tab(cx), Some(0));
+}
+
+#[gpui_kit::test]
+fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
+    let user = providers_user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    // Tall enough for every section of General to be laid out in view.
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    until(
+        &shell,
+        cx,
+        "the developer mode and the version are read",
+        |cx| {
+            page.read_with(cx, |p, _| p.developer().is_some())
+                && cx.update(|window, _| window.try_find("version-title").is_some())
+        },
+    );
+    settle(cx);
+    let tops: Vec<_> = cx.update(|window, _| {
+        [
+            "about-title",
+            "appearance-title",
+            "workspaces-title",
+            "check-flottille-title",
+            "version-title",
+            "developer-title",
+        ]
+        .map(|id| (id, window.find(id).bounds().top()))
+        .to_vec()
+    });
+    assert!(
+        tops.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "About you first, the version and the update, then Developer mode last: {tops:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -4203,6 +4368,7 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
             // Machines, remote off: a notice and a button, no section title (`window_machines.rs`).
             "features" | "machines" => &[],
             "vault" => &["vault"],
+            "usage" => &["usage-summary"],
             "notifications" => &[
                 "notifications-kinds",
                 "notifications-sound",
@@ -4335,14 +4501,16 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
         page.read_with(cx, |p, _| p.providers().known)
     });
     choose_settings_tab("general", cx);
-    // The page read again (the daemon's events, the settings button again): the tab stays.
-    cx.update(|window, cx| window.click("settings", cx));
+    // Asked again while open (the daemon's events, a link, the switcher): the tab stays.
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     assert_eq!(
         settings_shown(cx),
         ["appearance", "workspaces", "developer"]
     );
-    // Gone elsewhere and back, it opens afresh.
+    // Closed and opened again, it opens afresh.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     open_project(&shell, "atlas", cx);
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
@@ -4423,7 +4591,13 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     type_task("Please launch a helper", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
 
     let page = session_page(&shell, cx);
@@ -4583,7 +4757,13 @@ fn the_pickers_start_on_the_project_s_default_then_on_the_last_ones_used(cx: &mu
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     open_project(&shell, "borealis", cx);
     let borealis = composer_of(&shell, "borealis", cx);
@@ -4630,7 +4810,13 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
     type_task("Look around", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4772,7 +4958,13 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4869,7 +5061,13 @@ fn start_from_composer(
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -4971,7 +5169,13 @@ fn a_project_model_its_provider_is_known_not_to_offer_is_said_instead_of_dropped
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5393,7 +5597,13 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5420,7 +5630,13 @@ fn a_session_started_with_nothing_picked_names_the_model_shown(cx: &mut TestAppC
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5475,7 +5691,13 @@ fn the_project_s_model_still_wins_and_is_marked(cx: &mut TestAppContext) {
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -5564,7 +5786,13 @@ fn picking_the_default_model_s_row_while_the_project_has_its_own_model_names_the
     type_task("A first task", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|p| {
+                !p.read(cx)
+                    .id()
+                    .starts_with(flottille_window::shell::STARTING)
+            })
+        })
     });
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
@@ -6472,10 +6700,10 @@ fn no_visible_text_of_a_session_holds_lead(cx: &mut TestAppContext) {
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
         bar,
-        "Reading build the form. It belongs to the conversation: only the conversation takes \
-         your messages."
+        "Launched by the conversation, which talks to it. You can answer its questions or stop \
+         it."
     );
-    assert_eq!(back, "Back to the conversation");
+    assert_eq!(back, "Back");
     said.extend([bar, back]);
 
     assert!(said.iter().all(|text| !text.contains("lead")), "{said:?}");
@@ -6983,7 +7211,13 @@ fn open_row(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page is shown", |cx| {
         selected(shell, cx) == Some(Selection::Session(id.into()))
-            && shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+            && shell.read_with(cx, |s, cx| {
+                s.main().read(cx).session_page().is_some_and(|p| {
+                    !p.read(cx)
+                        .id()
+                        .starts_with(flottille_window::shell::STARTING)
+                })
+            })
     });
     settle(cx);
 }
@@ -7031,7 +7265,14 @@ fn back_from_a_session_shows_the_project_page_and_forward_shows_the_session_agai
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
-    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some()));
+    assert!(
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some_and(
+            |p| !p
+                .read(cx)
+                .id()
+                .starts_with(flottille_window::shell::STARTING)
+        ))
+    );
     // Nothing is left to go forward to, nor back before the first page.
     forward(cx);
     assert_eq!(
@@ -7182,19 +7423,25 @@ fn going_back_to_a_session_shows_the_agent_that_was_shown_there(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn back_from_the_settings_returns_to_where_the_user_was(cx: &mut TestAppContext) {
+fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx, ids) = atlas_with_sessions(&user, &["Tidy the aliases"], cx);
     open_row(&shell, &ids[0], cx);
     open_settings(&shell, cx);
 
+    // Settings is a modal over the session, no place of the history: Back closes it.
     back(cx);
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Session(ids[0].clone()))
     );
+    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
     forward(cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Session(ids[0].clone())),
+        "nothing ahead"
+    );
 }
 
 #[gpui_kit::test]
@@ -7544,6 +7791,7 @@ fn alt_left_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAp
 fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
+    let other = start(&user, "app", None, "another task");
     let child = worker_doing(&mcp, "WRITE", "draft the notes");
     eventually("the child replied", || {
         user.call("agent.show", json!({"agent": child})).unwrap()["agent"]["state"] == "idle"
@@ -7564,10 +7812,18 @@ fn going_back_to_an_agent_that_left_the_tree_shows_the_conversation(cx: &mut Tes
         session_page(&shell, cx).read_with(cx, |p, _| p.shown() == child)
     });
 
-    // The child leaves the tree while the user is elsewhere.
+    // The child leaves the tree while the user is elsewhere, long enough for the window not to
+    // keep the session's page: another session was shown since.
     cx.update(|window, cx| window.click(project_id("app"), cx));
     settle(cx);
     hidden.lock().unwrap().insert(child.clone());
+    cx.update(|window, cx| window.click(session_id(&other), cx));
+    until(&shell, cx, "the other session's page", |cx| {
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
+    });
+    settle(cx);
+    back(cx);
+    settle(cx);
     back(cx);
     assert_eq!(selected(&shell, cx), Some(Selection::Session(lead.clone())));
     let page = session_page(&shell, cx);
@@ -7772,7 +8028,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         std::slice::from_ref(&lead)
     );
 
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -7790,7 +8046,7 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
     );
 
     // Confirmed: the root and its children end.
-    cx.update(|window, cx| window.click("rail-agent-menu", cx));
+    common::open_rail_menu(cx);
     settle(cx);
     cx.update(|window, cx| window.click("rail-agent-end", cx));
     settle(cx);
@@ -7816,11 +8072,11 @@ fn end_session_asks_ends_the_tree_moves_it_to_ended_and_replaces_the_composer(
         assert!(window.try_find("session-ended").is_some());
         assert!(window.try_find("session-resume").is_some());
         assert!(window.try_find("reply-field").is_none(), "no composer");
-        assert!(
-            window.try_find("rail-agent-menu").is_none(),
-            "an ended session has nothing to end"
-        );
     });
+    assert!(
+        !common::rail_menu_offered(cx),
+        "an ended session has nothing to end"
+    );
 
     // It left its place's list for its project's "Ended" group, folded, and opens from there.
     until(&shell, cx, "the session moved to Ended", |cx| {
@@ -9464,9 +9720,118 @@ fn read_it_when_is_under_the_name_at_full_width(cx: &mut TestAppContext) {
         description.size.width, file.size.width,
         "the dialog's width"
     );
-    assert_eq!(name.size.width, file.size.width, "the name has it too");
+    assert!(
+        name.size.width <= gpui_design_system::space::SHORT_FIELD
+            && name.size.width < description.size.width,
+        "the name is short (#1705): {name:?} against {description:?}"
+    );
     let label = bounds_in_dialog("skill-description-label", cx);
     assert!(label.bottom() <= description.top(), "its label is above it");
+}
+
+/// The task dialog open to add one, the animations over.
+fn task_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    sections_of(shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    settle(cx);
+}
+
+/// The vault's dialog open to add an entry, the animations over.
+fn vault_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let page = open_settings(shell, cx);
+    choose_settings_tab("vault", cx);
+    let section = page.read_with(cx, |p, _| p.vault().clone());
+    until(shell, cx, "the entries are read", |cx| {
+        section.read_with(cx, |s, _| s.entries().is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("add-vault-entry", cx));
+    settle(cx);
+}
+
+/// A short field of a dialog `short` is at most `SHORT_FIELD` wide, narrower than its long
+/// field `long`.
+fn short_beside(short: &str, long: &str, cx: &mut VisualTestContext) {
+    let short_box = bounds_in_dialog(short, cx);
+    let long_box = bounds_in_dialog(long, cx);
+    assert!(
+        short_box.size.width <= gpui_design_system::space::SHORT_FIELD,
+        "{short} is as wide as what it holds: {short_box:?}"
+    );
+    assert!(
+        short_box.size.width < long_box.size.width,
+        "{short} is narrower than {long}: {short_box:?} against {long_box:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dialog_s_name_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    skill_dialog_with_description("", cx, &shell);
+    short_beside("skill-name", "skill-path-field", cx);
+    cancel("skill-modal", cx);
+
+    task_dialog(&shell, cx);
+    short_beside("task-name", "task-line", cx);
+    cancel("task-modal", cx);
+    // The project's settings are a modal too: closed before Settings opens.
+    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
+    settle(cx);
+
+    vault_dialog(&shell, cx);
+    short_beside("vault-name", "vault-secret", cx);
+    short_beside("vault-username", "vault-url", cx);
+}
+
+/// A long field of a dialog `long` spans the column of its modal `modal`: from its title's left
+/// edge, the same padding on the right.
+fn at_full_width(long: &str, modal: &str, cx: &mut VisualTestContext) {
+    let long_box = bounds_in_dialog(long, cx);
+    let panel = bounds_in_dialog(modal, cx);
+    let title = bounds_in_dialog(&format!("{modal}-title"), cx);
+    let padding = f32::from(title.left()) - f32::from(panel.left());
+    let column = f32::from(panel.size.width) - 2. * padding;
+    assert!(
+        (f32::from(long_box.left()) - f32::from(title.left())).abs() <= 1.0,
+        "{long} starts on the title's edge: {long_box:?} against {title:?}"
+    );
+    assert!(
+        (f32::from(long_box.size.width) - column).abs() <= 1.0,
+        "{long} keeps the dialog's width: {long_box:?} in {column}"
+    );
+}
+
+/// Closes the modal `modal` with its Cancel button.
+fn cancel(modal: &str, cx: &mut VisualTestContext) {
+    let id = format!("{modal}-cancel");
+    cx.update(|window, cx| window.click(id, cx));
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_dialog_s_long_field_keeps_its_width(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    skill_dialog_with_description("", cx, &shell);
+    at_full_width("skill-description-field", "skill-modal", cx);
+    at_full_width("skill-path-field", "skill-modal", cx);
+    cancel("skill-modal", cx);
+
+    task_dialog(&shell, cx);
+    at_full_width("task-line", "task-modal", cx);
+    cancel("task-modal", cx);
+    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
+    settle(cx);
+
+    vault_dialog(&shell, cx);
+    for long in ["vault-secret", "vault-description", "vault-url"] {
+        at_full_width(long, "vault-modal", cx);
+    }
 }
 
 #[gpui_kit::test]
@@ -9877,7 +10242,7 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
                 "repositories" => &["repository-list", "tracker-row"],
                 "workspaces" => &["add-setup"],
                 "tasks" => &["add-task"],
-                "instructions" => &["add-skill", "add-command", "message-checks-text-atlas"],
+                "instructions" => &["add-skill", "add-command", "message-checks-edit-atlas"],
                 "features" => &["project-features-list"],
                 "vault" => &["project-vault-add"],
                 "notifications" => &["notify-project-request-field-label"],
@@ -11907,7 +12272,7 @@ fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_on
     );
     cx.update(|window, _| {
         assert_eq!(
-            window.find("rail-waiting-title").label(),
+            window.find("rail-waiting-heading-title").label(),
             Some("Waiting for you")
         );
         let line = window.find(format!("approval-line-{number}"));
@@ -12893,6 +13258,82 @@ fn the_switch_that_says_a_file_is_unchanged_is_off_until_it_is_turned_on(cx: &mu
 }
 
 #[gpui_kit::test]
+fn the_switch_that_offers_the_outline_of_a_file_is_on_until_it_is_turned_off(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new().with_cut_results();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("agents", cx);
+    until(&shell, cx, "the page knows the switch", |cx| {
+        page.read_with(cx, |page, _| page.outline_said().is_some())
+    });
+    settle(cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.outline_said()),
+        Some(true)
+    );
+
+    cx.update(|window, cx| window.click("tool-results-outline-switch", cx));
+    until(&shell, cx, "the daemon says it is off", |cx| {
+        page.read_with(cx, |page, _| page.outline_said() == Some(false))
+    });
+    let text = std::fs::read_to_string(user.path("config/flottille/tool-results.toml")).unwrap();
+    assert!(text.contains("outline = false"), "{text}");
+    settle(cx);
+
+    // Chosen from elsewhere, the page follows.
+    user.call("tool_results.set", json!({"outline": true}))
+        .unwrap();
+    until(&shell, cx, "the page shows it on", |cx| {
+        page.read_with(cx, |page, _| page.outline_said() == Some(true))
+    });
+    settle(cx);
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}
+
+#[gpui_kit::test]
+fn the_switch_that_filters_command_output_is_on_until_it_is_turned_off(cx: &mut TestAppContext) {
+    let user = User::new().with_cut_results();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_settings(&shell, cx);
+    choose_settings_tab("agents", cx);
+    until(&shell, cx, "the page knows the switch", |cx| {
+        page.read_with(cx, |page, _| page.filters_said().is_some())
+    });
+    settle(cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.filters_said()),
+        Some(true)
+    );
+
+    cx.update(|window, cx| window.click("tool-results-filters-switch", cx));
+    until(&shell, cx, "the daemon says it is off", |cx| {
+        page.read_with(cx, |page, _| page.filters_said() == Some(false))
+    });
+    let text = std::fs::read_to_string(user.path("config/flottille/tool-results.toml")).unwrap();
+    assert!(text.contains("filters = false"), "{text}");
+    settle(cx);
+
+    // Chosen from elsewhere, the page follows.
+    user.call("tool_results.set", json!({"filters": true}))
+        .unwrap();
+    until(&shell, cx, "the page shows it on", |cx| {
+        page.read_with(cx, |page, _| page.filters_said() == Some(true))
+    });
+    settle(cx);
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "nothing moves at rest"
+    );
+}
+
+#[gpui_kit::test]
 fn the_limit_of_tool_results_is_chosen_in_a_section_at_the_end_of_the_providers_tab(
     cx: &mut TestAppContext,
 ) {
@@ -12962,9 +13403,7 @@ fn type_folder(
 }
 
 #[gpui_kit::test]
-fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
-    cx: &mut TestAppContext,
-) {
+fn the_folder_for_projects_from_other_machines_is_typed_in_a_dialog(cx: &mut TestAppContext) {
     let user = user();
     let atlas = project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -12975,16 +13414,21 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
         section.read_with(cx, |section, _| section.shown().is_some())
     });
     settle(cx);
-    // The data folder, its field filled, nothing to save nor to undo.
+    // The page says the data folder and holds Change: no field on it, nothing to undo.
     let shown = section.read_with(cx, |s, _| s.shown().cloned()).unwrap();
-    assert_eq!(
-        shown.folder,
-        user.path("data/flottille/projects").to_str().unwrap()
-    );
+    let data = user.path("data/flottille/projects");
+    assert_eq!(shown.folder, data.to_str().unwrap());
     assert!(shown.own.is_none());
+    assert_eq!(
+        text_of("travelled-folder-value", cx).as_deref(),
+        data.to_str()
+    );
     cx.update(|window, _| {
-        assert!(window.find("travelled-folder-path").visible());
-        assert!(window.try_find("travelled-folder-save").is_none());
+        assert!(window.find("travelled-folder-change").visible());
+        assert!(
+            window.try_find("travelled-folder-path").is_none(),
+            "no field on the page"
+        );
         assert!(window.try_find("travelled-folder-default").is_none());
         let made = window
             .find("travelled-folder-made")
@@ -12996,12 +13440,24 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     let typed = |text: &str, cx: &mut VisualTestContext| {
         let field = section
             .read_with(cx, |section, _| section.field().cloned())
-            .expect("the field is made once the section is drawn");
+            .expect("the field is made once the dialog is drawn");
         field.update_in(cx, |field, window, cx| field.set_value(text, window, cx));
         settle(cx);
     };
 
-    // A folder inside a project's is refused, under the field.
+    // Change opens the dialog, its field filled with the folder kept.
+    cx.update(|window, cx| window.click("travelled-folder-change", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-dialog-title").visible());
+        assert!(window.find("travelled-folder-path").visible());
+    });
+    assert_eq!(
+        section.read_with(cx, |s, cx| s.typed(cx)).as_deref(),
+        data.to_str()
+    );
+
+    // A folder inside a project's is refused, under the field, and the dialog stays open.
     typed(atlas.join("others").to_str().unwrap(), cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the refusal", |cx| {
@@ -13010,20 +13466,28 @@ fn the_folder_for_projects_from_other_machines_is_chosen_in_settings_general(
     settle(cx);
     let said = section.read_with(cx, |s, _| s.problem().unwrap().to_owned());
     assert!(said.contains("the project atlas"), "{said}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-problem").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("travelled-folder-problem").visible());
+        assert!(window.find("travelled-folder-dialog-title").visible());
+    });
 
-    // A folder of the user's: kept in its file, and the data folder offered back.
+    // A folder of the user's: kept in its file, the dialog closed, the data folder offered back.
     typed("~/from-others", cx);
     cx.update(|window, cx| window.click("travelled-folder-save", cx));
     until(&shell, cx, "the folder kept", |cx| {
         section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.own.is_some()))
     });
     settle(cx);
-    // The refusal folded away with the save that went through.
-    cx.update(|window, _| assert!(window.try_find("travelled-folder-problem").is_none()));
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("travelled-folder-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("travelled-folder-problem").is_none());
+        assert!(window.find("travelled-folder-default").visible());
+    });
     let text = std::fs::read_to_string(user.path("config/flottille/travelled.toml")).unwrap();
     assert!(text.contains("from-others"), "{text}");
-    cx.update(|window, _| assert!(window.find("travelled-folder-default").visible()));
 
     cx.update(|window, cx| window.click("travelled-folder-default", cx));
     until(&shell, cx, "the data folder again", |cx| {
@@ -13075,10 +13539,14 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         user.path("work/atlas-work").to_str().unwrap()
     );
 
-    // A folder of my own: its field unfolds, and Save keeps what was typed, not what it expands to.
+    // A folder of my own: its dialog opens, and Save keeps what was typed, not what it expands
+    // to. Nothing is typed on the page.
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
-    cx.update(|window, _| assert!(window.find("workspaces-path-default").visible()));
+    cx.update(|window, _| {
+        assert!(window.find("workspaces-dialog-title").visible());
+        assert!(window.find("workspaces-path-default").visible());
+    });
     assert!(
         !section.read_with(cx, |s, cx| s.savable(cx)),
         "nothing typed"
@@ -13097,8 +13565,27 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("path = \"~/Worktrees/<project>\""), "{text}");
     settle(cx);
+    // The dialog closed; the page says the folder and holds Change, which opens it again.
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("workspaces-dialog-title").is_none(),
+            "closed"
+        );
+        assert!(window.try_find("workspaces-path-default").is_none());
+        assert!(window.find("workspaces-change-default").visible());
+    });
+    assert_eq!(
+        text_of("workspaces-own-default", cx).as_deref(),
+        Some("~/Worktrees/<project>")
+    );
+    cx.update(|window, cx| window.click("workspaces-change-default", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("workspaces-dialog-title").visible()));
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find("workspaces-dialog-title").is_none()));
 
-    // Another kind folds the field away.
+    // Another kind folds the folder away.
     cx.update(|window, cx| window.click("workspaces-choice-default-data", cx));
     until(&shell, cx, "the daemon keeps the data folder", |cx| {
         section.read_with(cx, |s, _| {
@@ -13106,7 +13593,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
         })
     });
     settle(cx);
-    cx.update(|window, _| assert!(window.try_find("workspaces-path-default").is_none()));
+    cx.update(|window, _| assert!(window.try_find("workspaces-own-default").is_none()));
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
     type_folder(&section, "~/Worktrees/<project>", cx);
@@ -13188,7 +13675,9 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     );
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
 
-    // Emptied: Save keeps `branch_prefix = ""`, and the daemon says so.
+    // Emptied in its dialog: Save keeps `branch_prefix = ""`, and the daemon says so.
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
         .expect("the field is made once the page is drawn");
@@ -13203,6 +13692,49 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     assert!(text.contains("branch_prefix = \"\"\n"), "{text}");
     toast_said(&shell, "Branch prefix saved", cx);
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
+    assert!(
+        !page.read_with(cx, |page, _| page.is_editing_branch_prefix()),
+        "the dialog closed"
+    );
+}
+
+#[gpui_kit::test]
+fn a_refused_branch_prefix_is_said_under_its_field_and_the_dialog_stays(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let page = open_project_settings(&shell, "atlas", cx);
+    choose_tab("setup", cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
+    let field = page
+        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
+        .expect("the field is made once the dialog is drawn");
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("my app", window, cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-save-atlas", cx));
+    let error = "branch-prefix-input-field-atlas-error";
+    until(&shell, cx, "the refusal is said under the field", |cx| {
+        text_of(error, cx).is_some()
+    });
+    settle(cx);
+    let said = text_of(error, cx).unwrap();
+    assert!(said.contains("must not hold spaces"), "{said}");
+    assert!(page.read_with(cx, |page, _| page.is_editing_branch_prefix()));
+    assert!(
+        !toasts(&shell, cx)
+            .iter()
+            .any(|title| title.contains("Not saved")),
+        "said under the field, not in a toast"
+    );
+    // Typing again takes the refusal away.
+    cx.update(|window, cx| window.click("branch-prefix-input-atlas", cx));
+    cx.simulate_input("x");
+    settle(cx);
+    assert!(text_of(error, cx).is_none_or(|said| said.is_empty()));
 }
 
 #[gpui_kit::test]
@@ -13250,11 +13782,13 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.simulate_resize(size(px(1280.), px(1600.)));
     let page = open_project_settings(&shell, "atlas", cx);
     choose_tab("setup", cx);
-    let warning = "branch-prefix-field-atlas-warning";
+    let warning = "branch-prefix-input-field-atlas-warning";
 
     // The prefix alone, or a prefix the format accepts, says nothing.
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
     let format = page.read_with(cx, |page, _| page.convention("branch_format").clone());
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| {
         s.type_text("^(feat|fix|chore)/[A-Z]+-[0-9]+-[a-z0-9-]+$", window, cx)
     });
@@ -13263,14 +13797,17 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     until(&shell, cx, "the daemon keeps the format", |cx| {
         format.read_with(cx, |s, _| s.saved().is_some_and(|saved| !saved.is_empty()))
     });
+    settle(cx);
+    cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
+    settle(cx);
     let field = page
         .read_with(cx, |page, _| page.branch_prefix_field().cloned())
-        .expect("the field is made once the page is drawn");
+        .expect("the field is made once the dialog is drawn");
     field.update_in(cx, |field, window, cx| field.set_value("feat", window, cx));
     settle(cx);
     cx.update(|window, _| assert!(window.try_find(warning).is_none()));
 
-    // A prefix the format refuses is warned about under the prefix, and still savable.
+    // A prefix the format refuses is warned about under the prefix's field, and still savable.
     field.update_in(cx, |field, window, cx| {
         field.set_value("feature", window, cx)
     });
@@ -13283,7 +13820,6 @@ fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContex
     cx.update(|window, _| {
         let y = |id| window.find(id).bounds().origin.y;
         assert!(y("branch-prefix-input-atlas") < y(warning));
-        assert!(y(warning) < y("branch-format-field-atlas-label"));
     });
 
     // A prefix the format accepts again takes the warning away.
@@ -13311,7 +13847,10 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     );
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
 
-    // A pattern that is no regular expression: refused under its field, nothing written.
+    // A pattern that is no regular expression, typed in its dialog: refused under its field,
+    // nothing written.
+    cx.update(|window, cx| window.click("branch-format-edit-atlas", cx));
+    settle(cx);
     format.update_in(cx, |s, window, cx| s.type_text("^(feat", window, cx));
     settle(cx);
     assert!(format.read_with(cx, |s, cx| s.savable(cx)));
@@ -13323,7 +13862,7 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     assert!(problem.contains("unclosed group"), "{problem}");
     settle(cx);
     assert_eq!(
-        text_of("branch-format-field-atlas-error", cx),
+        text_of("branch-format-input-field-atlas-error", cx),
         Some(problem.clone())
     );
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
@@ -13350,6 +13889,15 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(text.contains("branch_format = "), "{text}");
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
+    assert!(
+        !format.read_with(cx, |s, _| s.is_open()),
+        "the dialog closed"
+    );
+    settle(cx);
+    assert_eq!(
+        text_of("branch-format-value-atlas", cx).as_deref(),
+        Some(pattern)
+    );
 
     // The template, under the message checks: the Instructions tab is tall.
     cx.simulate_resize(size(px(1280.), px(3200.)));
@@ -13358,6 +13906,8 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
         page.convention("pull_request_template").clone()
     });
     let written = "## Why\n\n## How to verify\n";
+    cx.update(|window, cx| window.click("pull-request-template-edit-atlas", cx));
+    settle(cx);
     template.update_in(cx, |s, window, cx| s.type_text(written, window, cx));
     settle(cx);
     cx.update(|window, cx| window.click("pull-request-template-save-atlas", cx));
@@ -13520,7 +14070,11 @@ fn the_project_page_says_when_the_default_cannot_be_followed(cx: &mut TestAppCon
 }
 
 /// The bounds of the element `id` of the open window.
-fn bounds_of(cx: &mut VisualTestContext, id: String) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+fn bounds_of(
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
     cx.update(|window, _| window.find(id).bounds())
 }
 
@@ -13541,32 +14095,239 @@ fn lead_and_two_workers<'a>(
     (lead, first, second, cx)
 }
 
+/// Whether two positions are within half a pixel of each other: a line of one pixel is centred.
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    f32::from(a - b).abs() <= 0.5
+}
+
+/// The middle of the vertical line a turn draws: its left border, one pixel wide.
+fn line_x(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.left() + gpui_kit::px(0.5)
+}
+
+/// Where a turn meets its row: its bottom border, one pixel high.
+fn turn_y(turn: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Pixels {
+    turn.bottom() - gpui_kit::px(0.5)
+}
+
+/// The turn of the kit's connector on the rail's row `row`.
+fn turn_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_turn_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The line that goes on below the turn on the row `row`.
+fn below_of(row: &str) -> gpui_kit::ElementId {
+    gpui_design_system::tie_below_id(gpui_kit::ElementId::Name(row.to_owned().into()))
+}
+
+/// The shape the state icon of the row `row` is drawn with, and the bounds of that shape.
+fn glyph_of(cx: &mut VisualTestContext, row: &str) -> (Mark, gpui_kit::Bounds<gpui_kit::Pixels>) {
+    let scope = format!("rail-mark-{row}");
+    cx.update(|window, _| {
+        let within = window.within(scope.clone());
+        [
+            Mark::Spinner,
+            Mark::Pulse,
+            Mark::Hollow,
+            Mark::Clock,
+            Mark::Person,
+            Mark::Check,
+            Mark::Cross,
+        ]
+        .into_iter()
+        .find_map(|mark| {
+            within
+                .try_find(mark_id(mark))
+                .map(|found| (mark, found.bounds()))
+        })
+        .unwrap_or_else(|| panic!("no icon drawn in {scope}"))
+    })
+}
+
 #[gpui_kit::test]
-fn a_child_s_elbow_turns_at_the_middle_of_its_mark(cx: &mut TestAppContext) {
+fn a_parent_s_line_leaves_from_the_middle_of_its_icon(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let (mark, icon) = glyph_of(cx, &lead);
+    assert_eq!(mark, Mark::Hollow, "a lead between its turns");
+    let turn = bounds_of(cx, turn_of(&first));
+    assert!(
+        near(line_x(turn), icon.center().x),
+        "under the middle of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+    assert!(
+        near(turn.top(), icon.bottom()),
+        "from the bottom of the parent's drawn icon: {turn:?} {icon:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_ends_at_its_icon_s_middle(cx: &mut TestAppContext) {
     let user = team_user();
     let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
     for child in [&first, &second] {
-        let row = bounds_of(cx, format!("rail-row-{child}"));
-        let turn = bounds_of(cx, format!("elbow-turn-{child}"));
-        let mark = bounds_of(cx, format!("rail-mark-{child}"));
-        let name = bounds_of(cx, format!("rail-name-{child}"));
-        let wrapper = bounds_of(cx, format!("rail-agent-{child}"));
-        // The line of the turn is the last pixel of its box.
-        let at = turn.bottom() - gpui_kit::px(0.5);
+        let (mark, icon) = glyph_of(cx, child);
+        assert_eq!(mark, Mark::Spinner, "a worker in its turn");
+        let turn = bounds_of(cx, turn_of(child));
         assert!(
-            f32::from(at - mark.center().y).abs() <= 1.,
-            "at the middle of the mark: {turn:?} {mark:?} {row:?}"
+            near(turn.right(), icon.left()),
+            "against the left side of the drawn icon: {turn:?} {icon:?}"
         );
         assert!(
-            at > name.top() && at < row.bottom() - gpui_kit::px(4.),
-            "in the row, not at its bottom: {turn:?} {name:?} {row:?}"
-        );
-        assert!(
-            turn.right() <= row.left() && turn.left() > wrapper.left(),
-            "it runs into the row from the left: {turn:?} {row:?} {wrapper:?}"
+            near(turn_y(turn), icon.center().y),
+            "at the vertical middle of the icon: {turn:?} {icon:?}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_two_line_row_is_met_at_its_icon_not_between_its_lines(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, _second, cx) = lead_and_two_workers(&user, cx);
+
+    let turn = bounds_of(cx, turn_of(&first));
+    let (_, icon) = glyph_of(cx, &first);
+    let name = bounds_of(cx, format!("rail-name-{first}"));
+    let said = bounds_of(cx, format!("rail-runs-on-{first}"));
+    assert!(
+        f32::from(icon.center().y - name.center().y).abs() <= 1.,
+        "the icon sits on the first line: {icon:?} {name:?}"
+    );
+    let at = turn_y(turn);
+    assert!(
+        at > name.top() && at < name.bottom() && at < said.top(),
+        "the turn meets the first line, not between the two: {turn:?} {name:?} {said:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_line_stops_at_the_last_child(cx: &mut TestAppContext) {
+    let user = team_user();
+    let (_lead, first, second, cx) = lead_and_two_workers(&user, cx);
+
+    let below = bounds_of(cx, below_of(&first));
+    let last = bounds_of(cx, turn_of(&second));
+    let (_, icon) = glyph_of(cx, &second);
+    assert!(
+        near(below.left(), last.left()),
+        "one line down to the last child: {below:?} {last:?}"
+    );
+    assert!(
+        near(turn_y(last), icon.center().y),
+        "it ends in the last child's turn: {last:?} {icon:?}"
+    );
+    cx.update(|window, _| {
+        assert!(
+            window.try_find(below_of(&second)).is_none(),
+            "nothing runs on below the last child"
+        );
+        assert!(
+            window
+                .try_find(gpui_design_system::tie_through_id(
+                    gpui_kit::ElementId::Name(second.clone().into()),
+                    0
+                ))
+                .is_none(),
+            "nothing runs past the last child"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_first_child_s_line_follows_the_root_s_icon_as_its_waiting_line_unfolds_and_folds(
+    cx: &mut TestAppContext,
+) {
+    // The clock is the test's, so that the wake can come due.
+    let user = team_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (lead, mcp, _) = lead_in_w(&user);
+    let (first, _a) = worker(&user, &mcp, "build the form");
+    let (_second, _b) = worker(&user, &mcp, "write the tests");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the three agents", |cx| {
+        rail_ids(&page, cx).len() == 3
+    });
+    settle(cx);
+    let waiting = format!("rail-waiting-{lead}");
+    let meets = |cx: &mut VisualTestContext| {
+        let (_, icon) = glyph_of(cx, &lead);
+        let turn = bounds_of(cx, turn_of(&first));
+        assert!(
+            near(turn.top(), icon.bottom()) && near(line_x(turn), icon.center().x),
+            "from the bottom of the root's icon: {turn:?} {icon:?}"
+        );
+        icon
+    };
+    let alone = meets(cx);
+
+    // Its second line unfolds: its icon moves up with its first line, and the line with it.
+    let woken = mcp.call("wake", json!({"minutes": 20, "why": "the build"}));
+    assert!(!woken.error, "{}", woken.text);
+    until(&shell, cx, "the root says what it waits for", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_some())
+    });
+    settle(cx);
+    let waits = meets(cx);
+    assert!(
+        waits.top() < alone.top(),
+        "it moved up: {alone:?} {waits:?}"
+    );
+
+    // It folds away as the wake comes due, over the panel's duration, which passes only as the
+    // clock moves: the icon comes back down, and the line with it.
+    user.call("test.advance", json!({"ms": 21 * 60_000}))
+        .unwrap();
+    until_time_passes(&shell, cx, "the waiting line folded away", |cx| {
+        cx.update(|window, _| window.try_find(waiting.clone()).is_none())
+    });
+    settle(cx);
+    let back = meets(cx);
+    assert!(near(back.top(), alone.top()), "{alone:?} {back:?}");
+}
+
+#[gpui_kit::test]
+fn a_child_s_turn_follows_its_icon_as_it_swaps(cx: &mut TestAppContext) {
+    let user = team_user();
+    // The child's turn lasts until the test releases it: running, then idle.
+    user.fake_script(json!({"turns": [
+        {"when": "HOLD", "do": [{"hold": "release"}]},
+    ]}));
+    let (lead, mcp, _) = lead_in_w(&user);
+    let child = worker_doing(&mcp, "HOLD", "build the form");
+    let (shell, cx) = open_session(&user, &lead, 1280., cx);
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the rail shows the child", |cx| {
+        rail_ids(&page, cx).len() == 2
+    });
+    settle(cx);
+    until(&shell, cx, "the child runs", |cx| {
+        glyph_of(cx, &child).0 == Mark::Spinner
+    });
+    settle(cx);
+
+    // Its turn ends: its spinner swaps to the idle ring, which grows in from smaller.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "the child's icon swaps", |cx| {
+        glyph_of(cx, &child).0 == Mark::Hollow
+    });
+    let mut mid = 0;
+    for _ in 0..30 {
+        let (mark, icon) = glyph_of(cx, &child);
+        let turn = bounds_of(cx, turn_of(&child));
+        assert!(
+            near(turn.right(), icon.left()),
+            "against the left side of the icon as drawn now: {turn:?} {icon:?}"
+        );
+        if mark == Mark::Hollow && f32::from(icon.size.width) < 7.9 {
+            mid += 1;
+        }
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert!(mid > 0, "sampled while the icon swaps");
 }
 
 #[gpui_kit::test]
@@ -13574,9 +14335,9 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     let user = team_user();
     let (lead, first, second, cx) = lead_and_two_workers(&user, cx);
 
-    let first_turn = bounds_of(cx, format!("elbow-turn-{first}"));
-    let below = bounds_of(cx, format!("elbow-below-{first}"));
-    let second_turn = bounds_of(cx, format!("elbow-turn-{second}"));
+    let first_turn = bounds_of(cx, turn_of(&first));
+    let below = bounds_of(cx, below_of(&first));
+    let second_turn = bounds_of(cx, turn_of(&second));
     let first_row = bounds_of(cx, format!("rail-agent-{first}"));
     assert_eq!(below.left(), first_turn.left(), "one line");
     assert_eq!(below.left(), second_turn.left(), "one line");
@@ -13597,7 +14358,7 @@ fn the_rail_s_line_runs_on_between_two_children_of_one_parent(cx: &mut TestAppCo
     );
     cx.update(|window, _| {
         assert!(
-            window.try_find(format!("elbow-below-{second}")).is_none(),
+            window.try_find(below_of(&second)).is_none(),
             "nothing goes on past the last child"
         );
         assert!(
@@ -13718,4 +14479,87 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
     folded.store(true, Ordering::SeqCst);
     settle(cx);
     assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
+}
+
+// ── A dialog open holds the update back, Settings left open does not (#1572) ─────────────────
+
+/// How many connections hold this machine's update back, as the daemon says it.
+fn update_holds(user: &User) -> u64 {
+    user.call("update.show", json!({})).unwrap()["holds"]
+        .as_u64()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_new_task_dialog_being_filled_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    assert_eq!(update_holds(&user), 0);
+
+    // A dialog its page draws, not the window's host of dialogs.
+    cx.update(|window, cx| window.click("add-task", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("task-modal-cancel", cx));
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
+}
+
+#[gpui_kit::test]
+fn an_edit_dialog_of_settings_holds_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let settings = open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
+    until(&shell, cx, "the default is read", |cx| {
+        section.read_with(cx, |section, _| section.shown().is_some())
+    });
+    settle(cx);
+
+    cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
+
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+    cx.update(|window, cx| window.click("workspaces-dialog-cancel", cx));
+    until(&shell, cx, "the hold let go, Settings still open", |_| {
+        update_holds(&user) == 0
+    });
+}
+
+#[gpui_kit::test]
+fn settings_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+
+    open_settings(&shell, cx);
+    choose_settings_tab("general", cx);
+    settle(cx);
+    settle(cx);
+
+    // Every edit in Settings is a dialog, which holds: Settings itself does not. A hold is taken
+    // on a thread of its own: time for one to reach the daemon.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    settle(cx);
+    assert_eq!(update_holds(&user), 0);
+}
+
+#[gpui_kit::test]
+fn a_dialog_whose_page_is_gone_holds_the_update_back_no_more(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    sections_of(&shell, "atlas", "tasks", cx);
+    cx.update(|window, cx| window.click("add-task", cx));
+    until(&shell, cx, "the hold", |_| update_holds(&user) == 1);
+
+    // The project's settings go with their dialog open, as when the project is removed or its
+    // machine leaves: nothing is left to close the dialog.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("atlas".into()), window, cx)
+    });
+    // Their modal folds out, then they are let go.
+    settle(cx);
+
+    until(&shell, cx, "the hold let go", |_| update_holds(&user) == 0);
 }

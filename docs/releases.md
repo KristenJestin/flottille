@@ -17,8 +17,8 @@ changed, so each build is its own release, an alpha's too.
 
 **Each line has a pre-release name of its own**: `-beta.N` is `dev`'s alone, `-rc.N` a stable
 line's (a release candidate), `-next.N` the next version's. The beta channel (`install.sh
---channel beta`, `flottille update --channel beta`) reads `-beta.` only, as it always did, so a
-line's build never takes it over; and two lines never publish the same version. There is no
+--channel beta`, `flottille update --channel beta`) reads `-beta.` releases and the latest stable
+release, nothing else (below), so a line's build never takes it over; and two lines never publish the same version. There is no
 channel for `-rc.` and `-next.` (none for now): each is installed by its version
 (`--version 0.5.0-next.7`). Their binaries say their own channel, `rc` or `next`, and
 `flottille update` with no flag stays on the line (see "Updating").
@@ -206,10 +206,13 @@ about five minutes, not twenty.
   file's (the developing agent lists those it ran; the description is read when the jobs run, so
   running them again picks up a line written after the push). A change of the run sandbox
   (`mounts.rs`, `landlock.rs`, `ssh_owned.rs`, `runs.rs`) runs `real_programs`, which runs real
-  programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. When it selects no binary, it runs the unit tests of the crates whose
-  `src/` it changes, if they have a library and are not `flottille` or `flottille-window` (too big
-  to build for that). `.github/scripts/pr-tests.sh` decides, from the files and the description,
-  nothing else. A pull request that touches no test and no such source runs `check` alone.
+  programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. Beside those binaries,
+  it runs the **unit tests** of each crate whose `src/` it changes and that has a library (`-p
+  <crate> --lib`, the window's included: #991 broke one of them unseen, #1680); each selected
+  binary's crate is then named too, so that `--lib` builds those crates' libraries and no other.
+  `flottille` has no library: the unit tests of its binary are the guards' (below), and no other
+  binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the files
+  and the description, nothing else. A pull request that touches no test and no such source runs `check` alone.
   Beside them, **the guards** (`guards`) run on every pull request the Rust suite runs for,
   whatever it changes: the tests that hold a rule over the whole repository, which no pull
   request's files select (the unit tests of the `flottille` binary, every command's section of
@@ -238,11 +241,11 @@ The jobs of the whole suite's run:
   its own checkout of the repository (`--workspace-remap .`, for the files the tests read). A
   partition compiles nothing.
 - **`doc-tests`** runs the doc tests once (nextest does not), beside the partitions.
-- **`real-browser`** runs the tests that drive the real agent-browser (`connections::` of
-  `group_remote`: the vault's browser login, the browser's network, its kept profile), which no
-  other job can run: they need agent-browser at the version its adapter is checked on
-  (`npm install --global agent-browser@0.43.0`), passt's `pasta` and a Chrome (the runner's own: a
-  test's `HOME` has none), and print `skipped:` and pass without them. The job installs them
+- **`real-browser`** runs the tests that drive the real Playwright MCP (`connections::` of
+  `group_remote`: the vault's browser login, a `*.localhost` name on this machine's network),
+  which no other job can run: they need Playwright MCP at the version CI tests (the job installs
+  `@playwright/mcp@0.0.86`) and its Chromium (`npx playwright install chromium`), and print
+  `skipped:` and pass without them. The job installs them
   (and Weston, for the headed tests of #1066, which start one of their own) and sets
   `FLOTTILLE_REAL_BROWSER=required`, which turns each of those skips into a failure, so that a
   change of the browser's sandbox never passes with them skipped; on a machine without the
@@ -527,14 +530,18 @@ one each release's notes name, of its own commit.
 `install.sh` needs `curl`, `tar`, `sha256sum` and GNU `sort`, and no root. Its body is one
 function called on its last line, so a download cut short runs nothing. It reads the channel's
 release from GitHub's API (stable: the latest release; beta: the `-beta.` pre-release published
-last, not the highest version (below); alpha: the **highest version** among the branch's alphas,
+last, not the highest version (below), or the latest release when its version is above that beta's;
+alpha: the **highest version** among the branch's alphas,
 `*-alpha.<slug>.<n>` of the 100 newest releases, the slug whole so that `feat-a` never takes
 `feat-a-b`'s), downloads
 its archive and sum, checks the sum (a wrong one installs nothing),
 and puts `flottille` in `~/.local/bin`, written beside it then renamed over it, with `flot` a link
 to it, and the launcher entry and the icon in the data folder (below). It refuses while Flottille's daemon runs, as `flottille update` does, and says to stop it
 first: it tells by the lock the daemon holds beside its socket (with `flock`, or by the socket
-alone where `flock` is missing), without starting or speaking to one. A release that is not there and a network or GitHub failure are said apart. When the new
+alone where `flock` is missing), without starting or speaking to one. It asks again once the
+archive is downloaded, holding that lock over the rename (with `flock`): a daemon started
+meanwhile (an open window does, a moment after `daemon stop`) leaves the binary as it was, and
+`install.sh` says to close the window, stop it and install again. A release that is not there and a network or GitHub failure are said apart. When the new
 binary does not answer `--version` (a system library missing), it is installed all the same and
 that is said. It says when `~/.local/bin` is not on `PATH`.
 
@@ -586,7 +593,8 @@ entry and the icons: to remove Flottille by hand, delete `flottille` and `flot` 
 
 `flottille update [--channel stable|beta|alpha] [--branch <name>] [--version <X.Y.Z[-pre]>]
 [--force]` replaces the binary it runs from with the channel's latest build (the most recently
-published, see "Installing"; an alpha's, the highest version of its branch): by default the channel last chosen with `--channel` (and, for alpha,
+published, see "Installing"; an alpha's, the highest version of its branch; **the beta channel's
+is the highest version of its latest beta and the latest stable**): by default the channel last chosen with `--channel` (and, for alpha,
 its branch), else the one it was built on (a `local` build takes stable) and the branch it was
 built from. A build of a line stays on it: an `rc` build takes the next rc of its line, then that
 line's stable release, and later its next fix's rc; a `next` build takes the next `-next.N` of
@@ -600,7 +608,12 @@ is the old one or the new one, never half of one.
 
 - **It refuses while the daemon runs**, and says to stop it first with `flottille daemon stop`
   (its agents stop with it). A daemon left running would go on from a file that is gone, and
-  could not start an agent's process, which is this binary too. A client that starts a daemon
+  could not start an agent's process, which is this binary too. **It asks again once downloaded**,
+  holding the daemon's lock over the rename so that none starts in between: an open window starts
+  Flottille again a moment after `daemon stop`. When a daemon holds the lock then (one started
+  meanwhile, or one still stopping), the build is **staged** instead (below), and the command says
+  so; a build that is not newer (`--force`) cannot be staged: nothing is replaced, and it says to
+  close the window, stop the daemon and update again. A client that starts a daemon
   later from a binary replaced while it ran (the window left open) starts it from the new file
   at that path, not from the deleted one.
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
@@ -611,6 +624,16 @@ is the old one or the new one, never half of one.
   remembered wins over the build's line, and `--channel` offers no rc and no next: to follow the
   line again, delete `$XDG_STATE_HOME/flottille/update-channel.json` (`~/.local/state/flottille/`
   when `XDG_STATE_HOME` is not set).
+- **The beta channel never lags behind stable.** It takes the highest version, by version (as the
+  comparison below does), of its latest beta and the latest stable release: `0.4.4` is above
+  `0.4.4-beta.36`, so a beta machine takes `0.4.4` once it is out, and a later `0.4.5-beta.1`,
+  above it, takes it back to the betas by itself. The user chose beta to get things sooner, never
+  later than stable. **The machine stays on the beta channel**: the channel remembered is the
+  user's choice, the version is only what it gives; "What's new" says the stable's notes when the
+  stable is taken. A stable below the running version is never offered (it is said as the latest
+  of the channel, see below), as for any channel. The window's Check now and the daemon's
+  automatic check say the same, as they read the channel through the same code; the alpha
+  channel is unchanged.
 - **`--version <X.Y.Z[-pre]>` installs that release exactly**, of any channel, as `install.sh
   --version` does, and goes without `--channel` and `--branch`. A version that does not exist is
   refused with the nearest published ones, and nothing is downloaded. It does not touch the
@@ -632,14 +655,41 @@ is the old one or the new one, never half of one.
   server, `FLOTTILLE_RELEASES`). A failure (offline,
   GitHub) is said once in the update's place, never a toast each time. **The check can be turned
   off**: `check = "never"` in `updates.toml` of Flottille's configuration folder
-  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Check for updates: Never** in Settings,
-  General, Version; `check = "automatically"`, or no file, is the default. With never, the daemon
-  makes no request at all, at its start or later; **Check now** checks once. A file that cannot
-  be read (not TOML, or another value) means never too, and the section says why. **Nothing is ever
-  downloaded or applied without the user's click** (Download, Restart to update), whatever the
-  setting.
-- **The window says it**: the foot of the sidebar (`0.4.0-beta.124 is available`, then
-  `Downloading…`, then `Ready to restart`; it opens the section) and Settings, General, **Version**: this build's version, channel and commit, the
+  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Updates: Never** in Settings, General,
+  Version; `check = "automatically"` (**Check only**), or no file, is the default. With never, the
+  daemon makes no request at all, at its start or later; **Check now** checks once. A file that
+  cannot be read (not TOML, or another value) means never too, and the section says why. With
+  Check only, **nothing is downloaded or applied without the user's click** (Download, Restart to
+  update).
+- **Install when idle** (`check = "install"`, the third choice of the Updates row, or `flottille
+  update --auto install`): the daemon downloads each new build of the channel as soon as it sees it
+  (the same download and sum check as Download, every rule of the check kept: the channel, never a
+  downgrade, a link at the staging name refused), then restarts to apply it once Flottille is
+  **idle**: no agent's turn running; no run going, an agent's or a task the user ran, a task that
+  keeps running (`serve`) included (a run is never cut by an update: a stop marks it interrupted,
+  and nothing starts it again); no review starting or running, between its passes included; no setup
+  step or workspace being made; no download; and no window in the middle of a dialog: a window holds
+  the update back while any of its dialogs is open, whichever page draws it (a new task, a
+  workspace, a spec, a service, an edit of Settings, a confirmation: `update.hold`, on a connection
+  of its own to its machine's daemon, taken again when that connection is lost, let go when the last
+  dialog closes or the window is gone), as the window starts again with that machine's new build,
+  whichever machine it shows. Settings and a project's settings, open as modals, do not hold it
+  themselves: every edit in them is a dialog of its own, which holds, and Settings left open would
+  hold the update for ever. What's new does not hold it either: it holds no input, and it is opened
+  from the update's own button, so that left open it would hold back the install it describes. A
+  dialog whose page goes while it is open (a project removed, its machine gone) lets go of the hold
+  with its page. An edit dialog left open in Settings when Settings closes by another way than its
+  own (a page opened from a notification) still holds until Settings opens again and the dialog is
+  closed: Settings keeps what it holds while it is closed. A service of the machine
+  (`docs/projects.md`, "Services") does not hold it back: it stops with the daemon, as at any stop,
+  and is started again on demand. A session waiting for its user with its process kept does not hold
+  it back either: it is resumed after the restart as after any restart, its conversation kept.
+  Choosing Check only or Never while the restart waits cancels it (the user's own **Restart when
+  idle** stays). While it waits, the top bar's button has the hollow dot and says `0.4.5-beta.7 will
+  be installed when idle`, as its popover's state line and the Update row do; after the restart the
+  window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where it always is. A download
+  that fails waits for the next check.
+- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
   `--channel` does, and checks for an update at once, the result fading in on the Update row (it
@@ -677,24 +727,24 @@ is the old one or the new one, never half of one.
   (which applies the build) and the window comes back on its page. When a session's agent has a
   process (working, or waiting with its process kept), the one confirmation dialog says which
   sessions stop, as the daemon lists them (`update.show`'s `stops`) (they are resumed as after any daemon restart) and
-  offers **Restart now** and **Restart when idle**: the daemon then restarts itself once no agent
-  runs.
+  offers **Restart now** and **Restart when idle**: the daemon then restarts itself once idle (as
+  Install when idle reads it), this once; `flottille update --when-idle` stages and asks the same.
 - `install.sh` and `flottille update` stay as they are; `flottille update` while a build is
   staged installs the channel's latest and removes the staged one.
 
 ### What's new
 
-After an update, what the user can do now, since the version last run, is a page of the window,
-never one that opens by itself: a page that opens at start is a nuisance. The page says it in the
-user's words, not the developers': the squash subjects of the pull requests, grouped by scope, were
-unreadable to the one it is for.
+After an update, what the user can do now, since the version last run, is a dialog of the window
+over the page it is asked from, never one that opens by itself: a dialog that opens at start is a
+nuisance. It says it in the user's words, not the developers': the squash subjects of the pull
+requests, grouped by scope, were unreadable to the one it is for.
 
 - **The note** is a line of a pull request's description, at the start of its line:
   `Note: <one sentence, capitalised, what the user can do now>` (`Note: Drive another machine from
   the window, each action signed.`). A fix says what no longer goes wrong (`Note: A device can be
   removed while the hub is slow.`). It is short, concrete, with no crate, scope, protocol or pull
   request number in it. A pull request with no `Note:` line (ci, refactor, test, docs, chore, or
-  invisible) is not on the page; its subject stays in the raw list. AGENTS.md and the pull request
+  invisible) is not in What's new; its subject stays in the raw list. AGENTS.md and the pull request
   template say it, and the `shape` check warns (never fails) when a `feat` or `fix` touching the
   product (`crates/` but the fakes and tests, `apps/`) has none (`.github/scripts/pr-note.sh`).
 - **The body of a release** is built by `tools/changelog.sh` from the notes, read from the merged
@@ -716,38 +766,48 @@ unreadable to the one it is for.
 - **The version last run is kept**, in `$XDG_STATE_HOME/flottille/whats-new.json` (Flottille's
   own memory, like the update channel; `~/.local/state/flottille/` without `XDG_STATE_HOME`): the
   daemon, at each start, notes that this build is the one that runs and which ran before it, the
-  changes since it (the release notes of every version between, oldest first), and whether the page
-  was opened. A start of the same version changes nothing; a build older than the one that ran
+  changes since it (the release notes of every version between, oldest first), and whether What's
+  new was opened. A start of the same version changes nothing; a build older than the one that ran
   (`--force`) or the first start with no memory shows nothing new. A jump over several versions
-  without opening the page counts from the first of them: the page shows the changes once, not
+  without opening What's new counts from the first of them: it shows the changes once, not
   beta by beta.
 - **The notes come from the release bodies** (`tools/changelog.sh`, above), of every release of the channel's kind between the two versions, as the update
   of the window reads them (`notes`: the staged build keeps them in `staged.json`, `updated.json`
-  once applied, and the daemon's next start takes them from there, so the page needs no network
+  once applied, and the daemon's next start takes them from there, so What's new needs no network
   at start). A build installed by `install.sh` or `flottille update` has none: the daemon reads
   them once, at its first start, with the update's own `curl` (no `curlrc`, `https` only), and
-  keeps them. With the check for updates off the daemon makes no request, and the page says the
+  keeps them. With the check for updates off the daemon makes no request, and What's new says the
   notes were not read, with **Check again** (also for a read that failed: offline, GitHub); a
   user's `flottille changes --since` reads them whatever the setting.
-- **The mark**: at the first start of a newer version, the foot of the sidebar, above the
-  update's place, says **What's new** with a dot. It appears and folds away with a fade, and is
-  the only thing that happens: the page opens when the mark is clicked, and opening it records it
-  for good (the dot and the mark go). Nothing else opens it.
-- **The page** is a page of the window, left by going elsewhere: **What's new in 0.4**, under it,
-  small, **since 0.4.0-beta.103** and this build's version, channel and commit, then, when the
-  release has them, its **Highlights**, then one section per area (Remote, Window, Agents, Tools,
+- **The mark**: at the first start of a newer version, the update's button of the top bar says
+  it with an ink dot (`What's new in 0.4: since 0.4.0-beta.103`), and its popover has a row
+  **What's new in 0.4 · since 0.4.0-beta.103** with a dot. The button unfolds and fades in, folds
+  away and fades out, and is the only thing that happens: What's new opens when the row is clicked,
+  and opening it records it for good (the dots and, with no update waiting, the button go).
+  Nothing opens it by itself.
+- **The dialog** is the kit's modal over the page it is asked from (#1575), 640 px wide, as tall
+  as the notes up to the window less the modal's margin, no footer: its title **What's new in
+  0.4**, under it, small, one line **since 0.4.0-beta.103 · this build 0.4.0-beta.106 · beta ·
+  <commit>**, a close button; its body scrolls under them: when the release has them, its
+  **Highlights**, then one section per area (Remote, Window, Agents, Tools,
   Projects, Other, the fixes last as **Fixed**), each a heading with its count and its notes as the
   rows of the kit's list: the sentence, the pull request's number as a quiet link at the end,
   opened by the system's handler. A note that several betas say is said once. At the foot, **All
   changes**, a fold closed by default, holds the raw list of subjects, by type and scope. The
-  sections enter one after another, the fold opens and closes, hover and press fade.
+  sections enter one after another, the fold opens and closes, hover and press fade; the scrim
+  fades and the dialog fades and rises, the other way when it closes. Escape, a click outside and
+  the close button close it, the focus going back to what had it, and the user is on the page
+  they were on: it is no page and no place of the history. It opens from the top bar's popover,
+  from Settings, General, Version (stacked over Settings), from the quick switcher's action
+  **What's new** and from the link `whats-new` (the place a window names to open first).
 - **Found again**: Settings, General, Version has a **What's new** line, **Since 0.4.0-beta.103**,
   for the last update's, as long as there is one.
 - `flottille changes [--since <version>]` prints the same areas (`docs/cli.md`), and the daemon
   answers `whatsnew.show` (`docs/protocol.md`).
 
-Defaults taken, to confirm: the mark goes once the page was opened (the page stays reachable from
-Settings); the notes are the first page of the releases (the 100 latest), as the update's; a
+Defaults taken, to confirm: the mark goes once What's new was opened (it stays reachable from
+Settings); the dialog keeps the kit's margin around it (24 px each side, not 32) and its close
+button's tooltip (`Close (Esc)`); the notes are the first page of the releases (the 100 latest), as the update's; a
 failure to read them is not retried by itself, only by **Check again** or the next start; the
 Highlights are written by hand into the release's body on GitHub, not in the release pull request
 (the script has no place to read them from there); only `feat`, `fix` and `perf` pull requests are

@@ -749,6 +749,14 @@ fn each_pass_runs_on_its_slot_and_a_project_overrides_it() {
         )
         .unwrap_err();
     assert!(message.contains("verifier_model"), "{message}");
+    // So is a slot that names no provider.
+    let (_, message) = user
+        .call(
+            "extension.set",
+            json!({"name": "review", "settings": {"verifier_model": {"model": "large"}}}),
+        )
+        .unwrap_err();
+    assert!(message.contains("verifier_model"), "{message}");
 }
 
 #[test]
@@ -2726,4 +2734,106 @@ fn a_run_in_the_place_of_a_pull_request_is_never_decided_by_the_judge_in_auto() 
         forge_user_sending_lines(User::with_fake_agent().with_allowing_judge()),
         "auto",
     );
+}
+
+#[test]
+fn a_turn_of_a_review_agent_is_counted_as_review() {
+    // The pilot hangs, so that the test acts as it; its pass ends its turn.
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "of the change of workspace", "do": [{"hang": true}]},
+        {"when": "The change, in each repository", "do": [{"say": "Nothing found."}]}
+    ]}));
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot_id = reviews(&user, &session)[0]["pilot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pilot = pilot(&user);
+
+    let bugs = agent_id(&ok(
+        pilot.call("review", json!({"action": "run_pass", "pass": "bugs"}))
+    ))
+    .unwrap();
+
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+    };
+    eventually("the pass's turn", || {
+        store().iter().any(|row| row.agent == bugs)
+    });
+    let rows = store();
+    let pass = rows.iter().find(|row| row.agent == bugs).unwrap();
+    assert_eq!(pass.purpose.as_deref(), Some("review"), "{pass:?}");
+    // Which review: its pilot; which dimension: its title.
+    assert_eq!(pass.review.as_deref(), Some(pilot_id.as_str()), "{pass:?}");
+    assert_eq!(pass.title.as_deref(), Some("Review: bugs"), "{pass:?}");
+    assert_eq!(pass.session, session, "{pass:?}");
+    // The reviewed session's own turn stays the session's.
+    let own = rows.iter().find(|row| row.agent == session).unwrap();
+    assert_eq!(own.purpose.as_deref(), Some("session"), "{own:?}");
+}
+
+#[test]
+fn a_compaction_of_a_review_agent_is_counted_in_its_review() {
+    // The pass fills its context: Flottille's compactor summarises it at the end of its turn.
+    let details = format!(
+        "Details: {}",
+        "the login form posts its errors. ".repeat(60)
+    );
+    let user = User::with_fake_agent().with_compactor(
+        json!([{"say": "## Goal\nReview the login.\n## Next steps\nReport."}]),
+        "",
+    );
+    user.fake_script(json!({"turns": [
+        {"when": "of the change of workspace", "do": [{"hang": true}]},
+        {"when": "The change, in each repository", "times": 1, "do": [{"say": details},
+            {"usage": {"used": 150_000, "size": 200_000}}]}
+    ]}));
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+    let pilot_id = reviews(&user, &session)[0]["pilot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
+
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .turn_usage()
+            .unwrap()
+    };
+    eventually("the compaction's turn", || {
+        store()
+            .iter()
+            .any(|row| row.purpose.as_deref() == Some("compaction"))
+    });
+    let rows = store();
+    let compaction = rows
+        .iter()
+        .find(|row| row.purpose.as_deref() == Some("compaction"))
+        .unwrap();
+    // Part of the review's cost: its pilot, as its agents' turns.
+    assert_eq!(
+        compaction.review.as_deref(),
+        Some(pilot_id.as_str()),
+        "{compaction:?}"
+    );
+    let stats = user.call("usage.stats", json!({"by": "purpose"})).unwrap();
+    let reviewed: f64 = rows
+        .iter()
+        .filter(|row| row.review.is_some())
+        .map(|row| flottille_core::usage::weighted(&row.used))
+        .sum();
+    assert_eq!(
+        stats["reviews"]["weighted"].as_f64(),
+        Some(reviewed),
+        "{stats}"
+    );
+    assert_eq!(stats["reviews"]["count"], 1, "{stats}");
 }

@@ -545,6 +545,14 @@ impl Composer {
         self.providers.get(self.pick.provider.as_deref()?)
     }
 
+    /// What the daemon says the user can act on here for the provider picked, one line under the
+    /// pickers: a models listing it refused for no login says to sign in where its models would
+    /// be. A version other than the one checked is said in Settings, never here.
+    fn provider_warning(&self) -> Option<String> {
+        let provider = self.provider().filter(|p| p.offered())?;
+        (!provider.sign_in_warnings.is_empty()).then(|| provider.sign_in_warnings.join(" · "))
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -566,6 +574,14 @@ impl Composer {
 
     pub fn is_sending(&self) -> bool {
         self.sending.is_some()
+    }
+
+    /// Where the session being started was asked to start (`Some(None)`: the project's folder).
+    pub fn sending_place(&self) -> Option<crate::model::Place> {
+        self.sending.as_ref().map(|target| match target {
+            Target::Main => None,
+            Target::Workspace(name) => Some(name.clone()),
+        })
     }
 
     pub fn field(&self) -> &Entity<TextareaState> {
@@ -733,7 +749,6 @@ impl Composer {
 
     /// Starts a session with what the field holds, where the picker says.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
         // A picture that is not there yet would be left behind: the sender waits for it.
         if self.attached.is_scaling() {
             return toast(Toast::failure(NOT_STARTED).detail(STILL_SCALING), cx);
@@ -746,6 +761,14 @@ impl Composer {
             Choice::Main => Target::Main,
             Choice::Workspace(name) => Target::Workspace(name.clone()),
         };
+        // The page that stands in for the session until the answer, which finds it by its id.
+        let machine = self.shell.machine().map(str::to_owned);
+        let (project, on) = (self.project.clone(), machine.clone());
+        let stand_in = self
+            .shell
+            .update(cx, |shell, cx| shell.stand_in(&project, on.as_deref(), cx))
+            .ok()
+            .flatten();
         let command = Command::Start {
             project: self.project.clone(),
             target: target.clone(),
@@ -754,12 +777,34 @@ impl Composer {
             images: self.attached.sending(),
             texts: self.attached.texts(cx),
             mode: self.mode.read(cx).chosen().map(str::to_owned),
+            stand_in: stand_in.clone(),
+        };
+        let place = match &target {
+            Target::Main => None,
+            Target::Workspace(name) => Some(name.clone()),
         };
         self.sending = Some(target);
         self.sent = Some(self.pick.clone());
         self.error = None;
         self.menu = None;
         self.shell.perform(command, cx);
+        // The session's page opens now, not once the daemon answered (#1579).
+        if let Some(id) = stand_in {
+            let starting = crate::shell::Starting {
+                project: self.project.clone(),
+                place,
+                message: self.attached.message(cx).trim().to_owned(),
+                pictures: self.attached.pictures(),
+                machine,
+                id,
+            };
+            let shell = (*self.shell).clone();
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.starting(starting, window, cx))
+                    .ok();
+            });
+        }
         cx.notify();
     }
 
@@ -1285,6 +1330,23 @@ impl Render for Composer {
         )
         .child(self.render_pickers(window, cx).into_any_element())
         .children(self.render_not_ready(cx))
+        .child(presence_of(
+            "composer-provider-warning-line",
+            self.provider_warning().map(SharedString::from),
+            move |warning| {
+                div()
+                    .id("composer-provider-warning")
+                    .aria_label(warning.clone())
+                    .px(space::MD)
+                    .pt(space::SM)
+                    .pb(space::XS)
+                    .text_size(px(12.5))
+                    .text_color(p.faint)
+                    .child(warning)
+                    .test_support()
+                    .into_any_element()
+            },
+        ))
         .child(presence_of(
             "composer-machine-off-line",
             machine_off.map(SharedString::from),

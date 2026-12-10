@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{Button, Icon, Modal, fade, space};
+use gpui_design_system::{Button, Icon, fade, space};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollHandle, SharedString,
@@ -107,6 +107,11 @@ impl PictureViewer {
     /// Whether it is open.
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// What it shows, or showed last.
+    pub fn pictures(&self) -> &[Arc<gpui_kit::Image>] {
+        &self.pictures
     }
 
     /// The previous (`-1`) or the next (`1`) picture; the first has none before it, nor the last
@@ -315,10 +320,9 @@ impl Render for PictureViewer {
         } else {
             ((0., 0.), (0., 0.))
         };
-        let mut modal = Modal::new("picture-modal", "Picture")
+        let mut modal = crate::dialogs::modal("picture-modal", "Picture", self.open, cx)
             .fitting()
             .takes_focus()
-            .open(self.open)
             .on_close({
                 let viewer = viewer.clone();
                 move |_, cx| {

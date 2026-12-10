@@ -26,6 +26,27 @@ use crate::projects::Failure;
 /// A note pinned this long and not taken cancels the turn, to be sent as a prompt.
 pub const NOTE_FALLBACK_MS: u64 = 30_000;
 
+/// The kinds only an agent's own daemon makes for it: its first message, and what Flottille tells
+/// it of its session, its mode, its tools, its quota, its workspace's base, its children and its
+/// pilot. On one machine no child sends its parent one, so `across` takes none from another
+/// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
+/// turn's end, an extension's result, and what follows a call that caller made there (its runs,
+/// their services, its subscriptions, its vault asks: #1605).
+pub(crate) const OWN_DAEMON_KINDS: [&str; 12] = [
+    "instructions",
+    "brief",
+    "launched",
+    "resume",
+    crate::compaction::HANDOFF_KIND,
+    "mode",
+    "tools",
+    "reminder",
+    "children-status",
+    crate::quota::KIND,
+    "workspace-base",
+    "unfollowed",
+];
+
 const MARK: &str = "[flottille:";
 const NOTE: &str = "<flottille-note";
 const NOTE_END: &str = "</flottille-note";
@@ -59,6 +80,8 @@ fn note(delivery: &Delivery) -> String {
 #[derive(Default)]
 pub struct Notes {
     pinned: crate::locks::Lock<HashMap<String, Vec<Pinned>>>,
+    /// Wakes the calls that wait for a note of their agent (`pinned_for`).
+    pinning: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -85,6 +108,17 @@ impl Notes {
                 at: now_ms(),
             });
         }
+        drop(pinned);
+        self.pinning.notify_waiters();
+    }
+
+    /// Whether the first note pinned for the agent fits in `room`, as `take_notes` takes them.
+    fn fits(&self, agent: &str, room: usize) -> bool {
+        self.pinned
+            .lock()
+            .unwrap()
+            .get(agent)
+            .is_some_and(|notes| fitting(notes, room) > 0)
     }
 
     fn unpin(&self, agent: &str) {
@@ -126,6 +160,20 @@ fn fitting(notes: &[impl AsRef<str>], room: usize) -> usize {
 /// The agent ended: its notes go.
 pub fn forget(daemon: &Daemon, agent: &str) {
     daemon.notes.unpin(agent);
+}
+
+/// Ends once a note pinned for the agent fits in the `room` its answer would leave: a call that
+/// waits answers early with it, rather than leave it to the fallback, which would cancel the turn
+/// (#1558). A note that does not fit wakes nothing: it would stay pinned, and every later call
+/// would answer at once for it until the fallback; it is the fallback's, as before.
+pub async fn pinned_for(daemon: &Daemon, agent: &str, room: impl Fn() -> usize) {
+    loop {
+        let pinning = daemon.notes.pinning.notified();
+        if daemon.notes.fits(agent, room()) {
+            return;
+        }
+        pinning.await;
+    }
 }
 
 /// The notes pinned for the agent that fit, in order, in `room` characters after a result,
@@ -189,7 +237,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     let from_pilot = |id: &str| {
         pilot
             .as_ref()
-            .is_some_and(|pilot| id.starts_with(&format!("session-{pilot}-")))
+            .is_some_and(|pilot| crate::tree::written_by(id, pilot))
     };
     let answering = found.waiting_on_answer
         && taken
@@ -197,7 +245,7 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
             .any(|(k, id)| k == "parent" || k == "user" || (k == "session" && from_pilot(id)));
     let open =
         |to| crate::tree::unanswered_to(daemon, agent, to).is_ok_and(|open| !open.is_empty());
-    let still = answering && found.parent.is_none() && (open("user") || open("pilot"));
+    let still = answering && found.parent_here().is_none() && (open("user") || open("pilot"));
     let change = AgentChange {
         quiet_turns: taken.iter().any(|(k, _)| k != "reminder").then_some(0),
         waiting_on_answer: (answering && !still).then_some(false),
@@ -364,9 +412,11 @@ pub fn deliver_answer(
 }
 
 /// Wakes the agent for what is queued: mid-turn, an urgent delivery is pinned as a note and a
-/// redirect cancels the turn; between turns, its task pumps them.
+/// redirect cancels the turn; between turns, its task pumps them. A caller of another machine
+/// stood in for here is woken on its machine, which is sent what is queued for its stand-in.
 pub fn ring(daemon: &Arc<Daemon>, agent: &str) {
     if crate::across::is_stand_in(agent) {
+        crate::across::to_caller(daemon, agent);
         return;
     }
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
@@ -495,9 +545,11 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if found.state.is_final() {
         return None;
     }
-    let mut queued = daemon
+    let queued = daemon
         .read(|store| store.deliveries(agent, "queued"))
         .ok()?;
+    // A reminder whose request was answered meanwhile is not read.
+    let mut queued = crate::unanswered::drop_overtaken(daemon, agent, queued);
     if queued.is_empty() {
         return None;
     }
@@ -754,7 +806,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stand_in_is_never_rung_nor_given_a_note_mid_turn() {
+    async fn a_working_stand_in_is_never_given_a_note() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
         let mut stand_in = crate::daemon::tests::an_agent("c0@aa");

@@ -8,7 +8,7 @@
 //! fetch it. Only that side may read it, and only while it is offered. Nothing is pushed, no
 //! remote is contacted, nothing is asked.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,8 +16,8 @@ use std::time::Duration;
 use base64::Engine;
 use flottille_core::store::{Travel, now_ms};
 use flottille_link::{
-    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, MachineMessage, Message, PublicKey,
-    Received, Role,
+    Git, GitFetch, GitOffer, GitPlace, GitRepository, Link, LinkError, MachineMessage, Message,
+    PublicKey, Received, Role,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,33 +53,63 @@ pub struct Testing {
 }
 
 /// The machines this one is taking something from: one thing at a time each, so that a machine
-/// fills no disk with bundles read side by side and makes no workspace twice.
+/// fills no disk with bundles read side by side and makes no workspace twice. Each with the link
+/// it came on.
 #[derive(Default)]
-pub(crate) struct Receiving(Mutex<HashSet<[u8; 32]>>);
+pub(crate) struct Receiving {
+    held: Mutex<HashMap<[u8; 32], Link>>,
+    freed: tokio::sync::Notify,
+}
 
 impl Receiving {
-    /// `peer` held until what is returned is dropped; refused while it is already.
-    fn hold<'a>(&'a self, peer: &PublicKey, name: &str) -> Result<Held<'a>, String> {
-        if !self.0.lock().unwrap().insert(*peer.as_bytes()) {
-            return Err(format!(
-                "{name} is sending something already: one thing at a time"
-            ));
+    /// The machine on `link`, `name`, held until what is returned is dropped; refused while it is
+    /// already on that link. Held on another link, one let go for this one, it is waited for: what
+    /// came on it is sent again on this one once its answer is lost with it (`offer_on`). Refused
+    /// once its own link is gone, which waiting may see: its answer cannot be given, and what it
+    /// asks is not done for a sender that counts it failed.
+    pub(crate) async fn hold<'a>(&'a self, link: &Link, name: &str) -> Result<Held<'a>, String> {
+        let peer = *link.peer().as_bytes();
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            {
+                let mut held = self.held.lock().unwrap();
+                match held.get(&peer) {
+                    None if link.is_gone() => {
+                        return Err(format!(
+                            "the link {name} sent it on is gone: nothing of it is done"
+                        ));
+                    }
+                    None => {
+                        held.insert(peer, link.clone());
+                        return Ok(Held {
+                            receiving: self,
+                            peer,
+                        });
+                    }
+                    Some(holder) if holder.same(link) => {
+                        return Err(format!(
+                            "{name} is sending something already: one thing at a time"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            freed.await;
         }
-        Ok(Held {
-            receiving: self,
-            peer: *peer.as_bytes(),
-        })
     }
 }
 
-struct Held<'a> {
+pub(crate) struct Held<'a> {
     receiving: &'a Receiving,
     peer: [u8; 32],
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.receiving.0.lock().unwrap().remove(&self.peer);
+        self.receiving.held.lock().unwrap().remove(&self.peer);
+        self.receiving.freed.notify_waiters();
     }
 }
 
@@ -94,6 +124,10 @@ fn fits(size: u64) -> Result<(), String> {
 /// Workspaces are made of what came one at a time: a branch found free stays free until its
 /// worktree is made.
 static PLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Code that came is taken into its repository one bundle at a time, from whichever machine: two
+/// launches of a new project at once would each find its repository not made yet and make it.
+static TAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The bundles this machine offers, by transfer: the machine each is for, and its file.
 #[derive(Default)]
@@ -156,12 +190,41 @@ pub async fn send(
     place: &[(String, PathBuf)],
     testing: Testing,
 ) -> Result<Value, String> {
-    let remote = remote_of(daemon)?;
-    let (link, key) = remote.link_to(machine)?;
-    if !stored(daemon.read(|store| store.travels("out", None, launch)))?.is_empty() {
-        return Err(format!("launch {launch} was sent already"));
+    let (sent, snapshots) =
+        send_placing(daemon, machine, launch, project, place, testing, || ()).await;
+    snapshots.remove().await;
+    sent.map(|(answer, ())| answer)
+}
+
+/// [`send`], `placing` called once the code is there, as its workspace is asked, and what it
+/// returned given back with the answer; the snapshots left for the caller to remove, once it
+/// recorded what it must at once.
+pub(crate) async fn send_placing<'a, G>(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    launch: &str,
+    project: &str,
+    place: &'a [(String, PathBuf)],
+    testing: Testing,
+    placing: impl FnOnce() -> G,
+) -> (Result<(Value, G), String>, Snapshots<'a>) {
+    let mut snapshots = Snapshots {
+        launch: launch.to_owned(),
+        folders: Vec::new(),
+    };
+    let remote = match remote_of(daemon) {
+        Ok(remote) => remote,
+        Err(why) => return (Err(why), snapshots),
+    };
+    let (link, key) = match remote.link_to(machine) {
+        Ok(link) => link,
+        Err(why) => return (Err(why), snapshots),
+    };
+    match stored(daemon.read(|store| store.travels("out", None, launch))) {
+        Ok(travels) if travels.is_empty() => {}
+        Ok(_) => return (Err(format!("launch {launch} was sent already")), snapshots),
+        Err(why) => return (Err(why), snapshots),
     }
-    let mut snapshotted = Vec::new();
     let sent = send_place(
         daemon,
         &remote,
@@ -170,22 +233,35 @@ pub async fn send(
         project,
         place,
         &testing,
-        &mut snapshotted,
+        &mut snapshots.folders,
+        placing,
     )
     .await;
-    for folder in snapshotted {
-        if let Err(error) = bundle::remove_ref(folder, &bundle::outgoing_ref(launch)).await {
-            eprintln!(
-                "flottille daemon: the snapshot of launch {launch} in {} is kept: {error}",
-                folder.display()
-            );
+    (sent, snapshots)
+}
+
+/// The snapshots made of a place for a launch, whose refs are removed once it is sent.
+pub(crate) struct Snapshots<'a> {
+    launch: String,
+    folders: Vec<&'a Path>,
+}
+
+impl Snapshots<'_> {
+    pub(crate) async fn remove(self) {
+        let launch = &self.launch;
+        for folder in self.folders {
+            if let Err(error) = bundle::remove_ref(folder, &bundle::outgoing_ref(launch)).await {
+                eprintln!(
+                    "flottille daemon: the snapshot of launch {launch} in {} is kept: {error}",
+                    folder.display()
+                );
+            }
         }
     }
-    sent
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_place<'a>(
+async fn send_place<'a, G>(
     daemon: &Arc<Daemon>,
     remote: &Remote,
     (link, key, machine): (&Link, &PublicKey, &str),
@@ -194,7 +270,8 @@ async fn send_place<'a>(
     place: &'a [(String, PathBuf)],
     testing: &Testing,
     snapshotted: &mut Vec<&'a Path>,
-) -> Result<Value, String> {
+    placing: impl FnOnce() -> G,
+) -> Result<(Value, G), String> {
     let mut sent = Vec::new();
     let mut records = Vec::new();
     let mut branch = None;
@@ -207,7 +284,7 @@ async fn send_place<'a>(
             repository: repository.clone(),
             launch: Some(launch.to_owned()),
         };
-        let has = ask(link, Git::Has(asked)).await?;
+        let has = ask(remote, link, Git::Has(asked)).await?;
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -237,7 +314,7 @@ async fn send_place<'a>(
             sha256,
             back: false,
         };
-        ask(link, Git::Offer(offer)).await?;
+        offer_on(remote, link, offer).await?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -262,7 +339,9 @@ async fn send_place<'a>(
     let Some(branch) = branch else {
         return Err("a place has at least one repository".to_owned());
     };
+    let placing = placing();
     let placed = ask(
+        remote,
         link,
         Git::Place(GitPlace {
             launch: launch.to_owned(),
@@ -280,7 +359,7 @@ async fn send_place<'a>(
     }))?;
     let mut answer = placed;
     answer["repositories"] = sent.into();
-    Ok(answer)
+    Ok((answer, placing))
 }
 
 /// Sends back the new commits of the workspace this machine made for `launch`: for each of its
@@ -368,9 +447,10 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
             .map_err(|_| format!("the bundle of {} is more than 2 GiB", travel.repository))?;
         let transfer = format!("{launch}/back/{index}");
         let _offered = Offered::new(&remote.transfers, transfer.clone(), &key, &file);
-        let answered = ask(
+        let answered = offer_on(
+            &remote,
             &link,
-            Git::Offer(GitOffer {
+            GitOffer {
                 transfer,
                 launch: launch.to_owned(),
                 project: theirs.clone(),
@@ -379,7 +459,7 @@ pub async fn send_back(daemon: &Arc<Daemon>, launch: &str) -> Result<Value, Stri
                 size,
                 sha256,
                 back: true,
-            }),
+            },
         )
         .await?;
         stored(daemon.write(|store| {
@@ -406,6 +486,58 @@ fn sending(launch: &str) -> Arc<tokio::sync::Mutex<()>> {
     locks.entry(launch.to_owned()).or_default().clone()
 }
 
+/// The snapshots laid in `workspace`, the uncommitted work of the agent of another machine whose
+/// launch it was made for: each repository's path with its snapshot. What of it is still as it
+/// was laid is that agent's, which it still has: no work of the workspace's own. Nothing for a
+/// workspace no launch made.
+pub(crate) fn laid(
+    daemon: &Daemon,
+    workspace: &flottille_core::workspace::Workspace,
+) -> Vec<(String, String)> {
+    launched(daemon, workspace)
+        .into_iter()
+        .map(|(_, travel)| (travel.repository, travel.snapshot))
+        .collect()
+}
+
+/// Removes the refs that kept the snapshots laid in `workspace` ([`laid`]), once it is gone.
+pub(crate) async fn forget_laid(daemon: &Daemon, workspace: &flottille_core::workspace::Workspace) {
+    for (launch, travel) in launched(daemon, workspace) {
+        let folder = Path::new(&travel.folder);
+        let reference = bundle::incoming_ref(&launch.machine, &launch.launch);
+        if let Err(error) = bundle::remove_ref(folder, &reference).await {
+            eprintln!(
+                "flottille daemon: the snapshot of launch {} in {} is kept: {error}",
+                launch.launch,
+                folder.display()
+            );
+        }
+    }
+}
+
+/// The launches `workspace` was made for, each with its travels.
+fn launched(
+    daemon: &Daemon,
+    workspace: &flottille_core::workspace::Workspace,
+) -> Vec<(flottille_core::store::Launch, Travel)> {
+    let launches = daemon
+        .read(|store| store.launches("in", None, flottille_core::store::LaunchFilter::All))
+        .unwrap_or_default();
+    launches
+        .into_iter()
+        .filter(|launch| {
+            launch.workspace_id == Some(workspace.id) && launch.project == workspace.project
+        })
+        .flat_map(|launch| {
+            daemon
+                .read(|store| store.travels("in", Some(&launch.machine), &launch.launch))
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |travel| (launch.clone(), travel))
+        })
+        .collect()
+}
+
 /// The commits of `workspace` that went back already to the machine whose launch it was made
 /// for: each repository's path with the last tip sent. Nothing for a workspace no launch made.
 pub(crate) fn returned(
@@ -430,8 +562,23 @@ pub(crate) fn returned(
 }
 
 /// Sends a `git` message on `link`, and gives its answer; the other side's refusal as it said it.
-async fn ask(link: &Link, git: Git) -> Result<Value, String> {
-    link.send(&Message::Machine(MachineMessage::Git(git)))
+/// Through `Remote::send`: a link let go for another as a machine links, the message goes on the
+/// one kept.
+pub(crate) async fn ask(remote: &Remote, link: &Link, git: Git) -> Result<Value, String> {
+    remote
+        .send(link, &Message::Machine(MachineMessage::Git(git)))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Sends the offer of a bundle on `link`, and gives its answer. Taken twice to no harm (a
+/// repository of a launch is taken again while it has no workspace, and what comes back lands on
+/// the same ref): one cut with a link let go for another is sent again on the link kept
+/// (`Remote::send_again`), as `ask` sends again one turned away.
+async fn offer_on(remote: &Remote, link: &Link, offer: GitOffer) -> Result<Value, String> {
+    let offer = Message::Machine(MachineMessage::Git(Git::Offer(offer)));
+    remote
+        .send_again(link, &offer)
         .await
         .map_err(|error| error.to_string())
 }
@@ -519,12 +666,14 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
-        Git::Offer(offer) => match remote.receiving.hold(&from, &name) {
+        Git::Offer(offer) => match remote.receiving.hold(&link, &name).await {
             Err(refused) => Err(refused),
-            Ok(_held) if offer.back => came_back(&daemon, &link, &from, &name, offer).await,
-            Ok(_held) => offered(&daemon, &link, &from, &name, offer).await,
+            Ok(_held) if offer.back => {
+                came_back(&daemon, &remote, &link, &from, &name, offer).await
+            }
+            Ok(_held) => offered(&daemon, &remote, &link, &from, &name, offer).await,
         },
-        Git::Place(place) => match remote.receiving.hold(&from, &name) {
+        Git::Place(place) => match remote.receiving.hold(&link, &name).await {
             Err(refused) => Err(refused),
             Ok(_held) => placed(&daemon, &from, &name, place, launch).await,
         },
@@ -603,16 +752,61 @@ async fn stream(remote: &Remote, from: &PublicKey, fetch: GitFetch, received: Re
 }
 
 /// Reads the bundle offered as `offer` from the machine on `link` into `file`: refused unless it
-/// is the length and the SHA-256 offered.
-async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), String> {
+/// is the length and the SHA-256 offered. Turned away unserved on a link let go for another as a
+/// machine links, the bundle is read on the link kept, once (`Remote::kept_after`).
+pub(crate) async fn read_offered(
+    remote: &Remote,
+    link: &Link,
+    offer: &GitOffer,
+    file: &Path,
+) -> Result<(), String> {
     fits(offer.size)?;
+    let failed = match read_on(link, offer, file).await {
+        Err(Unread::Link(failed)) => failed,
+        read => return read.map_err(String::from),
+    };
+    match remote.kept_after(link, &failed).await {
+        Some(kept) => read_on(&kept, offer, file).await.map_err(String::from),
+        None => Err(failed.to_string()),
+    }
+}
+
+/// Why a bundle was not read: its link failed, or what came is refused.
+enum Unread {
+    Link(LinkError),
+    Refused(String),
+}
+
+impl From<String> for Unread {
+    fn from(refused: String) -> Self {
+        Unread::Refused(refused)
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(refused: &str) -> Self {
+        Unread::Refused(refused.to_owned())
+    }
+}
+
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Link(failed) => failed.to_string(),
+            Unread::Refused(refused) => refused,
+        }
+    }
+}
+
+/// Reads the bundle offered as `offer` on `link` into `file`, from its start.
+async fn read_on(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), Unread> {
     let fetch = Git::Fetch(GitFetch {
         transfer: offer.transfer.clone(),
     });
     let mut answers = link
         .ask(&Message::Machine(MachineMessage::Git(fetch)))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(Unread::Link)?;
     let mut written = tokio::fs::File::create(file)
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
@@ -620,19 +814,19 @@ async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), 
     let mut size = 0u64;
     loop {
         let Ok(frame) = tokio::time::timeout(FRAME_WAIT, answers.next()).await else {
-            return Err("the bundle is refused: nothing of it came for a minute".to_owned());
+            return Err("the bundle is refused: nothing of it came for a minute".into());
         };
         let Some(frame) = frame else {
             break;
         };
-        let frame = frame.map_err(|error| error.to_string())?;
+        let frame = frame.map_err(Unread::Link)?;
         let bytes = frame["chunk"]
             .as_str()
             .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok())
             .ok_or("the bundle is refused: a frame of it is not a chunk")?;
         size += bytes.len() as u64;
         if size > offer.size {
-            return Err("the bundle is refused: it is longer than offered".to_owned());
+            return Err("the bundle is refused: it is longer than offered".into());
         }
         hash.update(&bytes);
         written
@@ -645,7 +839,7 @@ async fn read_offered(link: &Link, offer: &GitOffer, file: &Path) -> Result<(), 
         .await
         .map_err(|error| format!("cannot write the bundle: {error}"))?;
     if size != offer.size || hex(&hash.finalize()) != offer.sha256 {
-        return Err("the bundle is refused: it is not what was offered".to_owned());
+        return Err("the bundle is refused: it is not what was offered".into());
     }
     Ok(())
 }
@@ -724,6 +918,7 @@ async fn has(daemon: &Daemon, asked: &GitRepository) -> Result<Value, String> {
 /// repository again: its sending failed part way and is tried again.
 async fn offered(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -737,7 +932,17 @@ async fn offered(
     }
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
+    if playing_held_receive() {
+        eprintln!(
+            "flottille daemon: holds the code of launch {} (test)",
+            offer.launch
+        );
+        while playing_held_receive() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
     if !projects::stays_inside(&root, &offer.repository) {
@@ -746,7 +951,11 @@ async fn offered(
             offer.repository
         ));
     }
-    let received = if received_before(&folder)? {
+    let before = received_before(&folder)?;
+    if playing_slow_receive() {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let received = if before {
         bundle::receive(&folder, &file, &machine, &offer.launch).await?
     } else {
         if folder.exists() {
@@ -781,6 +990,23 @@ async fn offered(
             .map(|_| ((), None))
     }))?;
     Ok(json!({}))
+}
+
+/// Whether a test plays a machine slow to take the code it was offered, between seeing whether it
+/// has the repository and receiving into it: in a test build, while the file
+/// `FLOTTILLE_TEST_SLOW_RECEIVE_FILE` names exists.
+fn playing_slow_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_SLOW_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
+}
+
+/// Whether a test holds the code a machine was offered once it is read, before it is taken: in a
+/// test build, while the file `FLOTTILLE_TEST_HELD_RECEIVE_FILE` names exists.
+fn playing_held_receive() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HELD_RECEIVE_FILE")
+            .is_some_and(|file| Path::new(&file).exists())
 }
 
 /// The folders that lead to the repository at `path` of the project folder `root`, made one at a
@@ -840,8 +1066,11 @@ async fn placed(
     let _placing = PLACING.lock().await;
     let travels = stored(daemon.read(|store| store.travels("in", Some(&machine), &place.launch)))?;
     let made = place_travels(daemon, &machine, name, &place, &travels, launch.as_ref()).await;
-    // What came is in the workspace now, or is of no use: its refs go, either way.
-    for travel in &travels {
+    // The snapshot of a launch's workspace is what tells its work from what was laid
+    // (`workspaces::as_laid`): its refs stay until the workspace is removed. What came for no
+    // workspace is of no use: its refs go.
+    let kept = launch.is_some() && made.is_ok();
+    for travel in travels.iter().filter(|_| !kept) {
         let folder = Path::new(&travel.folder);
         if let Err(error) =
             bundle::remove_ref(folder, &bundle::incoming_ref(&machine, &place.launch)).await
@@ -917,6 +1146,7 @@ async fn place_travels(
 /// never onto a branch. A launch this machine did not send to that machine is refused.
 async fn came_back(
     daemon: &Daemon,
+    remote: &Remote,
     link: &Link,
     from: &PublicKey,
     name: &str,
@@ -935,7 +1165,7 @@ async fn came_back(
         })?;
     let scratch = scratch()?;
     let file = scratch.path().join("bundle");
-    read_offered(link, &offer, &file).await?;
+    read_offered(remote, link, &offer, &file).await?;
     let folder = PathBuf::from(&travel.folder);
     let reference =
         bundle::fetch_returned(&folder, &file, name, &offer.launch, &travel.branch).await?;
@@ -1115,29 +1345,6 @@ mod tests {
         let refused = fits(MOST_BYTES + 1).unwrap_err();
         assert!(refused.contains("more than 2 GiB"), "{refused}");
         assert_eq!(MOST_BYTES, 2 << 30);
-    }
-
-    #[test]
-    fn a_machine_sends_one_bundle_at_a_time() {
-        let receiving = Receiving::default();
-        let keys = tempfile::tempdir().unwrap();
-        let key = |name: &str| {
-            flottille_link::MachineKey::load_or_make(&keys.path().join(name))
-                .unwrap()
-                .public()
-        };
-        let (pc, laptop) = (key("pc"), key("laptop"));
-        {
-            let _held = receiving.hold(&pc, "pc").unwrap();
-            let refused = receiving.hold(&pc, "pc").err().unwrap();
-            assert!(
-                refused.contains("pc is sending something already"),
-                "{refused}"
-            );
-            // Another machine is not kept waiting by it.
-            assert!(receiving.hold(&laptop, "laptop").is_ok());
-        }
-        assert!(receiving.hold(&pc, "pc").is_ok());
     }
 
     #[tokio::test]

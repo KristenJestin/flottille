@@ -10,27 +10,51 @@ mod common;
 mod guard;
 #[path = "../kit_common/mod.rs"]
 mod kit_common;
+#[path = "../remote/mod.rs"]
+mod remote;
 
 #[path = "../window.rs"]
 mod window;
+#[path = "../window_about_all_machines.rs"]
+mod window_about_all_machines;
+#[path = "../window_browser.rs"]
+mod window_browser;
 #[path = "../window_cards.rs"]
 mod window_cards;
 #[path = "../window_commit_checks.rs"]
 mod window_commit_checks;
 #[path = "../window_conversation.rs"]
 mod window_conversation;
+#[path = "../window_conversation_loading.rs"]
+mod window_conversation_loading;
+#[path = "../window_diagrams.rs"]
+mod window_diagrams;
 #[path = "../window_ended_section.rs"]
 mod window_ended_section;
+#[path = "../window_header_title.rs"]
+mod window_header_title;
+#[path = "../window_inline_pictures.rs"]
+mod window_inline_pictures;
+#[path = "../window_launched_requests.rs"]
+mod window_launched_requests;
 #[path = "../window_message_checks.rs"]
 mod window_message_checks;
 #[path = "../window_models.rs"]
 mod window_models;
+#[path = "../window_new_session_page.rs"]
+mod window_new_session_page;
+#[path = "../window_pilot_leads.rs"]
+mod window_pilot_leads;
 #[path = "../window_questions.rs"]
 mod window_questions;
+#[path = "../window_remote_browser.rs"]
+mod window_remote_browser;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]
 mod window_session_options;
+#[path = "../window_session_subject.rs"]
+mod window_session_subject;
 #[path = "../window_session_titles.rs"]
 mod window_session_titles;
 #[path = "../window_sessions.rs"]
@@ -41,10 +65,10 @@ mod window_shell_session;
 mod window_started_by;
 #[path = "../window_steps.rs"]
 mod window_steps;
+#[path = "../window_stream_markdown.rs"]
+mod window_stream_markdown;
 #[path = "../window_sub_agents.rs"]
 mod window_sub_agents;
-#[path = "../window_tie.rs"]
-mod window_tie;
 #[path = "../window_tools.rs"]
 mod window_tools;
 #[path = "../window_write_spec.rs"]

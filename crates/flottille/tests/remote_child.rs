@@ -57,7 +57,7 @@ fn a_child_launched_from_another_machine_has_a_child_s_tools() {
     assert_eq!(shown["depth"], 1, "{shown}");
     assert_eq!(
         shown["launched_from"],
-        json!({"machine": "pc", "agent": caller, "kind": "child"})
+        json!({"machine": "pc", "agent": caller, "kind": "child", "session": caller})
     );
     // The list says it too, as the window, the CLI and the phone read it.
     let listed = server
@@ -141,7 +141,7 @@ fn a_child_stored_at_depth_zero_before_the_upgrade_is_a_child_after_a_restart() 
     off(&server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, tools = json_insert(tools, '$[#]', \
+        "UPDATE agents SET parent = NULL, depth = 0, tools = json_insert(tools, '$[#]', \
          'mcp__flottille__session_send') WHERE id = ?1",
         [&child],
     )
@@ -589,8 +589,11 @@ fn a_remote_child_stored_by_an_older_release_is_put_above_its_local_children() {
         .to_owned();
     off(&server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
-    db.execute("UPDATE agents SET depth = 0 WHERE id = ?1", [&child])
-        .unwrap();
+    db.execute(
+        "UPDATE agents SET parent = NULL, depth = 0 WHERE id = ?1",
+        [&child],
+    )
+    .unwrap();
     db.execute(
         "UPDATE agents SET parent = ?1, depth = 1 WHERE id = ?2",
         [&child, &grandchild],
@@ -746,8 +749,8 @@ fn kept_before_the_upgrade(pc: &Machine, server: &Machine) -> (String, String) {
     off(server);
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, reopens = 1, native_id = coalesce(native_id, 'kept-child') \
-         WHERE id = ?1",
+        "UPDATE agents SET parent = NULL, depth = 0, reopens = 1, \
+         native_id = coalesce(native_id, 'kept-child') WHERE id = ?1",
         [&child],
     )
     .unwrap();
@@ -833,8 +836,8 @@ fn a_led_session_of_another_machine_ended_and_kept_survives_the_sweep() {
     // The child as a release of before kept it: a sweep that forgot it has run.
     let db = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
     db.execute(
-        "UPDATE agents SET depth = 0, reopens = 1, native_id = coalesce(native_id, 'kept-child') \
-         WHERE id = ?1",
+        "UPDATE agents SET parent = NULL, depth = 0, reopens = 1, \
+         native_id = coalesce(native_id, 'kept-child') WHERE id = ?1",
         [&child],
     )
     .unwrap();
@@ -857,4 +860,31 @@ fn a_led_session_of_another_machine_ended_and_kept_survives_the_sweep() {
         .unwrap()["resumable"]
         .clone();
     assert_eq!(listed, true);
+}
+
+#[test]
+fn a_child_launched_across_has_its_parent_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The export tests are written."}}}
+        ]}]),
+    );
+    let (child, _launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let caller = pc.agents()[0]["id"].as_str().unwrap().to_owned();
+    let key: String = pc
+        .key()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    // Its parent is its caller, stood in for there, as a child here has its parent.
+    let shown = server.agent(&child);
+    assert_eq!(shown["parent"], format!("{caller}@{key}"), "{shown:#}");
+    assert_eq!(shown["depth"], 1, "{shown:#}");
+    // What it tells that parent crosses back to the caller's machine.
+    answered(&server, "Your report went to your parent");
+    prompted(&pc, "The export tests are written.");
 }

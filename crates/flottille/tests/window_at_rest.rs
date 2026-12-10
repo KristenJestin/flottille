@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
 use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -469,7 +469,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_rules_and_message_checks(
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the message checks are shown", |cx| {
-        cx.update(|window, _| window.try_find("message-checks-text-app").is_some())
+        cx.update(|window, _| window.try_find("message-checks-value-app").is_some())
     });
     settle(&shell, cx);
 
@@ -506,7 +506,103 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_commit_checks_and_their_prop
     });
     cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
     until(&shell, cx, "the proposals are shown", |cx| {
-        cx.update(|window, _| window.try_find("commit-checks-proposals-app-.").is_some())
+        cx.update(|window, _| window.try_find("commit-checks-proposed-app-.").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call("project.hide", json!({"name": "app"})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the hidden project is listed", |cx| {
+        cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    assert!(user.run(&["developer", "on"]).status.success());
+    idle_session(&user);
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    for kind in ["bug", "friction", "idea"] {
+        let answer = mcp.call(
+            "services",
+            json!({"action": "report", "kind": kind, "title": format!("A {kind} of Flottille"),
+                "task": "Reading the tickets.", "called": "tickets show",
+                "expected": "one call", "happened": "five calls"}),
+        );
+        assert!(!answer.error, "{}", answer.text);
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the findings are listed", |cx| {
+        cx.update(|window, _| window.try_find("finding-3-tag-0").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) {
+    // The session's turn is a row of the usage: the tab has a day, a model and a tuning to show.
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
+    until(&shell, cx, "the usage is read", |cx| {
+        cx.update(|window, _| {
+            window.try_find("usage-summary-cost-value").is_some()
+                // The turn records what was on (#998): filters and outline, on by default.
+                && window.try_find("usage-tuning-filters,outline").is_some()
+        })
     });
     settle(&shell, cx);
 
@@ -585,7 +681,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_branch_format(cx: &mut TestA
     });
     cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
     until(&shell, cx, "the branch format is shown", |cx| {
-        cx.update(|window, _| window.try_find("branch-format-input-app").is_some())
+        cx.update(|window, _| window.try_find("branch-format-value-app").is_some())
     });
     settle(&shell, cx);
 
@@ -1041,6 +1137,8 @@ fn the_window_draws_no_frame_at_rest_on_a_sign_in_dialog(cx: &mut TestAppContext
     let user = User::new().with_sign_in_programs(&["gh"]);
     user.sign_in_script("gh", json!({"signed_in": false}));
     let (shell, cx) = window(&user, cx);
+    // Tall enough for the forges' section in Settings' modal.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "gh's row offers to sign in", |cx| {
         cx.update(|window, _| window.try_find("sign-in-gh").is_some_and(|f| f.visible()))
@@ -1671,9 +1769,7 @@ fn led_by_lead(user: &User, mcp: &common::mcp::Mcp, title: &str) -> String {
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folded(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let lead = idle_session(&user);
     let (url, authorization) = common::mcp::server_of(&user, 0);
@@ -1681,10 +1777,47 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
     let first = led_by_lead(&user, &mcp, "Docs");
     let second = led_by_lead(&user, &mcp, "Tests");
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "both led sessions under their pilot", |cx| {
+    // The led sessions are in the pilot's Agents panel, no rows of the sidebar (#1537).
+    until(
+        &shell,
+        cx,
+        "the pilot's row and both led sessions known",
+        |cx| {
+            cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+                && common::known(&shell, &first, cx)
+                && common::known(&shell, &second, cx)
+        },
+    );
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_pilot_s_page_with_its_led_rows(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let lead = idle_session(&user);
+    let (url, authorization) = common::mcp::server_of(&user, 0);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let docs = led_by_lead(&user, &mcp, "Docs");
+    let tests = led_by_lead(&user, &mcp, "Tests");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot's row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&lead), cx));
+    until(&shell, cx, "its Agents list both", |cx| {
         cx.update(|window, _| {
-            window.try_find(session_id(&first)).is_some()
-                && window.try_find(session_id(&second)).is_some()
+            [&docs, &tests].into_iter().all(|led| {
+                window
+                    .try_find(flottille_window::leads::led_row_id(led))
+                    .is_some()
+            })
         })
     });
     settle(&shell, cx);
@@ -1692,20 +1825,7 @@ fn the_window_draws_no_frame_at_rest_with_a_pilot_and_two_led_sessions_one_folde
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "unfolded: (frames drawn, frames asked)"
-    );
-
-    // The pilot folds its led sessions away.
-    cx.update(|window, cx| window.click(toggle_id(session_id(&lead)), cx));
-    until(&shell, cx, "the led rows folded away", |cx| {
-        cx.update(|window, _| window.try_find(session_id(&first)).is_none())
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "folded: (frames drawn, frames asked)"
+        "(frames drawn, frames asked)"
     );
 }
 
@@ -2821,17 +2941,22 @@ fn what_is_new_and_its_mark_are_still_at_rest(cx: &mut TestAppContext) {
     let found = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| window.try_find(id.to_owned()).is_some_and(|f| f.visible()))
     };
-    until(&shell, cx, "the mark appears", |cx| {
-        found(cx, "sidebar-whats-new")
-    });
+    until(&shell, cx, "the button appears", |cx| found(cx, "update"));
     settle(&shell, cx);
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "the mark, (frames drawn, frames asked)"
+        "the top bar's button, (frames drawn, frames asked)"
     );
 
-    cx.update(|window, cx| window.click("sidebar-whats-new", cx));
+    cx.update(|window, cx| window.click("update", cx));
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "the popover, (frames drawn, frames asked)"
+    );
+    cx.update(|window, cx| window.click("update-whats-new", cx));
     until(&shell, cx, "the page lists the changes", |cx| {
         found(cx, "whats-new-change-1")
     });
@@ -2896,6 +3021,318 @@ fn the_window_draws_no_frame_at_rest_on_the_new_sessions_settings_with_full_chos
         cx.update(|window, _| window.try_find("new-sessions-full-note").is_some())
     });
     settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+/// #1330: Settings with a hub, a machine's About you holding a field of its own (its edge and its
+/// mark drawn), then All machines, each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    pc.user
+        .call("about.set", json!({"name": "Samuel"}))
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    until(&shell, cx, "the name is this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("about-name-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "a machine's Settings: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("about-title").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines: (frames drawn, frames asked)"
+    );
+}
+
+/// #1462: a machine's Settings with a section it changed itself (its mark drawn), at rest once
+/// settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_section_a_machine_changed(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest",
+        "pc",
+        "settings.share",
+        json!({"values": {"sessions.end_inactive_days": "30"}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    pc.user.call("sessions.set", json!({"days": 3})).unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    until(&shell, cx, "the section is this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("shared-sessions-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "a section changed here: (frames drawn, frames asked)"
+    );
+}
+
+/// #1525: a machine's Agents with rules of its own over all machines' (their mark drawn), then All
+/// machines with its last sections (Review, Specs, the subscriptions, a default said under each
+/// value), each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest-rules",
+        "pc",
+        "settings.share",
+        json!({"values": {"rules": "Small commits, tests first."}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    pc.user
+        .call("rules.set", json!({"text": "Rules of this machine alone."}))
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    until(&shell, cx, "the server is read", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| server.online())
+        })
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    until(&shell, cx, "the rules are this machine's own", |cx| {
+        cx.update(|window, _| window.try_find("shared-rules-reset").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "rules changed here: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    until(&shell, cx, "All machines' last section is drawn", |cx| {
+        cx.update(|window, _| window.try_find("all-subscriptions-title").is_some())
+    });
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find("all-specs-mode-default").is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines' last sections: (frames drawn, frames asked)"
+    );
+}
+
+/// #1516: a connection of all machines on Connections' page (its tag drawn), then All machines
+/// saying which connection it does not offer, each at rest once settled.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = crate::remote::pc_and_server(User::new());
+    let shared = json!([{"name": "almanac", "about": "Notes of the team.",
+        "url": "https://almanac.invalid/mcp"}]);
+    let signed = crate::remote::signed(
+        &pc.device(),
+        "rest-connections",
+        "pc",
+        "settings.share",
+        json!({"values": {"connections": shared.to_string()}}),
+    );
+    assert!(pc.raw(&signed)["error"].is_null());
+    // The entry's name only: no secret is anywhere in this test.
+    pc.user
+        .call(
+            "connection.add",
+            json!({"name": "tracker", "about": "Tickets.", "url": "https://tracker.invalid/mcp",
+                "secrets": [{"in": "header", "name": "Authorization", "entry": "tracker-token"}]}),
+        )
+        .unwrap();
+    pc.user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    let env = Environment {
+        os_release: pc.user.path("os-release"),
+        state_home: pc.user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(pc.user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(pc.folder()));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-features", cx));
+    until(&shell, cx, "Connections is a row", |cx| {
+        cx.update(|window, _| window.try_find("features-connections").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("features-connections", cx));
+    until(&shell, cx, "the shared connection says so", |cx| {
+        cx.update(|window, _| window.try_find("connection-from-all-almanac").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "Connections: (frames drawn, frames asked)"
+    );
+
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-machine-all", cx));
+    until(&shell, cx, "what is not offered is said", |cx| {
+        cx.update(|window, _| window.try_find("all-connections-kept").is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "All machines: (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_launched_session_with_its_composer(
+    cx: &mut TestAppContext,
+) {
+    // A pilot whose launch of the session `Docs` the user allowed; both end their turns.
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "begin the docs session", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"title": "Docs", "brief": "Write the docs", "kind": "led"}}}]},
+        {"when": "Write the docs", "do": [{"say": "Started."}]}
+    ]}));
+    let pilot = idle_session(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": pilot, "message": "begin the docs session"}),
+    )
+    .unwrap();
+    let held = || user.call("approval.list", json!({})).unwrap()["requests"][0]["number"].as_u64();
+    eventually("the launch is held", || held().is_some());
+    user.call("approval.approve", json!({"number": held().unwrap()}))
+        .unwrap();
+    let agents = || {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    eventually("the launched session exists", || {
+        agents().iter().any(|a| a["led_by"] == pilot.as_str())
+    });
+    let led = agents()
+        .into_iter()
+        .find(|a| a["led_by"] == pilot.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("every agent is idle", || {
+        agents().iter().all(|a| a["state"] == "idle")
+    });
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the pilot is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&pilot)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&pilot), cx));
+    let row = gpui_kit::ElementId::Name(format!("rail-row-{led}").into());
+    until(&shell, cx, "the launched session among its Agents", |cx| {
+        let row = row.clone();
+        cx.update(move |window, _| window.try_find(row).is_some())
+    });
+    settle(&shell, cx);
+    let click = row.clone();
+    cx.update(move |window, cx| window.click(click, cx));
+    until(&shell, cx, "its conversation with its composer", |cx| {
+        cx.update(|window, _| window.try_find("reply-field").is_some())
+    });
+    past_the_pulse(&shell, cx);
 
     assert_eq!(
         frames_at_rest(&shell, cx),

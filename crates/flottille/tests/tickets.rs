@@ -1684,3 +1684,36 @@ fn a_work_item_of_another_project_answered_by_acli_is_left_out_and_counted() {
         );
     }
 }
+
+/// A tool's error line whose token starts at the 287th of the 300 characters kept: a cut made
+/// first would keep `ghp_` and ten characters, too few to be known as a token.
+fn long_error() -> String {
+    format!(
+        "Error: {} ghp_fakefakefakefakefakefakefake0005 refused",
+        "a".repeat(278)
+    )
+}
+
+#[test]
+fn no_cli_error_line_holds_part_of_a_secret() {
+    let user = User::new().with_fake_gh().with_fake_acli();
+    fixture(&user);
+    track(&user, github_issues());
+    let read = |ticket: &str| {
+        user.call(
+            "project.ticket",
+            json!({"project": "app", "ticket": ticket}),
+        )
+    };
+    let check = |said: String| {
+        assert!(!said.contains("ghp_"), "{said}");
+        assert!(said.contains("[masked]"), "{said}");
+    };
+
+    user.gh_script(json!({"fail": {"acme/api": long_error()}}));
+    check(format!("{:?}", read("#5")));
+
+    track(&user, jira_abc());
+    user.acli_script(json!({"fail": {"ABC-123": long_error()}}));
+    check(format!("{:?}", read("ABC-123")));
+}

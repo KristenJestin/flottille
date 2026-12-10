@@ -474,8 +474,57 @@ fn in_full_a_removal_from_another_machine_is_not_done_when_work_came_after_its_c
     assert!(there.join("late.txt").exists());
 }
 
+/// The incoming refs of `server`'s repository: the snapshots it keeps.
+fn incoming(server: &Machine) -> String {
+    server.git(
+        &server.folder(),
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/flottille/incoming/",
+        ],
+    )
+}
+
 #[test]
-fn a_removal_there_is_refused_for_another_workspace_a_handed_session_or_another_action() {
+fn the_snapshot_is_kept_while_its_workspace_lives() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("full");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    let agent = server.agent(&session);
+    let there = folder_of(&agent);
+    let workspace = agent["workspace"].as_str().unwrap().to_owned();
+    // The caller's uncommitted work, laid there.
+    assert!(there.join("new.txt").exists());
+
+    // Kept by a ref while the workspace lives: git's cleaning takes nothing of it.
+    assert_ne!(incoming(&server), "");
+    server.git(&server.folder(), &["gc", "--quiet", "--prune=now"]);
+    ended_there(&server, &session);
+
+    let answer = mcp.call(
+        "workspace",
+        json!({"action": "remove", "name": workspace, "machine": "server"}),
+    );
+
+    // What was laid is still told from work of its own: nothing to lose, done at once in Full.
+    let text = done(&answer);
+    assert!(!text.contains("request #"), "{text}");
+    eventually("the workspace removed there", || !there.exists());
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
+    // And its ref goes with it.
+    assert_eq!(incoming(&server), "");
+}
+
+#[test]
+fn a_removal_there_is_judged_as_a_removal_of_that_machine_s_own_agent() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (session, launch, mcp) = led_on_server(&pc, &server, "Finish the export.");
     let agent = server.agent(&session);
@@ -500,7 +549,7 @@ fn a_removal_there_is_refused_for_another_workspace_a_handed_session_or_another_
         &key,
         &server,
         vec![
-            // A workspace that is not the launch's.
+            // A workspace that does not exist there.
             removal_call(
                 "w1",
                 &launch,
@@ -508,7 +557,7 @@ fn a_removal_there_is_refused_for_another_workspace_a_handed_session_or_another_
                 &session,
                 json!({"action": "remove", "name": "elsewhere"}),
             ),
-            // The workspace of a session handed to the user.
+            // The workspace of a session handed to the user, which works in it.
             removal_call(
                 "w2",
                 &handed_launch,
@@ -516,31 +565,20 @@ fn a_removal_there_is_refused_for_another_workspace_a_handed_session_or_another_
                 &handed_session,
                 json!({"action": "remove", "name": handed_agent["workspace"]}),
             ),
-            // An action other than remove.
-            removal_call(
-                "w3",
-                &launch,
-                &caller,
-                &session,
-                json!({"action": "create", "name": "more"}),
-            ),
         ],
     );
 
-    let first = answers[0].clone().unwrap();
-    assert_eq!(first["outcome"], "refused", "{first:#}");
-    let text = first["text"].as_str().unwrap();
+    // No rule of its own: refused as the same removal of one of that machine's agents is.
+    let first = crate::remote_launch::refusal(&answers[0]);
     assert!(
-        text.contains("the workspace elsewhere is not the one of agent"),
-        "{text}"
+        first.contains("has no workspace named elsewhere"),
+        "{first}"
     );
-    let second = answers[1].clone().unwrap_err();
-    assert!(second.contains("handed to the user"), "{second}");
-    let third = answers[2].clone().unwrap_err();
-    assert!(third.contains("only remove is"), "{third}");
+    // Held for the user there, as the removal of a workspace another session works in is.
+    let second = answers[1].clone().unwrap();
+    assert_eq!(second["outcome"], "held", "{second:#}");
     assert!(folder_of(&agent).exists());
     assert!(folder_of(&handed_agent).exists());
-    assert!(server.requests().is_empty(), "{:#?}", server.requests());
 }
 
 #[test]

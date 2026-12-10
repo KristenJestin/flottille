@@ -80,7 +80,7 @@ the issuer that gave them and are never used with another.
   `https://kristenjestin.github.io/flottille/oauth/client.json` (one constant of the code), and
   nothing is registered, no call is made to a registration endpoint even when there is one, and
   there is no secret. The document is `site/oauth/client.json` of this repository, published on its
-  GitHub Pages by the `pages` workflow (only `site/`, on a push to `dev` that changes it, and by
+  GitHub Pages by the `pages` workflow (only `site/oauth/`, on a push to `dev` that changes it, and by
   hand); it is one **fixed** document for every Flottille: Flottille runs on the user's machine and
   hosts nothing itself. Its `redirect_uris` is the loopback redirect without a port
   (`http://127.0.0.1/callback`), the port varying as RFC 8252, section 7.3, allows for a loopback

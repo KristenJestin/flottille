@@ -24,12 +24,27 @@ flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 # The components, tokens and motion of the window, shared with other GPUI applications; on GPUI
 # Fast, with Omarchy as a desktop theme source (its default `omarchy` feature).
-gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.15" }
+gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.30" }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
 # Already built for GPUI, which takes the window icon as one of its images; only the PNG decoder.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets"] }
 libc = "0.2.191"
+# A mermaid fence of a reply drawn as an SVG (#1731), behind `diagram.rs` alone (MIT OR
+# Apache-2.0): its SVG renderer with the dagre layout and the kinds the window draws, nothing
+# else (no layout under the EPL, no export, no font read from the system). About 19 MB.
+merman = { version = "=0.12.3", default-features = false, features = [
+  "svg",
+  "layout-dagre",
+  "diagram-flowchart",
+  "diagram-sequence",
+  "diagram-state",
+  "diagram-class",
+  "diagram-er",
+  "diagram-pie",
+] }
+# Already built under merman: only its type of a text's measure, which merman does not name.
+merman-render = { version = "=0.12.3", default-features = false }
 # Already built for GPUI's paths; only its `LineJoin` and `LineCap`, which the mark's strokes round.
 lyon_tessellation = "1.0.23"
 serde_json = "1.0.154"
@@ -40,5 +55,7 @@ zeroize = "1.9.1"
 # Already built for the derive macros; the scan of `presence` gaps reads the window's sources
 # as a syntax tree (`tests/a_block_has_its_own_space.rs`).
 syn = { version = "2", features = ["full", "visit"] }
+# The pictures copied from a reply, read back as Markdown; already built for the kit's view.
+markdown = "1.0.0"
 # The throwaway folders of the unit tests of `shown_files`; already built for the daemon.
 tempfile = "3.27.0"

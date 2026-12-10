@@ -1,20 +1,22 @@
 //! The project's message checks, in the Rules section of its Settings (`docs/projects.md`,
 //! "Message checks"): one command line each, run on an agent's commit message, a pull request's
-//! title and a squash message. The window writes nothing itself: Save is the daemon's
-//! (`project.set_message_checks`), and the field shows what the daemon says next.
+//! title and a squash message. The page says them and holds Edit, which opens their dialog
+//! (#1650): never a field typed on the page. The window writes nothing itself: Save is the
+//! daemon's (`project.set_message_checks`), and the page shows what the daemon says next.
 
 use gpui_design_system::{
-    Button, Field, Section, Toast, Type as _, follow_theme, growing, palette, presence, space,
-    toast,
+    Button, Field, Modal, Section, Toast, Type as _, follow_theme, growing, palette, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div,
+    px,
 };
 
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::project_settings::value_row;
 
 /// What the section says they are for.
 pub const SENTENCE: &str = "Command lines run on a message before an agent commits, opens a pull \
@@ -33,6 +35,8 @@ pub struct MessageChecks {
     waiting: bool,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
+    /// Its dialog is open.
+    editing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -45,6 +49,7 @@ impl MessageChecks {
             saved: None,
             waiting: false,
             problem: None,
+            editing: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -78,6 +83,37 @@ impl MessageChecks {
                 .map(str::to_owned)
                 .collect()
         })
+    }
+
+    /// Opens the dialog, its field holding the checks kept.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match self.field.clone() {
+            Some(field) => field,
+            None => self.make_field(window, cx),
+        };
+        let text = self.saved.clone().unwrap_or_default().join("\n");
+        field.update(cx, |field, cx| field.set_value(&text, window, cx));
+        // Its field takes the focus, as every form's dialog gives it.
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.problem = None;
+        self.editing = true;
+        cx.notify();
+    }
+
+    /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
+    /// again.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing {
+            self.editing = false;
+            self.problem = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether its dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.editing
     }
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
@@ -138,6 +174,8 @@ impl MessageChecks {
                     count => format!("The {count} run on your agents' next messages, in order."),
                 };
                 toast(Toast::success("Message checks saved").detail(detail), cx);
+                // Saved: its dialog closes.
+                self.editing = false;
                 if let Some(field) = self.field.clone() {
                     let text = checks.join("\n");
                     field.update(cx, |field, cx| field.set_value(&text, window, cx));
@@ -173,8 +211,10 @@ impl MessageChecks {
     }
 }
 
-impl Render for MessageChecks {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MessageChecks {
+    /// The dialog they are typed in, drawn beside the project's settings: open while editing. A
+    /// refusal is said under its field, and the dialog stays.
+    pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Modal {
         let p = palette(cx);
         let field = match self.field.clone() {
             Some(field) => field,
@@ -196,23 +236,47 @@ impl Render for MessageChecks {
             .test_support();
         // The field grows by a line as a check is added, and its height eases there.
         let text = growing(id("text-height"), text);
-        let save = div().flex().justify_end().child(presence(
-            id("save-block"),
-            self.savable(cx),
-            Button::secondary(id("save"), "Save")
+        let this = cx.entity().downgrade();
+        crate::dialogs::modal(
+            id("dialog"),
+            "Commit and pull request checks",
+            self.editing,
+            cx,
+        )
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        })
+        .child(
+            Field::new(id("input-field"), "One command line per line", text)
+                .optional()
+                .hint("None by default. A check that cannot run refuses too.")
+                .error(self.problem.clone()),
+        )
+        .action(
+            Button::primary(id("save"), "Save")
+                .disabled(!self.savable(cx))
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-        ));
+        )
+    }
+}
+
+impl Render for MessageChecks {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let project = self.project.clone();
+        let id = |part: &str| ElementId::Name(format!("message-checks-{part}-{project}").into());
+        let edit = Button::secondary(id("edit"), "Edit")
+            .disabled(self.saved.is_none() || self.waiting)
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
+        let saved = self.saved.clone().unwrap_or_default().join("\n");
         Section::new(
             format!("message-checks-{project}"),
             "Commit and pull request checks",
         )
         .sentence(SENTENCE)
-        .child(
-            Field::new(id("field"), "One command line per line", text)
-                .optional()
-                .hint("None by default. A check that cannot run refuses too.")
-                .error(self.problem.clone()),
-        )
-        .child(save)
+        .child(Field::new(
+            id("field"),
+            "One command line per line",
+            value_row(id, &saved, "None", edit, cx),
+        ))
     }
 }

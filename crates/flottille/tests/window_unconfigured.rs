@@ -17,7 +17,7 @@ use flottille_window::Shell;
 use flottille_window::model::elsewhere_id;
 use flottille_window::shell::Selection;
 use flottille_window::tree::{
-    by_machine_id, project_gone_id, project_gone_on_id, project_id, project_menu_id, project_on_id,
+    by_machine_id, project_gone_id, project_gone_on_id, project_hide_id, project_id, project_on_id,
     project_remove_id, project_unconfigured_id, projects_menu_id, session_id,
 };
 use gpui_design_system::omarchy::Environment;
@@ -201,17 +201,23 @@ fn a_project_whose_configuration_is_gone_is_in_the_sidebar(cx: &mut TestAppConte
         !present(cx, project_unconfigured_id("other")),
         "a project with its file is not marked"
     );
-    // A row's menu shows under the pointer.
-    cx.update(|window, cx| window.hover(project_id("other"), cx));
+    // A row's menu opens with a right click (#1536).
+    cx.update(|window, cx| window.right_click(project_id("other"), cx));
     settle(&shell, cx);
     assert!(
-        !present(cx, project_menu_id("other")),
-        "only a project with no file has the menu"
+        present(cx, project_hide_id("other")),
+        "a project with its file has a menu, for Hide on this machine"
     );
-    cx.update(|window, cx| window.hover(project_gone_id("app"), cx));
+    assert!(
+        !present(cx, project_remove_id("other")),
+        "but only a project with no file has Remove"
+    );
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.right_click(project_gone_id("app"), cx));
     settle(&shell, cx);
     assert!(
-        present(cx, project_menu_id("app")),
+        present(cx, project_remove_id("app")),
         "its menu is there for Remove"
     );
 }
@@ -224,7 +230,7 @@ fn ask_to_remove_app(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settle(shell, cx);
     cx.update(|window, cx| window.hover(project_gone_id("app"), cx));
     settle(shell, cx);
-    cx.update(|window, cx| window.click(project_menu_id("app"), cx));
+    cx.update(|window, cx| window.right_click(project_gone_id("app"), cx));
     settle(shell, cx);
     cx.update(|window, cx| window.click(project_remove_id("app"), cx));
     until(shell, cx, "the confirmation says what it does", |cx| {
@@ -396,13 +402,16 @@ fn an_unconfigured_project_beside_another_machine_s_project_of_its_name_is_one_r
             "it holds this machine's session only"
         );
     });
-    // Only the row with no file has the menu with Remove.
-    cx.update(|window, cx| window.hover(project_id("app"), cx));
+    // Both rows have a menu; only the row with no file has Remove in it.
+    cx.update(|window, cx| window.right_click(project_id("app"), cx));
     settle(&shell, cx);
-    assert!(!present(cx, project_menu_id("app")));
-    cx.update(|window, cx| window.hover(project_gone_id("app"), cx));
+    assert!(present(cx, project_hide_id("app")));
+    assert!(!present(cx, project_remove_id("app")));
+    cx.update(|window, cx| window.press("escape", cx));
     settle(&shell, cx);
-    assert!(present(cx, project_menu_id("app")));
+    cx.update(|window, cx| window.right_click(project_gone_id("app"), cx));
+    settle(&shell, cx);
+    assert!(present(cx, project_remove_id("app")));
 }
 
 #[gpui_kit::test]

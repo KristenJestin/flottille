@@ -3,6 +3,7 @@
 // Each test file uses its own part of it.
 #![allow(dead_code)]
 
+pub mod claude_drops;
 pub mod desktop;
 pub mod mcp;
 
@@ -211,16 +212,7 @@ impl User {
         let mut user = User {
             dir,
             _runtime: runtime,
-            // A connection's browser runs in a network of its own, which passt's `pasta` gives a
-            // way out (`docs/vault.md`, "The browser's network"): a test's stands on `true`, which
-            // gives none, so that no test needs passt. A test of the real one names `pasta`.
-            env: vec![
-                ("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs),
-                (
-                    "FLOTTILLE_TEST_PASTA".to_owned(),
-                    program("true").display().to_string(),
-                ),
-            ],
+            env: vec![("FLOTTILLE_TEST_PROGRAMS".to_owned(), programs)],
             closed: Arc::new(Mutex::new(false)),
             reaper: None,
         };
@@ -300,19 +292,24 @@ impl User {
             .with_env("FLOTTILLE_FAKE_AGENT_DIR", dir.to_str().unwrap())
     }
 
-    /// This user with the fake MCP server (`fake_mcp`) as `agent-browser` in its folder `bin`, first in its
-    /// `PATH`: the one program a browser connection's command may name, by its name or by the
-    /// path of the file the daemon's `PATH` finds.
-    pub fn with_fake_agent_browser(self, fake_mcp: &Path) -> User {
-        self.with_agent_browser(fake_mcp)
+    /// This user with the fake MCP server (`fake_mcp`) as `playwright-mcp` in its folder `bin`,
+    /// first in its `PATH`: the one program a browser connection's command may name, by its name
+    /// or by the path of the file the daemon's `PATH` finds. Run so, with none of its own
+    /// options (Flottille refuses them), it reads the script `<connection>-script.json` of this
+    /// user's folder and logs to `<connection>-log.jsonl` there, by the name of the connection's
+    /// folder it runs in.
+    pub fn with_fake_playwright(self, fake_mcp: &Path) -> User {
+        let dir = self.path("").display().to_string();
+        self.with_playwright(fake_mcp)
+            .with_env("FLOTTILLE_FAKE_MCP_DIR", &dir)
     }
 
-    /// This user with `program` as `agent-browser` in its folder `bin`, first in its `PATH`, as
+    /// This user with `program` as `playwright-mcp` in its folder `bin`, first in its `PATH`, as
     /// an install puts the program on the `PATH` a user's daemon starts with: the connection
-    /// names it `agent-browser`, which is the one name the daemon's `PATH` finds there.
-    pub fn with_agent_browser(self, program: &Path) -> User {
+    /// names it `playwright-mcp`, which is the one name the daemon's `PATH` finds there.
+    pub fn with_playwright(self, program: &Path) -> User {
         std::fs::create_dir_all(self.path("bin")).unwrap();
-        std::os::unix::fs::symlink(program, self.path("bin/agent-browser")).unwrap();
+        std::os::unix::fs::symlink(program, self.path("bin/playwright-mcp")).unwrap();
         let path = format!(
             "{}:{}",
             self.path("bin").display(),
@@ -559,6 +556,25 @@ impl User {
             .with_env("FLOTTILLE_FAKE_CODEX_DIR", dir.to_str().unwrap())
     }
 
+    /// This user's `codex` says `--version` is `version`, and is the fake `codex` otherwise: a
+    /// Codex of a version other than the one Flottille was checked against, which the user allows
+    /// (`allow_unqualified_version`), so that its version is a warning and not a refusal.
+    pub fn codex_of_version(&self, version: &str) {
+        let bin = self.path("bin/codex");
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\n\
+                 exec '{}' \"$@\"\n",
+                fake_codex().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+
     /// The fake `codex`'s script.
     pub fn codex_script(&self, script: Value) {
         std::fs::write(self.path("codex/script.json"), script.to_string()).unwrap();
@@ -696,6 +712,24 @@ impl User {
         std::fs::read_to_string(self.path("escalation-ran"))
             .map(|text| text.lines().map(str::to_owned).collect())
             .unwrap_or_default()
+    }
+
+    /// This user with the fake `cargo` (`crates/flottille-fake-cargo`) first in its `PATH`: it
+    /// prints recorded outputs and runs nothing.
+    pub fn with_fake_cargo(self) -> User {
+        std::fs::create_dir(self.path("cargo-bin")).unwrap();
+        std::os::unix::fs::symlink(fake_cargo(), self.path("cargo-bin/cargo")).unwrap();
+        let path = format!(
+            "{}:{}",
+            self.path("cargo-bin").display(),
+            self.env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+        );
+        self.with_env("PATH", &path)
     }
 
     /// This user with the fake `bkt` (`crates/flottille-fake-bkt`) first in its `PATH`, its folder
@@ -867,6 +901,40 @@ impl User {
     /// instance, under the name it will answer to.
     pub fn command_through(&self, program: &Path, args: &[&str]) -> Command {
         command_for(program, self.dir.path(), &self.env, args)
+    }
+
+    /// Starts this user's daemon from a file of its own, then replaces that file while it runs,
+    /// as an update does: the daemon's `/proc/<pid>/exe` then names `… (deleted)`. Hard links in
+    /// the folder of the built binary, so nothing of its gigabyte is copied. The folder is kept as long as the
+    /// returned guard.
+    pub fn daemon_from_replaced_binary(&self) -> TempDir {
+        let built = Path::new(env!("CARGO_BIN_EXE_flottille"));
+        let folder = tempfile::Builder::new()
+            .prefix("flottille-replaced")
+            .tempdir_in(built.parent().unwrap())
+            .unwrap();
+        let installed = folder.path().join("flottille");
+        std::fs::hard_link(built, &installed).unwrap();
+        let output = self
+            .command_through(&installed, &["status"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The file it runs from is gone, and a build is at its path: a link to the same file, as
+        // a rename of a link onto itself would change nothing.
+        std::fs::remove_file(&installed).unwrap();
+        std::fs::hard_link(built, &installed).unwrap();
+        let pid = std::fs::read_to_string(self.path("runtime/flottille/daemon.lock")).unwrap();
+        let running = std::fs::read_link(format!("/proc/{}/exe", pid.trim())).unwrap();
+        assert_eq!(
+            running,
+            PathBuf::from(format!("{} (deleted)", installed.display()))
+        );
+        folder
     }
 
     /// Connects to this user's daemon as a client that starts it when nobody listens (the
@@ -1255,6 +1323,17 @@ pub fn fake_server() -> PathBuf {
     path
 }
 
+/// The fake `cargo`'s binary, built beside Flottille's as the fake agent is.
+pub fn fake_cargo() -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-cargo");
+    assert!(
+        path.exists(),
+        "{} is missing: run the tests from the workspace's root, or `cargo build -p flottille-fake-cargo` first",
+        path.display()
+    );
+    path
+}
+
 /// The fake `bkt`'s binary, built beside Flottille's as the fake agent is.
 pub fn fake_bkt() -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_flottille")).with_file_name("flottille-fake-bkt");
@@ -1392,4 +1471,56 @@ pub fn user_namespaces() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Whether the window knows the session `id`, a row of the sidebar or not: a session an agent
+/// launched has none, its launcher's Agents panel holding it (#1537).
+pub fn known(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> bool {
+    shell.read_with(cx, |s, _| {
+        s.snapshot().session(id).is_some() || s.snapshot().elsewhere(id).is_some()
+    })
+}
+
+/// Opens the page of the session `id` of this machine, as a link of the window does (a
+/// notification, the bell): for a test of that page, of a session the sidebar has no row of.
+pub fn open_here(
+    shell: &gpui_kit::Entity<flottille_window::Shell>,
+    id: &str,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    let id = id.to_owned();
+    shell.update_in(cx, |shell, window, cx| shell.open_here(id, window, cx));
+}
+
+/// The menu of the root's row in an open session's Agents panel, which that row offers while
+/// the session can end: it draws no button, its row opens it with a right click (#1536).
+fn rail_menu_root() -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(std::sync::Arc::new("rail-agent-menu".into()), "root".into())
+}
+
+/// Whether the root's row of the open session's Agents panel offers its menu.
+pub fn rail_menu_offered(cx: &mut gpui_kit::VisualTestContext) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, _| window.try_find(rail_menu_root()).is_some())
+}
+
+/// Opens the menu of the root's row of the open session's Agents panel, with a right click on
+/// the row.
+pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let row = cx.update(|window, _| {
+        window
+            .find(rail_menu_root())
+            .path()
+            .iter()
+            .rev()
+            .find(|id| id.to_string().starts_with("rail-row-"))
+            .cloned()
+            .expect("the menu sits in its row")
+    });
+    cx.update(|window, cx| window.right_click(row, cx));
 }

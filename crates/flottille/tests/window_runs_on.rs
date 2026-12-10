@@ -14,7 +14,7 @@ use common::mcp::Mcp;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{session_id, session_runs_id};
+use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -249,45 +249,6 @@ fn a_child_row_says_its_model_and_effort(cx: &mut TestAppContext) {
     assert!(!sent.error, "{}", sent.text);
     until(&shell, cx, "the row says the new effort", |cx| {
         label(row.clone(), cx).is_some_and(|said| said.starts_with("Fake Small 5.5 · high"))
-    });
-    let frames = frames_to_rest(cx);
-    assert!(frames >= 4, "the words fade over HOVER, {frames} frames");
-}
-
-#[gpui_kit::test]
-fn a_led_session_card_says_its_model_and_effort(cx: &mut TestAppContext) {
-    let user = user();
-    let (lead, mcp) = lead(&user);
-    user.call("agent.mode", json!({"agent": lead, "mode": "full"}))
-        .unwrap();
-    let led = launch(
-        &mcp,
-        json!({"kind": "led", "title": "Docs", "brief": "PLAIN docs",
-            "model": "fake-large", "effort": "high"}),
-    );
-    eventually("the led session at rest", || {
-        user.call("agent.show", json!({"agent": led})).unwrap()["agent"]["state"] == "idle"
-    });
-    let (shell, cx) = open_session(&user, &lead, cx);
-    let card = session_runs_id(&led);
-
-    until(&shell, cx, "the card says what the session runs on", |cx| {
-        label(card.clone(), cx).as_deref() == Some("Fake Large 5.5 · high")
-    });
-    settle(cx);
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing asks for a frame while the words rest"
-    );
-    // Its pilot's own row, which no one leads, says nothing of the kind.
-    assert!(!has(session_runs_id(&lead), cx));
-
-    // The user changes the effort: the card says the new one, its words fading in.
-    user.call("agent.options", json!({"agent": led, "effort": "low"}))
-        .unwrap();
-    until(&shell, cx, "the card says the new effort", |cx| {
-        label(card.clone(), cx).as_deref() == Some("Fake Large 5.5 · low")
     });
     let frames = frames_to_rest(cx);
     assert!(frames >= 4, "the words fade over HOVER, {frames} frames");

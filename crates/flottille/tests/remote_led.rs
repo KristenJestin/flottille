@@ -172,6 +172,64 @@ fn a_led_session_on_another_machine_wakes_its_pilot_when_it_ends() {
     assert!(woken.contains("ended"), "{woken}");
 }
 
+/// One wake a turn (`docs/tools.md`): a plain turn that ended on a message to its pilot on
+/// another machine woke it with that message, and its end wakes it no more, as on one machine. The
+/// pilot's answer starts a turn that reports: the wake of that turn comes after the one the first
+/// turn would have sent, so the first turn's end is handled when it is there.
+#[test]
+fn a_plain_turn_that_wrote_to_its_pilot_across_wakes_it_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    // In Full, the session's message is let through on pc without a judge.
+    let (root, mcp) = pc.root("full");
+    // The session names its pilot as any session of another machine: once that machine listed it.
+    eventually("the pilot in server's list of pc's", || {
+        server
+            .user
+            .call("remote.sessions", json!({}))
+            .unwrap()
+            .to_string()
+            .contains(&root)
+    });
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [
+                {"mcp": {"tool": "session_send",
+                    "arguments": {"session": root, "text": "Which format, CSV or JSON?"}}},
+                {"say": "I asked my pilot."}]},
+            {"when": "CSV first.", "times": 1, "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": "Exported as CSV."}}},
+                {"say": "Exported as CSV."}]}
+        ]),
+    );
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    eventually("its message to the pilot", || {
+        delivered_there(&pc, &root, "session")
+            .iter()
+            .any(|body| body.contains("Which format, CSV or JSON?"))
+    });
+
+    done(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "CSV first."}),
+    ));
+
+    let ended = |pc: &Machine| delivered_there(pc, &root, "session-turn-ended");
+    eventually("the wake of its report", || {
+        ended(&pc)
+            .iter()
+            .any(|body| body.contains("Exported as CSV."))
+    });
+    let wakes = ended(&pc);
+    assert_eq!(wakes.len(), 1, "{wakes:#?}");
+}
+
 #[test]
 fn a_led_session_from_another_machine_is_led_by_its_pilot_there() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
@@ -1077,7 +1135,7 @@ fn review_call(id: &str, launch: &str, root: &str, session: &str, args: Value) -
 const LED_ONLY: &str = "review only starts the review of a session its pilot leads here";
 
 #[test]
-fn the_pilot_of_another_machine_starts_no_other_review_there() {
+fn the_pilot_of_another_machine_calls_review_there_as_a_pilot_of_that_machine() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (session, mcp) = led_with_review(&pc, &server);
     let (root, text) = {
@@ -1098,8 +1156,8 @@ fn the_pilot_of_another_machine_starts_no_other_review_there() {
     drop(mcp);
     let key = pc.stand_in();
 
-    // Its own change, a pull request, a pass, a report, a field more: none is the review of the
-    // session it leads there, and none is served; that review alone is.
+    // Its own change, a pull request, a pass, a report, a field more: each is answered by the
+    // review tool there, as the same call of a pilot of that machine; no guard of its own.
     let mut calls: Vec<MachineMessage> = [
         json!({"action": "start"}),
         json!({"action": "start", "pull_request": 7}),
@@ -1131,11 +1189,11 @@ fn the_pilot_of_another_machine_starts_no_other_review_there() {
 
     let answers = sent_with(&key, &server, calls);
 
-    let (refused, started) = answers.split_at(answers.len() - 1);
-    for answer in refused {
-        // Each is refused by the guard itself, not by what the review tool would say further on.
-        let why = answer.as_ref().unwrap_err();
-        assert!(why.contains(LED_ONLY), "{why}");
+    let (others, started) = answers.split_at(answers.len() - 1);
+    for answer in others {
+        let answer = answer.as_ref().unwrap();
+        assert!(answer["outcome"].is_string(), "{answer:#}");
+        assert!(!answer.to_string().contains(LED_ONLY), "{answer:#}");
     }
     let started = started[0].as_ref().unwrap();
     assert_eq!(started["outcome"], "ok", "{started}");
@@ -1145,15 +1203,15 @@ fn the_pilot_of_another_machine_starts_no_other_review_there() {
 }
 
 #[test]
-fn a_review_with_no_launch_is_not_served_there() {
+fn a_review_with_no_launch_is_served_as_by_a_pilot_of_that_machine() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (session, mcp) = led_with_review(&pc, &server);
     let root = launches(&pc)[0]["caller"].as_str().unwrap().to_owned();
     drop(mcp);
     let key = pc.stand_in();
 
-    // The review of a session of this machine is called as any other session's tool is, by the
-    // stand-in's tools, which hold no review.
+    // The review of a session it leads is called as any other tool is: the stand-in is that
+    // session's pilot, whatever launch the call names.
     let answers = sent_with(
         &key,
         &server,
@@ -1166,9 +1224,9 @@ fn a_review_with_no_launch_is_not_served_there() {
         )],
     );
 
-    let why = answers[0].as_ref().unwrap_err();
-    assert!(why.contains("is not a tool another machine calls"), "{why}");
-    assert!(reviews_of(&server, &session).is_empty());
+    let started = answers[0].as_ref().unwrap();
+    assert_eq!(started["outcome"], "ok", "{started:#}");
+    assert_eq!(reviews_of(&server, &session).len(), 1);
 }
 
 #[test]
@@ -1204,4 +1262,409 @@ fn a_review_while_the_machine_is_off_says_to_call_again_when_it_is_back() {
     let named = format!("the session \"Finish the export\" (agent {session})");
     assert!(text.contains(&named), "{text}");
     on(&server);
+}
+
+/// The deliveries of `kind` stored for `agent` of `machine`: their body.
+fn delivered_there(machine: &Machine, agent: &str, kind: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+#[test]
+fn a_lead_on_another_machine_is_told_the_user_answered() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server
+        .user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "vault", "arguments": {"action": "ask", "name": "staging-login",
+                "why": "to sign in to staging"}}},
+            {"say": "Waiting for the user's answer on the vault entry."}
+        ]}]),
+    );
+    let (session, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    prompted(&pc, "a vault entry asked: staging-login");
+    let number = server.user.call("vault.asks", json!({})).unwrap()["asks"][0]["ask"]
+        .as_u64()
+        .unwrap();
+
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    eventually("the lead there is told", || {
+        !delivered_there(&pc, &root, "session-request-answered").is_empty()
+    });
+    a_while();
+    let told = delivered_there(&pc, &root, "session-request-answered");
+    assert_eq!(told.len(), 1, "{told:?}");
+    for word in [
+        session.as_str(),
+        &format!("request #{number}"),
+        "staging-login",
+        "dismissed",
+    ] {
+        assert!(told[0].contains(word), "{word}: {}", told[0]);
+    }
+}
+
+/// The kind of the delivery that tells a lead how the user answered a request.
+const ANSWERED: &str = "session-request-answered";
+
+/// The deliveries of `kind` stored for `agent` of `machine`: their id and their state.
+fn delivered_states(machine: &Machine, agent: &str, kind: &str) -> Vec<(String, String)> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| (delivery.id, delivery.state))
+        .collect()
+}
+
+/// A vault ask of the entry `name`, as a fake agent plays it.
+fn vault_ask(name: &str) -> Value {
+    json!({"mcp": {"tool": "vault", "arguments": {"action": "ask", "name": name,
+        "why": "to sign in to staging"}}})
+}
+
+/// The open vault asks of `machine`.
+fn vault_asks(machine: &Machine) -> Vec<Value> {
+    machine.user.call("vault.asks", json!({})).unwrap()["asks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Connections on, on `machine`: its led sessions have the tool `vault`.
+fn with_vault(machine: &Machine) {
+    machine
+        .user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_user_s_answer_there_rings_nobody_and_goes_with_the_lead_s_next_wake() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            vault_ask("staging-login"), {"say": "Waiting for the vault entry."}]}]),
+    );
+    let (_, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    prompted(&pc, "a vault entry asked: staging-login");
+    eventually("the root at rest", || pc.agent(&root)["state"] == "idle");
+    let number = vault_asks(&server)[0]["ask"].as_u64().unwrap();
+
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    eventually("the lead there is told", || {
+        !delivered_states(&pc, &root, ANSWERED).is_empty()
+    });
+    let (id, _) = delivered_states(&pc, &root, ANSWERED).remove(0);
+    // Taken with the wake of the session's next turn (it is told of the answer), never alone.
+    eventually("the next wake takes it", || {
+        delivered_states(&pc, &root, ANSWERED)[0].1 == "sent"
+    });
+    let prompts = Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(&root, "agent.prompted", 64)
+        .unwrap();
+    let with = prompts
+        .iter()
+        .find(|prompt| {
+            prompt.data["deliveries"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|i| i == id.as_str()))
+        })
+        .unwrap_or_else(|| panic!("no prompt took {id}"));
+    let ids = with.data["deliveries"].as_array().unwrap();
+    assert!(ids.len() > 1, "played alone: {ids:?}");
+}
+
+#[test]
+fn two_sessions_led_from_another_machine_that_join_one_ask_each_tell_their_lead_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [
+                vault_ask("staging-login"), {"say": "Waiting for the vault entry."}]},
+            {"when": "Finish the import.", "times": 1, "do": [
+                vault_ask("staging-login"), {"say": "Waiting for it too."}]}
+        ]),
+    );
+    let (export, first, _, _one) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    eventually("the first ask", || vault_asks(&server).len() == 1);
+    let (import, second, _, _two) = led_on_server(&pc, &server, "Finish the import.", "auto");
+    eventually("the second joined it", || {
+        vault_asks(&server)[0]["joined"]
+            .as_array()
+            .is_some_and(|joined| !joined.is_empty())
+    });
+    let number = vault_asks(&server)[0]["ask"].as_u64().unwrap();
+
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+
+    for (root, session) in [(&first, &export), (&second, &import)] {
+        eventually("each lead there is told", || {
+            !delivered_there(&pc, root, ANSWERED).is_empty()
+        });
+        a_while();
+        let told = delivered_there(&pc, root, ANSWERED);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(session.as_str()), "{}", told[0]);
+        assert!(
+            told[0].contains(&format!("request #{number}")),
+            "{}",
+            told[0]
+        );
+    }
+}
+
+#[test]
+fn the_answers_while_the_lead_s_machine_is_off_wait_there_as_one_message() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            vault_ask("staging-login"), vault_ask("billing-login"), vault_ask("mail-login"),
+            {"say": "Waiting for the vault entries."}]}]),
+    );
+    let (_, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    prompted(&pc, "a vault entry asked: mail-login");
+    let numbers: Vec<u64> = vault_asks(&server)
+        .iter()
+        .map(|ask| ask["ask"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 3, "{numbers:?}");
+    off(&pc);
+    eventually("pc offline", || server.seen("pc")["state"] != "online");
+
+    for number in &numbers {
+        server
+            .user
+            .call("vault.ask_dismiss", json!({"ask": number}))
+            .unwrap();
+    }
+
+    let waiting = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .outgoing(None)
+            .unwrap()
+            .into_iter()
+            .filter(|kept| kept.id.starts_with(ANSWERED))
+            .count()
+    };
+    a_while();
+    assert_eq!(waiting(), 1, "one message keeps every answer");
+    on(&pc);
+    eventually("the lead there is told", || {
+        !delivered_there(&pc, &root, ANSWERED).is_empty()
+    });
+    a_while();
+    let told = delivered_there(&pc, &root, ANSWERED);
+    assert_eq!(told.len(), 1, "{told:?}");
+    for number in &numbers {
+        assert!(
+            told[0].contains(&format!("request #{number},")),
+            "{number}: {}",
+            told[0]
+        );
+    }
+}
+
+#[test]
+fn an_answer_waiting_for_the_lead_s_machine_is_not_lost_when_what_waits_there_is_full() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            vault_ask("staging-login"), vault_ask("billing-login"),
+            {"say": "Waiting for the vault entries."}]}]),
+    );
+    let (_, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    prompted(&pc, "a vault entry asked: billing-login");
+    let numbers: Vec<u64> = vault_asks(&server)
+        .iter()
+        .map(|ask| ask["ask"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 2, "{numbers:?}");
+    off(&pc);
+    eventually("pc offline", || server.seen("pc")["state"] != "online");
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": numbers[0]}))
+        .unwrap();
+    a_while();
+
+    // As many messages wait for the pc as may: the next answer replaces the one waiting.
+    let full = server.user.path("kept-full");
+    std::fs::write(&full, "").unwrap();
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": numbers[1]}))
+        .unwrap();
+    eventually("the full outbox played", || !full.exists());
+    on(&pc);
+
+    eventually("the lead there is told", || {
+        !delivered_there(&pc, &root, ANSWERED).is_empty()
+    });
+    a_while();
+    let told = delivered_there(&pc, &root, ANSWERED);
+    assert_eq!(told.len(), 1, "{told:?}");
+    for number in &numbers {
+        assert!(
+            told[0].contains(&format!("request #{number},")),
+            "{number}: {}",
+            told[0]
+        );
+    }
+}
+
+#[test]
+fn two_answers_told_at_once_while_the_lead_s_machine_is_off_are_each_told_once() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            vault_ask("staging-login"), vault_ask("billing-login"), vault_ask("mail-login"),
+            vault_ask("backup-login"), vault_ask("chat-login"),
+            {"say": "Waiting for the vault entries."}]}]),
+    );
+    let (_, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    prompted(&pc, "a vault entry asked: chat-login");
+    let numbers: Vec<u64> = vault_asks(&server)
+        .iter()
+        .map(|ask| ask["ask"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 5, "{numbers:?}");
+    off(&pc);
+    eventually("pc offline", || server.seen("pc")["state"] != "online");
+
+    // One message waits already, which each of the answers told now would absorb.
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": numbers[0]}))
+        .unwrap();
+    a_while();
+    let barrier = std::sync::Barrier::new(numbers.len() - 1);
+    std::thread::scope(|scope| {
+        for number in &numbers[1..] {
+            let (server, barrier) = (&server, &barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                server
+                    .user
+                    .call("vault.ask_dismiss", json!({"ask": number}))
+                    .unwrap();
+            });
+        }
+    });
+    on(&pc);
+    eventually("the lead there is told", || {
+        !delivered_there(&pc, &root, ANSWERED).is_empty()
+    });
+    a_while();
+    let told = delivered_there(&pc, &root, ANSWERED).join("\n");
+    for number in &numbers {
+        assert_eq!(
+            told.matches(&format!("request #{number},")).count(),
+            1,
+            "{number}: {told}"
+        );
+    }
+}
+
+#[test]
+fn a_child_s_request_of_a_session_led_from_another_machine_is_said_and_answered_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    with_vault(&server);
+    // The project there sees an entry: the child has the tool `vault`.
+    server
+        .user
+        .call(
+            "vault.set",
+            json!({"name": "deploy-key", "secret": "d3ploy-fake-value", "project": "app"}),
+        )
+        .unwrap();
+    script(
+        &server,
+        json!([
+            {"when": "Ask the vault.", "times": 1, "do": [
+                vault_ask("staging-login"), {"say": "Waiting for the user."}]},
+            {"when": "Finish the export.", "times": 1, "do": [
+                {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                    "title": "Reader", "brief": "Ask the vault."}}},
+                {"say": "Started a reader."}]},
+            {"when": "Go on.", "do": [{"say": "Going on."}]}
+        ]),
+    );
+    let (session, root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    eventually("the child's ask", || vault_asks(&server).len() == 1);
+    let ask = vault_asks(&server).remove(0);
+    let (number, child) = (
+        ask["ask"].as_u64().unwrap(),
+        ask["agent"].as_str().unwrap().to_owned(),
+    );
+    assert_ne!(child, session);
+    eventually("the session at rest", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    server
+        .user
+        .call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+
+    // The prompts are read as JSON: the child is found by its id, its title's quotes escaped.
+    prompted(
+        &pc,
+        &format!("(agent {child}): a vault entry asked: staging-login"),
+    );
+    server
+        .user
+        .call("vault.ask_dismiss", json!({"ask": number}))
+        .unwrap();
+    eventually("the lead there is told", || {
+        !delivered_there(&pc, &root, ANSWERED).is_empty()
+    });
+    let told = delivered_there(&pc, &root, ANSWERED).remove(0);
+    for word in [
+        &format!("vault request #{number} of its child \"Reader\""),
+        "dismissed it",
+    ] {
+        assert!(told.contains(word), "{word}: {told}");
+    }
 }

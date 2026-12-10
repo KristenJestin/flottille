@@ -297,3 +297,118 @@ fn a_cancelled_turn_records_what_it_used() {
     assert_eq!(rows[0].stop_reason, "cancelled");
     assert_eq!(rows[0].used, claude_default());
 }
+
+/// The `tuning` of each turn recorded, in order, as the store keeps it.
+fn tunings(user: &User) -> Vec<String> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .prepare("SELECT tuning FROM turn_usage ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn switch(user: &User, settings: Value) {
+    user.call("tool_results.set", settings).unwrap();
+}
+
+#[test]
+fn a_turn_records_the_tuning_that_was_on() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    // The optimisations on during the turn, a sorted list of names: the filters and the outline
+    // are on until the user turns them off.
+    assert_eq!(tunings(&user), ["filters,outline"]);
+}
+
+#[test]
+fn a_turn_with_filters_on_records_them_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": true, "outline": false}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"filters": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["filters", ""]);
+}
+
+#[test]
+fn a_turn_with_outline_on_records_it_in_tuning() {
+    let user = User::with_fake_agent();
+    project(&user);
+    switch(&user, json!({"filters": false, "outline": true}));
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"outline": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["outline", ""]);
+}
+
+#[test]
+fn a_turn_with_unchanged_on_records_it_in_tuning() {
+    // Only the Claude bridge can be told a file is unchanged (`docs/tools.md`): its turns record
+    // the switch, another provider's do not.
+    let user = User::with_fake_claude();
+    project(&user);
+    switch(
+        &user,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    let id = run(&user, "hello");
+
+    switch(&user, json!({"unchanged": false}));
+    send(&user, &id, "again");
+
+    assert_eq!(tunings(&user), ["unchanged", ""]);
+
+    let other = User::with_fake_codex();
+    other.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    project(&other);
+    switch(
+        &other,
+        json!({"filters": false, "outline": false, "unchanged": true}),
+    );
+    run(&other, "hello");
+    assert_eq!(tunings(&other), [""]);
+}
+
+#[test]
+fn a_turn_keeps_the_effort_its_agent_ran_with() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"models": ["fake-small"], "efforts": ["low", "high"]}));
+    project(&user);
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "hello", "effort": "high"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    turn_ended(&user, &id, answer["after"].as_u64().unwrap());
+
+    let rows = rows(&user);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].effort.as_deref(), Some("high"), "{rows:?}");
+    // The user's own session: its purpose.
+    assert_eq!(rows[0].purpose.as_deref(), Some("session"), "{rows:?}");
+    assert_eq!(rows[0].review, None, "{rows:?}");
+}
+
+#[test]
+fn a_turn_of_an_agent_with_no_effort_keeps_none() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    run(&user, "hello");
+
+    let rows = rows(&user);
+    assert_eq!(rows[0].effort.as_deref(), Some(""), "{rows:?}");
+}

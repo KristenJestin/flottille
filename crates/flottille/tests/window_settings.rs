@@ -1,5 +1,5 @@
 //! The redesigned Settings (#702, `docs/design.md` §10, `docs/reference/gpui.md` rules 13 to 15):
-//! seven tabs by subject (Machines the fifth, #1144, Notifications the seventh, #1003), the Features tab a list of rows that open their page, and each link to a
+//! eight tabs by subject (Notifications the fourth, #1003, Machines the sixth, #1144), the Features tab a list of rows that open their page, and each link to a
 //! former tab opening the new place. On GPUI's test platform in front of a real daemon in
 //! temporary folders, its providers the fake ones. No window opens on a screen.
 
@@ -22,14 +22,15 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 /// The tabs, in order.
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "agents",
     "approvals",
     "features",
+    "notifications",
     "vault",
     "machines",
+    "usage",
     "general",
-    "notifications",
 ];
 
 /// The tabs of the window before the redesign: none is left.
@@ -158,7 +159,7 @@ fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) {
 }
 
 #[gpui_kit::test]
-fn settings_has_seven_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
+fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
@@ -449,6 +450,8 @@ fn the_compaction_s_rare_settings_are_under_more_settings(cx: &mut TestAppContex
     until(&shell, cx, "the features are listed", |cx| {
         present(cx, "features-compaction")
     });
+    // The rows replace the skeleton with a fade: they are present before they are all shown.
+    settle(cx);
     click(cx, "features-compaction");
     until(&shell, cx, "the compaction is read", |cx| {
         page.read_with(cx, |p, _| p.compaction().is_some())
@@ -991,7 +994,7 @@ fn type_area(
 }
 
 #[gpui_kit::test]
-fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
+fn about_you_is_edited_in_a_dialog(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
@@ -1002,7 +1005,7 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    // Three labelled fields, nothing saved, so nothing to save and nothing to reset.
+    // The page says the three values, labelled, and holds the buttons: nothing is typed on it.
     assert!(visible(cx, "about-title"));
     for (field, said) in [
         ("about-name-label", "Name"),
@@ -1011,10 +1014,25 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     ] {
         assert_eq!(label(cx, field).as_deref(), Some(said), "{field}");
     }
-    assert!(!present(cx, "about-save"), "no Save at rest");
+    for key in ["name", "pronouns", "notes"] {
+        assert_eq!(
+            label(cx, &format!("about-{key}-value")).as_deref(),
+            Some("Not set"),
+            "{key}"
+        );
+    }
+    assert!(visible(cx, "about-edit"), "Edit opens the dialog");
+    assert!(!present(cx, "about-save"), "no Save on the page");
+    assert!(!present(cx, "about-dialog-title"), "no dialog at rest");
     assert!(editor.read_with(cx, |e, _| !e.is_set()));
 
-    // Typed, saved: Save unfolds, the daemon keeps it, a toast says so.
+    // Edit opens the dialog with the three fields; typed and saved, it closes and a toast says so.
+    click(cx, "about-edit");
+    assert!(visible(cx, "about-dialog-title"), "the dialog opens");
+    assert!(
+        visible(cx, "about-name-field-box"),
+        "its fields are in the dialog"
+    );
     let (name, pronouns, notes) = editor.read_with(cx, |e, _| {
         (
             e.name_field().cloned().unwrap(),
@@ -1026,13 +1044,12 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     type_line(&pronouns, "he/him", cx);
     type_area(&notes, "Backend developer, new to Rust.", cx);
     assert!(editor.read_with(cx, |e, cx| e.is_edited(cx)));
-    assert!(visible(cx, "about-save"), "Save unfolds beside the change");
     click(cx, "about-save");
     until(&shell, cx, "what was typed is saved", |cx| {
         editor.read_with(cx, |e, _| e.is_set())
     });
     settle(cx);
-    assert!(!present(cx, "about-save"), "no Save once saved");
+    assert!(!present(cx, "about-dialog-title"), "the dialog closed");
     let said = shell.read_with(cx, |s, cx| {
         s.toasts()
             .read(cx)
@@ -1044,6 +1061,8 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
         said,
         Some(Some("Agents started from now on read it.".to_owned()))
     );
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Sam"));
+    assert_eq!(label(cx, "about-pronouns-value").as_deref(), Some("he/him"));
 
     // The value read back: from the daemon, and from the file in the configuration folder.
     let shown = user.call("about.show", json!({})).unwrap();
@@ -1052,31 +1071,69 @@ fn about_you_is_edited_in_settings(cx: &mut TestAppContext) {
     assert_eq!(shown["notes"], "Backend developer, new to Rust.");
     let file = std::fs::read_to_string(user.path("config/flottille/about.toml")).unwrap();
     assert!(file.contains("Sam") && file.contains("he/him"), "{file}");
-    assert_eq!(
-        editor.read_with(cx, |e, cx| e.typed(cx)),
-        Some((
-            "Sam".to_owned(),
-            "he/him".to_owned(),
-            "Backend developer, new to Rust.".to_owned()
-        ))
-    );
 
-    // Changed from another client, the fields follow.
+    // Changed from another client, the page follows, and the dialog opens on it.
     user.call("about.set", json!({"name": "Samira"})).unwrap();
     until(&shell, cx, "the change of another client is shown", |cx| {
-        editor.read_with(cx, |e, cx| {
-            e.typed(cx).is_some_and(|(name, _, _)| name == "Samira")
-        })
+        label(cx, "about-name-value").as_deref() == Some("Samira")
     });
+    click(cx, "about-edit");
+    assert_eq!(
+        editor
+            .read_with(cx, |e, cx| e.typed(cx))
+            .map(|(name, _, _)| name),
+        Some("Samira".to_owned())
+    );
+    // Cancel closes it and keeps nothing typed.
+    type_line(&name, "Someone else", cx);
+    click(cx, "about-dialog-cancel");
+    settle(cx);
+    assert!(!present(cx, "about-dialog-title"), "Cancel closes it");
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Samira"));
 
-    // Reset forgets all three.
+    // Reset, on the page, forgets all three.
     click(cx, "about-reset");
     until(&shell, cx, "the fields are reset", |cx| {
         editor.read_with(cx, |e, _| !e.is_set())
     });
-    assert_eq!(
-        editor.read_with(cx, |e, cx| e.typed(cx)),
-        Some((String::new(), String::new(), String::new()))
-    );
+    settle(cx);
+    assert_eq!(label(cx, "about-name-value").as_deref(), Some("Not set"));
     assert!(!user.path("config/flottille/about.toml").exists());
+}
+
+#[gpui_kit::test]
+fn a_provider_whose_models_asked_for_a_sign_in_says_it_on_its_row(cx: &mut TestAppContext) {
+    // Its login file is there, and its account is gone: the row would say "signed in".
+    let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    user.codex_script(json!({"account": serde_json::Value::Null}));
+    std::fs::create_dir_all(user.path("home/.codex")).unwrap();
+    std::fs::write(user.path("home/.codex/auth.json"), "{}").unwrap();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+
+    until(&shell, cx, "the sign-in line is said", |cx| {
+        label(cx, "provider-warning-codex")
+            .is_some_and(|said| said.contains("sign in again (run codex login)"))
+    });
+}
+
+#[gpui_kit::test]
+fn settings_still_say_the_version_drift_of_a_provider(cx: &mut TestAppContext) {
+    let user = User::with_fake_codex();
+    user.write_providers(
+        "[claude]\nenabled = false\n[codex]\nenabled = true\nallow_unqualified_version = true\n",
+    );
+    user.codex_of_version("0.163.0");
+    std::fs::create_dir_all(user.path("home/.codex")).unwrap();
+    std::fs::write(user.path("home/.codex/auth.json"), "{}").unwrap();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+
+    until(&shell, cx, "the version drift is said", |cx| {
+        label(cx, "provider-warning-codex")
+            .is_some_and(|said| said.contains("0.163.0") && said.contains("was checked against"))
+    });
 }

@@ -45,9 +45,11 @@ pub struct Setting {
     pub choices: Vec<Pick>,
     /// A project may set its own value.
     pub per_project: bool,
-    /// Its global value: its default when not `set`.
+    /// Its global value: this machine's own when `set`, all machines' when `from_all`, else its
+    /// default.
     pub value: Value,
     pub set: bool,
+    pub from_all: bool,
     /// For a `model` slot, what it gives left unset, as the daemon says it.
     pub default: Option<SlotDefault>,
 }
@@ -69,6 +71,12 @@ pub struct SlotDefault {
 }
 
 impl Setting {
+    /// The value its control in Settings shows as chosen: this machine's or all machines';
+    /// none on its default.
+    pub fn chosen(&self) -> Option<Value> {
+        (self.set || self.from_all).then(|| self.value.clone())
+    }
+
     /// The first option of a model slot, as it says it: the rule, and what it gives today for
     /// each provider, in the words of the providers' own names for their models.
     pub fn default_said(&self, providers: &crate::providers::Providers) -> (String, String) {
@@ -189,6 +197,7 @@ impl Listed {
                     per_project: setting["per_project"] == true,
                     value: setting["value"].clone(),
                     set: setting["set"] == true,
+                    from_all: setting["source"] == "all",
                     default: setting["default"]["rule"].as_str().map(|rule| SlotDefault {
                         rule: rule.to_owned(),
                         gives: setting["default"]["gives"]
@@ -261,6 +270,8 @@ pub enum Then {
     Findings(crate::findings::Then),
     /// The health check's own: the shell gives the answer to Check Flottille in Settings.
     Check(crate::check::Then),
+    /// Usage's own: the shell gives the answer to the Usage tab of Settings.
+    Usage(crate::usage::Then),
     /// The tunnels' own: the shell gives the answer to the Tunnels section of the services page.
     Tunnels(crate::tunnels::Then),
     /// The Routines tab of a project: the shell gives the answer to the open page's tab.
@@ -627,6 +638,7 @@ impl Registry {
             | Then::ConnectionRequest(_)
             | Then::Findings(_)
             | Then::Check(_)
+            | Then::Usage(_)
             | Then::Tunnels(_)
             | Then::Routines(_) => {}
         }
@@ -1008,7 +1020,7 @@ fn fields<'a>(
         let lines = models.iter().filter_map(|setting| {
             let global = setting.value.clone();
             let own = match side {
-                None => setting.set.then(|| global.clone()),
+                None => setting.chosen(),
                 Some(side) => side.settings.get(&setting.key).cloned(),
             };
             control(
@@ -1048,7 +1060,7 @@ fn fields<'a>(
                 .filter_map(|(at, setting)| {
                     let global = setting.value.clone();
                     let (own, default) = match side {
-                        None => (setting.set.then(|| global.clone()), global),
+                        None => (setting.chosen(), global),
                         Some(side) => (side.settings.get(&setting.key).cloned(), global),
                     };
                     let id = format!("{prefix}-setting-{}", setting.key);

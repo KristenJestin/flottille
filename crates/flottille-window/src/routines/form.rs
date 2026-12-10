@@ -6,8 +6,8 @@
 //! another is.
 
 use gpui_design_system::{
-    Button, Chosen, Field, Modal, ModelChoice, RadioChoices, Select, SelectOption, Switch,
-    changing, follow_theme, palette, presence, space,
+    Button, Chosen, Field, ModelChoice, RadioChoices, Select, SelectOption, Switch, changing,
+    follow_theme, palette, presence, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -843,33 +843,30 @@ impl Render for RoutineForm {
         let ready = self.ready(cx);
         let saving = self.saving;
         let editing = self.editing.is_some();
-        Modal::new(
-            "routine-form",
-            if editing {
-                "Edit routine"
-            } else {
-                "New routine"
-            },
-        )
-        .sentence("A prompt that starts a session by itself, and where its result goes.")
-        .wide()
-        .open(self.open)
-        .on_close(move |_, cx| {
-            this.update(cx, |this, cx| this.close(cx)).ok();
-        })
-        .child(body)
-        .action(
-            Button::primary(
-                "routine-save",
-                match (saving, editing) {
-                    (true, _) => "Saving…",
-                    (false, true) => "Save",
-                    (false, false) => "Create",
-                },
+        let title = if editing {
+            "Edit routine"
+        } else {
+            "New routine"
+        };
+        crate::dialogs::modal("routine-form", title, self.open, cx)
+            .sentence("A prompt that starts a session by itself, and where its result goes.")
+            .wide()
+            .on_close(move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .child(body)
+            .action(
+                Button::primary(
+                    "routine-save",
+                    match (saving, editing) {
+                        (true, _) => "Saving…",
+                        (false, true) => "Save",
+                        (false, false) => "Create",
+                    },
+                )
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
-            .disabled(!ready)
-            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-        )
-        .into_any_element()
+            .into_any_element()
     }
 }

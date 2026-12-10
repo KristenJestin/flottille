@@ -6,7 +6,7 @@
 mod automatic;
 mod command;
 mod connections;
-mod guidance;
+pub(crate) mod guidance;
 mod review;
 mod specs;
 
@@ -21,6 +21,7 @@ use flottille_core::approval;
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
 use flottille_core::store::Store;
+use flottille_core::usage::Purpose;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -34,10 +35,20 @@ use crate::providers::{self, Provider};
 pub use automatic::pull_sentence;
 pub use command::run;
 
+/// Whether a review is starting or running (`review::in_progress`).
+pub(crate) fn a_review_goes_on(daemon: &Daemon) -> bool {
+    review::in_progress(daemon)
+}
+
 /// The events a pull request a session opens (`forge create`) subscribes it to, as Settings and
 /// the project set them (`docs/extensions.md`, "Automatic subscriptions"): none while that is off.
 pub fn subscribed_on_create(daemon: &Daemon, project: &str) -> Vec<String> {
     automatic::events(daemon, project, automatic::CREATED_PULL)
+}
+
+/// How many browsers are open for the session of the root `root` (#1691).
+pub fn browsers_of(daemon: &Daemon, root: &str) -> usize {
+    daemon.extensions.connections.views.count_of(root)
 }
 
 /// The agents' `connections` family (`docs/tools.md`, "Connections"): whether a call writes a
@@ -116,12 +127,6 @@ pub async fn family_call(
     place: &crate::place::Place,
 ) -> Outcome {
     connections::requests::tool(daemon, args, approved, place).await
-}
-
-/// Whether `kind` is the name an extension tells a lead of another machine under (a review's
-/// result), as it tells one here: the only one ever sent across.
-pub(crate) fn tells_across(kind: &str) -> bool {
-    kind == review::EXTENSION.name
 }
 
 /// Every extension, in the order of their settings' tabs.
@@ -232,7 +237,9 @@ pub struct Dynamic {
     pub definition: fn(&str) -> Option<&'static Definition>,
     /// The gate's verdict on a call of one of its tools.
     pub classify: fn(&Daemon, &Grant, &str, &Value) -> Verdict,
-    pub call: fn(&Arc<Daemon>, &Grant, &str, Value) -> Called,
+    /// Its call, with the pin of the ask that let it through (the request the user allowed, or
+    /// the ask Full passed: `gate::Ask::pin`), none when the gate let it through at once.
+    pub call: fn(&Arc<Daemon>, &Grant, &str, Value, &[String]) -> Called,
     /// What the judge reads of a call besides its arguments, in a block of its own, or nothing.
     pub described: fn(&Daemon, &str, &Value) -> Option<String>,
 }
@@ -440,7 +447,7 @@ pub fn migrate(store: &mut Store) -> flottille_core::Result<()> {
     Ok(())
 }
 
-fn file(paths: &Paths) -> std::path::PathBuf {
+pub(crate) fn file(paths: &Paths) -> std::path::PathBuf {
     paths.config.join("extensions.toml")
 }
 
@@ -501,7 +508,8 @@ fn checked(kind: Kind, value: &Value) -> Result<Value, String> {
                 )
             };
             let slot = value.as_object().ok_or_else(refuse)?;
-            if !slot["provider"].is_string()
+            // `get`: a map indexed at a key it lacks panics.
+            if !slot.get("provider").is_some_and(Value::is_string)
                 || slot.iter().any(|(key, value)| {
                     !["provider", "model", "effort"].contains(&key.as_str()) || !value.is_string()
                 })
@@ -764,22 +772,10 @@ pub fn secrets_in(value: &str) -> Vec<String> {
     connections::secrets_in(value)
 }
 
-/// `flottille vault provide <socket>`: the credential provider a connection's adapter names to
-/// its server (agent-browser's plugin protocol), which asks the daemon's login that runs.
-pub fn vault_provide(socket: &std::path::Path) -> std::process::ExitCode {
-    connections::provide(socket)
-}
-
-/// `flottille browser-network`: holds the network namespace of a connection's browser
-/// (`connections::network`).
-pub fn browser_network() -> ! {
-    connections::network::hold()
-}
-
-/// Whether a connection's browser can run in a network of its own here, and why not
-/// (`flottille doctor`).
-pub fn browser_network_available() -> Result<(), String> {
-    connections::network::available()
+/// Why a connection's browser does not run on this machine, where a run would reach the socket
+/// that drives it (`flottille doctor`).
+pub fn browser_out_of_reach() -> Result<(), String> {
+    connections::browser_out_of_reach()
 }
 
 /// The sign-in of the connection `name` waiting for the browser on this machine, if one does: what
@@ -982,6 +978,31 @@ pub fn launched(daemon: &Daemon, agent: &str) -> Option<(&'static Extension, &'s
         .find_map(|extension| Some((*extension, (extension.launched)(daemon, agent)?)))
 }
 
+/// What an extension launched the agent, or one of its parents, for, as the usage counts it
+/// (`docs/usage.md`, "What a turn was for"): a review, with its pilot, which one review's agents
+/// share; a spec, for a session Specs started to write a spec and its agents (developing one is
+/// the task's work: `None`). `None` for any other agent. The walk stops at a parent on another
+/// machine.
+pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String>)> {
+    let mut id = agent.id.clone();
+    let mut parent = agent.parent_here().map(str::to_owned);
+    for _ in 0..=crate::agents::DEPTH_LIMIT + 8 {
+        if review::kind_of(daemon, &id) == Some("pilot") {
+            return Some((Purpose::Review, Some(id)));
+        }
+        if specs::writes_a_spec(daemon, &id) {
+            return Some((Purpose::Spec, None));
+        }
+        id = parent?;
+        parent = daemon
+            .read(|store| store.agent(&id))
+            .ok()
+            .flatten()
+            .and_then(|agent| agent.parent_here().map(str::to_owned));
+    }
+    None
+}
+
 /// Whether `child` is an agent an extension launched under `parent`, which no extension launched:
 /// the parent's `agent_*` tools do not reach it, and it is told nothing of it as of its children
 /// (`docs/extensions.md`, "Open questions", 1).
@@ -1065,6 +1086,17 @@ pub fn definition(name: &str) -> Option<&'static Definition> {
         .or_else(|| (dynamic_of(name)?.definition)(name))
 }
 
+/// Every definition an extension gives, for the test that holds each to a client's rules: those
+/// declared, and one of a connection's tools, which are named at run time and share one schema.
+#[cfg(test)]
+pub fn definitions() -> Vec<&'static Definition> {
+    ALL.iter()
+        .flat_map(|extension| extension.tools)
+        .map(|tool| &tool.definition)
+        .chain([connections::sample()])
+        .collect()
+}
+
 /// Whether the tool is one an extension gives.
 pub fn gives(name: &str) -> bool {
     tool(name).is_some() || dynamic_of(name).is_some()
@@ -1083,7 +1115,7 @@ pub fn classify(daemon: &Daemon, grant: &Grant, name: &str, args: &Value) -> Opt
         .read(|store| store.agent(&grant.agent))
         .ok()
         .flatten()
-        .is_some_and(|agent| agent.parent.is_none() && agent.depth == 0);
+        .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0);
     let launched = launched(daemon, &grant.agent).map(|(by, kind)| (by.name, kind));
     Some(verdict(tool, owner.name, root, launched, args, || {
         (tool.gate)(daemon, grant, args)
@@ -1129,14 +1161,21 @@ fn verdict(
         base: 0,
         class: crate::gate::Class::Judge,
         kind: approval::Kind::Call,
+        pin: None,
     })
 }
 
 /// Performs a call of a tool an extension gives, once the gate let it through.
-pub async fn perform(daemon: &Arc<Daemon>, grant: &Grant, name: &str, args: Value) -> Outcome {
+pub async fn perform(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    name: &str,
+    args: Value,
+    pinned: &[String],
+) -> Outcome {
     match (tool(name), dynamic_of(name)) {
         (Some(tool), _) => (tool.call)(daemon, grant, args).await,
-        (None, Some(dynamic)) => (dynamic.call)(daemon, grant, name, args).await,
+        (None, Some(dynamic)) => (dynamic.call)(daemon, grant, name, args, pinned).await,
         (None, None) => Outcome::Failed(format!("{name} is not served")),
     }
 }
@@ -1165,7 +1204,6 @@ pub fn start_session(
             preparing: workspace.is_some(),
             role,
             parent: None,
-            remote_parent_depth: None,
             title: Some(title.to_owned()),
             brief: message.to_owned(),
             provider: None,
@@ -1269,8 +1307,143 @@ pub fn on(daemon: &Daemon, extension: &Extension) -> Result<(), Failure> {
     )))
 }
 
+pub use connections::{
+    SHARED as SHARED_CONNECTIONS, drop_own as drop_own_connection,
+    overrides as overridden_connections, shared_changed as shared_connections_changed,
+    shared_check as shared_connections, shared_names as shared_connection_names,
+};
+
+/// The extension whose models all machines may share, as `<name>.<key>` (`crate::all_settings`).
+const SHARED_MODELS: &str = "review";
+
+/// All machines' value of a model, as its value says it: a slot, `{"provider", "model",
+/// "effort"}` in JSON, of a provider Flottille knows.
+pub fn shared_model(value: &str) -> Result<Value, String> {
+    let slot: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
+    // The check of a slot reads neither the rule nor what it gives.
+    let kind = Kind::Model {
+        rule: "",
+        gives: |_, _| None,
+    };
+    let slot = checked(kind, &slot)?;
+    match slot["provider"].as_str().and_then(providers::get) {
+        Some(_) => Ok(slot),
+        None => Err(format!("unknown provider {}", slot["provider"])),
+    }
+}
+
+/// All machines' value of the setting `key` of the extension `name` (`specs.language`,
+/// `review.passes`…) as its value says it: the JSON text of what `extension.set` takes.
+pub fn shared_value(name: &str, key: &str, value: &str) -> Result<Value, String> {
+    let extension = find(name)?;
+    let setting = extension
+        .settings
+        .iter()
+        .find(|setting| setting.key == key)
+        .ok_or_else(|| format!("{name}.{key}: unknown key"))?;
+    let value: Value = serde_json::from_str(value)
+        .map_err(|_| "the JSON text of its value, such as [\"merged\"]".to_owned())?;
+    checked(setting.kind, &value)
+}
+
+/// The default of the setting `key` of the extension `name`, as its value says it.
+pub fn default_value(name: &str, key: &str) -> Option<String> {
+    let setting = find(name)
+        .ok()?
+        .settings
+        .iter()
+        .find(|setting| setting.key == key)?;
+    Some(default_of(setting.kind).to_string())
+}
+
+/// All machines' value of the setting, if the setting is one they share and they have one.
+fn shared_setting(paths: &Paths, extension: &Extension, key: &str) -> Option<Value> {
+    let name = format!("{}.{key}", extension.name);
+    if !crate::all_settings::NAMES.contains(&name.as_str()) {
+        return None;
+    }
+    let value = flottille_core::all_machines::value(paths, &name)?;
+    match extension.name == SHARED_MODELS && key.ends_with("_model") {
+        true => shared_model(&value).ok(),
+        false => shared_value(extension.name, key, &value).ok(),
+    }
+}
+
+/// Whether `extensions.toml` holds the setting: this machine's own.
+pub fn own_setting(paths: &Paths, extension: &str, key: &str) -> bool {
+    global(paths).is_ok_and(|global| {
+        global
+            .get(extension)
+            .is_some_and(|values| values.settings.contains_key(key))
+    })
+}
+
+/// Drops this machine's own value of a setting: all machines' applies again.
+pub(crate) fn forget_setting(daemon: &Daemon, extension: &str, key: &str) -> Result<(), Failure> {
+    if !own_setting(&daemon.paths, extension, key) {
+        return Ok(());
+    }
+    set(
+        daemon,
+        Set {
+            name: extension.to_owned(),
+            project: None,
+            enabled: None,
+            settings: Map::from_iter([(key.to_owned(), Value::Null)]),
+        },
+    )
+    .map(drop)
+}
+
+/// Sets this machine's own value of an extension's setting `key`, as `extension.set` does:
+/// what a hub that does not keep it for all machines leaves to this machine.
+pub(crate) fn set_setting(
+    daemon: &Daemon,
+    extension: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), Failure> {
+    set(
+        daemon,
+        Set {
+            name: extension.to_owned(),
+            project: None,
+            enabled: None,
+            settings: Map::from_iter([(key.to_owned(), value)]),
+        },
+    )
+    .map(drop)
+}
+
+/// Writes this machine's own guidance of `extension` (of its check `part`), as `<name>.set`
+/// does.
+pub(crate) fn set_guidance(
+    daemon: &Daemon,
+    extension: &str,
+    part: Option<&str>,
+    text: &str,
+) -> Result<(), Failure> {
+    let extension = find(extension).map_err(|why| Failure::new("not-found", why))?;
+    let method = format!("{}.set", extension.methods.prefix);
+    guidance::call(
+        daemon,
+        extension,
+        &method,
+        json!({"part": part, "text": text}),
+    )
+    .map(drop)
+}
+
+/// Whether the project's value of a setting is all machines': neither the project nor this
+/// machine holds one.
+pub fn from_all(daemon: &Daemon, extension: &Extension, project: &Project, key: &str) -> bool {
+    !of_project(extension, project).is_ok_and(|own| own.settings.contains_key(key))
+        && !own_setting(&daemon.paths, extension.name, key)
+        && shared_setting(&daemon.paths, extension, key).is_some()
+}
+
 /// A setting's value for a project: the project's own, else the one of `extensions.toml`, else
-/// its default.
+/// all machines' (`shared_setting`), else its default.
 pub fn value(
     daemon: &Daemon,
     extension: &Extension,
@@ -1290,6 +1463,7 @@ pub fn value(
         .get(key)
         .or_else(|| global.get(extension.name)?.settings.get(key))
         .cloned()
+        .or_else(|| shared_setting(&daemon.paths, extension, key))
         .unwrap_or_else(|| default_of(setting.kind)))
 }
 
@@ -1387,6 +1561,14 @@ fn list(daemon: &Daemon) -> Value {
                 .settings
                 .iter()
                 .map(|setting| {
+                    // Where it comes from, in the words of a guidance's `source`.
+                    let (value, source) = match own.settings.get(setting.key) {
+                        Some(value) => (Some(value.clone()), "global"),
+                        None => match shared_setting(&daemon.paths, extension, setting.key) {
+                            Some(value) => (Some(value), "all"),
+                            None => (None, "default"),
+                        },
+                    };
                     json!({
                         "default": default_says(daemon, &ready, setting.kind),
                         "key": setting.key,
@@ -1394,9 +1576,9 @@ fn list(daemon: &Daemon) -> Value {
                         "hint": setting.hint,
                         "kind": kind_word(setting.kind),
                         "per_project": setting.per_project,
-                        "value": own.settings.get(setting.key).cloned()
-                            .unwrap_or_else(|| default_of(setting.kind)),
-                        "set": own.settings.contains_key(setting.key),
+                        "set": source == "global",
+                        "source": source,
+                        "value": value.unwrap_or_else(|| default_of(setting.kind)),
                     })
                 })
                 .collect();

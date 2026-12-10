@@ -514,7 +514,7 @@ fn review_of_agent(daemon: &Daemon, agent: &str) -> Option<(Review, String, Opti
 }
 
 /// Which of Review's agents the agent is: `pilot` or `pass`.
-fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
+pub(super) fn kind_of(daemon: &Daemon, agent: &str) -> Option<&'static str> {
     let kind: Option<String> = read(daemon, |tables| {
         Ok(tables
             .query_row(
@@ -604,6 +604,19 @@ fn delivered(finding: &Finding) -> bool {
 /// What a pilot's report and a pass's brief hold at most, in characters, each: they ride whole in a
 /// delivery, as a child's report does.
 const TEXT_CHARS: usize = 20_000;
+
+/// Whether a review is starting or running, between its passes included: a restart would fail it
+/// (`fail_orphans`).
+pub(crate) fn in_progress(daemon: &Daemon) -> bool {
+    !STARTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+        || read(daemon, |tables| {
+            reviews_where(tables, "state = ?1", &"running")
+        })
+        .is_ok_and(|running| !running.is_empty())
+}
 
 // Starting a review.
 
@@ -1099,7 +1112,15 @@ fn slot(
 ) -> std::result::Result<providers::Asked, Failure> {
     if pass != "pilot" {
         let set = super::value(daemon, &EXTENSION, project, &format!("{pass}_model"))?;
-        if let Some(slot) = set.as_object() {
+        // All machines' model this machine lacks is ignored here: the rule picks.
+        let lacked = set.as_object().is_some_and(|slot| {
+            let text = |key: &str| slot.get(key).and_then(Value::as_str);
+            super::from_all(daemon, &EXTENSION, project, &format!("{pass}_model"))
+                && text("provider").is_some_and(|provider| {
+                    providers::lacks(daemon, provider, text("model")).is_some()
+                })
+        });
+        if let Some(slot) = set.as_object().filter(|_| !lacked) {
             let text = |key: &str| slot.get(key).and_then(Value::as_str).map(str::to_owned);
             return Ok(providers::Asked {
                 provider: text("provider"),

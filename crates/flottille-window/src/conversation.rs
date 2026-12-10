@@ -267,6 +267,82 @@ pub struct ConnectionReview {
     pub open: bool,
 }
 
+/// A picture an agent wrote in its message as `![alt](src)`, as the daemon said it
+/// (`agent.picture_shown`): the file the machine of the session serves with `agent.file`, or why
+/// it is not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPicture {
+    /// Its source, as the message wrote it.
+    pub src: String,
+    pub alt: String,
+    pub shown: Result<PictureFile, String>,
+}
+
+/// A picture of the place the daemon checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureFile {
+    /// What names it to the machine that serves it; `whence` is its path in the place.
+    pub link: ShownLink,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ShownPicture {
+    /// The picture an event says, once for each source the message wrote it with.
+    pub fn of(event: &Event) -> Vec<ShownPicture> {
+        let Some(picture) = Self::one(event) else {
+            return Vec::new();
+        };
+        let sources: Vec<String> = event.data["sources"]
+            .as_array()
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|src| src.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .filter(|sources: &Vec<String>| !sources.is_empty())
+            .unwrap_or_else(|| vec![picture.src.clone()]);
+        sources
+            .into_iter()
+            .map(|src| ShownPicture {
+                src,
+                ..picture.clone()
+            })
+            .collect()
+    }
+
+    fn one(event: &Event) -> Option<ShownPicture> {
+        let data = &event.data;
+        let text = |field: &str| data[field].as_str().map(str::to_owned);
+        let shown = match (text("target"), text("refused")) {
+            (Some(target), None) => {
+                let number = |field: &str| data[field].as_u64();
+                Ok(PictureFile {
+                    link: ShownLink {
+                        title: text("alt").filter(|alt| !alt.is_empty()),
+                        whence: text("shown")?,
+                        target,
+                        agent: text("agent")?,
+                        seq: event.seq,
+                    },
+                    size: number("size")?,
+                    width: u32::try_from(number("width")?).ok()?,
+                    height: u32::try_from(number("height")?).ok()?,
+                })
+            }
+            (_, Some(why)) => Err(why),
+            (None, None) => return None,
+        };
+        Some(ShownPicture {
+            src: text("src")?,
+            alt: text("alt").unwrap_or_default(),
+            shown,
+        })
+    }
+}
+
 /// A link an agent handed the user: one line of a card of links. `whence` is the address's host,
 /// or the file's path in the place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,8 +369,33 @@ pub enum Ending {
     Running,
     Exited(i32),
     Killed(i32),
-    Stopped,
+    Stopped(Stopper),
     Interrupted,
+}
+
+/// Who stopped a command, as the daemon says it (`stopped_by`): the line that shows it stopped
+/// says who, never only that it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopper {
+    /// A run stopped before the daemon kept who stopped it.
+    Unknown,
+    Agent,
+    User,
+    Session,
+    Workspace,
+}
+
+impl Stopper {
+    /// From the daemon's `stopped_by`.
+    pub fn of(by: Option<&str>) -> Stopper {
+        match by {
+            Some("agent") => Stopper::Agent,
+            Some("user") => Stopper::User,
+            Some("session") => Stopper::Session,
+            Some("workspace") => Stopper::Workspace,
+            _ => Stopper::Unknown,
+        }
+    }
 }
 
 impl Ending {
@@ -304,8 +405,12 @@ impl Ending {
             Ending::Running => "running".into(),
             Ending::Exited(code) => format!("exit {code}"),
             Ending::Killed(signal) => format!("signal {signal}"),
-            Ending::Stopped => "stopped".into(),
-            Ending::Interrupted => "interrupted".into(),
+            Ending::Stopped(Stopper::Unknown) => "stopped".into(),
+            Ending::Stopped(Stopper::Agent) => "stopped by the agent".into(),
+            Ending::Stopped(Stopper::User) => "stopped by you".into(),
+            Ending::Stopped(Stopper::Session) => "stopped when its session ended".into(),
+            Ending::Stopped(Stopper::Workspace) => "stopped when its workspace was removed".into(),
+            Ending::Interrupted => "interrupted when Flottille stopped".into(),
         }
     }
 }
@@ -434,6 +539,48 @@ pub const TIME_LOGGING_KIND: &str = "jira api";
 /// What that line says: the window first, the file second (`docs/tickets.md`, "Logging time").
 const TIME_LOGGING_TEXT: &str = "Not done: this project has no Jira API vault entry. \
     Choose one in its Settings, Tracker, or write worklog_token in its file.";
+
+/// The kind of the line that says a browser of the agent was shown, hidden or closed, and of what
+/// the agent is told of it.
+pub const BROWSER_KIND: &str = "browser";
+
+/// What that line says, from `connection.browser_shown`.
+pub fn browser_shown_text(data: &Value) -> String {
+    let name = data["name"].as_str().unwrap_or_default();
+    let who = match data["by"].as_str() {
+        Some("user") => "You",
+        _ => "The agent",
+    };
+    if data["failed"] == true {
+        return format!(
+            "The browser of {name} closed: switching it between shown and headless failed to \
+             start it again"
+        );
+    }
+    // Asked to show where no window can be: what it runs as, and why.
+    if data["asked"] == true && data["shown"] == false && data["closed"] != true {
+        let why = data["why"].as_str().unwrap_or("no display");
+        return format!("{who} asked to show the browser of {name}, but it runs headless: {why}");
+    }
+    match (
+        data["by"].as_str(),
+        data["shown"] == true,
+        data["closed"] == true,
+    ) {
+        (_, _, true) => format!(
+            "The window of the browser of {name} was closed: it is closed for the agent too, \
+             and the agent is told"
+        ),
+        (Some("user"), true, _) => {
+            format!("You showed the browser of {name} on the screen · the agent is told")
+        }
+        (Some("user"), false, _) => {
+            format!("You hid the browser of {name}: it runs headless · the agent is told")
+        }
+        (_, true, _) => format!("The agent showed the browser of {name} on the screen"),
+        (_, false, _) => format!("The agent hid the browser of {name}: it runs headless"),
+    }
+}
 
 /// The kind of the line that says the session runs on another model or effort than the one it
 /// was stored on: the agent no longer offers that one.
@@ -661,6 +808,82 @@ pub struct Conversation {
     /// The message the last row of text may still grow with: the id its pieces share, `Some(None)`
     /// when its source gives none. Nothing once a delivery came after it, hidden or not.
     open_text: Option<Option<String>>,
+    /// A message came and its turn has not ended.
+    writing: bool,
+    /// The rows an event names, found without walking the rows.
+    found: Found,
+    /// How many rows the fold looked at to find one, for the cost of a fold.
+    walked: Walked,
+    /// The pictures written in its messages, by their source as written, as the daemon said them
+    /// last (`agent.picture_shown`).
+    pictures: HashMap<String, ShownPicture>,
+}
+
+/// The rows an event may name, by what it names them with: each holds what a walk through the
+/// rows would find, so that the fold of an event costs the same however long the conversation.
+#[derive(Default)]
+struct Found {
+    /// The question cards, by the event that asked them.
+    questions: HashMap<u64, usize>,
+    /// The vault asks, by the event that asked them.
+    vault_asks: HashMap<u64, usize>,
+    /// The connection reviews, by their request.
+    reviews: HashMap<u64, usize>,
+    /// The lines of requests still to answer, by their number, the oldest first.
+    approvals: HashMap<u64, Vec<usize>>,
+    /// The command cards, by their run, the oldest first.
+    cards: HashMap<String, Vec<usize>>,
+    /// The questions to the pilot not asked of the user again, by their text, the oldest first.
+    asked: HashMap<String, Vec<usize>>,
+    /// The compactions that run, the oldest first.
+    compacting: Vec<usize>,
+}
+
+impl Found {
+    /// The block pushed at `at`.
+    fn add(&mut self, at: usize, block: &Block) {
+        match block {
+            Block::Question { seq, .. } => {
+                self.questions.entry(*seq).or_insert(at);
+            }
+            Block::VaultAsk(ask) => {
+                self.vault_asks.entry(ask.seq).or_insert(at);
+            }
+            Block::ConnectionReview(review) => {
+                self.reviews.entry(review.request).or_insert(at);
+            }
+            Block::Approval { number } => self.approvals.entry(*number).or_default().push(at),
+            Block::Command(card) => self.cards.entry(card.run.clone()).or_default().push(at),
+            Block::Asked { text, moved: false } => {
+                self.asked.entry(text.clone()).or_default().push(at)
+            }
+            Block::Compacting { until: None, .. } => self.compacting.push(at),
+            _ => {}
+        }
+    }
+
+    /// A row was put before all the others.
+    fn shift(&mut self) {
+        let one = |at: &mut usize| *at += 1;
+        self.questions.values_mut().for_each(one);
+        self.vault_asks.values_mut().for_each(one);
+        self.reviews.values_mut().for_each(one);
+        self.approvals.values_mut().flatten().for_each(one);
+        self.cards.values_mut().flatten().for_each(one);
+        self.asked.values_mut().flatten().for_each(one);
+        self.compacting.iter_mut().for_each(one);
+    }
+}
+
+/// A count of the rows a fold looked at, kept by the tests only.
+#[derive(Default)]
+struct Walked(#[cfg(test)] std::cell::Cell<usize>);
+
+impl Walked {
+    fn step(&self) {
+        #[cfg(test)]
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 impl Conversation {
@@ -696,6 +919,10 @@ impl Conversation {
             held_sends: HashMap::new(),
             ended_lines: HashSet::new(),
             open_text: None,
+            writing: false,
+            found: Found::default(),
+            walked: Walked::default(),
+            pictures: HashMap::new(),
         }
     }
 
@@ -708,6 +935,11 @@ impl Conversation {
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The pictures written in its messages that the daemon said, by their source.
+    pub fn pictures(&self) -> &HashMap<String, ShownPicture> {
+        &self.pictures
     }
 
     /// When the block at this index came, in milliseconds since the epoch.
@@ -742,6 +974,21 @@ impl Conversation {
 
     pub fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// A message came and its turn has not ended: what it showed may still be said.
+    pub fn writing(&self) -> bool {
+        self.writing
+    }
+
+    /// The row of the reply the agent is still writing: the last one, when it is text the next
+    /// piece may be added to.
+    pub fn arriving(&self) -> Option<usize> {
+        let last = self.blocks.len().checked_sub(1)?;
+        (self.writing
+            && self.open_text.is_some()
+            && matches!(self.blocks[last], Block::Text { .. }))
+        .then_some(last)
     }
 
     /// What the agent does now, from the last thing it did: a tool call that runs, text it
@@ -818,6 +1065,7 @@ impl Conversation {
         let shift = |at: &mut usize| *at += 1;
         self.calls.values_mut().for_each(shift);
         self.running = self.running.iter().map(|at| at + 1).collect();
+        self.found.shift();
     }
 
     /// Folds one event of the agent in. Events numbered at or before the last one applied are
@@ -842,6 +1090,12 @@ impl Conversation {
             )
         {
             self.turn.clear();
+        }
+        if matches!(
+            event.name.as_str(),
+            "agent.turn_ended" | "agent.died" | "agent.failed" | "agent.ended"
+        ) {
+            self.writing = false;
         }
         changes.extend(self.fold(event));
         if matches!(event.name.as_str(), "agent.tool_call" | "agent.tool_served") {
@@ -896,6 +1150,7 @@ impl Conversation {
                 let id = Some(data["message_id"].as_str().map(str::to_owned));
                 let same = self.open_text == id;
                 self.open_text = id;
+                self.writing = true;
                 match self.blocks.last_mut() {
                     Some(Block::Text { text: said }) if changes.is_empty() && same => {
                         let piece = text("text");
@@ -1095,6 +1350,21 @@ impl Conversation {
                     None => Vec::new(),
                 }
             }
+            "agent.picture_shown" => {
+                let mut changes = Vec::new();
+                for picture in ShownPicture::of(event) {
+                    // Its message is the last reply that names it: drawn again, with it.
+                    let at = self.blocks.iter().rposition(|block| {
+                        self.walked.step();
+                        matches!(block, Block::Text { text } if text.contains(&picture.src))
+                    });
+                    if let Some(at) = at.filter(|at| !changes.contains(&Change::Changed(*at))) {
+                        changes.push(Change::Changed(at));
+                    }
+                    self.pictures.insert(picture.src.clone(), picture);
+                }
+                changes
+            }
             "agent.link_shown" => {
                 let Some(shown) = crate::model::LinkShown::of(event) else {
                     return Vec::new();
@@ -1112,7 +1382,10 @@ impl Conversation {
                 let card = self
                     .blocks
                     .iter()
-                    .rposition(|block| !matches!(block, Block::Thought { .. }) && !is_hidden(block))
+                    .rposition(|block| {
+                        self.walked.step();
+                        !matches!(block, Block::Thought { .. }) && !is_hidden(block)
+                    })
                     .filter(|&at| matches!(self.blocks[at], Block::Links { .. }));
                 match card {
                     Some(at) => {
@@ -1149,8 +1422,13 @@ impl Conversation {
             // The answers the user gave from a question's card: the card shows them.
             "agent.answered" if data["asked"].is_u64() => {
                 let asked = data["asked"].as_u64();
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::Question { seq, .. } if Some(*seq) == asked),
+                let at = asked.and_then(|asked| self.found.questions.get(&asked).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(
+                        |block| matches!(block, Block::Question { seq, .. } if Some(*seq) == asked)
+                    )
                 );
                 match at.map(|at| (at, &mut self.blocks[at])) {
                     Some((at, Block::Question { answers, .. })) => {
@@ -1174,8 +1452,15 @@ impl Conversation {
                 changes
             }
             "vault.ask_answered" => {
-                let at = self.blocks.iter().position(
-                    |block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq),
+                let at = data["ask"]
+                    .as_u64()
+                    .and_then(|ask| self.found.vault_asks.get(&ask).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(
+                        |block| matches!(block, Block::VaultAsk(ask) if data["ask"] == ask.seq)
+                    )
                 );
                 match at {
                     Some(at) => {
@@ -1206,9 +1491,14 @@ impl Conversation {
             }
             "connection.review_done" => {
                 let request = data["request"].as_u64();
-                let at = self.blocks.iter().position(|block| {
-                    matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
-                });
+                let at = request.and_then(|request| self.found.reviews.get(&request).copied());
+                #[cfg(test)]
+                assert_eq!(
+                    at,
+                    self.blocks.iter().position(|block| {
+                        matches!(block, Block::ConnectionReview(review) if Some(review.request) == request)
+                    })
+                );
                 match at {
                     Some(at) => {
                         if let Block::ConnectionReview(review) = &mut self.blocks[at] {
@@ -1269,6 +1559,12 @@ impl Conversation {
                 kind: "resumed".into(),
                 text: "by you, on its own session".into(),
             }),
+            // The browser shown or hidden by the user or the agent, or its window closed: both
+            // always see the same browser, and each sees what the other did (#1691).
+            "connection.browser_shown" => self.push(Block::Notice {
+                kind: BROWSER_KIND.into(),
+                text: browser_shown_text(data),
+            }),
             // A model or an effort the agent no longer offers: the session runs on what replaced
             // it, said once.
             "agent.options_replaced" => self.push(Block::Notice {
@@ -1305,7 +1601,65 @@ impl Conversation {
         }
     }
 
+    /// The event as it is kept to be folded again, once it was applied: what a call answered is
+    /// left out when no row is made of it. The fold reads a call's answer for a command's card, a
+    /// message to a session, a launch, why it failed, and the notes pinned on it; of any other
+    /// call it reads only the notes. A call it does not know yet is kept whole.
+    pub fn kept(&self, mut event: Event) -> Event {
+        if event.name != "agent.tool_call" {
+            return event;
+        }
+        let data = &event.data;
+        let read = match data["update"] == true {
+            // A call that begins: its answer is not read.
+            false => false,
+            true => {
+                let id = data["id"].as_str().unwrap_or_default();
+                data["status"] == "failed"
+                    || self.call_named(id).is_none_or(|name| {
+                        matches!(
+                            name,
+                            "run"
+                                | "run_status"
+                                | "commands_run"
+                                | "commands_status"
+                                | "session_send"
+                                | "agent_launch"
+                        )
+                    })
+            }
+        };
+        if read {
+            return event;
+        }
+        let mut texts = Vec::new();
+        strings(&data["raw_output"], &mut texts);
+        let notes: Vec<Value> = texts
+            .into_iter()
+            .flat_map(pinned)
+            .map(|note| Value::String(note.to_owned()))
+            .collect();
+        if let Some(data) = event.data.as_object_mut() {
+            data.remove("content");
+            match notes.is_empty() {
+                true => data.remove("raw_output"),
+                false => data.insert("raw_output".into(), Value::Array(notes)),
+            };
+        }
+        event
+    }
+
+    /// The name of the call `id`, as its step says it.
+    fn call_named(&self, id: &str) -> Option<&str> {
+        let Some(Block::Steps { calls }) = self.blocks.get(*self.calls.get(id)?) else {
+            return None;
+        };
+        let call = calls.iter().find(|call| call.id == id)?;
+        Some(&call.name)
+    }
+
     fn push(&mut self, block: Block) -> Vec<Change> {
+        self.found.add(self.blocks.len(), &block);
         self.blocks.push(block);
         self.times.push(self.now);
         self.seqs.push(self.last_seq);
@@ -1316,8 +1670,13 @@ impl Conversation {
     /// The question `text`, asked of a pilot that no longer follows the session, was asked of the
     /// user again: its card of the pilot's is the last one of that text still waiting.
     fn move_asked(&mut self, text: &str) -> Vec<Change> {
-        let at = self.blocks.iter().rposition(
-            |block| matches!(block, Block::Asked { text: asked, moved: false } if asked == text),
+        let at = self.found.asked.get_mut(text).and_then(Vec::pop);
+        #[cfg(test)]
+        assert_eq!(
+            at,
+            self.blocks.iter().rposition(
+                |block| matches!(block, Block::Asked { text: asked, moved: false } if asked == text)
+            )
         );
         match at.map(|at| (at, &mut self.blocks[at])) {
             Some((at, Block::Asked { moved, .. })) => {
@@ -1348,14 +1707,21 @@ impl Conversation {
         if let Block::Compacting { until, .. } = &mut self.blocks[row] {
             *until = Some(at);
         }
+        self.found.compacting.pop();
         vec![Change::Changed(row)]
     }
 
     /// The row of the compaction that runs, if one does.
     fn compaction(&self) -> Option<usize> {
-        self.blocks
-            .iter()
-            .rposition(|block| matches!(block, Block::Compacting { until: None, .. }))
+        let at = self.found.compacting.last().copied();
+        #[cfg(test)]
+        assert_eq!(
+            at,
+            self.blocks
+                .iter()
+                .rposition(|block| matches!(block, Block::Compacting { until: None, .. }))
+        );
+        at
     }
 
     /// The compaction ended: its row becomes `block`; a compaction nobody announced (by the
@@ -1364,6 +1730,7 @@ impl Conversation {
         match self.compaction() {
             Some(at) => {
                 self.blocks[at] = block;
+                self.found.compacting.pop();
                 vec![Change::Changed(at)]
             }
             None => self.push(block),
@@ -1572,8 +1939,20 @@ impl Conversation {
                     // The card says who allowed the call: the line above it, that the request
                     // was asked and decided, has nothing to add.
                     self.approvals.insert(number);
-                    let line = Block::Approval { number };
-                    if let Some(at) = self.blocks.iter().position(|b| *b == line) {
+                    let at = self
+                        .found
+                        .approvals
+                        .get_mut(&number)
+                        .filter(|rows| !rows.is_empty())
+                        .map(|rows| rows.remove(0));
+                    #[cfg(test)]
+                    assert_eq!(
+                        at,
+                        self.blocks
+                            .iter()
+                            .position(|b| *b == Block::Approval { number })
+                    );
+                    if let Some(at) = at {
                         self.blocks[at] = Block::Answered { number };
                         changes.push(Change::Changed(at));
                     }
@@ -1597,18 +1976,30 @@ impl Conversation {
     fn command_ended(&mut self, ended: Ended) -> Vec<Change> {
         let mut changes = Vec::new();
         let mut shown = false;
-        for (at, block) in self.blocks.iter_mut().enumerate() {
-            let Block::Command(card) = block else {
+        let rows = self
+            .found
+            .cards
+            .get(&ended.run)
+            .cloned()
+            .unwrap_or_default();
+        #[cfg(test)]
+        assert_eq!(
+            rows,
+            (0..self.blocks.len())
+                .filter(
+                    |&at| matches!(&self.blocks[at], Block::Command(card) if card.run == ended.run)
+                )
+                .collect::<Vec<_>>()
+        );
+        for at in rows {
+            self.walked.step();
+            let Block::Command(card) = &mut self.blocks[at] else {
                 continue;
             };
-            if card.run != ended.run {
-                continue;
-            }
             shown = true;
             if card.ending == Ending::Running {
                 card.ending = ended.ending;
                 card.seconds = ended.seconds;
-                card.lines = ended.lines.clone();
                 changes.push(Change::Changed(at));
             }
         }
@@ -1632,12 +2023,18 @@ impl Conversation {
             let Block::Command(card) = block else {
                 continue;
             };
-            if card.ending != Ending::Running {
-                continue;
-            }
             let Some(row) = rows.iter().find(|r| r.run == card.run) else {
                 continue;
             };
+            if card.ending != Ending::Running {
+                // What the agent read of its output is filtered; the card shows the lines as the
+                // program wrote them, which the daemon's list keeps for a run that ended too.
+                if row.ending() == card.ending && !row.tail.is_empty() && row.tail != card.lines {
+                    card.lines = row.tail.clone();
+                    changes.push(Change::Changed(at));
+                }
+                continue;
+            }
             let before = card.clone();
             card.ending = row.ending();
             card.seconds = Some(row.elapsed_ms(now) as f64 / 1000.0);
@@ -1828,6 +2225,11 @@ fn sent_after_approval(body: &str) -> Option<(u64, String, Option<String>)> {
 pub fn command_card(text: &str) -> Option<CommandCard> {
     // A note pinned on the result is not part of it.
     let text = text.split(NOTE_START).next().unwrap_or(text).trim();
+    // Nor what the agent is told of the task's runs elsewhere, before it (`runs.rs`).
+    let text = match text.split_once('\n') {
+        Some((said, answer)) if said_elsewhere(said) => answer,
+        _ => text,
+    };
     let (run, rest) = text.strip_prefix("run ")?.split_once(": ")?;
     let (header, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let open = header.find('`')?;
@@ -1855,28 +2257,45 @@ pub fn command_card(text: &str) -> Option<CommandCard> {
     {
         lines.next();
     }
+    // What the agent read of an ended run's output is filtered (and holds its note): never the
+    // run's output. The card gets the program's lines from the daemon's list, as `run.list` has
+    // them. A running run is not filtered.
+    let lines = match ending {
+        Ending::Running => lines.map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
     Some(CommandCard {
         run: run.to_owned(),
         line: line.to_owned(),
         ending,
         seconds,
-        lines: lines.map(str::to_owned).collect(),
+        lines,
         allowed_by: None,
     })
+}
+
+/// Whether a line is the daemon's of a task another workspace runs or ran (`runs.rs`).
+fn said_elsewhere(line: &str) -> bool {
+    line.starts_with("It runs now in ") || line.starts_with("It ran in ")
 }
 
 /// How a command is, as the daemon says it (`runs.rs`, `state_text`).
 fn ending_of(how: &str) -> Option<Ending> {
     Some(match how {
         "is running" => Ending::Running,
-        "was stopped" | "was stopped by the user" => Ending::Stopped,
+        "was stopped" => Ending::Stopped(Stopper::Unknown),
+        "was stopped by the user" => Ending::Stopped(Stopper::User),
+        "was stopped by the agent that started it" => Ending::Stopped(Stopper::Agent),
+        "was stopped because its session ended" => Ending::Stopped(Stopper::Session),
+        "was stopped because its workspace was removed" => Ending::Stopped(Stopper::Workspace),
         how if how.starts_with("was interrupted") => Ending::Interrupted,
         how => match (
             how.strip_prefix("exited with code "),
             how.strip_prefix("was killed by signal "),
         ) {
             (Some(code), _) => Ending::Exited(code.parse().ok()?),
-            (_, Some(signal)) => Ending::Killed(signal.parse().ok()?),
+            // What follows the number says where the signal came from.
+            (_, Some(signal)) => Ending::Killed(signal.split(' ').next()?.parse().ok()?),
             _ => return None,
         },
     })
@@ -1888,7 +2307,6 @@ struct Ended {
     line: String,
     ending: Ending,
     seconds: Option<f64>,
-    lines: Vec<String>,
 }
 
 /// The end of a command as its agent is told (`runs.rs`, `ended_text`): `Your command `<line>`
@@ -1898,7 +2316,7 @@ fn command_ended(body: &str) -> Option<Ended> {
     let rest = body.strip_prefix("Your command `")?;
     let (line, rest) = rest.split_once("` (run ")?;
     let (run, rest) = rest.split_once(") ")?;
-    let (header, tail) = rest.split_once('\n').unwrap_or((rest, ""));
+    let header = rest.split_once('\n').map_or(rest, |(header, _)| header);
     let header = header.trim_end().trim_end_matches('.');
     let (how, seconds) = match header.rsplit_once(" after ") {
         Some((how, time)) => (
@@ -1907,15 +2325,12 @@ fn command_ended(body: &str) -> Option<Ended> {
         ),
         None => (header, None),
     };
-    let mut lines = tail.lines();
-    // The line that says where the lines come from, or that there are none.
-    lines.next();
+    // Its lines are the agent's, filtered: the card's come from the daemon's list.
     Some(Ended {
         run: run.to_owned(),
         line: line.to_owned(),
         ending: ending_of(how)?,
         seconds,
-        lines: lines.map(str::to_owned).collect(),
     })
 }
 
@@ -2070,20 +2485,29 @@ fn notes(output: &Value) -> Vec<(String, String)> {
     let mut texts = Vec::new();
     strings(output, &mut texts);
     let mut found = Vec::new();
-    for text in texts {
-        let mut rest = text;
-        while let Some(start) = rest.find("<flottille-note") {
-            let after = &rest[start..];
-            let Some(open_end) = after.find('>') else {
-                break;
-            };
-            let inner = &after[open_end + 1..];
-            let Some(end) = inner.find("</flottille-note>") else {
-                break;
-            };
-            found.extend(sections(&inner[..end]));
-            rest = &inner[end..];
-        }
+    for note in texts.into_iter().flat_map(pinned) {
+        let inner = &note[note.find('>').map_or(note.len(), |at| at + 1)..];
+        let inner = inner.strip_suffix("</flottille-note>").unwrap_or(inner);
+        found.extend(sections(inner));
+    }
+    found
+}
+
+/// The notes pinned in one text, each whole: `<flottille-note …>`, the delivery, the end tag.
+fn pinned(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<flottille-note") {
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let Some(end) = after[open_end + 1..].find("</flottille-note>") else {
+            break;
+        };
+        let end = open_end + 1 + end + "</flottille-note>".len();
+        found.push(&after[..end]);
+        rest = &after[end..];
     }
     found
 }
@@ -2125,6 +2549,41 @@ mod tests {
             name: name.into(),
             data,
         }
+    }
+
+    #[test]
+    fn a_picture_the_daemon_said_is_kept_by_its_source_and_its_reply_is_drawn_again() {
+        let mut c = Conversation::new("lead".into(), None);
+        c.apply(&event(
+            1,
+            "agent.message",
+            json!({"text": "Here:\n\n![A shot](shot.png)"}),
+        ));
+        let shown = json!({"agent": "a1", "src": "shot.png", "alt": "A shot", "kind": "file",
+            "target": "/work/app/shot.png", "shown": "shot.png", "size": 70, "width": 1,
+            "height": 1});
+        assert_eq!(
+            c.apply(&event(2, "agent.picture_shown", shown)),
+            [Change::Changed(0)]
+        );
+        let refused = json!({"agent": "a1", "src": "https://example.org/x.png", "alt": "",
+            "sources": ["https://example.org/x.png", "//example.org/x.png"],
+            "refused": "an address is never fetched"});
+        assert_eq!(c.apply(&event(3, "agent.picture_shown", refused)), []);
+
+        let picture = &c.pictures()["shot.png"];
+        assert_eq!(picture.alt, "A shot");
+        let file = picture.shown.as_ref().unwrap();
+        assert_eq!((file.link.seq, file.link.whence.as_str()), (2, "shot.png"));
+        assert_eq!((file.size, file.width, file.height), (70, 1, 1));
+        for src in ["https://example.org/x.png", "//example.org/x.png"] {
+            assert_eq!(
+                c.pictures()[src].shown,
+                Err("an address is never fetched".to_owned()),
+                "each source the event names"
+            );
+        }
+        assert_eq!(c.blocks().len(), 1, "a picture makes no row of its own");
     }
 
     #[test]
@@ -3013,6 +3472,477 @@ mod tests {
         );
     }
 
+    /// A conversation whose pages may be cut anywhere: a thought, a message and a call each in
+    /// pieces, links around a thought, a question answered later, a call the end of a turn
+    /// stopped, a compaction, a session held then allowed, and a request another agent asked.
+    fn paged() -> Vec<Event> {
+        let call = |id: &str, tool: &str, input: Value| {
+            json!({"id": id, "title": format!("mcp__flottille__{tool}"), "status": "in_progress",
+                "raw_input": input})
+        };
+        let done = |id: &str| json!({"id": id, "update": true, "status": "completed"});
+        let said = |text: &str, id: &str| json!({"text": text, "message_id": id});
+        vec![
+            event(1, "agent.prompted", json!({"text": "Start"})),
+            event(2, "agent.thought", json!({"text": "Let me"})),
+            event(3, "agent.thought", json!({"text": " think."})),
+            event(4, "agent.message", said("Here ", "m1")),
+            event(5, "agent.message", said("it is.", "m1")),
+            event(
+                6,
+                "agent.tool_call",
+                call(
+                    "e",
+                    "fs_edit",
+                    json!({"path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+                ),
+            ),
+            event(
+                7,
+                "agent.tool_served",
+                json!({"call_key": "e", "gate": "judged"}),
+            ),
+            event(
+                8,
+                "agent.tool_call",
+                call("r", "fs_read", json!({"path": "b.rs"})),
+            ),
+            event(9, "agent.tool_call", done("r")),
+            shown(10, "https://example.org/1", None),
+            event(11, "agent.thought", json!({"text": "Another."})),
+            shown(12, "https://example.org/2", None),
+            event(13, "agent.tool_call", done("e")),
+            event(
+                14,
+                "agent.asked",
+                json!({"question": "Go on?", "to": "user"}),
+            ),
+            event(15, "agent.message", said("Asked.", "m2")),
+            event(
+                16,
+                "agent.tool_call",
+                call("w", "fs_read", json!({"path": "c.rs"})),
+            ),
+            event(17, "agent.turn_ended", json!({})),
+            event(18, "agent.prompted", json!({"text": "Yes"})),
+            event(19, "agent.answered", json!({"asked": 14})),
+            event(
+                20,
+                "agent.tool_call",
+                json!({"id": "l", "title": "mcp__flottille__agent_launch",
+                    "status": "in_progress"}),
+            ),
+            event(
+                21,
+                "agent.tool_call",
+                json!({"id": "l", "update": true, "status": "completed",
+                    "raw_input": {"title": "Docs", "root": true},
+                    "raw_output": "Waiting for the user's approval, request #4."}),
+            ),
+            event(22, "agent.message", said("Waiting.", "m3")),
+            event(23, "agent.compacting", json!({})),
+            event(
+                24,
+                "agent.compacted",
+                json!({"by": "flottille", "before": 9000, "after": 900, "summary": "Short."}),
+            ),
+            event(
+                25,
+                "agent.prompted",
+                json!({"text": "[flottille:approval]\nRequest #4 (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session for the user, 0123456789ab, in w."}),
+            ),
+            event(26, "agent.message", said("Done.", "m4")),
+            event(27, "agent.turn_ended", json!({})),
+        ]
+    }
+
+    /// A request another agent asked, between events 12 and 13.
+    const PLACED: (u64, u64) = (1250, 7);
+
+    fn folded(events: &[Event]) -> Conversation {
+        let mut c = Conversation::new("the conversation".into(), None);
+        c.place_approvals(vec![PLACED]);
+        events.iter().for_each(|event| {
+            c.apply(event);
+        });
+        c
+    }
+
+    fn rows(c: &Conversation) -> Vec<(Block, u64, u64)> {
+        (0..c.blocks().len())
+            .map(|at| (c.blocks()[at].clone(), c.at(at).unwrap(), c.seq_of(at)))
+            .collect()
+    }
+
+    /// A small deterministic generator (an LCG): the same sequences on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % n as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, of: &'a [String]) -> Option<&'a String> {
+            (!of.is_empty()).then(|| &of[self.below(of.len())])
+        }
+    }
+
+    /// A conversation of `len` events of the kinds the fold knows, in an order an agent could
+    /// send them, from `seed`.
+    fn generated(seed: u64, len: usize) -> Vec<Event> {
+        let mut dice = Dice(seed);
+        let (mut calls, mut questions, mut asks, mut reviews, mut requests) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut events = Vec::new();
+        let mut message = 0;
+        for seq in 1..=len as u64 {
+            let call = |id: &str, tool: &str, input: Value| {
+                json!({"id": id, "title": format!("mcp__flottille__{tool}"),
+                    "status": "in_progress", "raw_input": input})
+            };
+            let (name, data) = match dice.below(24) {
+                0 => ("agent.prompted", json!({"text": format!("Go {seq}")})),
+                1 | 2 => ("agent.thought", json!({"text": "hm"})),
+                3 | 4 => {
+                    if dice.below(2) == 0 {
+                        message += 1;
+                    }
+                    (
+                        "agent.message",
+                        json!({"text": "said ", "message_id": format!("m{message}")}),
+                    )
+                }
+                5 | 6 => {
+                    let id = format!("c{seq}");
+                    calls.push(id.clone());
+                    let data = match dice.below(6) {
+                        5 => call(
+                            &id,
+                            "session_send",
+                            json!({"session": "0123456789ab", "text": "Over to you."}),
+                        ),
+                        0 => call(
+                            &id,
+                            "fs_edit",
+                            json!({"path": "a.rs", "edits": [{"old": "x", "new": "y"}]}),
+                        ),
+                        1 => call(&id, "session_title", json!({"title": "Site"})),
+                        2 => call(&id, "run", json!({"line": "cargo test"})),
+                        3 => json!({"id": id, "title": "mcp__flottille__agent_launch",
+                            "status": "in_progress"}),
+                        _ => call(&id, "fs_read", json!({"path": "b.rs"})),
+                    };
+                    ("agent.tool_call", data)
+                }
+                7 | 8 => match dice.pick(&calls) {
+                    Some(id) => {
+                        let data = match dice.below(7) {
+                            6 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": "Sent to \"Docs\" (agent 0123456789ab): it reaches it on its next tool result, or as a new turn."}]}}}),
+                            5 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": format!("read\n<flottille-note id=\"d{seq}\">[flottille:child-report]\nDone.</flottille-note>\nmore")}]}}}),
+                            0 => json!({"id": id, "update": true, "status": "failed",
+                                "content": [{"type": "content", "content": {"type": "text",
+                                    "text": TWO_WORDS}}]}),
+                            1 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_output": {"result": {"content": [{"type": "text",
+                                    "text": RUNNING}]}}}),
+                            2 => json!({"id": id, "update": true, "status": "completed",
+                            "raw_input": {"title": "Docs", "root": true},
+                            "raw_output": format!(
+                                "Waiting for the user's approval, request #{}.",
+                                seq % 3 + 4
+                            )}),
+                            3 => json!({"id": id, "update": true, "status": "completed",
+                                "raw_input": {"title": "Kid"}}),
+                            _ => json!({"id": id, "update": true, "status": "completed"}),
+                        };
+                        ("agent.tool_call", data)
+                    }
+                    None => ("agent.turn_ended", json!({})),
+                },
+                9 => match dice.pick(&calls) {
+                    Some(id) => (
+                        "agent.tool_served",
+                        json!({"call_key": id, "gate": "judged", "input_refused": dice.below(2) == 0}),
+                    ),
+                    None => ("agent.resumed", json!({})),
+                },
+                10 => {
+                    let host = format!("https://example.org/{}", dice.below(3));
+                    return_link(seq, &host)
+                }
+                11 => {
+                    questions.push(seq);
+                    let to = ["user", "pilot"][dice.below(2)];
+                    (
+                        "agent.asked",
+                        json!({"question": format!("Q{}?", dice.below(2)), "to": to}),
+                    )
+                }
+                12 => (
+                    "agent.asked",
+                    json!({"question": format!("Q{}?", dice.below(2)), "to": "user",
+                        "moved_from": "0123456789ab"}),
+                ),
+                13 => match questions.get(dice.below(questions.len().max(1))) {
+                    Some(&asked) => ("agent.answered", json!({"asked": asked})),
+                    None => ("agent.turn_ended", json!({})),
+                },
+                14 => {
+                    if dice.below(2) == 0 || asks.is_empty() {
+                        asks.push(seq);
+                        ("vault.asked", json!({"name": "TOKEN", "reason": "r"}))
+                    } else {
+                        let ask = asks[dice.below(asks.len())];
+                        (
+                            "vault.ask_answered",
+                            json!({"ask": ask, "outcome": "given"}),
+                        )
+                    }
+                }
+                15 => {
+                    if dice.below(2) == 0 || reviews.is_empty() {
+                        reviews.push(seq);
+                        (
+                            "connection.review_waits",
+                            json!({"request": seq, "name": "c", "actions": ["a"]}),
+                        )
+                    } else {
+                        let request = reviews[dice.below(reviews.len())];
+                        ("connection.review_done", json!({"request": request}))
+                    }
+                }
+                16 => {
+                    let number = seq % 3 + 4;
+                    requests.push(number.to_string());
+                    (
+                        "approval.requested",
+                        json!({"held_by": "user", "number": number}),
+                    )
+                }
+                17 => {
+                    let number = dice.pick(&requests).cloned().unwrap_or_else(|| "4".into());
+                    let text = match dice.below(3) {
+                        0 => format!(
+                            "[flottille:approval]\nRequest #{number} (run) was approved by the user, and Flottille has now done it. Its result:\n\n{RUN_ANSWER}"
+                        ),
+                        1 => format!(
+                            "[flottille:approval]\nRequest #{number} (agent_launch) was approved by the user, and Flottille has now done it. Its result:\n\nStarted a session for the user, 0123456789ab, in w."
+                        ),
+                        _ => format!(
+                            "[flottille:approval]\nRequest #{number} (session_send) has now done it. Its result:\n\nSent to \"Docs\" (agent 0123456789ab): it reaches it on its next tool result, or as a new turn."
+                        ),
+                    };
+                    ("agent.prompted", json!({"text": text}))
+                }
+                18 => {
+                    let state = ["exited with code 3", "was stopped"][dice.below(2)];
+                    ("agent.prompted", json!({"text": ended_delivery(state)}))
+                }
+                19 => {
+                    let source = ["agent", "compactor"][dice.below(2)];
+                    ("agent.compacting", json!({"source": source}))
+                }
+                20 => match dice.below(3) {
+                    0 => (
+                        "agent.compacted",
+                        json!({"by": "flottille", "before": 9000, "after": 900, "summary": "S."}),
+                    ),
+                    1 => (
+                        "agent.compaction_failed",
+                        json!({"source": "compactor", "reason": "late"}),
+                    ),
+                    _ => (
+                        "agent.compaction_failed",
+                        json!({"source": "agent", "reason": "late"}),
+                    ),
+                },
+                21 => ("agent.turn_ended", json!({})),
+                22 => (
+                    ["agent.died", "agent.failed", "agent.ended"][dice.below(3)],
+                    json!({"reason": "gone"}),
+                ),
+                _ => ("agent.resumed", json!({})),
+            };
+            events.push(event(seq, name, data));
+        }
+        events
+    }
+
+    fn return_link(seq: u64, target: &str) -> (&'static str, Value) {
+        let shown = shown(seq, target, None);
+        ("agent.link_shown", shown.data)
+    }
+
+    /// The conversation read in pages, newest first, as the view does it: each page is folded
+    /// with the events kept after it, and what is kept of them is what the next page is folded
+    /// with. Where it is not the pages read folded whole: after each step, and with `live` after.
+    fn every_step(pages: &[&[Event]], live: &[Event]) -> Vec<String> {
+        let mut bad = Vec::new();
+        let mut kept: Vec<Event> = Vec::new();
+        let mut read: Vec<Event> = Vec::new();
+        let mut model = folded(&[]);
+        for page in pages.iter().rev() {
+            read.splice(0..0, page.iter().cloned());
+            let mut events = page.to_vec();
+            events.extend(kept);
+            model = folded(&[]);
+            kept = events
+                .iter()
+                .map(|event| {
+                    model.apply(event);
+                    model.kept(event.clone())
+                })
+                .collect();
+            let whole = folded(&read);
+            if rows(&model) != rows(&whole) {
+                bad.push(format!(
+                    "{} events read:\n  got  {:?}\n  want {:?}",
+                    read.len(),
+                    rows(&model),
+                    rows(&whole)
+                ));
+            }
+        }
+        if !live.is_empty() {
+            for event in live {
+                model.apply(event);
+            }
+            read.extend(live.iter().cloned());
+            if rows(&model) != rows(&folded(&read)) {
+                bad.push(format!("then live:\n  got  {:?}", rows(&model)));
+            }
+        }
+        bad
+    }
+
+    /// Every cut of `events` in two and three pages.
+    fn every_cut(events: &[Event], live: &[Event]) -> Vec<String> {
+        let mut bad = Vec::new();
+        for cut in 1..events.len() {
+            bad.extend(every_step(&[&events[..cut], &events[cut..]], live));
+            for later in cut + 1..events.len() {
+                bad.extend(every_step(
+                    &[&events[..cut], &events[cut..later], &events[later..]],
+                    live,
+                ));
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn what_is_kept_of_a_paged_conversation_folds_as_it_read() {
+        let live = [
+            event(
+                30,
+                "agent.message",
+                json!({"text": "live", "message_id": "l"}),
+            ),
+            event(31, "agent.thought", json!({"text": "t"})),
+        ];
+        let bad = every_cut(&paged(), &live);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn what_is_kept_of_a_generated_conversation_folds_as_it_read() {
+        let mut bad = Vec::new();
+        for seed in 0..GENERATED {
+            let len = 10 + (seed as usize * 7) % 21;
+            let events = generated(seed, len);
+            let live = generated(seed + 10_000, 4)
+                .into_iter()
+                .map(|event| Event {
+                    seq: event.seq + len as u64,
+                    at: (event.seq + len as u64) * 100,
+                    ..event
+                })
+                .collect::<Vec<_>>();
+            if let Some(first) = every_cut(&events, &live).first() {
+                bad.push(format!("seed {seed}: {first}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} of {GENERATED} conversations:\n{}",
+            bad.len(),
+            bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    #[test]
+    fn a_long_history_is_folded_without_walking_its_rows_for_each_event() {
+        for len in [2_000, 20_000] {
+            let events = generated(3, len);
+            let walked = folded(&events).walked.0.get();
+            assert!(
+                walked <= len,
+                "{walked} rows looked at to fold {len} events"
+            );
+        }
+    }
+
+    /// How many conversations the generated check folds.
+    const GENERATED: u64 = 300;
+
+    #[test]
+    fn a_call_s_answer_is_kept_only_when_a_row_is_made_of_it() {
+        let note = "<flottille-note id=\"d1\">[flottille:child-report]\nDone.</flottille-note>";
+        let output =
+            |text: String| json!({"result": {"content": [{"type": "text", "text": text}]}});
+        let begun = |seq: u64, id: &str, tool: &str| {
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": id, "title": format!("mcp__flottille__{tool}"),
+                    "status": "in_progress", "raw_input": {"path": "a"}}),
+            )
+        };
+        let ended = |seq: u64, id: &str, text: String| {
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": id, "update": true, "status": "completed",
+                    "raw_output": output(text)}),
+            )
+        };
+        let long = "line\n".repeat(10_000);
+        let mut c = root();
+        let events = [
+            begun(1, "r", "fs_read"),
+            ended(2, "r", long.clone()),
+            begun(3, "n", "fs_read"),
+            ended(4, "n", format!("{long}{note}")),
+            begun(5, "c", "run"),
+            ended(6, "c", RUNNING.into()),
+            ended(7, "u", long.clone()),
+        ];
+        let kept: Vec<Event> = events
+            .iter()
+            .map(|event| {
+                c.apply(event);
+                c.kept(event.clone())
+            })
+            .collect();
+        assert!(kept[1].data.get("raw_output").is_none(), "a read's answer");
+        assert_eq!(kept[3].data["raw_output"], json!([note]), "only its note");
+        assert_eq!(kept[5], events[5], "a command's answer is its card");
+        assert_eq!(kept[6], events[6], "a call not known yet is kept whole");
+        let mut again = root();
+        kept.iter().for_each(|event| {
+            again.apply(event);
+        });
+        assert_eq!(rows(&again), rows(&c));
+    }
+
     #[test]
     fn the_group_is_the_same_whatever_page_of_the_history_is_read() {
         let events = [
@@ -3585,14 +4515,9 @@ mod tests {
         assert_eq!(card.ending, Ending::Exited(101));
         assert_eq!(card.seconds, Some(12.4));
         assert_eq!(card.allowed_by, None);
-        // The program's bytes, for the card to colour or strip.
-        assert_eq!(
-            card.lines,
-            [
-                "\u{1b}[32mok\u{1b}[0m one",
-                "\u{1b}[1;31mFAILED\u{1b}[0m two",
-                "three"
-            ]
+        assert!(
+            card.lines.is_empty(),
+            "the agent's filtered lines are not the output: the daemon's list has it"
         );
         assert!(
             matches!(c.blocks()[0], Block::Steps { .. }),
@@ -3643,7 +4568,10 @@ mod tests {
         };
         assert_eq!(card.ending, Ending::Exited(101));
         assert_eq!(card.allowed_by.as_deref(), Some("you"));
-        assert_eq!(card.lines.len(), 3);
+        assert!(
+            card.lines.is_empty(),
+            "the agent's lines are not the output"
+        );
         assert!(c.blocks().iter().all(|b| !matches!(
             b,
             Block::Notice { text, .. } if text.contains("Request #")
@@ -3799,7 +4727,11 @@ mod tests {
         let card = cards(&c)[0];
         assert_eq!(card.ending, Ending::Exited(3));
         assert_eq!(card.seconds, Some(2.0));
-        assert_eq!(card.lines, ["start", "boom"], "the final tail");
+        assert_eq!(
+            card.lines,
+            ["start"],
+            "the agent's filtered tail is not taken: the card keeps what it had, and the daemon's list gives the rest"
+        );
         assert!(c.blocks().iter().all(|b| !matches!(
             b,
             Block::Notice { text, .. } if text.contains("Your command")
@@ -3818,7 +4750,65 @@ mod tests {
             json!({"text": ended_delivery("was stopped by the user")}),
         ));
 
-        assert_eq!(cards(&c)[0].ending, Ending::Stopped);
+        assert_eq!(cards(&c)[0].ending, Ending::Stopped(Stopper::User));
+    }
+
+    #[test]
+    fn a_command_s_card_says_who_stopped_it() {
+        for (how, said) in [
+            ("was stopped by the user", "stopped by you"),
+            (
+                "was stopped by the agent that started it",
+                "stopped by the agent",
+            ),
+            (
+                "was stopped because its session ended",
+                "stopped when its session ended",
+            ),
+            (
+                "was stopped because its workspace was removed",
+                "stopped when its workspace was removed",
+            ),
+            ("was stopped", "stopped"),
+        ] {
+            let mut c = root();
+            running_card(&mut c);
+
+            c.apply(&event(
+                20,
+                "agent.prompted",
+                json!({"text": ended_delivery(how)}),
+            ));
+
+            assert_eq!(cards(&c)[0].ending.said(), said, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_command_killed_from_outside_flottille_ends_its_card_killed() {
+        for (how, signal) in [
+            (
+                "was killed by signal 9 (SIGKILL) from outside Flottille: the system's \
+                 out-of-memory killer, or a kill",
+                9,
+            ),
+            (
+                "was killed by signal 15 (SIGTERM) from outside Flottille",
+                15,
+            ),
+            ("was killed by signal 1 from outside Flottille", 1),
+        ] {
+            let mut c = root();
+            running_card(&mut c);
+
+            c.apply(&event(
+                20,
+                "agent.prompted",
+                json!({"text": ended_delivery(how)}),
+            ));
+
+            assert_eq!(cards(&c)[0].ending, Ending::Killed(signal), "{how}");
+        }
     }
 
     #[test]
@@ -4177,6 +5167,7 @@ mod tests {
             url: None,
             service: false,
             needs_stopped: Vec::new(),
+            stopped_by: None,
         }
     }
 
@@ -4211,6 +5202,31 @@ mod tests {
                 .is_empty(),
             "an ended card is not drawn again"
         );
+    }
+
+    #[test]
+    fn an_ended_card_never_holds_the_lines_the_agent_read_only_the_programs() {
+        let mut c = root();
+        let filtered = "run r1: `./fails.sh` exited with code 1 after 3.5 s\n(lines 1-1 of 1)\nred failed\n\
+                    [1 line filtered out: read the whole output with run_status {\"run\": \"r1\", \"start\": 1, \"raw\": true}]";
+        for text in [
+            filtered,
+            "run r1: `./fails.sh` exited with code 1 after 3.5 s\n(no output left)\n[2 lines filtered out: read the whole output]",
+        ] {
+            let card = command_card(text).unwrap();
+            assert!(card.lines.is_empty(), "{:?}", card.lines);
+        }
+        c.push(Block::Command(command_card(filtered).unwrap()));
+        assert!(
+            cards(&c)[0].lines.is_empty(),
+            "nothing is shown until the list answers"
+        );
+
+        let program = "\u{1b}[31mred\u{1b}[0m failed";
+        let changes = c.update_commands(&[row("exited", Some(1), &[program])], 9_000);
+
+        assert_eq!(changes, [Change::Changed(0)]);
+        assert_eq!(cards(&c)[0].lines, [program]);
     }
 
     #[test]
@@ -4421,6 +5437,42 @@ mod tests {
         ]);
         assert_eq!((said.failed, said.retried), (1, 0), "{said:?}");
         assert!(!calls[0].retried);
+    }
+
+    #[test]
+    fn a_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
+        for said in [
+            "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It ran in main until 14:02: what it changed may have changed under you.",
+        ] {
+            let answer = format!(
+                "{said}\nrun 1a2b: seed (`./seed.sh`) exited with code 0 after 1.0 s\n\
+                 (lines 1-1 of 1)\nseeded"
+            );
+            let card = command_card(&answer).expect("a command's card");
+            assert_eq!(card.run, "1a2b");
+            assert_eq!(card.ending, Ending::Exited(0));
+            // An ended run's lines come from the run list, never from the answer.
+            assert!(card.lines.is_empty(), "{:?}", card.lines);
+        }
+        assert!(command_card("It runs now in the terminal.").is_none());
+    }
+
+    #[test]
+    fn a_running_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
+        for said in [
+            "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It ran in main until 14:02: what it changed may have changed under you.",
+        ] {
+            let answer = format!(
+                "{said}\nrun 1a2b: serve (`./serve.sh`) is running after 1.0 s\n\
+                 (lines 1-1 of 1)\nlistening"
+            );
+            let card = command_card(&answer).expect("a command's card");
+            assert_eq!(card.run, "1a2b");
+            assert_eq!(card.ending, Ending::Running);
+            assert_eq!(card.lines, ["listening"]);
+        }
     }
 
     #[test]

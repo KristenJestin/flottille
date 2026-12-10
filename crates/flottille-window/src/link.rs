@@ -28,6 +28,19 @@ type Result<T> = std::result::Result<T, String>;
 /// `Client::connect_or_start` in the binary, something else in a test.
 pub type Connect = Arc<dyn Fn() -> std::io::Result<UnixStream> + Send + Sync>;
 
+/// Why a [`Connect`] did not connect: the daemon migrates its store before it listens. The link
+/// says it ([`Update::StoreUpdating`]) and tries again.
+#[derive(Debug)]
+pub struct StoreUpdating;
+
+impl std::fmt::Display for StoreUpdating {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flottille is updating its store")
+    }
+}
+
+impl std::error::Error for StoreUpdating {}
+
 /// Signs a request for the machine named first with this device's key, which the window reads
 /// and the daemon never holds (`docs/remote.md`, "Requests from another machine's clients"): what
 /// the line written is then. The binary gives the command line's own; a test, a key of its own.
@@ -66,10 +79,15 @@ pub enum Update {
         crate::kept::Folds,
         crate::arrange::Arrangement,
         std::collections::HashSet<String>,
+        // The projects this machine hides (`window.get`, `hidden`), in the order they were hidden.
+        Vec<String>,
     ),
     /// The connection broke, with why, and the generation of the machine shown it was made for;
     /// the link is connecting again.
     Disconnected(String, u64),
+    /// No connection, the daemon migrating its store, with the generation of the machine shown
+    /// it was asked for; the link tries again.
+    StoreUpdating(u64),
     /// Flottille has not answered the link for `NOT_ANSWERING`: since when it was asked, in ms
     /// after the epoch; `None` once it answers again.
     NotAnswering(Option<u64>),
@@ -92,6 +110,8 @@ pub enum Update {
     WhatsNewShown(Value),
     /// What the user says of themselves changed, from any client: the settings page reads it again.
     AboutChanged,
+    /// What all machines hold, or what the machine holds itself, may have changed.
+    SharedChanged,
     /// The developer mode was switched, from any client: the settings page reads it again.
     DeveloperChanged,
     /// An agent filed a finding, or one was marked filed: the settings page lists them again.
@@ -117,6 +137,17 @@ pub enum Update {
         program: String,
         state: String,
         why: Option<String>,
+    },
+    /// The hub refused a value of all machines the user changed, or did not answer
+    /// (`settings.share_refused`): its name, the reason and whether the hub answered, said as a
+    /// toast.
+    ShareRefused {
+        name: String,
+        why: String,
+        answered: bool,
+        /// A value the hub does not keep, which stayed on this machine: `shared` when the value
+        /// shared became this machine's own, `own` when this machine's own, changed since, stayed.
+        kept_here: Option<String>,
     },
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
@@ -338,6 +369,8 @@ const PING: Duration = Duration::from_secs(15);
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// How often the link tries again while the daemon migrates its store: it listens soon after.
+const UPDATING_RETRY: Duration = Duration::from_millis(250);
 /// Events that come together are taken in one go before what they change is read again: once
 /// they pause this long, or this long after the first of them at most, so that an agent
 /// streaming without a pause does not hold the rest back.
@@ -444,6 +477,21 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
                     Err(why) => why,
                 }
             }
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<StoreUpdating>()) =>
+            {
+                if updates
+                    .unbounded_send(Update::StoreUpdating(aimed))
+                    .is_err()
+                {
+                    return;
+                }
+                std::thread::sleep(UPDATING_RETRY);
+                retry = FIRST_RETRY;
+                continue;
+            }
             Err(error) => format!("cannot reach Flottille: {error}"),
         };
         if updates
@@ -500,6 +548,12 @@ fn follow(
             crate::kept::Folds::of(&state["state"]),
             crate::arrange::Arrangement::of(&state["state"]["arrangement"]),
             drafts,
+            state["state"]["hidden"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
         );
         if updates.unbounded_send(kept).is_err() {
             return Ok(());
@@ -521,7 +575,11 @@ fn follow(
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
     let mut providers = Some(Instant::now());
+    let timings = conn.timings.clone();
     let mark = |event: &Event, stale: &mut Option<Instant>, providers: &mut Option<Instant>| {
+        if let Some(timings) = &timings {
+            timings.event_handled(&event.name, event.at);
+        }
         note(seen, event);
         if matters(event) {
             stale.get_or_insert_with(Instant::now);
@@ -529,7 +587,7 @@ fn follow(
         if about_providers(event) {
             providers.get_or_insert_with(Instant::now);
         }
-        if let Some(changed) = text_changed(event) {
+        if let Some(changed) = settings_changed(event) {
             let _ = updates.unbounded_send(changed);
         }
         if event.name == "update.changed" {
@@ -538,45 +596,8 @@ fn follow(
         if event.name == "whatsnew.changed" {
             let _ = updates.unbounded_send(Update::WhatsNewShown(event.data.clone()));
         }
-        if event.name == "about.changed" {
-            let _ = updates.unbounded_send(Update::AboutChanged);
-        }
-        if event.name == "developer.changed" {
-            let _ = updates.unbounded_send(Update::DeveloperChanged);
-        }
-        if event.name == "developer.reported" {
-            let _ = updates.unbounded_send(Update::FindingsChanged);
-        }
         if event.name == "appearance.changed" {
             let _ = updates.unbounded_send(Update::AppearanceChanged);
-        }
-        if event.name == "workspaces_folder.changed" {
-            let _ = updates.unbounded_send(Update::WorkspacesFolderChanged {
-                project: event.data["project"].as_str().map(str::to_owned),
-            });
-        }
-        if event.name == "notifications.settings_changed" {
-            let _ = updates.unbounded_send(Update::NotificationSettingsChanged);
-        }
-        if event.name == "vault.changed" {
-            let _ = updates.unbounded_send(Update::VaultChanged);
-        }
-        if event.name == "signin.changed" {
-            let text = |key: &str| event.data[key].as_str().map(str::to_owned);
-            let _ = updates.unbounded_send(Update::ProgramSignIn {
-                program: text("program").unwrap_or_default(),
-                state: text("state").unwrap_or_default(),
-                why: text("why"),
-            });
-        }
-        if event.name == "sessions.changed" {
-            let _ = updates.unbounded_send(Update::SessionsChanged);
-        }
-        if event.name == "compaction.changed" {
-            let _ = updates.unbounded_send(Update::CompactionChanged);
-        }
-        if event.name == "tool_results.changed" {
-            let _ = updates.unbounded_send(Update::ToolResultsChanged);
         }
         if event.name.starts_with("service.") || event.name == "project.changed" {
             let _ = updates.unbounded_send(Update::ServicesChanged);
@@ -589,18 +610,6 @@ fn follow(
         }
         if extensions_of(event) {
             let _ = updates.unbounded_send(Update::Extensions);
-        }
-        if let Some(said) = event.name.strip_prefix("connection.")
-            && matches!(
-                said,
-                "signed_in" | "sign_in_failed" | "signed_out" | "tokens_unsaved"
-            )
-        {
-            let _ = updates.unbounded_send(Update::SignIn {
-                said: said.to_owned(),
-                name: event.data["name"].as_str().unwrap_or_default().to_owned(),
-                why: event.data["why"].as_str().map(str::to_owned),
-            });
         }
         if event.name == "agent.prompted"
             && let Some(agent) = event.data["agent"].as_str()
@@ -710,23 +719,68 @@ fn extensions_of(event: &Event) -> bool {
 /// it offers and the efforts of the one a session has.
 fn about_providers(event: &Event) -> bool {
     event.name.starts_with("provider.")
+        // All machines' judge and new session are what `provider.list` says too.
+        || event.name == "settings.shared_changed"
         || event.name == "agent.started"
         || event.name == "agent.options_taken"
 }
 
-/// What an event says of an edited text an editor shows (`Update::TextChanged`).
-fn text_changed(event: &Event) -> Option<Update> {
-    match event.name.as_str() {
-        "judge.changed" => Some(Update::TextChanged {
+/// What an event says changed of the machine's settings, which its Settings read again: from
+/// the shell's link, and from the bell link of another machine, which follows it while its
+/// Settings are shown (#1476).
+fn settings_changed(event: &Event) -> Option<Update> {
+    let text = |key: &str| event.data[key].as_str().map(str::to_owned);
+    let name = event.name.as_str();
+    if let Some(said) = name.strip_prefix("connection.")
+        && matches!(
+            said,
+            "signed_in" | "sign_in_failed" | "signed_out" | "tokens_unsaved"
+        )
+    {
+        return Some(Update::SignIn {
+            said: said.to_owned(),
+            name: text("name").unwrap_or_default(),
+            why: text("why"),
+        });
+    }
+    Some(match name {
+        "judge.changed" => Update::TextChanged {
             judge: true,
             project: None,
-        }),
-        "rules.changed" => Some(Update::TextChanged {
+        },
+        "rules.changed" => Update::TextChanged {
             judge: false,
-            project: event.data["project"].as_str().map(str::to_owned),
-        }),
-        _ => None,
-    }
+            project: text("project"),
+        },
+        "about.changed" => Update::AboutChanged,
+        "settings.shared_changed"
+        | "provider.new_session_changed"
+        | "provider.judge_changed"
+        | "extension.changed"
+        | "connection.changed" => Update::SharedChanged,
+        "settings.share_refused" => Update::ShareRefused {
+            name: text("name").unwrap_or_default(),
+            why: text("why").unwrap_or_default(),
+            answered: event.data["answered"].as_bool().unwrap_or(true),
+            kept_here: text("kept_here"),
+        },
+        "developer.changed" => Update::DeveloperChanged,
+        "developer.reported" => Update::FindingsChanged,
+        "workspaces_folder.changed" => Update::WorkspacesFolderChanged {
+            project: text("project"),
+        },
+        "notifications.settings_changed" => Update::NotificationSettingsChanged,
+        "vault.changed" => Update::VaultChanged,
+        "signin.changed" => Update::ProgramSignIn {
+            program: text("program").unwrap_or_default(),
+            state: text("state").unwrap_or_default(),
+            why: text("why"),
+        },
+        "sessions.changed" => Update::SessionsChanged,
+        "compaction.changed" => Update::CompactionChanged,
+        "tool_results.changed" => Update::ToolResultsChanged,
+        _ => return None,
+    })
 }
 
 /// The providers' reads, one at a time: they run on a thread and a connection of their own, with
@@ -813,7 +867,7 @@ fn note(seen: &Seen, event: &Event) {
 
 /// Whether an event changes what the shell shows. A conversation's pieces and tool calls do not:
 /// they are many, and the session page follows them itself.
-fn matters(event: &Event) -> bool {
+pub(crate) fn matters(event: &Event) -> bool {
     let name = event.name.as_str();
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
@@ -829,6 +883,8 @@ fn matters(event: &Event) -> bool {
         Some("session") => name.starts_with("session.following_"),
         // A command starting or ending shows in the tree; its output is no event.
         Some("run") => true,
+        // A browser of a session's agents that opened or closed: the globe on its row.
+        Some("connection") => name == "connection.browser" && event.data["listed"] == true,
         Some("agent") => matches!(
             name,
             "agent.created"
@@ -848,6 +904,8 @@ fn matters(event: &Event) -> bool {
                 | "agent.moved"
                 // A session's title, from its agent or the user.
                 | "agent.titled"
+                // What a session is about, which its row and its page say.
+                | "agent.updated"
                 // The session's state says "Compacting" from the first to the last of them.
                 | "agent.compacting"
                 | "agent.compacted"
@@ -856,6 +914,8 @@ fn matters(event: &Event) -> bool {
                 | "agent.quota"
                 // A session given another model or effort says it on its row.
                 | "agent.options_taken"
+                // Blocked by someone else, or no longer: its mark, its row's place, its banner.
+                | "agent.blocked"
         ),
         _ => false,
     }
@@ -976,12 +1036,23 @@ fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        for tree in trees {
-            let id = tree["status"]["agent"]["id"].as_str().unwrap_or_default();
-            if tree["status"]["needs_user"] == true {
+        // The root, and the sessions its agents lead, which its tree holds (#1537).
+        let sessions = trees.iter().flat_map(|tree| {
+            std::iter::once(&tree["status"]).chain(
+                tree["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .skip(1)
+                    .filter(|entry| entry["agent"]["parent"].is_null()),
+            )
+        });
+        for entry in sessions {
+            let id = entry["agent"]["id"].as_str().unwrap_or_default();
+            if entry["needs_user"] == true {
                 found.insert(id.to_owned());
             }
-            let open = OpenQuestion::of_entry(&tree["status"]);
+            let open = OpenQuestion::of_entry(entry);
             if !open.is_empty() {
                 questions.insert(id.to_owned(), open);
             }
@@ -997,18 +1068,24 @@ fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
 }
 
 /// Follows the notification centre of the machine `connect` reaches, for the bell (#1280): read
-/// at each connection and whenever a notification comes, is read or is answered there; nothing
-/// else of that machine is read. Connects again with a backoff, which starts over only once the
-/// machine was read: a connection that this machine's daemon makes and the other refuses at once
-/// is no reason to ask again at once. Ends with its updates.
+/// at each connection and whenever a notification comes, is read or is answered there. Its
+/// settings and its providers follow too while its pages are shown (#1476, #1483): its events say
+/// what changed, and the providers are read again, off this link ([`ProviderReads`]), so that a
+/// daemon slow to list them never holds its notices. Connects again with a backoff, which starts
+/// over only once the machine was read: a connection that this machine's daemon makes and the
+/// other refuses at once is no reason to ask again at once. The events resume after the last one
+/// seen, so that nothing made while it was cut is lost. Ends with its updates.
 pub fn spawn_bell_into(connect: Connect, updates: Updates) {
     std::thread::Builder::new()
         .name("flottille-bell".into())
         .spawn(move || {
             let mut retry = FIRST_RETRY;
+            let mut last = None;
+            let reads = ProviderReads::default();
             while !updates.is_closed() {
                 if let Ok(stream) = connect()
-                    && let Ok(()) = follow_bell(stream, &updates, &mut retry)
+                    && let Ok(()) =
+                        follow_bell(stream, &connect, &updates, &reads, &mut retry, &mut last)
                 {
                     return;
                 }
@@ -1019,39 +1096,77 @@ pub fn spawn_bell_into(connect: Connect, updates: Updates) {
         .expect("a thread for the bell of another machine");
 }
 
-fn follow_bell(stream: UnixStream, updates: &Updates, retry: &mut Duration) -> Result<()> {
+fn follow_bell(
+    stream: UnixStream,
+    connect: &Connect,
+    updates: &Updates,
+    reads: &ProviderReads,
+    retry: &mut Duration,
+    last: &mut Option<u64>,
+) -> Result<()> {
     updates.hold(&stream);
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
-    conn.request("events.watch", json!({}))?;
+    // The first connection starts after the events there are; a later one, after the last it saw.
+    let started = conn.request("events.watch", json!({"after": *last}))?;
+    if last.is_none() {
+        *last = Some(started["after"].as_u64().unwrap_or(0));
+    }
+    // Only a provider's own events: a session's start says no change of the providers here.
+    let providers_of = |event: &Event| event.name.starts_with("provider.");
     let about = |event: &Event| event.name.starts_with("notifications.");
     let mut stale = Some(Instant::now());
+    let mut providers: Option<Instant> = None;
     let mut heard = Instant::now();
     loop {
-        let wait = quiet_wait(stale).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
+        let since = [stale, providers].into_iter().flatten().min();
+        let wait = quiet_wait(since).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
         match conn.next_event(Some(wait))? {
             Some(event) => {
                 heard = Instant::now();
+                *last = Some(event.seq);
                 if about(&event) {
                     stale.get_or_insert_with(Instant::now);
                 }
+                if providers_of(&event) {
+                    providers.get_or_insert_with(Instant::now);
+                }
+                if let Some(changed) = settings_changed(&event)
+                    && updates.unbounded_send(changed).is_err()
+                {
+                    return Ok(());
+                }
             }
-            None if stale.is_none() => {
+            None if since.is_none() => {
                 conn.request("daemon.status", json!({}))?;
                 heard = Instant::now();
             }
             None => {
-                stale = None;
-                let mut read = Snapshot::default();
-                read.set_notifications(
-                    &conn.request("notifications.list", json!({"limit": 1000}))?,
-                );
-                if updates.unbounded_send(Update::Bell(read)).is_err() {
-                    return Ok(());
+                if stale.take().is_some() {
+                    let mut read = Snapshot::default();
+                    read.set_notifications(
+                        &conn.request("notifications.list", json!({"limit": 1000}))?,
+                    );
+                    if updates.unbounded_send(Update::Bell(read)).is_err() {
+                        return Ok(());
+                    }
+                    *retry = FIRST_RETRY;
                 }
-                *retry = FIRST_RETRY;
+                if providers.take().is_some() {
+                    // On a thread of its own, one at a time: a daemon slow to list them never
+                    // holds the notices of this link.
+                    reads.start(connect, updates);
+                }
+                // Events that came while it read are queued: they make it stale again.
                 while let Some(event) = conn.queued() {
+                    *last = Some(event.seq);
                     if about(&event) {
                         stale.get_or_insert_with(Instant::now);
+                    }
+                    if providers_of(&event) {
+                        providers.get_or_insert_with(Instant::now);
+                    }
+                    if let Some(changed) = settings_changed(&event) {
+                        let _ = updates.unbounded_send(changed);
                     }
                 }
             }
@@ -1146,6 +1261,8 @@ pub(crate) struct Conn {
     link: Connection<UnixStream>,
     /// Where the link's own connection says when it asked what it waits for (`Seen::asking`).
     asking: Option<Arc<AtomicU64>>,
+    /// The recording of the window it serves, as its dial said (`timings::dialling`).
+    pub(crate) timings: Option<Arc<crate::timings::Timings>>,
 }
 
 impl Conn {
@@ -1154,6 +1271,7 @@ impl Conn {
         Ok(Conn {
             link: Connection::new(stream),
             asking: None,
+            timings: crate::timings::dialled(),
         })
     }
 
@@ -1235,10 +1353,18 @@ impl Conn {
             }
             other => other,
         };
+        let asked = self
+            .timings
+            .as_ref()
+            .filter(|timings| timings.on())
+            .map(|_| Instant::now());
         let answer = match bound {
             None => self.link.ask(method, params),
             Some(bound) => self.link.ask_within(method, params, bound),
         };
+        if let (Some(asked), Some(timings)) = (asked, &self.timings) {
+            timings.round_trip(method, asked.elapsed());
+        }
         match answer {
             Ok(answer) => Ok(answer),
             Err(flottille_client::Error::TimedOut) => Err(format!(
@@ -1256,7 +1382,7 @@ impl Conn {
     }
 
     /// The next event that came while a request waited for its answer, without reading.
-    fn queued(&mut self) -> Option<Event> {
+    pub(crate) fn queued(&mut self) -> Option<Event> {
         self.link.queued()
     }
 }
@@ -1327,6 +1453,34 @@ mod tests {
     }
 
     #[test]
+    fn a_share_the_hub_refuses_is_said_to_the_user() {
+        let refused = event(
+            "settings.share_refused",
+            json!({"name": "about.name", "why": "the hub cannot write", "answered": true}),
+        );
+        assert_eq!(
+            settings_changed(&refused),
+            Some(Update::ShareRefused {
+                name: "about.name".into(),
+                why: "the hub cannot write".into(),
+                answered: true,
+                kept_here: None,
+            })
+        );
+        let silent = event(
+            "settings.share_refused",
+            json!({"name": "about.name", "why": "the hub did not answer in time", "answered": false}),
+        );
+        assert!(matches!(
+            settings_changed(&silent),
+            Some(Update::ShareRefused {
+                answered: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn a_conversation_piece_does_not_read_the_shell_again() {
         assert!(!matters(&event("agent.message", json!({"text": "hi"}))));
         assert!(!matters(&event("agent.tool_call", json!({}))));
@@ -1355,6 +1509,10 @@ mod tests {
         );
         assert!(matters(&event("workspace.created", json!({}))));
         assert!(matters(&event("agent.moved", json!({}))), "the rail");
+        assert!(
+            matters(&event("agent.blocked", json!({}))),
+            "the row's place and mark"
+        );
         assert!(
             matters(&event("workspace.step_done", json!({}))),
             "a card shows the preparation"

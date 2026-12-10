@@ -11,7 +11,7 @@
 //! from the member list once the machine is set up (`hub_session.rs`). It is in the key folder,
 //! which no agent reaches (`gate::keys`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -43,6 +43,8 @@ const NOT_TRUSTED: &str = "refused: this machine's key is not one of the user's"
 const GONE_FROM_HUB: &str = "it is no longer connected to the hub";
 /// What closes the second link two machines that dialled each other at once made.
 const LINKED_ALREADY: &str = "linked already";
+/// How long a request whose link was let go for another waits for the link kept.
+const WAIT_KEPT: Duration = Duration::from_secs(10);
 /// How long a key refused is not said again in the log.
 const SAID_AGAIN: Duration = Duration::from_secs(60);
 /// The most keys refused said in the log within `SAID_AGAIN`: a key costs a stranger nothing, so
@@ -184,6 +186,8 @@ pub struct Remote {
     offered: tokio::sync::watch::Sender<Option<Capabilities>>,
     /// Asks `keep_offering` to look at what this machine offers now: a link was made.
     offer_now: tokio::sync::Notify,
+    /// Wakes the requests that wait for the link kept to a machine (`Remote::send`).
+    relinked: tokio::sync::Notify,
     /// This machine's live root sessions, light, while its member is a runner; none otherwise.
     /// Each link sends it when made and whenever it changes, as `offered`.
     sessions: tokio::sync::watch::Sender<Option<flottille_link::SessionList>>,
@@ -204,11 +208,27 @@ pub struct Remote {
     /// The calls of this machine's agents sent to another machine and not answered yet
     /// (`across::forward`).
     pub(crate) calling: crate::across::Calling,
+    /// The launches sent to another machine whose session is not recorded here yet
+    /// (`launches.rs`).
+    pub(crate) placing: crate::launches::Placings,
     /// The tunnels this machine carries and serves (`tunnel.rs`).
     pub(crate) tunnels: crate::tunnel::Tunnels,
     /// Becomes true when this link stops, for its own tasks: the daemon's stop, or remote turned
     /// off, or the link made again somewhere else.
     halt: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+/// Whether `error` says a message was not served because its link was let go for another to the
+/// same machine (`LINKED_ALREADY`): by this side, or by the other, which turned it away.
+fn unserved_for_another(error: &LinkError) -> bool {
+    match error {
+        LinkError::NotSent {
+            reason: Some(reason),
+            ..
+        } => reason == LINKED_ALREADY,
+        LinkError::TurnedAway(_) => true,
+        _ => false,
+    }
 }
 
 /// Starts the link: the endpoint, the loop that accepts and the one that dials, every link
@@ -362,6 +382,7 @@ impl Remote {
             daemon: std::sync::OnceLock::new(),
             offered: tokio::sync::watch::Sender::new(None),
             offer_now: tokio::sync::Notify::new(),
+            relinked: tokio::sync::Notify::new(),
             sessions: tokio::sync::watch::Sender::new(None),
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
@@ -371,6 +392,7 @@ impl Remote {
             transfers: Default::default(),
             receiving: Default::default(),
             calling: Default::default(),
+            placing: Default::default(),
         }
     }
 
@@ -662,19 +684,24 @@ impl Remote {
                     "flottille daemon: linked to {name} twice; kept the link dialled by {}",
                     dialler.fingerprint()
                 );
+                // The other is let go, not cut: what is under way on it is finished, what comes
+                // is turned away unserved, and goes on the link kept (`Remote::send`).
                 if !keep_new {
-                    link.close(LINKED_ALREADY);
+                    link.retire(LINKED_ALREADY);
+                    // Read still, so that what comes on it is turned away, never left unread.
+                    tokio::spawn(async move { while link.next().await.is_some() {} });
                     return;
                 }
-                old.close(LINKED_ALREADY);
+                old.retire(LINKED_ALREADY);
             } else if let Some((_, old, _)) = &seen.link {
                 // A link of the same way again: the old one is gone and not noticed yet.
-                old.close(LINKED_ALREADY);
+                old.retire(LINKED_ALREADY);
             }
             seen.set(PeerState::Online, None);
             seen.link = Some((generation, link.clone(), dialled));
             seen.wait = ROUND;
         }
+        self.relinked.notify_waiters();
         eprintln!(
             "flottille daemon: linked to {name} (protocol {})",
             link.protocol()
@@ -722,21 +749,40 @@ impl Remote {
             // What its led sessions asked the user while it was off, told once.
             crate::across::relinked(&daemon, &machine);
         }
+        // The ghosts of its sessions, kept current while this link is the machine's.
+        tokio::spawn(crate::ghost::follow(
+            self.clone(),
+            link.clone(),
+            name.to_owned(),
+            generation,
+        ));
         tokio::spawn(serve(self.clone(), link, name, generation));
     }
 
     /// A link that could not be made, or that ended: the machine's state, said once in the log.
     fn failed(&self, key: [u8; 32], name: &str, error: &LinkError) {
         let reason = self.said(error);
-        let mut seen = self.seen.lock().unwrap();
-        let seen = seen.entry(key).or_insert_with(Seen::new);
-        if seen.reason.as_deref() != Some(reason.as_str()) {
-            eprintln!("flottille daemon: no link to {name}: {reason}");
+        let state = error.state();
+        let changed = {
+            let mut seen = self.seen.lock().unwrap();
+            let seen = seen.entry(key).or_insert_with(Seen::new);
+            if seen.reason.as_deref() != Some(reason.as_str()) {
+                eprintln!("flottille daemon: no link to {name}: {reason}");
+            }
+            let changed = seen.state != state || seen.reason.as_deref() != Some(reason.as_str());
+            seen.set(state, Some(reason.clone()));
+            seen.dialling = false;
+            seen.next_try = Instant::now() + seen.wait;
+            seen.wait = (seen.wait * 2).min(LONGEST_WAIT);
+            changed
+        };
+        // No link is made or ended: the clients that watch learn it only from this, once a change.
+        if changed {
+            (self.emit)(
+                "remote.machine_changed",
+                json!({"name": name, "state": state.to_string(), "reason": reason}),
+            );
         }
-        seen.set(error.state(), Some(reason));
-        seen.dialling = false;
-        seen.next_try = Instant::now() + seen.wait;
-        seen.wait = (seen.wait * 2).min(LONGEST_WAIT);
     }
 
     /// `remote.machines`: this machine, and the others as it sees them, with their roles and what
@@ -839,18 +885,26 @@ impl Remote {
     }
 
     /// This machine's live root sessions, light, as `listed` says its member: none unless it is
-    /// a runner. It reads the store: called on a blocking thread.
+    /// a runner, and an error when the store cannot be read (what is listed then stays as it was).
+    /// It reads the store: called on a blocking thread.
     fn sessions_here(
         &self,
         listed: Option<&(flottille_link::Members, String)>,
-    ) -> Option<flottille_link::SessionList> {
-        let (members, name) = listed?;
+    ) -> flottille_core::Result<Option<flottille_link::SessionList>> {
+        let Some((members, name)) = listed else {
+            return Ok(None);
+        };
         let runner = members
             .members()
             .iter()
             .any(|member| member.name == *name && member.role == Role::Runner);
-        let daemon = self.daemon.get().and_then(std::sync::Weak::upgrade)?;
-        runner.then(|| sessions_of(&daemon))
+        let Some(daemon) = self.daemon.get().and_then(std::sync::Weak::upgrade) else {
+            return Ok(None);
+        };
+        if !runner {
+            return Ok(None);
+        }
+        try_sessions_of(&daemon).map(Some)
     }
 
     /// This machine's projects, as `sessions_here` says its sessions. It runs git for each
@@ -883,11 +937,21 @@ impl Remote {
         let remote = self.clone();
         let (offers, sessions, projects, pilots) = tokio::task::spawn_blocking(move || {
             let listed = remote.listed().ok();
-            let sessions = remote.sessions_here(listed.as_ref());
-            let pilots = sessions
-                .as_ref()
-                .zip(remote.daemon())
-                .map(|(sessions, daemon)| pilots_of(&daemon, sessions));
+            // A store that cannot be read says nothing this round: the sessions and their pilots
+            // stay as last said, never an empty list that makes every machine forget them.
+            let sessions = match remote.sessions_here(listed.as_ref()) {
+                Ok(sessions) => Some(sessions),
+                Err(error) => {
+                    eprintln!("flottille daemon: the sessions could not be listed: {error}");
+                    None
+                }
+            };
+            let pilots = sessions.as_ref().map(|sessions| {
+                sessions
+                    .as_ref()
+                    .zip(remote.daemon())
+                    .map(|(sessions, daemon)| pilots_of(&daemon, sessions))
+            });
             (
                 remote.offers_here(listed.as_ref()),
                 sessions,
@@ -902,21 +966,25 @@ impl Remote {
             *current = offers;
             changed
         });
-        self.sessions.send_if_modified(|current| {
-            let changed = *current != sessions;
-            *current = sessions;
-            changed
-        });
+        if let Some(sessions) = sessions {
+            self.sessions.send_if_modified(|current| {
+                let changed = *current != sessions;
+                *current = sessions;
+                changed
+            });
+        }
         self.projects.send_if_modified(|current| {
             let changed = *current != projects;
             *current = projects;
             changed
         });
-        self.pilots.send_if_modified(|current| {
-            let changed = *current != pilots;
-            *current = pilots;
-            changed
-        });
+        if let Some(pilots) = pilots {
+            self.pilots.send_if_modified(|current| {
+                let changed = *current != pilots;
+                *current = pilots;
+                changed
+            });
+        }
     }
 
     /// What the machine of `key` offers, said over its link of `generation`: kept when its member
@@ -944,8 +1012,16 @@ impl Remote {
         Ok(json!({}))
     }
 
+    /// This machine's live root sessions as it lists them to the others, from now on: none
+    /// while its member is no runner.
+    pub(crate) fn listed_sessions(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<flottille_link::SessionList>> {
+        self.sessions.subscribe()
+    }
+
     /// Whether the link of `generation` is the one kept for the machine of `key`.
-    fn on_link(&self, key: &PublicKey, generation: u64) -> bool {
+    pub(crate) fn on_link(&self, key: &PublicKey, generation: u64) -> bool {
         self.seen
             .lock()
             .unwrap()
@@ -960,13 +1036,19 @@ impl Remote {
     /// Keeps what the machine of `key` offers, when its link of `generation` is the one kept: a
     /// link replaced since says nothing of the machine any more.
     fn keep_offers(&self, key: &PublicKey, generation: u64, offers: Capabilities) {
-        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
-            && seen
-                .link
-                .as_ref()
-                .is_some_and(|(at, _, _)| *at == generation)
-        {
-            seen.offers = Some(offers);
+        let changed = match self.seen.lock().unwrap().get_mut(key.as_bytes()) {
+            Some(seen)
+                if seen
+                    .link
+                    .as_ref()
+                    .is_some_and(|(at, _, _)| *at == generation) =>
+            {
+                seen.offers.replace(offers.clone()) != Some(offers)
+            }
+            _ => false,
+        };
+        if changed && let Some(name) = self.name_of(key) {
+            (self.emit)("remote.machine_changed", json!({"name": name}));
         }
     }
 }
@@ -1101,11 +1183,19 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
 /// leads it here; never its conversation. Those of the latest exchange when there are more than
 /// a list holds.
 pub(crate) fn sessions_of(daemon: &Daemon) -> flottille_link::SessionList {
+    try_sessions_of(daemon).unwrap_or_default()
+}
+
+/// `sessions_of`, or why the agents could not be read: an empty list is no answer of a store that
+/// failed, since the machines that follow this list would drop every session they keep of it.
+pub(crate) fn try_sessions_of(
+    daemon: &Daemon,
+) -> flottille_core::Result<flottille_link::SessionList> {
     use flottille_core::agent::AgentState;
-    let agents = daemon.read(|store| store.agents()).unwrap_or_default();
+    let agents = daemon.read(|store| store.agents())?;
     let parents: HashMap<&str, Option<&str>> = agents
         .iter()
-        .map(|agent| (agent.id.as_str(), agent.parent.as_deref()))
+        .map(|agent| (agent.id.as_str(), agent.parent_here()))
         .collect();
     fn root<'a>(parents: &HashMap<&'a str, Option<&'a str>>, mut id: &'a str) -> &'a str {
         while let Some(Some(parent)) = parents.get(id) {
@@ -1145,7 +1235,7 @@ pub(crate) fn sessions_of(daemon: &Daemon) -> flottille_link::SessionList {
         .iter()
         // A child an agent of another machine launched here is that agent's, no session to list.
         .filter(|agent| {
-            agent.parent.is_none()
+            agent.parent_here().is_none()
                 && !agent.state.is_final()
                 && projects
                     .as_ref()
@@ -1193,7 +1283,96 @@ pub(crate) fn sessions_of(daemon: &Daemon) -> flottille_link::SessionList {
         .collect();
     sessions.sort_by(|a, b| b.exchanged_at.cmp(&a.exchanged_at).then(a.id.cmp(&b.id)));
     sessions.truncate(flottille_link::MOST_SESSIONS);
-    flottille_link::SessionList { sessions }
+    Ok(flottille_link::SessionList { sessions })
+}
+
+/// The most subscriptions a listed session carries of its tree, the first as `subscription.list`
+/// gives them: a tree follows one thing per session it leads, pull request or run it waits for, a
+/// few dozens for a busy pilot, and a list of [`flottille_link::MOST_SESSIONS`] stays bounded.
+const MOST_FOLLOWED: usize = 100;
+
+/// Each session of another machine's list with what its ghost holds of its line and of what its
+/// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
+/// `subscription.list` say them: its row there says its place, its subject, its runs, whom it
+/// waits on (`blocked`) and the last run it followed that ended (`run`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
+/// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
+/// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
+/// between them and it, so that the window finds whose each subscription is. One with no ghost
+/// yet has none of the three.
+fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
+    for session in sessions {
+        let Some(id) = session["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some((_, view)) = views.iter().find(|(ghost, _)| *ghost == id) else {
+            continue;
+        };
+        let tree = || {
+            let entries = view["tree"].as_array().into_iter().flatten();
+            entries.map(|entry| &entry["agent"])
+        };
+        let Some(line) = tree().find(|agent| agent["id"] == id.as_str()) else {
+            continue;
+        };
+        let subscriptions: Vec<Value> = view["subscriptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MOST_FOLLOWED)
+            .map(|subscription| {
+                only(
+                    subscription,
+                    &[
+                        "agent",
+                        "source",
+                        "target",
+                        "events",
+                        "expires_at",
+                        "paused",
+                    ],
+                )
+            })
+            .collect();
+        let parents: HashMap<&str, &str> = tree()
+            .filter_map(|agent| Some((agent["id"].as_str()?, agent["parent"].as_str()?)))
+            .collect();
+        let mut sub_agents = BTreeMap::new();
+        for subscription in &subscriptions {
+            let mut agent = subscription["agent"].as_str().unwrap_or_default();
+            while let Some(parent) = parents.get(agent) {
+                if sub_agents.insert(agent.to_owned(), *parent).is_some() {
+                    break;
+                }
+                agent = parent;
+            }
+        }
+        session["line"] = only(
+            line,
+            &[
+                "id",
+                "workspace",
+                "runs_on",
+                "subject",
+                "blocked",
+                "run",
+                "browsers",
+            ],
+        );
+        session["sub_agents"] = sub_agents
+            .into_iter()
+            .map(|(id, parent)| json!({"id": id, "parent": parent}))
+            .collect();
+        session["subscriptions"] = subscriptions.into();
+    }
+}
+
+/// The fields `fields` of `value`, alone.
+fn only(value: &Value, fields: &[&str]) -> Value {
+    fields
+        .iter()
+        .map(|field| ((*field).to_owned(), value[*field].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
@@ -1551,6 +1730,17 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     deliver,
                 ));
             }
+            // Served for as long as its stream lasts.
+            Message::Machine(MachineMessage::Ghost(ask)) => {
+                let ask = ask.clone();
+                tokio::spawn(crate::ghost::serve(
+                    remote.clone(),
+                    name.clone(),
+                    link.peer(),
+                    received,
+                    ask,
+                ));
+            }
             Message::Machine(MachineMessage::Call(call)) => {
                 let call = call.clone();
                 tokio::spawn(crate::across::serve_call(
@@ -1904,6 +2094,9 @@ impl Remote {
             .map(|(machine, name, mut list, at)| {
                 let pilots: Vec<flottille_link::LightPilot> =
                     serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+                let views = daemon
+                    .read(|store| store.ghost_views(&machine))
+                    .unwrap_or_default();
                 if let Some(sessions) = list["sessions"].as_array_mut() {
                     sessions.retain(|session| {
                         !closing.contains(&(
@@ -1912,6 +2105,7 @@ impl Remote {
                         ))
                     });
                     with_pilots(sessions, &pilots, &name, &members);
+                    with_ghosts(sessions, &views);
                 }
                 json!({
                     "name": name,
@@ -1983,7 +2177,7 @@ impl Remote {
 }
 
 /// A key as the outbox and the copies of the lists name its machine.
-fn hex_of(key: &PublicKey) -> String {
+pub(crate) fn hex_of(key: &PublicKey) -> String {
     key.as_bytes()
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -2116,6 +2310,80 @@ impl Remote {
                 None => format!("{machine} is offline since {}", time_of_day(seen.since)),
             }),
             None => Err(format!("{machine} is offline")),
+        }
+    }
+
+    /// Sends `message` on `link`, a machine link this machine holds. When the two machines
+    /// dialled each other at once and `link` is the one let go (`linked`), the message goes on
+    /// the link kept, once, if it is known not to have been served: it was never written whole
+    /// on `link`, or the other machine turned it away unserved. It waits `WAIT_KEPT` at most for
+    /// that link, said then as a machine that cannot be reached now. One that may
+    /// have been served (its link cut once it was written, by a machine of before) is not sent
+    /// again, and its failure is said as any other.
+    pub(crate) async fn send(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+        let sent = self.sent(link, message, false);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
+    }
+
+    /// Sends `message` as `send` does, a message served twice to no harm (a launch's offer of
+    /// code): one cut with its link, let go for another once it was written, goes on the link
+    /// kept too.
+    pub(crate) async fn send_again(
+        &self,
+        link: &Link,
+        message: &Message,
+    ) -> Result<Value, LinkError> {
+        let sent = self.sent(link, message, true);
+        crate::timings::waiting(crate::timings::Part::Machine, sent).await
+    }
+
+    async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
+        let failed = match link.send(message).await {
+            Err(failed) if unserved_for_another(&failed) => failed,
+            Err(failed @ LinkError::Closed(_))
+                if again && link.closed_for().as_deref() == Some(LINKED_ALREADY) =>
+            {
+                failed
+            }
+            sent => return sent,
+        };
+        match self.kept_instead_of(link).await {
+            Some(kept) => kept.send(message).await,
+            None => Err(failed),
+        }
+    }
+
+    /// The link to ask a stream again on, from its start (a bundle's bytes), when `link` was let
+    /// go for another and turned it away unserved (`error`): the link kept instead, waited for as
+    /// `send` does. None for any other failure: a stream cut part way is not asked again, since
+    /// the request it serves rode on `link` and was cut with it.
+    pub(crate) async fn kept_after(&self, link: &Link, error: &LinkError) -> Option<Link> {
+        if !unserved_for_another(error) {
+            return None;
+        }
+        self.kept_instead_of(link).await
+    }
+
+    /// The link to `link`'s machine kept instead of it: waited for `WAIT_KEPT` at most, since the
+    /// other machine may have chosen before this one had both links.
+    async fn kept_instead_of(&self, link: &Link) -> Option<Link> {
+        let until = tokio::time::Instant::now() + WAIT_KEPT;
+        loop {
+            let relinked = self.relinked.notified();
+            tokio::pin!(relinked);
+            relinked.as_mut().enable();
+            let kept = self
+                .seen
+                .lock()
+                .unwrap()
+                .get(link.peer().as_bytes())
+                .and_then(|seen| seen.link.as_ref())
+                .map(|(_, kept, _)| kept.clone())
+                .filter(|kept| !kept.same(link));
+            if kept.is_some() {
+                return kept;
+            }
+            tokio::time::timeout_at(until, relinked).await.ok()?;
         }
     }
 
@@ -2489,15 +2757,16 @@ impl Remote {
 /// Sends the vault entry the user shared, `share`, to their machine `machine`, a runner, which
 /// checks the user's signature it carries and keeps it: what it answered, or why it is refused.
 pub(crate) async fn share(daemon: &Daemon, machine: &str, share: Share) -> Result<(), String> {
-    let link = runner_link(daemon, machine, "a vault entry")?;
-    link.send(&Message::Machine(MachineMessage::Share(share)))
+    let (remote, link) = runner_link(daemon, machine, "a vault entry")?;
+    remote
+        .send(&link, &Message::Machine(MachineMessage::Share(share)))
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
 /// The machine link to the user's runner `machine`, which `what` is shared with.
-fn runner_link(daemon: &Daemon, machine: &str, what: &str) -> Result<Link, String> {
+fn runner_link(daemon: &Daemon, machine: &str, what: &str) -> Result<(Arc<Remote>, Link), String> {
     let remote = remote_of(daemon).map_err(|failure| failure.message)?;
     let (members, _) = remote.listed()?;
     let Some(peer) = remote
@@ -2519,7 +2788,8 @@ fn runner_link(daemon: &Daemon, machine: &str, what: &str) -> Result<Link, Strin
             "{machine} runs no agent: {what} is shared with a runner"
         ));
     }
-    remote.machine_link(&peer)
+    let link = remote.machine_link(&peer)?;
+    Ok((remote, link))
 }
 
 /// Sends the connection the user shared, `share`, to their machine `machine`, a runner, which
@@ -2529,8 +2799,12 @@ pub(crate) async fn share_connection(
     machine: &str,
     share: ConnectionShare,
 ) -> Result<(), String> {
-    let link = runner_link(daemon, machine, "a connection")?;
-    link.send(&Message::Machine(MachineMessage::ShareConnection(share)))
+    let (remote, link) = runner_link(daemon, machine, "a connection")?;
+    remote
+        .send(
+            &link,
+            &Message::Machine(MachineMessage::ShareConnection(share)),
+        )
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -2748,7 +3022,12 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             });
             for peer in &peers {
                 let seen = seen.entry(*peer.key.as_bytes()).or_insert_with(Seen::new);
-                if seen.link.is_none() && !seen.dialling && seen.next_try <= Instant::now() {
+                let due_now = !seen.dialling && seen.next_try <= Instant::now();
+                // The test's file is taken only by a dial that goes out now.
+                let again = due_now
+                    && seen.link.as_ref().is_some_and(|(_, _, dialled)| *dialled)
+                    && dialling_again();
+                if due_now && (seen.link.is_none() || again) {
                     seen.dialling = true;
                     due.push(peer.clone());
                 }
@@ -2758,6 +3037,15 @@ async fn dial(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bo
             tokio::spawn(dial_one(remote.clone(), peer));
         }
     }
+}
+
+/// Whether a test has this machine dial again a machine it is linked to by a link it dialled, as
+/// one does whose link is gone unnoticed: in a test build, once each time the file
+/// `FLOTTILLE_TEST_DIAL_AGAIN_FILE` names is made, which it removes.
+fn dialling_again() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_DIAL_AGAIN_FILE")
+            .is_some_and(|file| std::fs::remove_file(file).is_ok())
 }
 
 async fn dial_one(remote: Arc<Remote>, peer: Peer) {
@@ -2820,6 +3108,18 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     // Said of this machine, on or off: before a link is needed.
     if matches!(method, "remote.settings" | "remote.configure") {
         return crate::remote_config::call(daemon, method, params).await;
+    }
+    // Read from this machine's store alone: a ghost opens while its machine, or the link, is off.
+    if method == "remote.ghost" {
+        let params = if params.is_null() { json!({}) } else { params };
+        return tokio::task::spawn_blocking(move || crate::ghost::read(&daemon, params))
+            .await
+            .map_err(|_| {
+                Failure::new(
+                    flottille_protocol::code::UNAVAILABLE,
+                    "the ghost could not be read",
+                )
+            })?;
     }
     let remote = remote_of(&daemon)?;
     let params = if params.is_null() { json!({}) } else { params };
@@ -2931,6 +3231,55 @@ pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listed_session_carries_only_what_is_read_of_what_its_tree_follows() {
+        let follows = |id: usize, agent: &str| {
+            json!({"id": format!("s{id}"), "agent": agent, "source": "run", "kind": "run",
+                "named": "run 900", "target": {"forge": "github", "run": 900}, "events": [],
+                "from": "anyone", "created_at": 1, "expires_at": 2, "paused": false})
+        };
+        // `c1`, a sub-agent of the listed `a1`, follows; `c2` follows nothing.
+        let mut subscriptions = vec![follows(0, "c1")];
+        subscriptions.extend((1..150).map(|id| follows(id, "a1")));
+        let view = json!({
+            "tree": [
+                {"agent": {"id": "a1", "parent": null, "workspace": "export", "title": "T"}},
+                {"agent": {"id": "c1", "parent": "a1", "title": "Watcher"}},
+                {"agent": {"id": "c2", "parent": "a1", "title": "Reader"}},
+            ],
+            "subscriptions": subscriptions,
+        });
+        let mut sessions = vec![json!({"id": "a1"})];
+        with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+
+        // The sub-agent that follows, under its session; nothing else of the tree.
+        assert_eq!(
+            sessions[0]["sub_agents"],
+            json!([{"id": "c1", "parent": "a1"}])
+        );
+        let carried = sessions[0]["subscriptions"].as_array().unwrap();
+        assert_eq!(carried.len(), 100, "a hundred of a tree at most");
+        assert_eq!(
+            carried[0],
+            json!({"agent": "c1", "source": "run",
+                "target": {"forge": "github", "run": 900}, "events": [], "expires_at": 2,
+                "paused": false})
+        );
+    }
+
+    #[test]
+    fn a_listed_session_carries_its_blocked_as_its_line_says_it() {
+        let blocked = json!({"by": ["Maya"], "why": "review of #12",
+            "on": {"kind": "pull_request", "repository": "api", "number": 12}, "since": 7});
+        let view = json!({
+            "tree": [{"agent": {"id": "a1", "parent": null, "blocked": blocked}}],
+            "subscriptions": [],
+        });
+        let mut sessions = vec![json!({"id": "a1"})];
+        with_ghosts(&mut sessions, &[("a1".to_owned(), view)]);
+        assert_eq!(sessions[0]["line"]["blocked"], blocked);
+    }
 
     #[test]
     fn the_link_reads_a_peers_file_the_hub_will_write() {
@@ -3348,6 +3697,71 @@ mod tests {
         assert_eq!(kept(&remote), Some(app()));
     }
 
+    /// [`remote_in`], keeping the events it emits.
+    #[allow(clippy::type_complexity)]
+    fn remote_saying(folder: &Path) -> (Remote, PublicKey, Arc<Mutex<Vec<(String, Value)>>>) {
+        let (remote, keys) = remote_in(folder, 1);
+        let said: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let saying = said.clone();
+        let remote = Remote {
+            emit: Arc::new(move |name: &str, data| {
+                saying.lock().unwrap().push((name.to_owned(), data));
+            }),
+            ..remote
+        };
+        (remote, keys[0], said)
+    }
+
+    #[test]
+    fn why_a_machine_is_not_reached_is_said_once_as_an_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, key, said) = remote_saying(dir.path());
+        let off = LinkError::Offline("machine-0".to_owned());
+
+        // Each try that fails the same way changes nothing a client shows: said once.
+        remote.failed(*key.as_bytes(), "machine-0", &off);
+        remote.failed(*key.as_bytes(), "machine-0", &off);
+        let reason = off.to_string();
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec![(
+                "remote.machine_changed".to_owned(),
+                json!({"name": "machine-0", "state": "offline", "reason": reason})
+            )]
+        );
+        remote.failed(
+            *key.as_bytes(),
+            "machine-0",
+            &LinkError::NoHub("hub".into()),
+        );
+        assert_eq!(said.lock().unwrap().len(), 2, "another reason is said");
+    }
+
+    #[tokio::test]
+    async fn an_offer_that_changes_is_said_as_an_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, key, said) = remote_saying(dir.path());
+        let (_ends, link, _other) = linked(dir.path()).await;
+        remote
+            .seen
+            .lock()
+            .unwrap()
+            .entry(*key.as_bytes())
+            .or_insert_with(Seen::new)
+            .link = Some((1, link, true));
+
+        remote.keep_offers(&key, 1, app());
+        remote.keep_offers(&key, 1, app());
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec![(
+                "remote.machine_changed".to_owned(),
+                json!({"name": "machine-0"})
+            )],
+            "an offer said again is no change"
+        );
+    }
+
     #[tokio::test]
     async fn a_late_list_of_a_link_replaced_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -3365,5 +3779,643 @@ mod tests {
         // The link of generation 1 was replaced by the 2nd: its sessions are not the machine's.
         assert!(!remote.on_link(&key, 1));
         assert!(remote.on_link(&key, 2));
+    }
+
+    /// Two machines that dialled each other at once, as the daemon of the one with the higher key
+    /// sees them: its `Remote`, holding the link it dialled (`ours`), and the link the other
+    /// dialled (`kept`, not linked yet), with the other machine's end of each.
+    struct Twice {
+        remote: Arc<Remote>,
+        _theirs: Endpoint,
+        ours: Link,
+        theirs_of_ours: Link,
+        kept: Link,
+        theirs_of_kept: Link,
+    }
+
+    async fn dialled_twice(folder: &Path) -> Twice {
+        let one = MachineKey::load_or_make(&folder.join("one")).unwrap();
+        let two = MachineKey::load_or_make(&folder.join("two")).unwrap();
+        // This side holds the higher key: the link the other machine dialled is the one kept.
+        let (ours, theirs) = if one.public().as_bytes() > two.public().as_bytes() {
+            (one, two)
+        } else {
+            (two, one)
+        };
+        write_json(
+            &folder.join(PEERS_FILE),
+            &Peers {
+                machines: vec![Peer {
+                    name: "laptop".to_owned(),
+                    key: theirs.public(),
+                }],
+            },
+        )
+        .unwrap();
+        let mut ports =
+            flottille_link::relays_in_memory(&[ours.public(), theirs.public()]).into_iter();
+        let (here, there) = (
+            Endpoint::new(&ours).unwrap(),
+            Endpoint::new(&theirs).unwrap(),
+        );
+        here.through(ports.next().unwrap());
+        there.through(ports.next().unwrap());
+        let accepting = there.clone();
+        let accepted = tokio::spawn(async move {
+            let accepting = accepting.accept().await.unwrap();
+            accepting.handshake(&hello(), "server").await.unwrap()
+        });
+        let ours_link = here
+            .connect(theirs.public(), Traffic::Machine, &hello(), "laptop")
+            .await
+            .unwrap();
+        let theirs_of_ours = accepted.await.unwrap();
+        let accepting = here.clone();
+        let accepted = tokio::spawn(async move {
+            let accepting = accepting.accept().await.unwrap();
+            accepting.handshake(&hello(), "laptop").await.unwrap()
+        });
+        let theirs_of_kept = there
+            .connect(ours.public(), Traffic::Machine, &hello(), "server")
+            .await
+            .unwrap();
+        let kept = accepted.await.unwrap();
+        let remote = Arc::new(Remote::new(
+            here,
+            folder.to_owned(),
+            Arc::new(|_: &str, _| {}),
+        ));
+        Twice {
+            remote,
+            _theirs: there,
+            ours: ours_link,
+            theirs_of_ours,
+            kept,
+            theirs_of_kept,
+        }
+    }
+
+    /// What the other machine takes on `link`, each answered `{}`: counted.
+    fn answering(link: Link) -> Arc<std::sync::atomic::AtomicUsize> {
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = taken.clone();
+        tokio::spawn(async move {
+            while let Some(received) = link.next().await {
+                counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                received.answer(Ok(json!({})));
+            }
+        });
+        taken
+    }
+
+    fn asked() -> Message {
+        Message::Machine(MachineMessage::Capabilities(app()))
+    }
+
+    #[tokio::test]
+    async fn a_request_on_a_link_closed_for_another_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let on_ours = answering(twice.theirs_of_ours.clone());
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // The request took the link this machine dialled; the other machine's comes, and is kept.
+        let taken = twice.ours.clone();
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let sent =
+            tokio::time::timeout(Duration::from_secs(10), twice.remote.send(&taken, &asked()))
+                .await
+                .expect("the request is answered");
+        assert!(sent.is_ok(), "{}", sent.unwrap_err());
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // Once, on the link kept.
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_request_in_flight_when_its_link_is_closed_for_another_is_answered_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let sending = tokio::spawn(async move { remote.send(&taken, &asked()).await });
+        // The other machine has it, and is serving it, when the link it came on loses.
+        let received = tokio::time::timeout(Duration::from_secs(5), twice.theirs_of_ours.next())
+            .await
+            .unwrap()
+            .unwrap();
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+        received.answer(Ok(json!({"served": true})));
+
+        let sent = tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("the request is answered")
+            .unwrap();
+        assert_eq!(sent.map_err(|e| e.to_string()), Ok(json!({"served": true})));
+        // Served where it came: never sent again (a resend would have come before the answer).
+        assert_eq!(on_kept.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_the_other_machine_turned_away_as_linked_already_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // The other machine saw both links first, and lets this one go.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let on_ours = answering(twice.theirs_of_ours.clone());
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let sending = tokio::spawn(async move { remote.send(&taken, &asked()).await });
+        // The link kept reaches this machine a moment later.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let sent = tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("the request is answered")
+            .unwrap();
+        assert!(sent.is_ok(), "{}", sent.unwrap_err());
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_launch_s_code_asked_on_a_link_let_go_for_another_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // A third machine just linked: the other one saw both links first, and lets this one go.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let on_ours = answering(twice.theirs_of_ours.clone());
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let asking = tokio::spawn(async move {
+            let has = flottille_link::Git::Has(flottille_link::GitRepository {
+                project: "app".to_owned(),
+                repository: ".".to_owned(),
+                launch: Some("a1b2c3d4e5f6".to_owned()),
+            });
+            crate::travel::ask(&remote, &taken, has).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let asked = tokio::time::timeout(Duration::from_secs(10), asking)
+            .await
+            .expect("the code is answered")
+            .unwrap();
+        assert!(asked.is_ok(), "{}", asked.unwrap_err());
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    /// The bundle a launch's code travels in, as the tests below offer it: three frames' worth.
+    fn bundle_offered() -> (Vec<u8>, flottille_link::GitOffer) {
+        use sha2::Digest;
+        let bytes: Vec<u8> = (0..3 * 1000).map(|at| (at % 251) as u8).collect();
+        let sha256 = sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let offer = flottille_link::GitOffer {
+            transfer: "t1".to_owned(),
+            launch: "a1b2c3d4e5f6".to_owned(),
+            project: "app".to_owned(),
+            repository: ".".to_owned(),
+            branch: "main".to_owned(),
+            size: bytes.len() as u64,
+            sha256,
+            back: false,
+        };
+        (bytes, offer)
+    }
+
+    /// What the other machine streams on `link` for each fetch: `bytes` in frames of a thousand,
+    /// all of them, or the first only, then the link cut as let go for another (`cut`). Counted.
+    fn streaming(link: Link, bytes: Vec<u8>, cut: bool) -> Arc<std::sync::atomic::AtomicUsize> {
+        use base64::Engine;
+        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = taken.clone();
+        tokio::spawn(async move {
+            while let Some(received) = link.next().await {
+                counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut answer = received.stream();
+                for chunk in bytes.chunks(1000) {
+                    let chunk = base64::engine::general_purpose::STANDARD.encode(chunk);
+                    answer
+                        .send(json!({"chunk": chunk}).to_string().as_bytes())
+                        .await;
+                    if cut {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        link.close(LINKED_ALREADY);
+                        return;
+                    }
+                }
+                answer.end().await;
+            }
+        });
+        taken
+    }
+
+    #[tokio::test]
+    async fn a_bundle_cut_part_way_on_a_link_let_go_for_another_is_not_fetched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        let (bytes, offer) = bundle_offered();
+        // The bundle streams on the link this machine dialled; a third machine links meanwhile,
+        // the other machine's link is kept, and the one the bundle streams on is cut.
+        let on_ours = streaming(twice.theirs_of_ours.clone(), bytes.clone(), true);
+        let on_kept = streaming(twice.theirs_of_kept.clone(), bytes.clone(), false);
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let file = dir.path().join("bundle");
+        let fetching = tokio::spawn(async move {
+            crate::travel::read_offered(&remote, &taken, &offer, &file).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetching)
+            .await
+            .expect("the bundle is answered")
+            .unwrap();
+        // The launch's offer rode on the link cut, and was cut with it: its sender counts it
+        // failed and offers the bundle no more, so it is not fetched again on the link kept
+        // (the offer sent again on it is #1683).
+        assert_eq!(
+            fetched.map_err(|error| error.contains("linked already")),
+            Err(true)
+        );
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((count(&on_ours), count(&on_kept)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_launch_s_code_fetched_on_a_link_let_go_for_another_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        // A third machine just linked: the other one saw both links first, and lets this one go.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let (bytes, offer) = bundle_offered();
+        let on_ours = streaming(twice.theirs_of_ours.clone(), bytes.clone(), false);
+        let on_kept = streaming(twice.theirs_of_kept.clone(), bytes.clone(), false);
+        let (remote, taken) = (twice.remote.clone(), twice.ours.clone());
+        let file = dir.path().join("bundle");
+        let reading = file.clone();
+        let fetching = tokio::spawn(async move {
+            crate::travel::read_offered(&remote, &taken, &offer, &reading).await
+        });
+        // The link kept reaches this machine a moment later.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetching)
+            .await
+            .expect("the bundle is read")
+            .unwrap();
+        assert!(fetched.is_ok(), "{}", fetched.unwrap_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // Turned away unserved where it was asked, then fetched on the link kept.
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_machine_sends_one_bundle_at_a_time_and_one_on_a_link_let_go_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (_ends, desktop, _) = linked(&other).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.ours, "laptop").await.unwrap();
+        let refused = receiving.hold(&twice.ours, "laptop").await.err().unwrap();
+        assert!(
+            refused.contains("laptop is sending something already"),
+            "{refused}"
+        );
+        // Another machine is not kept waiting by it.
+        assert!(receiving.hold(&desktop, "desktop").await.is_ok());
+        // Sent again on the link kept, it waits for the one on the link let go to end.
+        let waiting = receiving.hold(&twice.kept, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one let go ended");
+        assert!(taken.is_ok(), "{:?}", taken.err());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_waited_on_a_link_since_cut_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let receiving = crate::travel::Receiving::default();
+        let held = receiving.hold(&twice.kept, "laptop").await.unwrap();
+        let waiting = receiving.hold(&twice.ours, "laptop");
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut waiting)
+                .await
+                .is_err()
+        );
+        // The link it came on is cut while it waits: its answer can no longer be given.
+        twice.theirs_of_ours.close(LINKED_ALREADY);
+        tokio::time::timeout(Duration::from_secs(5), twice.ours.closed())
+            .await
+            .expect("the link is cut");
+        drop(held);
+        let taken = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the one before it ended");
+        let refused = taken
+            .err()
+            .expect("a request whose link is gone is refused");
+        assert!(refused.contains("link"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_link_lost_for_good_still_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        let taken = twice.ours.clone();
+        // The hub no longer says the other machine online: its link is let go, none is kept.
+        {
+            let mut seen = twice.remote.seen.lock().unwrap();
+            for seen in seen.values_mut() {
+                if let Some((_, link, _)) = seen.link.take() {
+                    link.close(GONE_FROM_HUB);
+                }
+            }
+        }
+
+        let sent =
+            tokio::time::timeout(Duration::from_secs(2), twice.remote.send(&taken, &asked()))
+                .await
+                .expect("the loss is said at once");
+        let said = sent.expect_err("the request fails").to_string();
+        assert_eq!(said, "the link to laptop was lost: closed");
+        assert_eq!(on_kept.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// One side of two machines that dialled each other at once, each its own `Remote`: its end
+    /// of the link it dialled, and of the one it accepted, neither linked yet.
+    struct Side {
+        remote: Arc<Remote>,
+        _endpoint: Endpoint,
+        dialled: Link,
+        accepted: Link,
+    }
+
+    impl Side {
+        /// Its end of the link the other side keeps too (the one the lower key dialled), and of
+        /// the one both let go, each with whether this side dialled it.
+        fn kept_and_lost(&self, lower: bool) -> ((Link, bool), (Link, bool)) {
+            let (dialled, accepted) =
+                ((self.dialled.clone(), true), (self.accepted.clone(), false));
+            if lower {
+                (dialled, accepted)
+            } else {
+                (accepted, dialled)
+            }
+        }
+    }
+
+    /// Two machines, each trusting the other as `other`, linked both ways: the lower key's first.
+    async fn both_ways(folder: &Path) -> (Side, Side) {
+        let one = MachineKey::load_or_make(&folder.join("one.key")).unwrap();
+        let two = MachineKey::load_or_make(&folder.join("two.key")).unwrap();
+        let (lower, higher) = if one.public().as_bytes() < two.public().as_bytes() {
+            (one, two)
+        } else {
+            (two, one)
+        };
+        let mut ports =
+            flottille_link::relays_in_memory(&[lower.public(), higher.public()]).into_iter();
+        let ends = [&lower, &higher].map(|key| {
+            let endpoint = Endpoint::new(key).unwrap();
+            endpoint.through(ports.next().unwrap());
+            endpoint
+        });
+        let dial = async |from: &Endpoint, to: &Endpoint, key: &MachineKey| {
+            let accepting = to.clone();
+            let accepted = tokio::spawn(async move {
+                let accepting = accepting.accept().await.unwrap();
+                accepting.handshake(&hello(), "other").await.unwrap()
+            });
+            let dialled = from
+                .connect(key.public(), Traffic::Machine, &hello(), "other")
+                .await
+                .unwrap();
+            (dialled, accepted.await.unwrap())
+        };
+        let (lower_dialled, higher_accepted) = dial(&ends[0], &ends[1], &higher).await;
+        let (higher_dialled, lower_accepted) = dial(&ends[1], &ends[0], &lower).await;
+        let side = |name: &str, other: &MachineKey, endpoint: &Endpoint, dialled, accepted| {
+            let place = folder.join(name);
+            std::fs::create_dir_all(&place).unwrap();
+            write_json(
+                &place.join(PEERS_FILE),
+                &Peers {
+                    machines: vec![Peer {
+                        name: "other".to_owned(),
+                        key: other.public(),
+                    }],
+                },
+            )
+            .unwrap();
+            Side {
+                remote: Arc::new(Remote::new(
+                    endpoint.clone(),
+                    place,
+                    Arc::new(|_: &str, _| {}),
+                )),
+                _endpoint: endpoint.clone(),
+                dialled,
+                accepted,
+            }
+        };
+        (
+            side("lower", &higher, &ends[0], lower_dialled, lower_accepted),
+            side("higher", &lower, &ends[1], higher_dialled, higher_accepted),
+        )
+    }
+
+    /// A request one machine sends on the link both let go, which it alone holds yet, while the
+    /// other holds both: answered, by the other's own serving, whatever the order the other took
+    /// its two links in (`kept_first`) and whichever key is the lower.
+    async fn a_request_on_the_link_let_go_is_answered(kept_first: bool) {
+        for receiver_lower in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (lower, higher) = both_ways(dir.path()).await;
+            let (receiver, sender) = if receiver_lower {
+                (lower, higher)
+            } else {
+                (higher, lower)
+            };
+            let (kept, lost) = receiver.kept_and_lost(receiver_lower);
+            let order = if kept_first {
+                [kept, lost]
+            } else {
+                [lost, kept]
+            };
+            for (link, dialled) in order {
+                receiver.remote.linked(link, "other".to_owned(), dialled);
+            }
+            let ((kept, kept_dialled), (lost, lost_dialled)) =
+                sender.kept_and_lost(!receiver_lower);
+            sender
+                .remote
+                .linked(lost.clone(), "other".to_owned(), lost_dialled);
+            let (remote, taken) = (sender.remote.clone(), lost.clone());
+            let sending = tokio::spawn(async move {
+                remote
+                    .send(
+                        &taken,
+                        &Message::Machine(MachineMessage::Addresses(Vec::new())),
+                    )
+                    .await
+            });
+            // The link kept reaches the sender a moment later.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            sender.remote.linked(kept, "other".to_owned(), kept_dialled);
+
+            let sent = tokio::time::timeout(Duration::from_secs(15), sending)
+                .await
+                .expect("the request is answered")
+                .unwrap();
+            assert_eq!(
+                sent.map_err(|error| error.to_string()),
+                Ok(json!({})),
+                "kept first: {kept_first}, the receiver's key the lower: {receiver_lower}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_on_a_link_that_lost_as_the_new_one_is_answered_on_the_kept_one() {
+        a_request_on_the_link_let_go_is_answered(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_request_on_a_link_that_lost_as_the_old_one_is_answered_on_the_kept_one() {
+        a_request_on_the_link_let_go_is_answered(false).await;
+    }
+
+    /// A daemon on temporary folders, with no remote of its own.
+    fn a_daemon(dir: &Path) -> Arc<Daemon> {
+        let paths = Paths {
+            runtime: dir.join("runtime"),
+            state: dir.join("state"),
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let store = flottille_core::store::Store::open_in_memory().unwrap();
+        let projects = crate::projects::Projects::open(&paths).unwrap();
+        Arc::new(Daemon::new(&paths, store, projects, 0, None))
+    }
+
+    #[tokio::test]
+    async fn a_delivery_kept_for_a_machine_sent_on_the_link_it_let_go_goes_on_the_kept_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let twice = dialled_twice(dir.path()).await;
+        let daemon = a_daemon(&dir.path().join("daemon"));
+        daemon.set_link(Some(Ok(twice.remote.clone())));
+        let _ = twice.remote.daemon.set(Arc::downgrade(&daemon));
+        let machine: String = twice
+            .ours
+            .peer()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let message = MachineMessage::Addresses(vec!["kept for laptop".to_owned()]);
+        daemon
+            .write(|store| {
+                store
+                    .keep_outgoing(&flottille_core::store::Outgoing {
+                        seq: 0,
+                        id: "delivery-1".to_owned(),
+                        machine: machine.clone(),
+                        name: "laptop".to_owned(),
+                        launch: String::new(),
+                        message: serde_json::to_value(&message).unwrap(),
+                        back: false,
+                        at: 0,
+                    })
+                    .map(|()| ((), None))
+            })
+            .unwrap();
+        // The other machine saw both links first, let this one go, and serves it still.
+        twice.theirs_of_ours.retire(LINKED_ALREADY);
+        let on_ours = answering(twice.theirs_of_ours.clone());
+        let on_kept = answering(twice.theirs_of_kept.clone());
+        // Linked, the link sends what was kept for that machine: turned away there.
+        twice
+            .remote
+            .linked(twice.ours.clone(), "laptop".to_owned(), true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        twice
+            .remote
+            .linked(twice.kept.clone(), "laptop".to_owned(), false);
+
+        let count = |taken: &std::sync::atomic::AtomicUsize| {
+            taken.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while count(&on_kept) == 0 && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((count(&on_ours), count(&on_kept)), (0, 1));
+        let kept = daemon.read(|store| store.outgoing(Some(&machine))).unwrap();
+        assert_eq!(kept.len(), 0);
     }
 }

@@ -62,6 +62,11 @@ struct Relay {
     /// The methods of this machine's daemon held this long (ms) before they are sent on.
     slow: Arc<Mutex<Vec<&'static str>>>,
     slow_by: Arc<AtomicU64>,
+    /// The links to the server that follow its events and are not a window's copy: its bell link.
+    bells: Arc<Mutex<Vec<UnixStream>>>,
+    /// The methods the server is asked that are held `held_for` ms before they are sent on.
+    held: Arc<Mutex<Vec<&'static str>>>,
+    held_for: Arc<AtomicU64>,
 }
 
 impl Relay {
@@ -131,6 +136,13 @@ impl Relay {
                     *watching = true;
                     self.watching.fetch_add(1, Ordering::SeqCst);
                 }
+                if method == "events.watch"
+                    && params["client"] != "window"
+                    && let Ok(held) = window.try_clone()
+                {
+                    self.bells.lock().unwrap().push(held);
+                }
+                let held = self.held.lock().unwrap().contains(&method.as_str());
                 let cut = self.cut.lock().unwrap().contains(&method.as_str());
                 self.asked.lock().unwrap().push((method, params));
                 if cut {
@@ -139,12 +151,22 @@ impl Relay {
                 if self.silent.load(Ordering::SeqCst) {
                     continue;
                 }
+                if held {
+                    std::thread::sleep(Duration::from_millis(self.held_for.load(Ordering::SeqCst)));
+                }
                 let delay = self.delay.load(Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(delay));
             }
             if (&*daemon).write_all(line.as_bytes()).is_err() {
                 return;
             }
+        }
+    }
+
+    /// Ends the bell links to the server, as a network that drops would.
+    fn drop_the_bells(&self) {
+        for held in self.bells.lock().unwrap().drain(..) {
+            let _ = held.shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -992,12 +1014,17 @@ fn back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings(cx: &mut TestAppContext) {
+fn closing_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppContext) {
     let (_hub, pc, server, here, _there) = two_machines();
     set_settings(&pc.user, "Pc person", true);
     set_settings(&server.user, "Server person", false);
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
+    click(cx, session_id(&here));
+    until(&shell, cx, "this machine's session is drawn", |cx| {
+        shows_reply(&shell, cx, &here)
+    });
+    // Settings is a modal over the session: the server's chosen in it, then closed.
     click(cx, "settings");
     step(&shell, cx);
     click(cx, "settings-tabs-general");
@@ -1005,27 +1032,19 @@ fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings(cx: &mut Test
     until(&shell, cx, "the server's settings are shown", |cx| {
         settings_shown(&shell, cx).0.as_deref() == Some("Server person")
     });
-    click(cx, session_id(&here));
-    until(&shell, cx, "this machine's session is drawn", |cx| {
-        shows_reply(&shell, cx, &here)
-    });
+    assert!(shows_reply(&shell, cx, &here), "the session stays behind");
 
-    back(&shell, cx);
-    for _ in 0..40 {
-        step(&shell, cx);
-        assert_eq!(
-            shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
-            Some("server"),
-            "back went to this machine's settings"
-        );
-    }
-    until(&shell, cx, "the server's settings are shown again", |cx| {
-        settings_shown(&shell, cx).0.as_deref() == Some("Server person")
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.machine_shown(), None, "this machine's pages again");
+        assert!(s.main().read(cx).settings_page().is_none());
     });
+    assert!(shows_reply(&shell, cx, &here), "the session where it was");
 }
 
 #[gpui_kit::test]
-fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings_of_app(cx: &mut TestAppContext) {
+fn back_from_a_session_of_this_pc_returns_to_the_server_s_page_of_app(cx: &mut TestAppContext) {
     let (_hub, pc, _server, here, _there) = two_machines();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
@@ -1039,27 +1058,26 @@ fn back_from_a_session_of_this_pc_returns_to_the_server_s_settings_of_app(cx: &m
         })
     });
     settle(&shell, cx);
-    click(cx, "project-settings");
-    until(&shell, cx, "the server's settings of app", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().is_some()
-        })
-    });
     click(cx, session_id(&here));
     until(&shell, cx, "this machine's session is drawn", |cx| {
         shows_reply(&shell, cx, &here)
     });
 
     back(&shell, cx);
-    settle(&shell, cx);
-    shell.read_with(cx, |s, cx| {
-        assert_eq!(
-            s.machine_shown().as_deref(),
-            Some("server"),
-            "back went to this machine's settings of app"
-        );
-        assert!(s.main().read(cx).project_settings_page().is_some());
+    // The server's page comes from a copy of it read again over a socket: wall time, not the
+    // window's clock alone.
+    until(&shell, cx, "the server's page of app again", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machine_shown().as_deref() == Some("server")
+                && s.main().read(cx).project_page().is_some()
+        })
     });
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
+        Some("server"),
+        "the server stays shown"
+    );
 }
 
 #[gpui_kit::test]
@@ -1316,7 +1334,7 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
     click(cx, "settings-machine");
     step(&shell, cx);
     click(cx, "settings-machine-server");
-    let ids = ["header", "tabs", "about"].map(|part| format!("enter-settings-server-{part}"));
+    let ids = ["tabs", "about"].map(|part| format!("enter-settings-server-{part}"));
     run_for(Duration::from_millis(120), cx);
     let waiting: Vec<f32> = ids.iter().map(|id| y_of(cx, id)).collect();
     run_for(Duration::from_millis(1500), cx);
@@ -1331,9 +1349,9 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
         );
     }
     assert!(
-        rise(2) > 1.0,
+        rise(1) > 1.0,
         "the server's sections did not enter: {}",
-        rise(2)
+        rise(1)
     );
 }
 
@@ -1606,6 +1624,10 @@ fn a_failed_read_of_the_machines_forgets_no_machine(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.holds_pages_of("server")));
 
     relay.refuse.lock().unwrap().push("remote.machines");
+    // Something of the machines changes: they are read again, and the read fails.
+    pc.user
+        .call("remote.configure", json!({"notify": "always"}))
+        .unwrap();
     until(&shell, cx, "the machines' read fails", |cx| {
         shell.read_with(cx, |s, cx| {
             s.machines()
@@ -1863,7 +1885,7 @@ fn a_connection_request_of_a_removed_machine_closes(cx: &mut TestAppContext) {
     let dialog = shell.read_with(cx, |s, _| s.connection_request().clone());
     assert!(dialog.read_with(cx, |d, _| d.is_open()));
     assert_eq!(
-        asked_of_the_server(&relay, "7"),
+        asked_about_request(&relay, 7),
         vec!["connection.proposed".to_owned()]
     );
 
@@ -1876,6 +1898,56 @@ fn a_connection_request_of_a_removed_machine_closes(cx: &mut TestAppContext) {
     until(&shell, cx, "the server's request is let go", |cx| {
         !dialog.read_with(cx, |d, _| d.is_open())
     });
+}
+
+/// How long the page of the server's session is kept from reading its commands there.
+const LATE_READS: u64 = 3000;
+
+#[gpui_kit::test]
+fn a_connection_request_is_told_apart_from_the_page_s_late_reads_there(cx: &mut TestAppContext) {
+    let (_hub, pc, _server, _here, there) = two_machines();
+    let relay = Relay::default();
+    // The page's link reads its commands after its exceptions: held, as a loaded machine would,
+    // its `run.list` comes while the request's dialog opens.
+    relay.held.lock().unwrap().push("exception.list");
+    relay.held_for.store(LATE_READS, Ordering::SeqCst);
+    let (shell, cx) = window(&pc, &relay, cx);
+    open_there(&shell, cx, &there);
+    settle(&shell, cx);
+    let reads_commands = |(method, params): &(String, Value)| {
+        method == "run.list" && params["tree"] == there.as_str()
+    };
+    let before = relay.take();
+    assert!(
+        !before.iter().any(reads_commands),
+        "the page read its commands before the dialog opened: {before:?}"
+    );
+
+    // A number the session's id holds, as an id written in hexadecimal holds digits.
+    let number = there
+        .chars()
+        .find_map(|c| c.to_digit(10))
+        .expect("the session's id holds a digit");
+    shell.update(cx, |s, cx| s.open_connection_request(number.into(), cx));
+    until(&shell, cx, "the page reads its commands there", |_| {
+        relay.asked.lock().unwrap().iter().any(reads_commands)
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        asked_about_request(&relay, number.into()),
+        vec!["connection.proposed".to_owned()]
+    );
+}
+
+/// The methods asked of the server since the last call that name the connection request
+/// `number`: not one whose session's id holds its digits, read by the page in front.
+fn asked_about_request(relay: &Relay, number: u64) -> Vec<String> {
+    relay
+        .take()
+        .into_iter()
+        .filter(|(_, params)| params["number"] == number)
+        .map(|(method, _)| method)
+        .collect()
 }
 
 /// The Settings of the server, in front: its page as the window holds it.
@@ -2550,6 +2622,335 @@ fn a_project_draft_of_another_machine_is_not_this_machine_s_draft_of_the_same_na
             s.machine_shown().as_deref() == Some("server")
                 && s.composer_of("app")
                     .is_some_and(|c| c.read(cx).field().read(cx).value() == "Plan the release")
+        })
+    });
+}
+
+/// What the server was asked since the last take that reads it whole or connects to it again.
+fn whole_or_again(relay: &Relay) -> Vec<String> {
+    relay
+        .take()
+        .into_iter()
+        .map(|(method, _)| method)
+        .filter(|method| WHOLE_MACHINE.contains(&method.as_str()) || method == "events.watch")
+        .collect()
+}
+
+#[gpui_kit::test]
+fn another_machine_s_settings_follow_a_change_made_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    set_settings(&server.user, "Server person", false);
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    the_server_s_settings(&shell, cx);
+    click(cx, "settings-tabs-general");
+    until(&shell, cx, "the server's settings are read", |cx| {
+        settings_shown(&shell, cx).0.as_deref() == Some("Server person")
+    });
+    settle(&shell, cx);
+    relay.take();
+
+    // Another client of the server changes them there: the page shown follows.
+    set_settings(&server.user, "Server friend", true);
+    until(
+        &shell,
+        cx,
+        "the server's settings follow the change",
+        |cx| {
+            settings_shown(&shell, cx)
+                == (
+                    Some("Server friend".to_owned()),
+                    Some(true),
+                    Some("Rules of Server friend.".to_owned()),
+                )
+        },
+    );
+    // By the connection kept to the server: no second one, no read of the whole server.
+    settle(&shell, cx);
+    let asked = whole_or_again(&relay);
+    assert!(asked.is_empty(), "the server was read again: {asked:?}");
+}
+
+#[gpui_kit::test]
+fn another_machine_s_bell_follows_its_new_notices(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
+    settle(&shell, cx);
+    let order =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
+    let before = order(cx);
+    relay.take();
+
+    // A session of the server reports there, started by another client: its notice comes into
+    // the open list.
+    server.user.fake_script(json!({"turns": [
+        {"when": "REPORT", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The notes are filed."}}},
+            {"say": REPLY}]},
+        {"when": "", "do": [{"say": REPLY}]}
+    ]}));
+    server
+        .user
+        .call(
+            "agent.start",
+            json!({"project": "harbor", "message": "REPORT the notes"}),
+        )
+        .unwrap();
+    until(&shell, cx, "the bell lists the server's new notice", |cx| {
+        order(cx)
+            .iter()
+            .any(|key| key.ends_with("@server") && !before.contains(key))
+    });
+    settle(&shell, cx);
+    let asked = whole_or_again(&relay);
+    let again: Vec<&String> = asked
+        .iter()
+        .filter(|m| *m != "notifications.list")
+        .collect();
+    assert!(again.is_empty(), "the server was read again: {asked:?}");
+}
+
+#[gpui_kit::test]
+fn another_machine_s_providers_follow_a_change_made_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    let page = the_server_s_settings(&shell, cx);
+    let enabled = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            p.providers()
+                .get("opencode")
+                .map(|provider| provider.enabled)
+        })
+    };
+    until(&shell, cx, "the server's providers are read", |cx| {
+        enabled(cx).is_some()
+    });
+    settle(&shell, cx);
+    let before = enabled(cx).unwrap();
+    relay.take();
+
+    // Another client of the server enables or disables one there: the page shown follows.
+    let method = if before {
+        "provider.disable"
+    } else {
+        "provider.enable"
+    };
+    server
+        .user
+        .call(method, json!({"name": "opencode"}))
+        .unwrap();
+    until(
+        &shell,
+        cx,
+        "the server's providers follow the change",
+        |cx| enabled(cx) == Some(!before),
+    );
+    // By the connection kept to the server: no second one, no read of the whole server.
+    settle(&shell, cx);
+    let asked = whole_or_again(&relay);
+    assert!(asked.is_empty(), "the server was read again: {asked:?}");
+}
+
+#[gpui_kit::test]
+fn a_change_made_while_the_link_to_another_machine_was_down_is_shown_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    set_settings(&server.user, "Server person", false);
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    the_server_s_settings(&shell, cx);
+    click(cx, "settings-tabs-general");
+    until(&shell, cx, "the server's settings are read", |cx| {
+        settings_shown(&shell, cx).0.as_deref() == Some("Server person")
+    });
+    settle(&shell, cx);
+
+    // Its bell link drops, and cannot connect again while another client changes the settings.
+    relay.cut.lock().unwrap().push("events.watch");
+    relay.drop_the_bells();
+    std::thread::sleep(Duration::from_millis(500));
+    set_settings(&server.user, "Server friend", true);
+    relay.cut.lock().unwrap().clear();
+    relay.take();
+
+    until(
+        &shell,
+        cx,
+        "the settings changed in the gap are shown",
+        |cx| {
+            settings_shown(&shell, cx)
+                == (
+                    Some("Server friend".to_owned()),
+                    Some(true),
+                    Some("Rules of Server friend.".to_owned()),
+                )
+        },
+    );
+    // By its bell link again, which resumed its events: no read of the whole server.
+    settle(&shell, cx);
+    let asked: Vec<String> = whole_or_again(&relay)
+        .into_iter()
+        .filter(|m| m != "events.watch" && m != "notifications.list")
+        .collect();
+    assert!(asked.is_empty(), "the server was read again: {asked:?}");
+}
+
+#[gpui_kit::test]
+fn another_machine_s_notices_reach_the_bell_while_its_providers_are_being_read(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
+    settle(&shell, cx);
+    let order =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
+    let before = order(cx);
+
+    // The server is slow to list its providers, and one of them changes there.
+    relay.held.lock().unwrap().push("provider.list");
+    relay.held_for.store(20_000, Ordering::SeqCst);
+    server
+        .user
+        .call("provider.enable", json!({"name": "opencode"}))
+        .unwrap();
+    server
+        .user
+        .call("provider.disable", json!({"name": "opencode"}))
+        .unwrap();
+    // Its bell link has asked by now.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !the_server_was_asked(&relay, "provider.list") {
+        assert!(Instant::now() < deadline, "the providers were never read");
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // A session of the server reports meanwhile: its notice comes into the bell at once, not
+    // once the providers are read.
+    server.user.fake_script(json!({"turns": [
+        {"when": "REPORT", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The notes are filed."}}},
+            {"say": REPLY}]},
+        {"when": "", "do": [{"say": REPLY}]}
+    ]}));
+    server
+        .user
+        .call(
+            "agent.start",
+            json!({"project": "harbor", "message": "REPORT the notes"}),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        step(&shell, cx);
+        if order(cx)
+            .iter()
+            .any(|key| key.ends_with("@server") && !before.contains(key))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the bell waited for the server's providers"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether this machine's ghost of the server's session `agent` holds `text` (#1527).
+fn ghost_holds(pc: &Machine, agent: &str, text: &str) -> bool {
+    pc.user
+        .call(
+            "remote.ghost",
+            json!({"machine": "server", "session": agent}),
+        )
+        .is_ok_and(|kept| kept["events"].to_string().contains(text))
+}
+
+/// Each request to the server takes this long, a slow link: opening must not wait for one.
+const SLOW_LINK: u64 = 2000;
+
+#[gpui_kit::test]
+fn a_session_of_another_machine_opens_from_its_ghost_without_asking_that_machine(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, _server, _here, there) = two_machines();
+    // The ghost is filled as soon as the session is listed: waited for (without failing here,
+    // so that a build without ghosts still says how long it opens in), so that only the open is
+    // timed.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ghost_holds(&pc, &there, REPLY) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    until(&shell, cx, "the server's session is listed", |cx| {
+        present(cx, row_there(&there))
+    });
+    settle(&shell, cx);
+    relay.take();
+    relay.delay.store(SLOW_LINK, Ordering::SeqCst);
+
+    let started = Instant::now();
+    click(cx, row_there(&there));
+    until(&shell, cx, "the server's session is drawn", |cx| {
+        shows_reply(&shell, cx, &there)
+    });
+    let took = started.elapsed();
+    eprintln!(
+        "a session of another machine opened in {} ms, each request to it taking {SLOW_LINK} ms",
+        took.as_millis()
+    );
+    let asked = relay.take();
+    assert!(
+        took < Duration::from_millis(SLOW_LINK),
+        "the open waited for the link: {} ms, asked {asked:?}",
+        took.as_millis()
+    );
+    assert!(
+        !asked.iter().any(|(method, _)| method == "agent.show"),
+        "its conversation was read there: {asked:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn what_is_written_in_a_ghost_goes_to_the_session_s_machine(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _here, there) = two_machines();
+    eventually("pc's ghost holds the reply", || {
+        ghost_holds(&pc, &there, REPLY)
+    });
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    open_there(&shell, cx, &there);
+    settle(&shell, cx);
+    relay.take();
+
+    send(cx, "Cover the docs too");
+    // Sent to the server, signed for it, and taken there.
+    eventually("the server's session got the message", || {
+        conversation_holds(&server.user, &there, "Cover the docs too")
+    });
+    assert!(
+        asked_of_the_server(&relay, "Cover the docs too").contains(&"agent.send".to_owned()),
+        "the message went to the server"
+    );
+    // What the server stored comes back to the ghost, and to the page.
+    eventually("the ghost holds what the server took", || {
+        ghost_holds(&pc, &there, "Cover the docs too")
+    });
+    until(&shell, cx, "the page shows the message", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().is_some_and(|page| {
+                page.read(cx).conversation().read(cx).blocks().iter().any(
+                    |block| matches!(block, Block::Message { text, .. } if text == "Cover the docs too"),
+                )
+            })
         })
     });
 }

@@ -47,6 +47,10 @@ const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The events `agent.show` gives at once.
 const PAGE: usize = 1000;
+/// What a page read backwards (`before`, the window's) holds at most, in bytes of its events'
+/// data: a thousand events of long tool outputs are tens of megabytes, which the window waited
+/// for to open a conversation (#1531).
+const PAGE_BYTES: usize = 1_000_000;
 
 /// `agent.unqueue`'s and `agent.send_now`'s parameters: a message that waits for the root.
 /// `images` asks for its pictures back.
@@ -137,9 +141,24 @@ impl Live {
 
 fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
     let agent = find(daemon, &asked.agent)?;
-    refuse_child(daemon, &agent, "answers it")?;
+    // A child's question waits for its launcher, which the user may answer in its place (#1537).
+    let child_asks = agent.parent_here().is_some() && agent.waiting_on_answer;
+    if !child_asks {
+        refuse_child(daemon, &agent, "answers it")?;
+    }
     refuse_final(&agent)?;
-    let open = tree::unanswered(daemon, &agent.id)?;
+    // Whom the question was asked of: the user, or its launcher (its parent, on any machine, or
+    // its pilot), whom the user may answer in place of (#1537).
+    let to = match child_asks {
+        true => "parent".to_owned(),
+        false => daemon
+            .read(|store| store.last_agent_events(&agent.id, "agent.asked", 50))?
+            .into_iter()
+            .find(|event| event.seq == asked.question)
+            .and_then(|event| event.data["to"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "user".to_owned()),
+    };
+    let open = tree::unanswered_to(daemon, &agent.id, &to)?;
     let waits = Failure::new(
         "refused",
         format!("question {} does not wait for an answer", asked.question),
@@ -161,6 +180,10 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         &crate::commands::Message::plain(&message),
     )?;
     crate::subscriptions::user_wrote(daemon, &agent.id);
+    // Its pilot was woken with the question and may answer it too: it is told at its next wake.
+    if to == "pilot" {
+        crate::subscriptions::question_answered(daemon, &agent.id, asked.question, &message);
+    }
     let env = std::env::vars_os().collect();
     let answers: Vec<_> = asked
         .answers
@@ -194,6 +217,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.send" => {
             let mut asked: AgentSend = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
+            // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
+            // has no input (#1537).
             refuse_any_child(daemon, &agent, "writes to it")?;
             refuse_final(&agent)?;
             let upload = asked.upload.take();
@@ -299,7 +324,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.stop" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            refuse_child(daemon, &agent, "stops it")?;
+            // The user stops any agent a session launched, a child too, with what it launched
+            // (#1537); its launcher hears of its end.
             refuse_final(&agent)?;
             tree::stop_tree(daemon, &agent.id, "stopped by the user");
             let agent = find(daemon, &agent.id)?;
@@ -422,15 +448,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             let agent = find(daemon, &root)?;
             let was = agent.gate_mode;
-            // A switch to Full the user signed from a device is kept, for a launch on another
-            // machine to start in Full there; any other switch forgets it.
-            let signed = match mode {
-                GateMode::Full => crate::daemon::asked().map(|asked| asked.signed.clone()),
-                _ => None,
-            };
             // Only the user's door reaches this method: no tool of an agent changes a mode.
             daemon.write(|store| {
-                store.set_full_switch(&agent.id, signed.as_deref())?;
                 let (_, event) = store.change_agent(
                     &agent.id,
                     flottille_core::store::AgentChange {
@@ -496,10 +515,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 params => serde_json::from_value(params)?,
             };
             let agents = daemon.read(Store::agents)?;
+            let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             Ok(json!({"agents": agents
                 .iter()
                 .filter(|a| project.as_ref().is_none_or(|p| &a.project == p))
-                .map(|agent| tree::summary(daemon, agent))
+                .map(|agent| tree::summary_with(daemon, agent, &elsewhere))
                 .collect::<Vec<_>>()}))
         }
         "agent.read" => {
@@ -527,6 +547,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
             refuse_any_child(daemon, &agent, "cancels its turn")?;
+            // The user's Stop: what its turn waits on stops with it (#1548).
+            crate::runs::stop_with_turn(daemon, &agent.id);
             let (answer, answered) = oneshot::channel();
             let task = daemon
                 .agents
@@ -548,11 +570,27 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
                 None => store.agent_events(&agent.id, asked.after.unwrap_or(0), PAGE + 1),
             })?;
-            let more = events.len() > PAGE;
+            let mut more = events.len() > PAGE;
             if more && asked.before.is_some() {
                 events.remove(0);
             }
             events.truncate(PAGE);
+            if asked.before.is_some() {
+                // The newest events that fit, one at least.
+                let (mut from, mut bytes) = (events.len(), 0);
+                while from > 0 {
+                    let size = events[from - 1].data.to_string().len();
+                    if from < events.len() && bytes + size > PAGE_BYTES {
+                        break;
+                    }
+                    bytes += size;
+                    from -= 1;
+                }
+                if from > 0 {
+                    events.drain(..from);
+                    more = true;
+                }
+            }
             let mut shown = agent.to_json();
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
@@ -573,7 +611,7 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
         .read(|store| store.agent(id))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no agent {id}")))?;
     // A child's mode is its root's: what it stored is not used.
-    if agent.parent.is_some() {
+    if agent.parent_here().is_some() {
         agent.gate_mode = crate::judge::mode(daemon, id);
     }
     Ok(agent)
@@ -581,7 +619,7 @@ pub fn find(daemon: &Daemon, id: &str) -> Result<Agent, Failure> {
 
 /// A child belongs to its parent: only its parent writes to it, and it stops with its root.
 fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
-    let Some(parent) = &agent.parent else {
+    let Some(parent) = agent.parent_here() else {
         return Ok(());
     };
     let root = tree::root_of(daemon, &agent.id);
@@ -594,8 +632,7 @@ fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failur
         _ => format!("its root, agent {root}"),
     };
     Err(Failure::refused(format!(
-        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to and \
-         stops {theirs}",
+        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to {theirs}",
         agent.id
     )))
 }
@@ -913,7 +950,6 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             preparing: false,
             role,
             parent: None,
-            remote_parent_depth: None,
             title: None,
             brief: message.text.clone(),
             provider: asked.provider,
@@ -952,11 +988,9 @@ pub struct New {
     /// Its workspace may still be preparing: the agent is sent nothing until it is ready.
     pub preparing: bool,
     pub role: &'static Role,
-    /// Its parent, with the parent's depth; `None` for a root.
+    /// Its parent, with the parent's depth; `None` for a root. A child an agent of another
+    /// machine launched has that agent, stood in for here, at its depth there.
     pub parent: Option<(String, u32)>,
-    /// For a child an agent of another machine launched, that agent's depth there: it has no
-    /// parent here, and is a child all the same (`docs/remote.md`, "A tree across machines").
-    pub remote_parent_depth: Option<u32>,
     pub title: Option<String>,
     pub brief: String,
     /// Its provider, model and effort as asked: each checked, and the defaults taken for those
@@ -1085,19 +1119,12 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         },
     )?;
     let now = now_ms();
-    let depth = match (
-        new.parent.as_ref().map(|(_, depth)| *depth),
-        new.remote_parent_depth,
-    ) {
-        (Some(depth), _) | (None, Some(depth)) => depth + 1,
-        (None, None) => 0,
-    };
+    let depth = new.parent.as_ref().map_or(0, |(_, depth)| depth + 1);
     let at_depth_limit = depth >= DEPTH_LIMIT;
     let tools = tools_of(
         daemon,
         provider,
         project,
-        // Only a root is at depth 0: a child of another machine's agent has no parent here.
         depth == 0,
         depth,
         crate::vault::listed_to(daemon, project),
@@ -1127,7 +1154,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     if new.launched.is_some() {
         rules.own.clear();
     }
-    let about = crate::about::effective(&daemon.paths);
+    let about = crate::about::effective(daemon);
     let mut instructions = roles::instructions(
         new.role,
         &roles::Session {
@@ -1151,7 +1178,13 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         None => instructions.push_str(&format!(
             "\n\n{}",
             flottille_core::secrets::mask(
-                &crate::project_map::map(project, &place, &folder, &branch),
+                &crate::project_map::map(
+                    project,
+                    &place,
+                    &folder,
+                    &branch,
+                    &crate::forge_scopes::runs_as(crate::across::own_name(daemon)),
+                ),
                 &std::env::vars_os().collect(),
             )
             .trim_end()
@@ -1750,6 +1783,7 @@ async fn process(
         speech: Speech::new(Secrets::new(&env, &[])),
         env,
         started_at: Mutex::new(None),
+        checks: Mutex::new(Vec::new()),
     });
     let events = recorder.clone();
     let server = acp::Server {
@@ -2309,6 +2343,8 @@ struct Recorder {
     speech: Speech,
     /// When the turn under way started.
     started_at: Mutex<Option<u64>>,
+    /// The checks of the pictures of its messages still running.
+    checks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// Events of the session that say nothing of the conversation: they may come between two pieces
@@ -2332,12 +2368,14 @@ struct Speech {
 }
 
 /// A text still streaming: its event, its message id when its source gives one, its last part,
-/// held back until it is settled (`Secrets::settled`), and the bookkeeping kept after it.
+/// held back until it is settled (`Secrets::settled`), the bookkeeping kept after it, and what of
+/// it was recorded, masked: the pictures of a message are found in it once it ends.
 struct Saying {
     name: &'static str,
     id: Option<String>,
     held: String,
     after: Vec<(String, Value, bool)>,
+    recorded: String,
 }
 
 /// Where `Speech` records an event: its name, its data and whether it is activity.
@@ -2358,26 +2396,34 @@ impl Speech {
     }
 
     /// A piece of the `name` text. What of it is settled is recorded, masked, and the rest held
-    /// back until the next piece or its end; a piece of another text ends the one being streamed.
-    fn say(&self, name: &'static str, data: &Value, record: Record) {
+    /// back until the next piece or its end; a piece of another text ends the one being streamed:
+    /// the message it ended, as it was recorded.
+    fn say(&self, name: &'static str, data: &Value, record: Record) -> Option<String> {
         let mut saying = self.saying();
         let id = data["message_id"].as_str().map(str::to_owned);
+        let mut ended = None;
         if saying
             .as_ref()
             .is_some_and(|said| said.name != name || said.id != id)
         {
-            self.end(saying.take(), record);
+            ended = self.end(saying.take(), record);
         }
         let said = saying.get_or_insert(Saying {
             name,
             id,
             held: String::new(),
             after: Vec::new(),
+            recorded: String::new(),
         });
-        said.held
-            .push_str(data["text"].as_str().unwrap_or_default());
-        let settled = said.held.drain(..self.secrets.settled(&said.held));
-        self.record_said(name, said.id.as_deref(), settled.as_str(), record);
+        let piece = data["text"].as_str().unwrap_or_default();
+        said.held.push_str(&acp::cut(piece, &self.secrets));
+        let settled: String = said
+            .held
+            .drain(..self.secrets.settled(&said.held))
+            .collect();
+        let recorded = self.record_said(name, said.id.as_deref(), &settled, record);
+        said.recorded.push_str(&recorded);
+        ended
     }
 
     /// Keeps a bookkeeping event after the text being streamed, which stays one; gives it back
@@ -2392,30 +2438,35 @@ impl Speech {
         }
     }
 
-    /// The text being streamed is over: what was held back is recorded.
-    fn said(&self, record: Record) {
+    /// The text being streamed is over: what was held back is recorded. The message it ended, as
+    /// it was recorded.
+    fn said(&self, record: Record) -> Option<String> {
         let mut saying = self.saying();
-        self.end(saying.take(), record);
+        self.end(saying.take(), record)
     }
 
-    fn end(&self, saying: Option<Saying>, record: Record) {
-        if let Some(said) = saying {
-            self.record_said(said.name, said.id.as_deref(), &said.held, record);
-            for (name, data, activity) in said.after {
-                record(&name, data, activity);
-            }
+    fn end(&self, saying: Option<Saying>, record: Record) -> Option<String> {
+        let mut said = saying?;
+        let last = self.record_said(said.name, said.id.as_deref(), &said.held, record);
+        said.recorded.push_str(&last);
+        for (name, data, activity) in said.after {
+            record(&name, data, activity);
         }
+        (said.name == "agent.message").then_some(said.recorded)
     }
 
-    /// Records `text` of the `name` text `id`, masked, in pieces no line of a reader cuts.
-    fn record_said(&self, name: &str, id: Option<&str>, text: &str, record: Record) {
-        for piece in secrets::pieces(&self.secrets.mask(text), tree::LINE_CHARS) {
+    /// Records `text` of the `name` text `id`, masked, in pieces no line of a reader cuts: the
+    /// text recorded.
+    fn record_said(&self, name: &str, id: Option<&str>, text: &str, record: Record) -> String {
+        let masked = self.secrets.mask(text);
+        for piece in secrets::pieces(&masked, tree::LINE_CHARS) {
             let mut data = json!({"text": piece, "replay": false});
             if let Some(id) = id {
                 data["message_id"] = self.secrets.mask(id).into();
             }
             record(name, data, true);
         }
+        masked
     }
 }
 
@@ -2465,6 +2516,17 @@ impl Recorder {
             return;
         };
         let session = tree::root_of(&self.daemon, &agent.id);
+        // What the agent's turns are for comes from what launched it (`docs/usage.md`).
+        let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
+            .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        // What it took, else what was chosen, as `providers::runs_on` says it.
+        let effort = agent
+            .taken
+            .effort
+            .clone()
+            .or_else(|| agent.chosen.effort.clone())
+            .unwrap_or_default();
+        let tuning = crate::results::tuning(&self.daemon.paths, &agent.provider);
         let rows: Vec<TurnUsage> = used
             .into_iter()
             .map(|used| TurnUsage {
@@ -2482,6 +2544,10 @@ impl Recorder {
                     model: used.model.or_else(|| agent.taken.model.clone()),
                     ..used
                 },
+                tuning: tuning.clone(),
+                effort: Some(effort.clone()),
+                purpose: Some(purpose.as_str().to_owned()),
+                review: review.clone(),
             })
             .collect();
         if let Err(error) = self
@@ -2497,8 +2563,35 @@ impl Recorder {
 
     /// The text the agent was streaming is over: what was held back is recorded.
     fn said(&self) {
-        self.speech
+        let ended = self
+            .speech
             .said(&mut |name, data, activity| self.record(name, data, activity));
+        self.pictures(ended);
+    }
+
+    /// The pictures written in the message the agent ended are checked on a blocking thread,
+    /// never on the worker that reads the agent nor under the lock of its speech, and said once
+    /// checked (`crate::show::pictures`); the turn's end waits for them (`settle`).
+    fn pictures(&self, ended: Option<String>) {
+        let Some(text) = ended.filter(|text| text.contains("![")) else {
+            return;
+        };
+        let (daemon, agent) = (self.daemon.clone(), self.agent.clone());
+        let check = move || {
+            for mut data in crate::show::pictures(&daemon, &agent, &text) {
+                data["agent"] = agent.as_str().into();
+                daemon.say(&agent, crate::show::PICTURE_SHOWN, data, false);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => self
+                .checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(runtime.spawn_blocking(check)),
+            // A session dropped outside the runtime has no worker to spare.
+            Err(_) => check(),
+        }
     }
 }
 
@@ -2525,10 +2618,12 @@ impl acp::Events for Recorder {
             }
         }
         if let Some(&streamed) = STREAMED.iter().find(|&&streamed| streamed == name) {
-            self.speech
+            let ended = self
+                .speech
                 .say(streamed, &data, &mut |name, data, activity| {
                     self.record(name, data, activity)
                 });
+            self.pictures(ended);
             return;
         }
         let mut data = mask(data, &self.env);
@@ -2752,6 +2847,11 @@ impl acp::Events for Recorder {
             None,
             Some(("agent.prompted", data)),
         );
+    }
+
+    fn settle(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.said();
+        std::mem::take(&mut *self.checks.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>) {

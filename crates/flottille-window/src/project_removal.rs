@@ -7,8 +7,8 @@
 use crate::glyphs;
 use flottille_protocol::ShownWorkspace;
 use gpui_design_system::{
-    Confirm, Icon, LabelledLine, Skeleton, Switch, Toast, awaiting, caption, changing, enter,
-    presence, space, toast,
+    Icon, LabelledLine, Skeleton, Switch, Toast, awaiting, caption, changing, enter, presence,
+    space, toast,
 };
 use gpui_kit::{
     AnyElement, App, Context, ElementId, IntoElement, ParentElement, Render, Styled, Window, div,
@@ -401,9 +401,11 @@ impl Render for ProjectRemoval {
         .on_click(cx.listener(move |this, _, _, cx| this.set_discard(!discard, cx)));
 
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        Confirm::new(
+        crate::dialogs::confirm(
             "project-removal",
             format!("Remove the project {}?", self.project),
+            self.open,
+            cx,
         )
         .sentence(
             "Flottille stops what runs in it, removes its workspaces and forgets it. Its \
@@ -413,7 +415,6 @@ impl Render for ProjectRemoval {
             true => "Remove project and unsaved work",
             false => "Remove project",
         })
-        .open(self.open)
         .on_confirm(move |_, cx| {
             this.update(cx, |this, cx| this.remove(cx)).ok();
         })

@@ -1,11 +1,14 @@
 package org.flottille.core
 
+import org.flottille.core.ffi.ArgumentView
 import org.flottille.core.ffi.AskView
+import org.flottille.core.ffi.BlockedView
 import org.flottille.core.ffi.MachineView
 import org.flottille.core.ffi.MemberView
 import org.flottille.core.ffi.ProjectView
 import org.flottille.core.ffi.RequestView
 import org.flottille.core.ffi.SessionView
+import org.flottille.core.ffi.SubjectView
 import org.flottille.core.ffi.TunnelView
 import org.flottille.core.ffi.ViewState
 import org.junit.Assert.assertEquals
@@ -24,8 +27,11 @@ class PhoneViewTest {
             name = name, role = "runner", online = state == "online", throughHub = false, state = state, since = 5uL, why = "",
         )
 
-    private fun session(machine: String, agent: String) =
-        SessionView(machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL, pilot = "")
+    private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
+        SessionView(
+            machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null,
+        )
 
     private fun state(
         machines: List<MachineView> = emptyList(),
@@ -93,7 +99,7 @@ class PhoneViewTest {
                 RequestView(
                     machine = "server", number = 3uL, agent = "a1", tool = "shell", kind = "call",
                     call = "shell", base = false, says = emptyList(), judgement = "", why = "", always = "", source = "",
-                    at = 0uL, session = "a1", child = "",
+                    at = 0uL, session = "a1", child = "", sessionMachine = "server", arguments = emptyList(),
                 ),
             ),
             asks = listOf(
@@ -105,6 +111,41 @@ class PhoneViewTest {
         assertEquals(
             listOf(Triple("server", "a1", true), Triple("server", "a2", true), Triple("laptop", "a1", false)),
             waiting,
+        )
+    }
+
+    @Test
+    fun a_session_s_subject_reaches_the_screens() {
+        val said = session("server", "a1").copy(subject = SubjectView("ticket", "SHOP-60", "Refunds in the export"), renamed = true)
+        val free = session("server", "a2").copy(subject = SubjectView("free", "", "Free · nothing in hand"))
+        val view = state(projects = listOf(ProjectView("alpha", listOf(said, free, session("server", "a3"))))).toPhoneView()
+        assertEquals(
+            listOf(
+                Subject("SHOP-60", "Refunds in the export") to true,
+                Subject("", "Free · nothing in hand", free = true) to false,
+                null to false,
+            ),
+            view.projects[0].sessions.map { it.subject to it.renamed },
+        )
+    }
+
+    @Test
+    fun a_session_s_wait_on_someone_else_reaches_the_screens() {
+        val blocked = session("server", "a1").copy(blocked = BlockedView(listOf("Maya", "Noor"), "review of #12", 1_700uL))
+        val view = state(projects = listOf(ProjectView("alpha", listOf(blocked, session("server", "a2"))))).toPhoneView()
+        assertEquals(
+            listOf(Blocked(listOf("Maya", "Noor"), "review of #12", 1_700L), null),
+            view.projects[0].sessions.map { it.blocked },
+        )
+    }
+
+    @Test
+    fun a_session_s_pilot_and_its_machine_reach_the_screens() {
+        val led = session("server", "s1", pilotMachine = "laptop", pilot = "r1")
+        val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1"))))).toPhoneView()
+        assertEquals(
+            listOf(("laptop" to "r1"), ("" to "")),
+            view.projects[0].sessions.map { it.pilotMachine to it.pilot },
         )
     }
 
@@ -137,7 +178,8 @@ class PhoneViewTest {
                     machine = "server", number = 4uL, agent = "c1", tool = "connections", kind = "action",
                     call = "rm -rf build", base = true, says = listOf("Adds docs."), judgement = "The judge asks you: x",
                     why = "It deletes.", always = "It always asks.", source = "asked by Check · #4",
-                    at = 1_700uL, session = "a1", child = "Check",
+                    at = 1_700uL, session = "a1", child = "Check", sessionMachine = "laptop",
+                    arguments = listOf(ArgumentView("command", "rm -rf build")),
                 ),
             ),
             asks = listOf(
@@ -168,7 +210,8 @@ class PhoneViewTest {
         assertEquals(
             Request(
                 "server", 4, "c1", "connections", "action", "rm -rf build", true, "The judge asks you: x", "It deletes.",
-                "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check",
+                "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check", sessionMachine = "laptop",
+                arguments = listOf(Argument("command", "rm -rf build")),
             ),
             view.requests.single(),
         )

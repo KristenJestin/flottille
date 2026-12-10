@@ -2,12 +2,13 @@
 //! `services` `report` and `find_reports`, offered while the developer mode is on, and the
 //! daemon's `developer.reports*` methods that list, mark and export them.
 //!
-//! A finding is one bug with its occurrences. The agent searches the open findings first and adds
-//! an occurrence to the one that describes its bug: the judgement is the agent's, Flottille does
-//! no fuzzy matching of its own. Every text is masked as a tool's output is (`mcp::masked`)
-//! before it is stored, so neither the store nor the export ever holds a secret.
+//! A finding is one bug, friction or idea with its occurrences. The agent searches the open
+//! findings first and adds an occurrence to the one that describes its own: the judgement is the
+//! agent's, Flottille does no fuzzy matching of its own. Every text is masked as a tool's output
+//! is (`mcp::masked`) before it is stored, so neither the store nor the export ever holds a
+//! secret.
 
-use flottille_core::finding::{self, Finding, NewOccurrence};
+use flottille_core::finding::{self, Finding, Kind, NewOccurrence};
 use flottille_core::protocol::Event;
 use flottille_core::store::now_ms;
 use serde::Deserialize;
@@ -26,15 +27,18 @@ pub const ACTIONS: [&str; 2] = ["report", "find_reports"];
 /// What `services` says of them in its description while they are offered: when to report, which
 /// is the guide of the agents, and what is never a finding.
 pub const GUIDE: &str = " report and find_reports file a finding about Flottille itself, never \
-    about your task or your own mistake: a tool of Flottille that answered wrong, a refusal that \
-    makes no sense, a step that hangs. Never report what you did wrong, what the user asked, or \
-    a bug of the project's code. Search first: find_reports {\"query\": \"tickets empty\"} lists \
-    the open findings whose title or text hold every word. If one describes your bug, add an \
-    occurrence to it: {\"action\": \"report\", \"finding\": 3, \"called\": \"what you called\", \
-    \"happened\": \"what happened this time\", \"differs\": \"what differs from before\"}; \
-    otherwise a new finding: {\"action\": \"report\", \"title\": \"one line\", \"called\": \
-    \"what you called\", \"expected\": \"what you expected\", \"happened\": \"what happened\"}. \
-    Never put a secret in one. Harmless: it is kept for the maintainer and changes nothing.";
+    about your own mistake, the user's request or the project's code. Its kind: bug, the default \
+    (a tool of Flottille answered wrong, a refusal makes no sense, a step hangs), friction (it \
+    worked, at a cost you can say) or idea (something missing would have helped). A friction or an \
+    idea comes from what you just did, never a wish list, one per need: it takes task, what you \
+    were doing; expected is what you wished for, happened what you did instead. Search first: \
+    find_reports {\"query\": \"tickets empty\"} lists the open findings that hold every word. If \
+    one is yours, add an occurrence, which counts it as met once more: {\"action\": \"report\", \
+    \"finding\": 3, \"called\": \"what you called\", \"happened\": \"what happened this time\"} \
+    (with task for a friction or an idea); otherwise a new finding: {\"action\": \"report\", \
+    \"title\": \"one line\", \"called\": \"what you called\", \"expected\": \"what you expected\", \
+    \"happened\": \"what happened\"}. Never put a secret in one. Harmless: it is kept for the \
+    maintainer and changes nothing.";
 
 /// Whether a call of `services` is one of these actions.
 pub fn is(args: &Value) -> bool {
@@ -47,30 +51,48 @@ pub fn is(args: &Value) -> bool {
 /// the guide that says when to use them.
 pub fn offer(tool: &mut rmcp::model::Tool) {
     let mut schema = Value::Object((*tool.input_schema).clone());
-    if let Some(actions) = schema["properties"]["action"]["enum"].as_array_mut() {
+    // Read, never indexed into: indexing adds the keys that are missing, as `null` (#1509).
+    if let Some(actions) = schema
+        .pointer_mut("/properties/action/enum")
+        .and_then(Value::as_array_mut)
+    {
         actions.extend(ACTIONS.iter().map(|action| json!(action)));
     }
-    if let Some(fields) = schema["properties"].as_object_mut() {
+    if let Some(fields) = schema
+        .pointer_mut("/properties")
+        .and_then(Value::as_object_mut)
+    {
         let texts = [
+            ("title", "report, a new finding: one line that says it."),
             (
-                "title",
-                "report, a new finding: one line that says the bug.",
+                "expected",
+                "report, a new finding: what you expected, or wished for.",
             ),
-            ("expected", "report, a new finding: what you expected."),
             ("called", "report: what you called, with its arguments."),
-            ("happened", "report: what happened."),
+            (
+                "happened",
+                "report: what happened, or what you had to do instead.",
+            ),
+            (
+                "task",
+                "report, a friction or an idea: the task you were doing, in one sentence.",
+            ),
             (
                 "differs",
                 "report, an occurrence: what differs from the finding's other occurrences.",
             ),
-            ("query", "find_reports: the words of your bug."),
+            ("query", "find_reports: the words of your finding."),
         ];
         for (name, about) in texts {
             fields.insert(name.into(), json!({"type": "string", "description": about}));
         }
         fields.insert(
             "finding".into(),
-            json!({"type": "integer", "minimum": 1, "description": "report: the open finding that describes your bug, which gets this occurrence."}),
+            json!({"type": "integer", "minimum": 1, "description": "report: the open finding that is yours, which gets this occurrence."}),
+        );
+        fields.insert(
+            "kind".into(),
+            json!({"type": "string", "enum": [Kind::Bug, Kind::Friction, Kind::Idea], "description": "report, a new finding: bug when left out."}),
         );
     }
     if let Value::Object(schema) = schema {
@@ -86,11 +108,13 @@ struct Call {
     #[allow(dead_code)]
     action: String,
     finding: Option<u64>,
+    kind: Option<Kind>,
     title: Option<String>,
     expected: Option<String>,
     called: Option<String>,
     happened: Option<String>,
     differs: Option<String>,
+    task: Option<String>,
     query: Option<String>,
 }
 
@@ -129,11 +153,19 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     }
 }
 
+/// What an occurrence of a finding of that kind says beside what was called and what happened.
+fn adds(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bug => "\"differs\"",
+        Kind::Friction | Kind::Idea => "\"task\"",
+    }
+}
+
 fn find(daemon: &Daemon, call: &Call) -> Outcome {
     let query = call.query.as_deref().map(str::trim).unwrap_or_default();
     if query.is_empty() {
         return Outcome::Invalid(
-            "refused: find_reports needs a query, the words of your bug".into(),
+            "refused: find_reports needs a query, the words of your finding".into(),
         );
     }
     let all = match daemon.read(|store| store.findings()) {
@@ -157,14 +189,16 @@ fn find(daemon: &Daemon, call: &Call) -> Outcome {
     );
     for finding in open.iter().take(FOUND) {
         says.push_str(&format!(
-            "#{} {} (expected: {}; {} occurrence{}) — if it is your bug, report {{\"finding\": {}, \
-             \"called\", \"happened\", \"differs\"}}\n",
+            "#{} {}: {} (expected: {}; {} occurrence{}) — if it is yours, report {{\"finding\": {}, \
+             \"called\", \"happened\", {}}}\n",
             finding.id,
+            finding.kind.name(),
             finding.title,
             finding.expected,
             finding.count,
             if finding.count == 1 { "" } else { "s" },
-            finding.id
+            finding.id,
+            adds(finding.kind),
         ));
     }
     Outcome::Done(says)
@@ -180,12 +214,16 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
         (Ok(called), Ok(happened)) => (mask(called), mask(happened)),
         (Err(refused), _) | (_, Err(refused)) => return refused,
     };
-    let differs = match call.differs.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(_) => match text("differs", &call.differs, finding::TEXT) {
-            Ok(differs) => Some(mask(differs)),
-            Err(refused) => return refused,
-        },
+    let optional = |name: &str, value: &Option<String>| match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(_) => text(name, value, finding::TEXT).map(|value| Some(mask(value))),
+    };
+    let (differs, task) = match (
+        optional("differs", &call.differs),
+        optional("task", &call.task),
+    ) {
+        (Ok(differs), Ok(task)) => (differs, task),
+        (Err(refused), _) | (_, Err(refused)) => return refused,
     };
     let occurrence = NewOccurrence {
         at: now_ms(),
@@ -193,13 +231,26 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
         called,
         happened,
         differs,
+        task,
+    };
+    // A friction or an idea is judged against a real need: each time it is met says its task.
+    let taskless = |kind: Kind| {
+        (kind != Kind::Bug && occurrence.task.is_none()).then(|| {
+            Outcome::Invalid(format!(
+                "refused: report needs task for {}: the task you were doing, in one sentence",
+                match kind {
+                    Kind::Idea => "an idea",
+                    _ => "a friction",
+                }
+            ))
+        })
     };
     let (id, new) = match call.finding {
         Some(id) => {
-            if call.title.is_some() || call.expected.is_some() {
+            if call.title.is_some() || call.expected.is_some() || call.kind.is_some() {
                 return Outcome::Invalid(
                     "refused: a report that names a finding adds an occurrence to it: leave \
-                     title and expected out"
+                     kind, title and expected out"
                         .into(),
                 );
             }
@@ -213,8 +264,8 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
                 }
                 Ok(Some(finding)) if finding.filed.is_some() => {
                     return Outcome::Refused(format!(
-                        "refused: finding #{id} is filed as an issue already: report the bug as \
-                         a new finding"
+                        "refused: finding #{id} is filed as an issue already: report it as a \
+                         new finding"
                     ));
                 }
                 Ok(Some(finding)) if finding.count >= finding::OCCURRENCES => {
@@ -224,7 +275,11 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
                         finding.count
                     ));
                 }
-                Ok(Some(_)) => {}
+                Ok(Some(finding)) => {
+                    if let Some(refused) = taskless(finding.kind) {
+                        return refused;
+                    }
+                }
             }
             match daemon.write(|store| Ok((store.add_occurrence(id, &occurrence)?, None::<Event>)))
             {
@@ -234,6 +289,10 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
             }
         }
         None => {
+            let kind = call.kind.unwrap_or_default();
+            if let Some(refused) = taskless(kind) {
+                return refused;
+            }
             let (title, expected) = match (
                 text("title", &call.title, finding::TITLE),
                 text("expected", &call.expected, finding::TEXT),
@@ -254,7 +313,7 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
             }
             match daemon.write(|store| {
                 Ok((
-                    store.add_finding(&title, &expected, &occurrence)?,
+                    store.add_finding(kind, &title, &expected, &occurrence)?,
                     None::<Event>,
                 ))
             }) {
@@ -266,8 +325,9 @@ fn report(daemon: &Daemon, grant: &Grant, call: &Call) -> Outcome {
     let _ = daemon.emit("developer.reported", json!({"finding": id, "new": new}));
     Outcome::Done(match new {
         true => format!(
-            "Filed as finding #{id}. If you meet the same bug again, add to it: report \
-             {{\"finding\": {id}, \"called\", \"happened\", \"differs\"}}."
+            "Filed as finding #{id}. If you meet it again, add to it: report \
+             {{\"finding\": {id}, \"called\", \"happened\", {}}}.",
+            adds(call.kind.unwrap_or_default())
         ),
         false => format!("Added an occurrence to finding #{id}."),
     })
@@ -280,7 +340,8 @@ struct Filed {
     issue: String,
 }
 
-/// Answers `developer.reports`, `developer.report_filed` and `developer.reports_export`.
+/// Answers `developer.reports`, `developer.report_filed` and `developer.reports_export` (the open
+/// findings only).
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
     let unavailable = |error: flottille_core::Error| Failure::new("unavailable", error.to_string());
     match method {
@@ -310,7 +371,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             Ok(json!({"id": id, "filed": issue}))
         }
         "developer.reports_export" => {
-            let findings = daemon.read(|store| store.findings()).map_err(unavailable)?;
+            // What the agent that files the issues needs: the findings nobody filed yet.
+            let findings: Vec<Finding> = daemon
+                .read(|store| store.findings())
+                .map_err(unavailable)?
+                .into_iter()
+                .filter(|finding| finding.filed.is_none())
+                .collect();
             let file = daemon.paths.state.join("findings.json");
             let body = serde_json::to_string_pretty(&json!({"findings": findings}))
                 .map_err(|e| Failure::new("unavailable", e.to_string()))?;
@@ -326,21 +393,29 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
     }
 }
 
-/// The findings as `flottille developer reports` prints them: one block each, the open ones
-/// first.
+/// The findings as `flottille developer reports` prints them: one block each, by kind (bugs,
+/// frictions, ideas), the open ones of a kind first.
 pub fn listing(said: &Value) -> String {
     let all = said["findings"].as_array().map_or(&[][..], Vec::as_slice);
     if all.is_empty() {
         return "No finding: agents file them while the developer mode is on.\n".into();
     }
     let mut ordered: Vec<&Value> = all.iter().collect();
-    ordered.sort_by_key(|finding| !finding["filed"].is_null());
+    // A daemon of before the kinds names none: its findings are bugs.
+    let kind = |finding: &Value| {
+        finding["kind"]
+            .as_str()
+            .and_then(Kind::of)
+            .unwrap_or_default()
+    };
+    ordered.sort_by_key(|finding| (kind(finding), !finding["filed"].is_null()));
     let mut out = String::new();
     for finding in ordered {
         let count = finding["count"].as_u64().unwrap_or_default();
         out.push_str(&format!(
-            "#{} {} — {count} occurrence{}, {}\n",
+            "#{} {}: {} — {count} occurrence{}, {}\n",
             finding["id"],
+            kind(finding).name(),
             finding["title"].as_str().unwrap_or_default(),
             if count == 1 { "" } else { "s" },
             match finding["filed"].as_str() {
@@ -359,7 +434,45 @@ pub fn listing(said: &Value) -> String {
                 occurrence["called"].as_str().unwrap_or_default(),
                 occurrence["happened"].as_str().unwrap_or_default()
             ));
+            if let Some(task) = occurrence["task"].as_str() {
+                out.push_str(&format!("    task: {task}\n"));
+            }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::{Definition, tool_of};
+
+    #[test]
+    fn the_findings_offer_adds_no_action_to_a_tool_that_has_none() {
+        // Indexing into the schema would add `"action": {"enum": null}`, a schema Claude Code
+        // drops its tool for (#1509).
+        let schemas: [fn() -> Value; 2] = [
+            || json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+            || json!({"type": "object"}),
+        ];
+        for schema in schemas {
+            let mut tool = tool_of(
+                &Definition {
+                    name: "no_action",
+                    title: "No action",
+                    description: "A tool of a test.",
+                    read_only: true,
+                    idempotent: true,
+                    destructive: false,
+                    schema,
+                },
+                true,
+            );
+            offer(&mut tool);
+            let listed = Value::Object((*tool.input_schema).clone());
+            assert_eq!(listed.pointer("/properties/action"), None, "{listed}");
+            // Nor a `"properties": null` to a schema that declares none.
+            assert_ne!(listed.get("properties"), Some(&Value::Null), "{listed}");
+        }
+    }
 }
