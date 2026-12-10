@@ -202,6 +202,12 @@ pub fn all_closed(daemon: &Daemon, name: &str) {
     }
 }
 
+/// Whether a screenshot (`bytes`) is of one colour, a page that has not painted yet (#1799): a
+/// picture that does not decode is none.
+pub fn blank(bytes: &[u8]) -> bool {
+    flottille_core::images::one_colour(bytes)
+}
+
 /// A screenshot (`bytes`, any type the `image` crate reads) made a card's picture: [`WIDTH`]
 /// pixels wide at most, never enlarged, a JPEG in base64, and its size.
 pub fn thumbnail(bytes: &[u8]) -> Option<(String, (u32, u32))> {
@@ -267,6 +273,19 @@ mod tests {
     fn a_small_screenshot_is_never_enlarged() {
         assert_eq!(thumbnail(&png(2, 1)).unwrap().1, (2, 1));
         assert!(thumbnail(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_picture_of_one_colour_is_blank() {
+        assert!(blank(&png(64, 36)));
+        let mut painted = image::RgbImage::from_pixel(64, 36, image::Rgb([255, 255, 255]));
+        painted.put_pixel(10, 10, image::Rgb([20, 20, 20]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        painted
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        assert!(!blank(&bytes.into_inner()));
+        assert!(!blank(b"not a picture"));
     }
 
     #[test]
