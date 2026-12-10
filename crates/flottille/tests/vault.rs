@@ -752,6 +752,29 @@ fn the_cli_edits_an_entry_without_its_secret() {
 }
 
 #[test]
+fn the_cli_edit_keeps_every_url_of_an_entry() {
+    let user = User::new();
+    let urls = json!([
+        "https://dev.example.com/login",
+        "https://staging.example.com/login"
+    ]);
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": urls}),
+    )
+    .unwrap();
+    // A flag on another field leaves every URL as it was.
+    let output = user.run_with_input(
+        &["vault", "edit", "sso", "--description", "The test account"],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(listed["entries"][0]["urls"], urls, "{listed}");
+    assert_eq!(listed["entries"][0]["description"], "The test account");
+}
+
+#[test]
 fn the_cli_gives_an_entry_back_to_every_project() {
     let user = User::new();
     project(&user, "app");

@@ -200,6 +200,36 @@ fn connection(user: &User, name: &str) {
 }
 
 #[test]
+fn a_proposed_use_reads_as_a_text_when_each_side_has_one_at_most() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));
+    project(&user, "app");
+    connection(&user, "jira_api");
+    // Unbound: a window of before several uses reads the change as it always did.
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET, "project": "app"}),
+    )
+    .unwrap();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let answer = mcp.call(
+        "vault",
+        json!({"action": "propose", "name": "tracker", "for": "connection:jira_api",
+            "why": "its REST API is reached through jira_api"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let asks = user.call("vault.asks", json!({})).unwrap()["asks"].clone();
+    assert_eq!(
+        asks[0]["edit"]["for"],
+        json!({"before": null, "after": "connection:jira_api"}),
+        "{asks}"
+    );
+}
+
+#[test]
 fn an_agent_s_ask_adding_a_use_to_an_existing_entry_waits_for_the_user() {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));

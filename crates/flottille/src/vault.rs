@@ -1047,12 +1047,14 @@ pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
     .await
 }
 
-/// The user's Bind of the entry `name` from an agent's connection request: its `url` becomes
-/// `origin`, the address the request's connection sends it to, read by the daemon; the rest of
-/// it as it was.
+/// The user's Bind of the entry `name` from an agent's connection request: `origin`, the address
+/// the request's connection sends it to, read by the daemon, becomes one of its URLs; the rest of
+/// it, its other URLs included, as it was.
 pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
-        entry.urls = vec![origin.to_owned()];
+        if !entry.urls.iter().any(|url| url == origin) {
+            entry.urls.push(origin.to_owned());
+        }
         Ok(())
     })
     .await
@@ -2052,7 +2054,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             json!(of.username),
             json!(of.description),
             json!(of.project),
-            json!(of.bound),
+            // One use at most on each side reads as before: a text.
+            match (entry.bound.len().max(after.bound.len()), of.bound.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.bound),
+            },
         ]
     };
     let mut edit = serde_json::Map::new();
@@ -2261,6 +2267,31 @@ mod tests {
 
     async fn listed(daemon: &std::sync::Arc<Daemon>) -> Vec<Entry> {
         daemon.read(|store| store.vault_entries()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bind_adds_the_origin_and_keeps_the_entry_s_other_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value",
+                "url": ["https://dev.example.com/", "https://staging.example.com/"]}),
+        )
+        .await);
+        ok(bound_to(&daemon, "sso", "https://notes.example.com").await);
+        assert_eq!(
+            listed(&daemon).await[0].urls,
+            [
+                "https://dev.example.com/",
+                "https://staging.example.com/",
+                "https://notes.example.com"
+            ]
+        );
+        // One it has already is not added twice.
+        ok(bound_to(&daemon, "sso", "https://staging.example.com/").await);
+        assert_eq!(listed(&daemon).await[0].urls.len(), 3);
     }
 
     #[tokio::test]
