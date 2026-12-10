@@ -481,6 +481,62 @@ reads on after the last number it saw.
 | `pruned` | `true` when notifications older than 30 days, or beyond the newest 1,000, were forgotten. |
 | `how` | `read` when a client marked them read (`notifications.read`), `kept` when the daemon added or resolved them from the events, or forgot the old. |
 
+### `notifications.settings_changed`
+
+What rings, or when, was changed (`docs/protocol.md`, `notifications.set_settings`). The data is
+what `notifications.settings` answers, so that a client draws it without asking again.
+
+### `notification.rang`
+
+A notification of the centre rang while a window is focused and does not show its session
+(`docs/design.md`, §11): the daemon sends no system notification, and the focused window draws a
+toast of its own. `id` (the notification's number, `notifications.list`), `in` (`window`), `kind`,
+`session`, `project`, `workspace`, `title`, `excerpt` (masked, as the centre keeps them),
+`needs_you`, `request` (the request's number for a request, what Deny answers; `null` for the
+others), and `whole`: the call and why the gate held it, one line each and uncut, when they can
+be said whole (`docs/design.md`, §11), the toast's text then and the only case it offers Allow;
+`null` otherwise; `waited`, how many notifications the quiet hours or Do not disturb held since the
+last that rang (`0` for none), which the toast says (`3 new while quiet`). A notification that
+rings with no window focused is sent to the desktop and says
+no event. Its sound is played by the daemon in either case.
+
+### `routine.changed`
+
+A routine was added, edited, paused, resumed, delayed or removed, or a run of it started
+(`docs/protocol.md`, "The routine methods").
+
+| Field | |
+|---|---|
+| `routine` | The routine as `routine.show` gives it; `{"id", "name"}` alone when it was removed. |
+| `run` | The run that started, with its session; absent for any other change. |
+| `removed` | `true` when it was removed; absent otherwise. |
+| `project` | The routine's project. |
+
+### `routine.ran`
+
+A run of a routine has its outcome: it ended with its result (`something`, `nothing`, or
+`goes_on`, its session going on), it was skipped (its last run still ran, it was missed too
+long ago, or its event was delivered to the last run's session still open), or it failed (its session ended without its result, or could not start). The
+notification centre makes a row of a run with something to say whose routine rings (`rings`
+`something`, or `new` when the run's `items` hold one marked `new`), and of a run that could not
+start; nothing else rings.
+
+| Field | |
+|---|---|
+| `routine` | The routine, as `routine.show` gives it. |
+| `run` | The run, its `outcome`, `summary`, `why`, `session` and `trigger` (what started a run of an event). |
+| `project` | The routine's project. |
+
+### `routine.opened`
+
+The user opened a run's result (`routine.open`): its routine has one result less unread.
+
+| Field | |
+|---|---|
+| `routine` | `{"id", "name"}`. |
+| `run` | The run, with `opened` true. |
+| `project` | The routine's project. |
+
 ### `remote.member_added`, `remote.member_removed`, `remote.member_renamed`, `remote.member_role`
 
 The member list this machine checked changed (`docs/remote.md`, "Pairing"), whoever changed it and

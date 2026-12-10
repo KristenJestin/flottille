@@ -11,6 +11,8 @@ mod common;
 mod android_apk;
 #[path = "../appearance.rs"]
 mod appearance;
+#[path = "../cli_open.rs"]
+mod cli_open;
 #[path = "../commands.rs"]
 mod commands;
 #[path = "../commit_message.rs"]
@@ -23,6 +25,8 @@ mod daemon_at_rest;
 mod daemon_start_wait;
 #[path = "../desktop_entry.rs"]
 mod desktop_entry;
+#[path = "../desktop_notifications.rs"]
+mod desktop_notifications;
 #[path = "../developer.rs"]
 mod developer;
 #[path = "../developer_reports.rs"]
@@ -39,6 +43,8 @@ mod inline_pictures;
 mod large_store;
 #[path = "../no_leftovers.rs"]
 mod no_leftovers;
+#[path = "../notification_settings.rs"]
+mod notification_settings;
 #[path = "../notifications.rs"]
 mod notifications;
 #[path = "../programs.rs"]

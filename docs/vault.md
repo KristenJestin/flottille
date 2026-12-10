@@ -835,6 +835,10 @@ The gaps, where the platform does not allow more:
   shown window. With Landlock below its second ABI a run would also list the vault
   folder and open the pipe a login's secret goes through before the server does: the browser is
   refused there too, user namespaces or not;
+- where a confined command may reach the session bus (the kernel refuses user namespaces, or
+  the bus found at the start was replaced), it could own the notification server's name and say
+  what the user clicked: the desktop's notifications of a request then offer Deny and Open, never
+  Allow (`docs/design.md`, §11), and Allow is given in the window;
 - where the kernel refuses user namespaces, Landlock denies the browsers' profiles
   (`$XDG_STATE_HOME/flottille/browsers`) itself, and the folders on the way to it, the home
   among them, lose the right to make, remove or rename an entry directly in them, for every

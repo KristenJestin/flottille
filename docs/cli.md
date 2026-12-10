@@ -1544,6 +1544,85 @@ agent bd7ed8152969, lead in shop, workspace login, on claude (sonnet): idle for 
   "add the login page" (agent 1eb211e2dbf2), worker in shop, workspace login, on opencode (openai/gpt-5): in a turn
 ```
 
+## Routines
+
+Work the daemon starts by itself: each run of a routine is a new session of its project, started
+at its time, or when its event comes, as a click would start it, one-shot (`docs/design.md`, "Routines"). Every command takes
+`--json`, which prints the daemon's answer (`docs/protocol.md`, "The routine methods").
+
+### `flottille routine add <name> --project <project> --prompt <text> (--schedule <when> | --on <event> [<its fields>]) [--zone <zone>] [--mode read-only|ask|auto] [--rings something|new|never] [--provider P] [--model M] [--effort E] [--missed-hours N]`
+
+Adds a routine. `--schedule` is days and an hour: `every day 07:00`, `weekdays 08:30`,
+`mondays 09:00`, read in `--zone` (an IANA zone, the machine's by default). `--mode` is
+`read-only` by default: its session reads, and every call that writes is refused. `--rings
+something` (the default) puts a notification in the centre when a run has something to say;
+`new` only when its list has an item the last run's had not (`docs/design.md`, "Routines");
+`never` keeps it in its history only. A run missed while Flottille was off runs once at its next
+start within `--missed-hours` (12).
+
+Instead of `--schedule`, `--on` names the event it runs on (`docs/protocol.md`, "The routine
+methods"): `workflow-run` (`--repository`, `--workflow`, `--branch`, `--started-by
+schedule|push|manual|pull_request|any`, `--outcome failed|any`), `review-requested`
+(`--repository`), `mentioned` (`--tracker-project`) or `assigned` (`--tracker-project`,
+`--type`); each with `--not-before HH:MM`, `--at-most-once day|hour` and `--new-session`. What is
+not given is any (`any` start is never a pull request's).
+
+```
+$ flottille routine add "Nightly fix" --project app --on workflow-run --workflow nightly.yml \
+    --branch dev --started-by schedule --outcome failed --not-before 08:00 --at-most-once day \
+    --prompt "Read why the nightly failed and say what to fix"
+Added "Nightly fix".
+Nightly fix (app): when nightly.yml fails on dev, started by its schedule, not before 08:00, at most once a day, read only
+```
+
+```
+$ flottille routine add "Tickets to review" --project app --schedule "weekdays 08:30" \
+    --prompt "List the tickets waiting for my review"
+Added "Tickets to review".
+Tickets to review (app): weekdays 08:30, read only, next Mon 2026-11-23 08:30
+```
+
+### `flottille routine list [--project <project>]`
+
+Each routine on a line: its project, schedule or event, mode, next run (or `paused`) and last
+run.
+
+### `flottille routine show <name>`
+
+The routine, its prompt, why its next run waits when it does (a spent quota), and its history:
+each run, when it was due, its outcome and its session; a skipped one says why (`skipped:
+delivered to its session still open, 3f2a9c1b7d4e` for an event given to the last run's open
+session). A run that gave a list says how many items, how many are new and how many left.
+
+```
+$ flottille routine show "Tickets to review"
+Tickets to review (app): weekdays 08:30, read only, next Tue 2026-11-24 08:30, last: 4 to review
+Prompt: List the tickets waiting for my review
+Mon 2026-11-23 08:30: 4 to review (session 3f2a9c1b7d4e)
+  4 items, 1 new, 1 left
+```
+
+### `flottille routine edit <name> [--rename <name>] [--project P] [--prompt T] [--schedule W | --on E [<its fields>]] [--zone Z] [--mode M] [--rings R] [--provider P] [--model M] [--effort E] [--missed-hours N]`
+
+Changes what is given, nothing else. `--schedule` replaces an event, `--on` a schedule or the
+event (its fields not given are any).
+
+### `flottille routine run <name>`
+
+Starts a run now. Refused while its last run is under way: a routine never runs twice at once.
+
+### `flottille routine pause <name>`
+
+No run starts while it is paused.
+
+### `flottille routine resume <name>`
+
+Its next run is its schedule's next again.
+
+### `flottille routine remove <name>`
+
+Forgets the routine and its history; the sessions of its runs stay, as any session.
+
 ## What reaches you
 
 ### `flottille inbox`
@@ -1601,6 +1680,39 @@ at once. `flottille inbox` stays what it was: the agents' view of the stored eve
 
 Marks a notification read by its number, or all of them with `--all`, and says how many changed.
 The window's bell follows (`notifications.changed`). Reading a request does not answer it.
+
+### `flottille notifications settings [--project <name>] [options] [--json]`
+
+What rings, and when (`docs/protocol.md`, `notifications.settings`): with no option, every kind
+and what it does (`rings`, `centre only` or `off`), the sound, the quiet hours and Do not disturb,
+and what each project sets itself; `--project <name>` says that project's levels, and with
+`--kind` changes them. Options, each repeatable where it names a kind, change what is given and
+print the settings as they are then:
+
+- `--kind <kind>=<ring|centre|off|default>`: what a kind does; `default` follows the defaults
+  again. The kinds are `request`, `question`, `report`, `failure`, `pull_request`, `ticket`,
+  `paused`, `vault`, `daemon`, `routine`. A request, a question and a vault ask cannot be `off`.
+- `--sound <on|off>`, `--volume <0-100>` and `--sound-kind <kind>=<on|off>`: the sound, for all and
+  for a kind.
+- `--quiet <HH:MM-HH:MM|off>` and `--days <mon,tue,…>`: the quiet hours, and the days they start
+  on.
+- `--dnd <on|1h|tomorrow|off>`: Do not disturb, until turned off, for an hour, until the next 08:00,
+  or off.
+
+`--json` prints what `notifications.settings` answers. The window's Settings, Notifications tab,
+the project's Notifications section and the bell's Do not disturb do the same.
+
+```
+$ flottille notifications settings --kind report=centre --quiet 22:00-08:00
+Notifications
+  Request       rings
+  Question      rings
+  Report        centre only
+  …
+Sound: on, volume 100
+Quiet hours: 22:00–08:00 on mon, tue, wed, thu, fri, sat, sun
+Do not disturb: off
+```
 
 ### `flottille usage [--project <P>] [--since <D>] [--by <B>] [--json]`
 
@@ -1816,6 +1928,14 @@ click outside closes.
 
 Below 1240 pixels wide, the session page's rail of agents becomes a drawer from the right; below
 860, the tree of projects becomes a drawer from the left, opened by the menu button of the top bar.
+
+### `flottille open <agent>`
+
+Brings the window forward on an agent's session, or starts it there: the session is the root's of
+the agent named (its id; a sub-agent's is its root's). It says `open <session>` on the open
+window's socket (`window.sock`, as `flottille window` does to raise it), and the window comes to
+the front on that session; with no window open it starts `flottille window` on it. It is also the
+default action of a desktop notification (`docs/design.md`, §11): a click on it does the same.
 
 ## The pilot door
 

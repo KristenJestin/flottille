@@ -3888,6 +3888,9 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
             "workspaces",
             "developer",
             "usage-summary",
+            "notifications-kinds",
+            "notifications-sound",
+            "notifications-quiet",
         ]
         .into_iter()
         .filter(|key| {
@@ -3957,13 +3960,14 @@ fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
+fn settings_has_eight_tabs_in_order(cx: &mut TestAppContext) {
     assert_eq!(
         flottille_window::settings::SECTIONS[..],
         [
             ("agents", "Agents"),
             ("approvals", "Approvals"),
             ("features", "Features"),
+            ("notifications", "Notifications"),
             ("vault", "Vault"),
             ("machines", "Machines"),
             ("usage", "Usage"),
@@ -3982,7 +3986,7 @@ fn settings_has_seven_tabs_in_order(cx: &mut TestAppContext) {
             .iter()
             .map(|key| window.find(format!("settings-tabs-{key}")).bounds().left())
             .collect();
-        assert_eq!(lefts.len(), 7);
+        assert_eq!(lefts.len(), 8);
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
         assert!(
             window.try_find("settings-tabs-guidance").is_none(),
@@ -4365,6 +4369,11 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
             "features" | "machines" => &[],
             "vault" => &["vault"],
             "usage" => &["usage-summary"],
+            "notifications" => &[
+                "notifications-kinds",
+                "notifications-sound",
+                "notifications-quiet",
+            ],
             _ => &["appearance", "workspaces", "developer"],
         };
         assert_eq!(settings_shown(cx), wanted, "{key} alone");
@@ -10236,6 +10245,7 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
                 "instructions" => &["add-skill", "add-command", "message-checks-edit-atlas"],
                 "features" => &["project-features-list"],
                 "vault" => &["project-vault-add"],
+                "notifications" => &["notify-project-request-field-label"],
                 other => panic!("no editor known for {other}"),
             };
             for editor in editors {
@@ -10254,6 +10264,7 @@ fn tab_title(tab: &str) -> &'static str {
         "instructions" => "rules-title",
         "features" => "project-features-list",
         "vault" => "project-vault-title",
+        "notifications" => "notifications-project-title",
         other => panic!("no tab {other}"),
     }
 }

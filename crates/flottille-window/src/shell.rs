@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use lyon_tessellation::{LineCap, LineJoin};
 
-use crate::actions::{Actions, Command, Details, Outcome, Pick, Reading, RunFrom};
+use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
 use crate::arrange::{Arrangement, Change, Listed};
 use crate::composer::{Choice, Composer, PlaceChoice};
@@ -44,7 +44,8 @@ use crate::link::{self, Connect, Seen, Update};
 use crate::machines::Machines;
 use crate::machines_page::{MachinesSection, RemovalDialog};
 use crate::modals::Modals;
-use crate::model::{BellItem, Forged, LinkShown, News, Place, Preparation, Snapshot};
+use crate::model::{BellItem, Forged, LinkShown, News, Place, Preparation, Rang, Snapshot};
+use crate::notification_settings::NotificationSettings;
 use crate::open::Opener;
 use crate::page::{MainArea, Page};
 use crate::project::{NewWorkspace, PageTab, PlaceData, ProjectData, SessionLine};
@@ -231,6 +232,8 @@ fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
 type GoneKey = (String, Option<String>);
 
 pub struct Shell {
+    /// What the window tells the daemon of itself: focused or not, and the session it shows.
+    presence: crate::presence::Presence,
     seen: Arc<Seen>,
     /// What "Restart Flottille" runs, off the UI's thread: `flottille daemon stop`, after which
     /// the link starts Flottille again.
@@ -617,6 +620,7 @@ fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::SignIn { .. }
             | Update::ShareRefused { .. }
             | Update::WorkspacesFolderChanged { .. }
+            | Update::NotificationSettingsChanged
             | Update::Extensions
             | Update::ServicesChanged
             | Update::Items { .. }
@@ -649,6 +653,7 @@ fn settings_of(
     let compaction_guidance = cx.new(|_| RulesEditor::compaction(asks.clone()));
     let workspaces =
         cx.new(|_| WorkspacesFolder::new(asks.clone(), None).with_dialog(modals.clone()));
+    let notifications = cx.new(|_| NotificationSettings::new(asks.clone(), None));
     let travelled =
         cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone(), modals.clone()));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
@@ -672,6 +677,7 @@ fn settings_of(
             judge_guidance.clone(),
             compaction_guidance.clone(),
             workspaces.clone(),
+            notifications,
             travelled.clone(),
             vault.clone(),
             connections.clone(),
@@ -863,6 +869,8 @@ impl Shell {
             opener: crate::open::system(),
             ghost: None,
         };
+        // What the window tells of itself goes to this machine's daemon, whichever machine is shown.
+        let presence = crate::presence::Presence::spawn(local.clone());
         let actions = Actions::spawn(local.clone(), sender.clone());
         let this = cx.entity().downgrade();
         cx.set_global(crate::tunnels::Tunnels::new(this.clone()));
@@ -1020,12 +1028,20 @@ impl Shell {
         });
         cx.observe_window_bounds(window, |this, window, cx| this.relayout(false, window, cx))
             .detach();
-        // Whether the user is at this window tells whether the phone is (`client.presence`).
+        // The daemon sends the desktop a notification only while nobody looks, and tells the
+        // phone only while the user is away (`client.presence`): both are told when the window
+        // gains or loses the focus.
         cx.observe_window_activation(window, |this, window, _| {
+            this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
         })
         .detach();
+        presence.tell(crate::presence::State {
+            focused: window.is_window_active(),
+            session: None,
+        });
         let mut shell = Self {
+            presence,
             seen,
             restart: Arc::new(|| {
                 restart_flottille(Err(std::io::Error::other(
@@ -2135,6 +2151,8 @@ impl Shell {
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));
         self.listen(cx);
+        // The bell's Do not disturb becomes the one of the machine now shown.
+        self.actions.send(Command::NotificationSettingsRead);
     }
 
     /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
@@ -2479,6 +2497,7 @@ impl Shell {
         self.perform(Command::WorkspacesFolderRead {
             project: Some(name.clone()),
         });
+        self.perform(Command::NotificationSettingsRead);
         // The Tracker's select offers the entries the project sees.
         self.perform(Command::Vault);
         self.project_settings = Some(made.clone());
@@ -3725,6 +3744,7 @@ impl Shell {
             }
             None => {
                 self.selected = None;
+                self.tell_window_presence(window);
                 self.behind = None;
                 self.project_settings = None;
                 self.spec_page = None;
@@ -4217,6 +4237,9 @@ impl Shell {
                     });
                 }
             }
+            Update::NotificationSettingsChanged => {
+                self.actions.send(Command::NotificationSettingsRead)
+            }
             Update::AppearanceChanged => self.ask_appearance(None),
             Update::Extensions => {
                 self.extensions
@@ -4230,7 +4253,13 @@ impl Shell {
             Update::Forged(forged) => self.forged(forged, cx),
             Update::News(news) => self.news(news, cx),
             Update::Link(link) => self.linked(link, cx),
+            Update::Rang(rang) => self.rang(rang, window, cx),
             Update::Prompted(agent) => self.spoke(&agent),
+            Update::Routines { project } => {
+                if let Some(routines) = self.project_routines_of(&project, cx) {
+                    routines.update(cx, |routines, cx| routines.changed(cx));
+                }
+            }
             // Another machine's page of a project of that name may be shown.
             Update::Items { .. } if !self.pages_shown() => {}
             Update::Items { project, item } => {
@@ -5096,6 +5125,24 @@ impl Shell {
                 section.update(cx, |section, cx| section.answered(then, answer, window, cx));
             }
             Outcome::Asked {
+                then: crate::extensions::Then::Routines(then),
+                answer,
+            } => {
+                if let Some(routines) = self.project_routines_of(then.project(), cx) {
+                    routines.update(cx, |routines, cx| routines.answered(then, answer, cx));
+                }
+            }
+            Outcome::RunStatus {
+                project,
+                run,
+                asked,
+                read,
+            } => {
+                if let Some(routines) = self.project_routines_of(&project, cx) {
+                    routines.update(cx, |routines, cx| routines.statused(run, asked, read, cx));
+                }
+            }
+            Outcome::Asked {
                 then: crate::extensions::Then::ConnectionRequest(then),
                 answer,
             } => {
@@ -5365,6 +5412,22 @@ impl Shell {
                     });
                 }
             }
+            Outcome::NotificationSettings { written, shown } => {
+                // The bell's Do not disturb is the machine shown's, whatever page is open: what
+                // another machine said fills its own Settings only.
+                if self.pages_shown() {
+                    self.bell
+                        .update(cx, |bell, cx| bell.set_settings(shown.as_ref().ok(), cx));
+                }
+                let global = self.settings.read(cx).notifications().clone();
+                let project = self
+                    .project_settings
+                    .clone()
+                    .map(|page| page.read(cx).notifications().clone());
+                for view in std::iter::once(global).chain(project) {
+                    view.update(cx, |view, cx| view.answered(shown.clone(), written, cx));
+                }
+            }
             Outcome::TravelledFolder { written, shown } => {
                 let section = self.settings.read(cx).travelled_folder().clone();
                 section.update(cx, |section, cx| {
@@ -5584,6 +5647,16 @@ impl Shell {
     ) -> Option<Entity<crate::items::ProjectItems>> {
         let page = self.main.read(cx).project_page()?.read(cx);
         (page.name() == project).then(|| page.items().clone())
+    }
+
+    /// The Routines tab of the open project page, when it is `project`'s.
+    fn project_routines_of(
+        &self,
+        project: &str,
+        cx: &App,
+    ) -> Option<Entity<crate::routines::RoutinesTab>> {
+        let page = self.main.read(cx).project_page()?.read(cx);
+        (page.name() == project).then(|| page.routines().clone())
     }
 
     /// The tasks of the open project page, when it is `project`'s.
@@ -5960,6 +6033,7 @@ impl Shell {
         self.actions.send(Command::SessionsRead);
         self.actions
             .send(Command::WorkspacesFolderRead { project: None });
+        self.actions.send(Command::NotificationSettingsRead);
         self.actions.send(Command::TravelledFolderRead);
         self.actions.send(Command::Vault);
         self.actions.send(Command::SignIns);
@@ -5978,6 +6052,8 @@ impl Shell {
             self.read_settings();
         } else {
             self.ask_appearance(None);
+            // The bell's Do not disturb says what the daemon holds, on any page.
+            self.actions.send(Command::NotificationSettingsRead);
         }
         if let Some(name) = self
             .project_settings
@@ -6007,6 +6083,17 @@ impl Shell {
     /// The page to open once the daemon's first read is in, as [`Shell::page_name`] names it.
     pub fn reopen(&mut self, page: &str) {
         self.reopen = page_named(page);
+    }
+
+    /// Shows a session's page, as a command that asks for it does (`flottille open`): at once
+    /// when the window knows the session, as soon as the daemon's next read says so otherwise.
+    pub fn show_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = Selection::Session(id.to_owned());
+        if self.page_of(&selection, cx) != Page::Empty {
+            self.open(selection, window, cx);
+        } else {
+            self.reopen = Some((selection, None));
+        }
     }
 
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
@@ -6678,6 +6765,9 @@ impl Shell {
         self.docks.retain(|id, _| listed(id));
         self.kept_pages.retain(|id, _| listed(id));
         let edited = snapshot.project_changes != self.snapshot.project_changes;
+        let desktop_why = snapshot.desktop_why.clone();
+        self.settings
+            .update(cx, |page, cx| page.set_desktop(desktop_why, cx));
         self.snapshot = snapshot;
         self.highlight(cx);
         // A session detached from its pilot: its open page stops saying who led it.
@@ -6881,6 +6971,67 @@ impl Shell {
         gpui_design_system::toast(toast.keyed(key), cx);
     }
 
+    /// Tells the daemon whether this window is focused and which session it shows.
+    fn tell_window_presence(&self, window: &Window) {
+        let session = match &self.selected {
+            Some(Selection::Session(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.presence.tell(crate::presence::State {
+            focused: window.is_window_active(),
+            session,
+        });
+    }
+
+    /// The daemon rang a notification in this window, which is focused and does not show its
+    /// session: the same title and text as the system's would have had, in a toast of the kit.
+    /// A request has Deny, and Allow (primary) only when the toast says the whole call and why it
+    /// was held; a click opens the session; it folds away after a few seconds unless hovered, and
+    /// at once when the notification is answered or read.
+    fn rang(&mut self, rang: Rang, window: &Window, cx: &mut Context<Self>) {
+        // This window lost the focus since: the daemon has the desktop show it.
+        if !window.is_window_active() {
+            self.presence.unshown(rang.id);
+            return;
+        }
+        let key = format!("notification-{}", rang.id);
+        let mut toast = gpui_design_system::Toast::notice(rang.title.clone()).keyed(key);
+        if let Some(detail) = rang.detail() {
+            toast = toast.detail(detail);
+        }
+        if let (Some(number), Some(session)) = (rang.request, rang.session.clone()) {
+            let answer = |answer: Answer| {
+                let (shell, session) = (cx.entity().downgrade(), session.clone());
+                move |_: &mut Window, cx: &mut App| {
+                    shell
+                        .update(cx, |shell, _| {
+                            shell.perform(Command::Answer {
+                                session: session.clone(),
+                                number,
+                                answer,
+                            })
+                        })
+                        .ok();
+                }
+            };
+            if rang.whole.is_some() {
+                toast = toast.primary_action("Allow", answer(Answer::Once));
+            }
+            toast = toast.quiet_action("Deny", answer(Answer::Deny));
+        }
+        if let Some(session) = rang.session {
+            let shell = cx.entity().downgrade();
+            toast = toast.on_open(move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open(Selection::Session(session.clone()), window, cx)
+                    })
+                    .ok();
+            });
+        }
+        gpui_design_system::toast(toast, cx);
+    }
+
     /// What the agent said or what the user told it ends the row of links it was sharing.
     fn spoke(&mut self, agent: &str) {
         if let Some(sharing) = self.sharing.get_mut(agent) {
@@ -6914,6 +7065,12 @@ impl Shell {
             let said = self.news.get(id).map(String::as_str);
             if row.read(cx).unread() != said {
                 row.update(cx, |row, cx| row.set_unread(said, cx));
+            }
+        }
+        // What was answered or read, anywhere, leaves the screen: its toast folds away.
+        for item in &self.snapshot.bell {
+            if item.read || item.resolved {
+                gpui_design_system::toast::withdraw(&format!("notification-{}", item.id), cx);
             }
         }
         // What waits on another machine says which (#1280).
@@ -6999,6 +7156,14 @@ impl Shell {
                 session.to_owned(),
             )));
         }
+    }
+
+    /// The bell's Do not disturb: turned on for the choice `how` of
+    /// `notification_settings::HOW_LONG`, or off.
+    pub fn set_do_not_disturb(&mut self, on: bool, how: usize) {
+        self.actions.send(Command::NotificationSettingsSet {
+            params: crate::notification_settings::dnd_patch(on, how, now_ms()),
+        });
     }
 
     /// "Mark all read" in the bell's panel.
@@ -7496,6 +7661,45 @@ impl Shell {
         self.settings.update(cx, |page, cx| page.reveal(at, cx));
     }
 
+    /// Opens the result of a routine's run: the project's page on its Routines tab (what a
+    /// notification of a routine's run leads to).
+    pub fn open_routine_result(
+        &mut self,
+        project: &str,
+        routine: &str,
+        run: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routine_result(routine, run, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Routines));
+    }
+
+    /// Opens the result of the run a routine's notification is about, in place of its session's
+    /// page: the notification is read, as opening the session would read it.
+    fn open_routine_notified(
+        &mut self,
+        project: &str,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        self.read_session(session);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routine_notified(session, name, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Routines));
+    }
+
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         if selection == Selection::WhatsNew {
@@ -7690,10 +7894,10 @@ impl Shell {
         if matches!(visit.selection, Selection::Project(_))
             && let Some(page) = self.main.read(cx).project_page().cloned()
         {
-            let tab = match (visit.progress, page.read(cx).tab()) {
-                (true, _) => Some(PageTab::Progress),
-                (false, PageTab::Progress) => Some(PageTab::Work),
-                (false, _) => None,
+            let tab = match (visit.tab, page.read(cx).tab()) {
+                (Some(tab), _) => Some(tab),
+                (None, PageTab::Progress | PageTab::Routines) => Some(PageTab::Work),
+                (None, _) => None,
             };
             if let Some(tab) = tab {
                 page.update(cx, |page, cx| page.choose(tab, cx));
@@ -7818,6 +8022,7 @@ impl Shell {
         }
         let page = self.page_of(&selection, cx);
         self.selected = Some(selection);
+        self.tell_window_presence(window);
         self.highlight(cx);
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
@@ -7844,10 +8049,14 @@ impl Shell {
         connections.update(cx, |section, cx| section.read(cx));
     }
 
-    /// The tab of the open project's page was chosen by the user: Progress is a place of the
-    /// history, and its page gets the sessions and workspaces of its project.
-    pub fn tab_chosen(&mut self, project: &str, progress: bool, cx: &mut Context<Self>) {
-        self.history.show_progress(project, progress);
+    /// The tab of the open project's page was chosen by the user: Progress and Routines are
+    /// places of the history, and the Progress page gets the sessions and workspaces of its
+    /// project.
+    pub fn tab_chosen(&mut self, project: &str, tab: PageTab, cx: &mut Context<Self>) {
+        self.history.show_tab(
+            project,
+            matches!(tab, PageTab::Progress | PageTab::Routines).then_some(tab),
+        );
         self.feed_progress(cx);
     }
 
@@ -8230,10 +8439,17 @@ impl Shell {
             }
             return;
         }
-        match item.session {
-            Some(session) if self.snapshot.session(&session).is_some() => {
-                self.open(Selection::Session(session), window, cx)
+        let project = item
+            .session
+            .as_deref()
+            .and_then(|id| self.snapshot.session(id))
+            .map(|s| s.project.clone());
+        match (item.session, project) {
+            // A routine's run is read on its result page, not in the conversation.
+            (Some(session), Some(project)) if item.kind == "routine" => {
+                self.open_routine_notified(&project, &session, &item.label, window, cx)
             }
+            (Some(session), Some(_)) => self.open(Selection::Session(session), window, cx),
             _ if !item.read && self.marked.insert(item.id) => {
                 self.perform_here(Command::ReadNotifications(Reading::Ids(vec![item.id])))
             }
@@ -8773,6 +8989,10 @@ pub struct BellList {
     counts: (usize, usize),
     list: Listing<Entry>,
     open: bool,
+    /// What the daemon says of what rings, for the panel's Do not disturb.
+    settings: Option<crate::notification_settings::Shown>,
+    /// How long Do not disturb lasts when the panel turns it on: the choice of `HOW_LONG`.
+    how_long: usize,
 }
 
 impl BellList {
@@ -8783,7 +9003,28 @@ impl BellList {
             counts: (0, 0),
             list: Listing::default(),
             open: false,
+            settings: None,
+            how_long: 0,
         }
+    }
+
+    /// What the daemon says of what rings: the panel's Do not disturb follows it.
+    fn set_settings(
+        &mut self,
+        settings: Option<&crate::notification_settings::Shown>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = settings
+            && self.settings.as_ref() != Some(settings)
+        {
+            self.settings = Some(settings.clone());
+            cx.notify();
+        }
+    }
+
+    /// Whether Do not disturb holds, as the daemon last said it.
+    pub fn do_not_disturb(&self) -> Option<bool> {
+        self.settings.as_ref().map(|settings| settings.dnd_on)
     }
 
     fn set(&mut self, rows: Vec<BellRow>, counts: (usize, usize), cx: &mut Context<Self>) {
@@ -9050,7 +9291,32 @@ impl Render for BellList {
                     .into_any_element()
                 })
                 .collect();
+        let (on_shell, how_shell) = (self.shell.clone(), cx.entity().downgrade());
+        let how = self.how_long;
+        let dnd = crate::notification_settings::DoNotDisturb::block(
+            cx,
+            self.settings.as_ref(),
+            how,
+            |until| {
+                let time = flottille_core::notification_settings::local_time(until);
+                (time.minute / 60, time.minute % 60)
+            },
+            move |on, cx| {
+                on_shell
+                    .update(cx, |shell, _| shell.set_do_not_disturb(on, how))
+                    .ok();
+            },
+            move |chosen, cx| {
+                how_shell
+                    .update(cx, |bell, cx| {
+                        bell.how_long = chosen;
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        );
         list.child(header)
+            .child(dnd)
             .child(presence(
                 "bell-empty",
                 self.list.is_empty(),

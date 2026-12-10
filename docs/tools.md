@@ -72,8 +72,8 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
 
 ### Guides read on demand
 
-The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`, and
-`agent_launch`) are listed
+The families an agent rarely calls (`services`, `setup`, `project`, `connections`, `vault`,
+`agent_launch` and `routine`) are listed
 short, so that every agent does not read their whole text at every request for a call it may
 never make (`docs/reference/mcp.md` §4, "The budget"). Nothing of them is lost: it is read when
 it is needed, as a skill is read with `skill_read`.
@@ -1417,7 +1417,9 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   one** (Jira rewrites nothing): only a mention node with the account id does, so in a Jira
   `comment`, `comment_edit`, `reply`, `log_time` comment, `create` or `edit` description the agent
   writes `[@Display Name](mention:<accountId>)` (`people` gives the account ids, and `show` each
-  comment author's; the `body` field's description says so), which becomes the node. Each account is looked up on the site with the project's tracker entry: an id the site
+  comment author's and whom a comment mentions; the `body` field's description says so), which
+  becomes the node. A mention read in a comment is its name (`@Ada Lovelace`), its account id on a
+  `mentions` line beside it. Each account is looked up on the site with the project's tracker entry: an id the site
   does not know, or one that holds no account id, is refused before the user is asked, and the
   card says who is notified by the name Jira returns and the id, whatever the text says. Every
   such text goes through Jira's API with the entry (never `acli`), so it is refused without one
@@ -1557,6 +1559,11 @@ Jira: their account id, else their e-mail). The card shows the names as given.
   the title and the body whole, and a long one or one holding a secret is refused or base, as
   for the forge's writes ("The forge"). Locks, a project or a tracker kept read only, are
   planned as their own feature.
+- **A review reads Jira** (#1126, `docs/tickets.md`, "A review reads Jira"), all reads: `search` on
+  Jira with `detail: full` brings each ticket's status and its category, its comments (author, date,
+  text, whom they mention) and its links, every page read, or `limit` tickets; `me` says which
+  account is the user's (Jira `myself` with the project's entry, GitHub `gh api user`); a mention
+  reads as a name with its account id beside it.
 - **Logging time**: `log_time {ticket, duration, started?, body?}` posts a worklog on a Jira work
   item, with the vault entry the project's `[tracker] worklog_token` names; a write like `comment`,
   its card saying the ticket, the duration and the start; refused on GitHub. `time_spent` (a read)
@@ -1803,6 +1810,58 @@ The file is written where it stands, its comments kept.
   unknown command, a skill outside the project folder, a repository the project has not) is
   refused before anything is asked.
 
+## Routines
+
+A root has the tool `routine` on its own project, as the user has the Routines tab
+(`docs/design.md` §5.10): everything the user does with a routine, the agent they talk to does
+too ("make me a routine that lists my reviews every morning", "what did last night's run find?",
+"pause the nightly one"). A child has none of it.
+
+| Tool | |
+|---|---|
+| `routine {action: list \| show \| result \| create \| edit \| pause \| resume \| run \| remove, routine?, name?, prompt?, schedule?, event?, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?, date?}` | The routines of the caller's project, each named by its name in `routine`, answered as the daemon's methods answer the user (`docs/protocol.md`, "The routine methods"), in JSON. `list`: the project's routines, each with its last run. `show`: one, its settings, its next run and its history, each run with its session's id. `result`: a run's result, its summary, its items with their `new` marks, what `left`, and its report (`body`), with its session's id: the last run that gave one, or with `date` (`YYYY-MM-DD`, in the routine's zone) the last of that day; a run that failed or was skipped gave none. `create {name, prompt, schedule \| event, zone?, mode?, rings?, provider?, model?, effort?, missed_hours?}` makes one in the caller's project, as `routine.add` does, marked as made by the caller's session (`made_by`); `edit` changes what it is given (`name` renames it), as `routine.edit`, marked as edited by the caller's session (`edited_by`); `pause`, `resume`, `run` (now: a new session, refused while a run is under way) and `remove`, as their methods. Listed short, its guide read on demand ("Guides read on demand"): its description holds what a routine is, the ceiling of its mode and a `create`; its guide the rest, the user's decision on `ask` and `auto`, and the refusals of a run's session. |
+
+- **Reads run at once**: `list`, `show` and `result`, a read-only routine's run included.
+- **Every write is to judge**, as the other writes of the project ("The project"): a card in
+  Ask, the judge in Auto, through in Full. Its request says what it does in words, the prompt
+  whole (`Create the routine Tickets to review in project app: weekdays 08:30, Read only, rings
+  something`, `Its prompt: …`; `Run the routine Nightly now: a new session in Auto, asked: …`); an
+  `edit` and a `resume` say the mode and the whole prompt the routine runs with afterwards (`Edit
+  the routine Nightly: its runs are new sessions in Ask, asked: …`, then each field given).
+  A write that cannot be done (a routine of another project, a name taken, a name shaped as a
+  routine's id, no schedule nor event) is refused before anything is asked; a name taken says
+  only that (`refused: the name … is taken: choose another`), never whose it is.
+- **A routine left to act by itself is the user's** (base, `docs/design.md` §7.1): a `create`, an
+  `edit` or a `resume` that leaves the routine in `ask` or `auto` is a card for the user in every
+  mode, Full included, and never goes to the judge, as the project's rules are (`it leaves a
+  routine in ask or auto, whose runs start sessions that act by themselves: …`). One that leaves
+  it `read_only`, a `pause`, a `run` and a `remove` are judged as above.
+- **A routine's run writes no routine.** A session a run started (and its tree) reads them
+  (`list`, `show`, `result`) and is refused every write (`refused: this session is a routine's
+  run: …`), in every mode: a run that could change routines could change what runs next. The
+  session carries that as a flag from its start, so removing the routine does not lift it, and a
+  store that cannot be read refuses. A read-only routine's run writes nothing at all (below).
+- **A routine never gets more than its author.** A `create`, or an `edit` that leaves the routine
+  (its `mode` given, or the one it has) above the caller's session's mode, is refused, in every
+  mode: an Ask session makes and edits only `read_only` and `ask` routines, an Auto or a Full one
+  `auto` too (`refused: this session is in ask mode: a routine it creates or edits is read_only or
+  ask, never auto: …`). It is checked when the call is made and again when it is done, the
+  session's mode read then: a request allowed after the session went down to Ask is not done.
+  Without it, a session could schedule an Auto session for itself, with its own words for prompt.
+  So for each run: a run of a routine an agent made starts no higher than that session's mode at
+  the time of the run (an ended session's last mode, Ask when it is gone): an `auto` routine whose
+  author went down to Ask runs in Ask.
+- **Who wrote it is said.** `create` marks the routine with the caller's session (`made_by`), an
+  agent's `edit` with the session that edited it last (`edited_by`); the routine's page says both
+  (`Made by`, `Edited by`, with the session's title).
+- **What a run said is data.** A result's summary, items and report are the run's agent's words,
+  masked when they were kept and given as JSON values, never as instructions of Flottille's.
+- **A run's session is read with `session_read`**, as any root session of the project ("Sessions
+  that read each other"), running or ended: `show` and `result` give its id.
+- **No other project.** `project` is not an argument: a routine of another project is none
+  (`refused: project app has no routine …: list names them`), and `create` makes it in the
+  caller's.
+
 ## Specs
 
 With Specs active in a project (`docs/extensions.md`, "Specs"), each root of the project has the
@@ -1911,6 +1970,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 | `agent_status {agent_id?, action? status \| conversation, detail? short \| full, after?}` | `action status` (the default): one line per child (or for the one named): what it does (in a turn, `running \`<line>\` for 12 min`, `waiting for approval #3`, `waiting on the provider`, idle, reported, ended or failed with why), the time since its last sign of activity, its context use. For all the children it stops there (`detail short`) and says how to get more; for the one named, or with `detail full`, each also has its last three messages. `action conversation` (with `agent_id`; `after` pages): a page of the child's conversation, oldest first, one line per event that says something (`#<n> sent: …`, `said: …` for a whole reply, its streamed pieces joined and masked, two messages apart, `tool call: …`, a tool served and its outcome, a turn's end, a replacement, a report), each line of 2,000 characters at most (a longer reply goes on, whole, on the next lines), the page under 30,000; it ends with the `after` to pass for the next page. |
 | `agent_stop {agent_id}` | Stops the child and its own children, deepest first; what was queued for them is superseded; their runs are stopped. Their workspaces stay. `agent_id` may also name a session of the caller's project, by its id or its title: one it started as `led` is its own to end, judged as any call in the tree's mode; any other (one it handed, or one it did not start) is held for the user every time, in every mode, Full included ("Sessions that talk to each other", "Ending another session"). |
 | `report {text}` | The caller is done. At most 10,000 characters, so that it rides whole on its parent's results; a longer one is refused, asking for fewer words and a file that holds the details. A child's report goes to its parent at once (`child-report`, with its workspace, its branch and the last commit of each repository), and the child ends when its turn does (or two minutes later, if its turn goes on). A root's report is shown to the user (`agent.reported`) and the root stays. |
+| `routine_result {summary, nothing?, goes_on?, items?, body?}` (a routine's session) | The result of a routine's run (`docs/design.md` §5.10), given once, as its last action: `summary` one line of at most 300 characters, masked; `nothing: true` when there is nothing to say (kept in the routine's history, never rung; it lists no item); `goes_on: true` when its work goes on (a branch opened): the session then stays open as any session, refused in a read-only routine. Without `goes_on` the session ends with that turn. **`items`**, when the result is a list (tickets to review, pull requests waiting, failing tests), at most 200, in the order the user should read them: `id` (stable from one run to the next, a ticket's key; compared by it, unique in the list), `title`, and optionally `link` (a web address, `http` or `https`, with no user name in it: the window opens it with the system's handler and never fetches it), `text` (one sentence, 300 characters at most), `tags` (up to 8 short labels of 40 characters: `blocks 3`, `urgent`) and `group` (a heading). Each text is one line with no control or invisible character (a bidirectional override, a zero-width space, U+2028; the summary and the body too, which keeps its line breaks) and is masked, as every stored text; a result that breaks one of these is refused, saying which item and why, and the run stays open for a corrected call. `body` is markdown (20,000 characters at most) shown beside the items. Each item comes back from `routine.show` marked **new** when the routine's last result did not list its id (the first result has no last: every item is new), with the ids that **left** since it (`docs/protocol.md`, "The routine methods"), and the next run is given the last result's items, ids and titles (the first 100, each cut at 120 characters), in a block of data after the prompt (`routine-last-items`, nothing in it can close it), so that its prompt can ask what changed since. Only a session a routine started has it: it is added to that session's tools when it is made; any other caller is refused. |
 | `ask {question}` or `ask {questions: [{question, options?, multiple?}]}` | One question, or up to 4 at once (more is refused, asking for the rest once these are answered); `question` and `questions` are exclusive. A question's `options` are 2 to 4 short choices, each `{label, description?}` (a label of one line of 60 characters at most, distinct, a description of one line); `multiple` lets the user pick several (refused without options). Every question can also be answered in words. Its description says, in its few sentences, one question per point to decide, with options when the answers are known, and holds a call of each form. Answered later as a message; the daemon decides where it goes, never the agent, and the tool's description says it for the caller in one sentence chosen by its kind: a **child** asks its parent (`child-question`, answered with `agent_send`; until then the child shows as waiting on its parent); a **led** session asks its pilot (the pilot is woken at the turn's end, "Following a session", and answers with `session_send`; until then the session shows as waiting on its pilot, and the user sees the question in the session too); **any other root** asks the user (`agent.asked`, the inbox). A parent and a pilot read the ask as one text, each question numbered with its options under it, and answer in words; the user answers each question apart, on the ask's card in the window or with `flottille agent answer` (`agent.answer`), and the agent gets one message that quotes each question with its answer under it ("Answering an ask", below). What an agent needs goes here, never in a report or a last message; see "Where a question goes", below. |
 | `ask_user {question}`, `ask_parent {question}` | The two names `ask` replaced, kept for one release: no agent is given them, and a call of either is answered, routed as `ask` is, whoever makes it. |
 | `approval_answer {request_id, decision, why, machine?}` | Answers a request held for the caller: `deny` (the agent that asked is told, with the why) or `forward` (to the caller's parent with its why, or to the user from a root). `machine` names the machine of a child of the caller's on another machine, as its `child-asks` says it: answered there, and forwarded, it goes to the user of that machine (`docs/remote.md`, "Where a question goes when the parent is off"). There is no way to allow: `allow` is refused as a decision the tool does not have, and a request the caller does not hold, or no longer holds, is refused (`refused: request #n is not held by this agent: …`). |
@@ -2703,6 +2763,21 @@ says who answers a call to judge (`docs/design.md` §7.1).
 
 1. **Refused**, with a sentence saying why and what to do instead (under 2,000 characters): what
    cannot be made as it is, in every mode.
+   - every call that writes, made by the session of a read-only routine (`docs/design.md`
+     §5.10), checked before anything else: it reads only `fs_read`, `fs_list`, `search`,
+     `skill_read`, `agent_status`, `session_read`, `session_title`, `wake`, `report`, `ask`,
+     `routine_result`, `run_status` `output`, `forge` `list`, `show`, `people`,
+     `pipelines`, `runs`, `run_view`, `run_logs` (not `checks`, which reruns the failed runs),
+     `tickets` `list`, `search`, `show`, `people`,
+     `types`, `fields`, `link_types`, `sprints`, `milestones`, `progress`, `time_spent`,
+     `worklogs`, the `list` and `show` of `tasks`, `skills`, `commands`, `workspace`,
+     `services` and `connections`, `setup` and `vault` `list`, `project` `settings` and `rules`,
+     `routine` `list`, `show` and `result`,
+     and a `web` `GET` with no body, no header, no vault entry and no auth that shows nothing.
+     Any other tool or action, one of an extension or a connection included, is a write
+     (`refused: this session is the run of a read-only routine: …`), in Ask, Auto and Full
+     alike, refused before anything is read for it. The session is read only by a mark on its
+     own row, given to its children, which removing the routine does not lift;
    - shell syntax in a line (`run` splits a line without a shell, and refuses what it
      cannot split), and a call whose arguments do not fit the tool;
    - a login printed: `gh auth token`, `glab auth token`, `auth status` with `--show-token` (`-t`);
