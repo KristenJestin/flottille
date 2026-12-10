@@ -4134,7 +4134,8 @@ fn stored_version(user: &User, name: &str, column: &str, version: &str) {
         .execute(
             &format!(
                 "UPDATE ext_connections_connections \
-                 SET {column} = json_set({column}, '$.server.version', ?1) WHERE name = ?2"
+                 SET {column} = json_set({column}, '$.server.version', ?1, \
+                 '$.server.name', 'agent-browser') WHERE name = ?2"
             ),
             rusqlite::params![version, name],
         )
