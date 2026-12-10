@@ -1910,7 +1910,7 @@ top bar, a gear icon with its description; its page's Back is an arrow icon).
   phone removes its notification. A request answered at the desk never stays on the lock screen.
 - One setting, Settings, Machines: **Notify the phone**: `when I am away` (the default) or `always`.
 - When the hub is unreachable, nothing reaches the phone: it says so in its permanent notification
-  ("Not connected to your hub") and reconnects with a backoff.
+  ("Reconnecting to your hub…", with why) and the core dials the hub again (#1800).
 
 **Built (#827), the runner's and the hub's side.** The runner reads its notification centre
 (`docs/protocol.md`, `notifications.list`): a row of kind `request`, `question`, `report` or
@@ -1967,7 +1967,8 @@ core reads what each notice is about and the app draws it.
   answer from a notification), started again by Android when it is killed (`START_STICKY`), ended
   when the phone is removed from the list. It holds the core's connection (`keepConnected`) and its
   notification, on a channel of the lowest importance (silent, which the user may hide), says
-  **Flottille is connected**, or **Not connected to your hub** with why while the core dials again.
+  **Flottille is connected**, **Reconnecting to your hub…** with the last reason while the core dials
+  again, or **Not connected to your hub** with the refusal of a hub that refused the phone.
 - **The notifications**: on a channel of their own (high importance), one per notice, tagged with
   its machine and numbered with the runner's number, drawn once for the life of the process (a
   notice swiped away or tapped is not drawn again), removed once dismissed. Its title is the row's,
@@ -3408,7 +3409,12 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 
 - The mobile core (#824): a batch is what arrives within 30 ms of its first event, 256 events at
   most; a runner that cannot be linked is dialled again after 250 ms, doubling up to 30 s, and at
-  once when the hub says another list of the members online. Its sessions list holds root sessions only, by project
+  once when the hub says another list of the members online. The session to the hub, while the
+  app is connected (on screen, or held by the hub service), is dialled again when it ends or cannot
+  be made, the same way (250 ms, doubling up to 30 s), and at once when Android says the network
+  changed; the links to the runners then follow the new session as at a first connect (#1800). A
+  hub that refuses the phone (removed, another key, reset, an update needed) is said and not dialled
+  again; `disconnect` (the background) stops the dialling. Its sessions list holds root sessions only, by project
   name, projects by name (rows never move between groups), sessions newest first by when they were
   made (#1441: by last exchange, a session that reported jumped to the top). The
   questions that wait come from the events seen (`agent.asked`), not from a read when the phone
@@ -3421,8 +3427,9 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   each row carries its machine's mark, and a session an agent launched is under its launcher, on
   any machine. An ended session leaves its project for the folded **Ended** group pinned at the
   bottom, grouped by project there. Tapping a session of an online machine opens its page (#826). The app connects
-  to the hub only while it is on screen (the foreground service comes later) and dials it again
-  after a wait that grows (1 s, up to 30 s) when it cannot be reached. A phone proposes its model's
+  to the hub only while it is on screen (the foreground service comes later); the core dials it
+  again when it cannot be reached or its session ends, and the Machines tab's hub card says
+  **Reconnecting to your hub…** with the last reason under it (#1800). A phone proposes its model's
   name, as a computer proposes its host's. The QR reader is
   ZXing over CameraX, not Google's ML Kit: no proprietary library in a public repository's app.
   A pull request's APK is debug-signed (the release key is never given to the run of a pull
