@@ -172,11 +172,16 @@ fn opening_a_session_records_its_round_trips_and_first_frame(cx: &mut TestAppCon
         trips.iter().all(|trip| trip["ms"].as_f64().is_some()),
         "{trips:?}"
     );
-    // The daemon answered them, and said so in its own file.
+    // The daemon answered them, and said so in its own file. A window's presence is answered
+    // before the daemon times anything (it belongs to the connection), whichever trip came first.
+    let timed = trips
+        .iter()
+        .find(|trip| trip["method"] != "presence.set")
+        .expect("a trip the daemon times");
     assert!(
         lines_of(&timings_file(&user))
             .iter()
-            .any(|line| line["kind"] == "request" && line["method"] == trips[0]["method"]),
+            .any(|line| line["kind"] == "request" && line["method"] == timed["method"]),
         "{lines:#?}"
     );
     // Nothing the user wrote, named or chose, in either file.
