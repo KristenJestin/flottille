@@ -187,6 +187,45 @@ fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn notifications_is_a_tab_between_features_and_vault(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    let page = open_settings(&shell, cx);
+
+    let left = |cx: &mut VisualTestContext, key: &str| {
+        cx.update(|window, _| window.find(format!("settings-tabs-{key}")).bounds().left())
+    };
+    let (features, notifications, vault) = (
+        left(cx, "features"),
+        left(cx, "notifications"),
+        left(cx, "vault"),
+    );
+    assert!(
+        features < notifications && notifications < vault,
+        "{features:?} {notifications:?} {vault:?}"
+    );
+
+    tab(&shell, cx, "notifications");
+    assert_eq!(page.read_with(cx, |p, _| p.tab()), 3);
+    assert_eq!(
+        cx.update(|window, _| window.find("settings-tabs-notifications").selected()),
+        Some(true)
+    );
+    // Its sections, inside the modal: what rings, the sound, the quiet hours.
+    until(&shell, cx, "the notification settings are read", |cx| {
+        page.read_with(cx, |p, cx| p.notifications().read(cx).shown().is_some())
+    });
+    settle(cx);
+    for id in [
+        "notifications-kinds-title",
+        "notifications-sound-title",
+        "notifications-quiet-title",
+    ] {
+        assert!(visible(cx, id), "{id}");
+    }
+}
+
+#[gpui_kit::test]
 fn a_provider_s_switch_carries_its_name_and_says_its_state_once(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
