@@ -433,6 +433,7 @@ fn deed(method: &str) -> String {
         "tunnel.open" => "open a tunnel",
         "signin.start" => "sign a program in",
         "signin.sign_out" => "sign a program out",
+        "connection.browser_input" => "act in a browser",
         _ => return format!("call {method}"),
     };
     words.to_owned()

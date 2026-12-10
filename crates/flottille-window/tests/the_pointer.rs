@@ -22,6 +22,16 @@ const AFTER: usize = 3;
 /// hand. Each names exactly one place of its file.
 const NOT_CONTROLS: &[(&str, &str, &str)] = &[
     (
+        "src/browsers.rs",
+        ".on_mouse_down(button, move |event, window, cx| { down(event.position, event.click_count, window, cx);",
+        "the live page of a browser: a press is the page's, whose own cursor is not known here",
+    ),
+    (
+        "src/browsers.rs",
+        ".on_mouse_up(button, move |event, window, cx| { up(event.position, event.click_count, window, cx);",
+        "the live page of a browser: a release is the page's, whose own cursor is not known here",
+    ),
+    (
         "src/session.rs",
         ".on_mouse_down(MouseButton::Left, move |_, window, cx| { TextSelection::activate_scope(scope, window, cx)",
         "begins a text selection on a message: the text view over it sets the I-beam",

@@ -139,7 +139,8 @@
 //! The code of agent-browser's part is `agent_browser.rs`.
 //!
 //! Run with `--user-data-dir` among its arguments, as Flottille starts Playwright MCP, it plays
-//! Playwright MCP 0.0.86 and its browser (`playwright.rs`). Run as `playwright-mcp` with no
+//! Playwright MCP 0.0.86 and its browser (`playwright.rs`); run with Flottille's `live.js` as
+//! its first argument, it plays the live view's helper (`playwright::live`). Run as `playwright-mcp` with no
 //! `--script` of its own (Flottille refuses any option of the command's but a few), it reads the
 //! script `<connection>-script.json` and logs to `<connection>-log.jsonl` in the folder
 //! `FLOTTILLE_FAKE_MCP_DIR` names, by the name of the folder it runs in (its connection's).
@@ -201,6 +202,10 @@ fn main() {
         let connection = folder.split('-').next().unwrap_or_default().to_owned();
         Some(format!("{dir}/{connection}-{suffix}"))
     };
+    // Run as the live view's helper, by the program that runs the server (#1734).
+    if args.first().is_some_and(|arg| arg.ends_with("live.js")) {
+        return playwright::live(&args[1..], named("log.jsonl"), named("script.json"));
+    }
     let script_path = option("--script")
         .or_else(|| named("script.json"))
         .expect("--script <file>");

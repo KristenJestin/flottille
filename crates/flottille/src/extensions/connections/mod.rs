@@ -10,6 +10,7 @@ mod agent_browser;
 mod bounded;
 mod client;
 pub mod command;
+mod live;
 pub mod network;
 mod oauth;
 pub mod requests;
@@ -2611,6 +2612,30 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                 tokio::spawn(async move { client::refresh(&daemon, &name, &session).await });
                 Ok(json!({}))
             }),
+            "connection.browser_frame" => match (named(&params), browser_session(&params)) {
+                (Ok(name), Ok(session)) => live::frame(
+                    &daemon,
+                    &name,
+                    &session,
+                    params["after"].as_u64(),
+                    params["viewer"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map_err(|why| Failure::refused(&why)),
+                (Err(failure), _) | (_, Err(failure)) => Err(failure),
+            },
+            "connection.browser_input" => match (named(&params), browser_session(&params)) {
+                (Ok(name), Ok(session)) => live::input(
+                    &daemon,
+                    &name,
+                    &session,
+                    &params["input"],
+                    params["viewer"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map_err(|why| Failure::refused(&why)),
+                (Err(failure), _) | (_, Err(failure)) => Err(failure),
+            },
             "connection.proposed" => requests::proposed(&daemon, &params),
             "connection.share_entry" | "connection.bind_entry" => {
                 requests::widened(&daemon, &method, &params).await

@@ -792,7 +792,7 @@ pub enum Command {
         shown: bool,
     },
     /// Has the daemon look at the browser `browser` of the connection `name` again
-    /// (`connection.refresh_browser`): its view is open.
+    /// (`connection.refresh_browser`): its view is open, and it is no live one (agent-browser's).
     RefreshBrowser {
         name: String,
         browser: String,

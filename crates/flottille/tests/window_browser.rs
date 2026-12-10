@@ -352,7 +352,7 @@ fn its_sidebar_row_has_a_browser_mark_while_it_is_open(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn the_thumbnail_opens_a_larger_view_read_only(cx: &mut TestAppContext) {
+fn the_thumbnail_opens_the_larger_view(cx: &mut TestAppContext) {
     let (user, _wayland) = user();
     let (id, mcp) = browsing(&user);
     open_page(&mcp);
@@ -372,12 +372,9 @@ fn the_thumbnail_opens_a_larger_view_read_only(cx: &mut TestAppContext) {
     assert_eq!(label(cx, "browser-view-state").unwrap(), "headless");
     let footer = label(cx, "browser-view-footer").unwrap();
     assert!(
-        footer.starts_with(
-            "Read only. Refreshed after each action of the agent · last after navigate"
-        ),
+        footer.starts_with("Live. Your clicks, scrolls, keys and pastes act in the page"),
         "{footer}"
     );
-    // Its picture is the card's, and nothing in it takes a key or a click to the page.
     assert!(present(cx, &format!("browser-view-picture-{CARD}")));
     shown.read_with(cx, |page, cx| {
         assert_eq!(
@@ -584,50 +581,198 @@ fn show_after_the_agent_asked_to_show_with_no_display_ends_its_wait(cx: &mut Tes
     assert_eq!(label(cx, format!("browser-toggle-{CARD}")).unwrap(), "Show");
 }
 
-#[gpui_kit::test]
-fn the_refresh_runs_only_while_a_shown_browser_s_view_is_open(cx: &mut TestAppContext) {
-    let (user, _wayland) = user();
-    let (id, mcp) = browsing(&user);
+/// The verbs the fake's live view helper played, oldest first, of the kinds the user's input
+/// makes (not the still picture the daemon asks).
+fn live_verbs(user: &User) -> Vec<Value> {
+    std::fs::read_to_string(user.path("browser-log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "live_verb" && line["verb"] != "still")
+        .collect()
+}
+
+/// The page's session open, its card's larger view open, and its first frame drawn at the size
+/// of the view's box.
+fn live_view<'a>(
+    user: &User,
+    live: Value,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    Entity<SessionPage>,
+) {
+    let (id, mcp) = browsing(user);
+    // What the fake's live view does, read as its helper starts.
+    let mut script = script();
+    script["live"] = live;
+    std::fs::write(user.path("browser-script.json"), script.to_string()).unwrap();
     open_page(&mcp);
-    let (shell, cx) = window(&user, cx);
+    let (shell, cx) = window(user, cx);
     let shown = open(&shell, cx, &id);
     until(&shell, cx, "the card", |cx| !cards(&shown, cx).is_empty());
     settle(cx);
-    let refreshing = |cx: &mut VisualTestContext| {
-        shown.read_with(cx, |page, cx| page.browsers(cx).read(cx).refreshing_now())
-    };
-    // Shown, its view closed: nothing asked.
-    cx.update(|window, cx| window.click(format!("browser-toggle-{CARD}"), cx));
-    until(&shell, cx, "the card says shown", |cx| {
-        cards(&shown, cx)
-            .first()
-            .is_some_and(|card| card.shown == Some(true))
-    });
-    assert!(!refreshing(cx));
-    // Its view open: looked at again every 2 s.
     cx.update(|window, cx| window.click(format!("browser-thumb-{CARD}"), cx));
+    until(&shell, cx, "the page at the view's size", |cx| {
+        shown.read_with(cx, |page, cx| {
+            let list = page.browsers(cx).read(cx);
+            match (list.live_frame(), list.live_size()) {
+                (Some(frame), Some(size)) => (frame.width, frame.height) == size,
+                _ => false,
+            }
+        })
+    });
+    (shell, cx, shown)
+}
+
+#[gpui_kit::test]
+fn the_larger_view_shows_the_page_live_at_the_view_s_size(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (shell, cx, shown) = live_view(&user, json!({}), cx);
     settle(cx);
-    assert!(refreshing(cx));
-    // Hidden, the view still open: no more.
-    cx.update(|window, cx| window.click("browser-view-toggle", cx));
-    until(&shell, cx, "the card says headless", |cx| {
-        cards(&shown, cx)
-            .first()
-            .is_some_and(|card| card.shown == Some(false))
+    // The live picture faded in over the card's.
+    assert!(present(cx, "browser-view-live"));
+    let size = shown.read_with(cx, |page, cx| {
+        page.browsers(cx).read(cx).live_size().unwrap()
     });
-    assert!(!refreshing(cx));
-    // Shown again with the view open, then the view closed: no more either.
-    cx.update(|window, cx| window.click("browser-view-toggle", cx));
-    until(&shell, cx, "the card says shown again", |cx| {
-        cards(&shown, cx)
-            .first()
-            .is_some_and(|card| card.shown == Some(true))
-    });
-    assert!(refreshing(cx));
+    let drawn = cx.update(|window, _| window.find(format!("browser-view-picture-{CARD}")).bounds());
+    // The page is the box within its border.
+    assert_eq!(size.0, f32::from(drawn.size.width).round() as u32 - 2);
+    assert_eq!(size.1, f32::from(drawn.size.height).round() as u32 - 2);
+    let resized: Vec<Value> = live_verbs(&user)
+        .into_iter()
+        .filter(|verb| verb["verb"] == "resize")
+        .collect();
+    assert_eq!(resized.len(), 1, "{resized:?}");
+    // Closed, the view reads no more.
     shown.update(cx, |page, cx| {
         page.browsers(cx).update(cx, |list, cx| list.close_view(cx))
     });
-    assert!(!refreshing(cx));
+    settle(cx);
+    assert!(!shown.read_with(cx, |page, cx| page.browsers(cx).read(cx).live_now()));
+    // And the page has back the size it had before the view.
+    until(&shell, cx, "the page has its size back", |_| {
+        std::fs::read_to_string(user.path("browser-log.jsonl"))
+            .unwrap_or_default()
+            .contains("\"live_restore\"")
+    });
+}
+
+#[gpui_kit::test]
+fn a_button_released_outside_the_picture_is_released_in_the_page(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (shell, cx, _shown) = live_view(&user, json!({}), cx);
+    let drawn = cx.update(|window, _| window.find(format!("browser-view-picture-{CARD}")).bounds());
+    let inside = drawn.origin + gpui_kit::point(px(50.), px(40.));
+    let outside = drawn.origin + gpui_kit::point(px(-30.), px(40.));
+    cx.simulate_mouse_down(inside, gpui_kit::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(outside, gpui_kit::MouseButton::Left, Default::default());
+    until(&shell, cx, "the release reached the page", |_| {
+        live_verbs(&user).iter().any(|verb| verb["verb"] == "up")
+    });
+    let up = live_verbs(&user)
+        .into_iter()
+        .find(|verb| verb["verb"] == "up")
+        .unwrap();
+    // At the page's nearest edge, the border aside.
+    assert_eq!((up["x"].as_f64(), up["y"].as_f64()), (Some(0.), Some(39.)));
+}
+
+#[gpui_kit::test]
+fn a_click_a_key_a_wheel_and_a_paste_in_the_view_reach_the_page(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (shell, cx, _shown) = live_view(&user, json!({}), cx);
+    let picture = format!("browser-view-picture-{CARD}");
+    cx.update(|window, cx| {
+        window.click_at(picture.clone(), gpui_kit::point(px(100.), px(50.)), cx)
+    });
+    cx.update(|window, cx| window.press("enter", cx));
+    cx.update(|window, cx| window.press("ctrl-a", cx));
+    cx.update(|window, cx| {
+        window.scroll(
+            picture.clone(),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+            cx,
+        )
+    });
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            "pasted: Ünïcødé ✓".to_owned(),
+        ))
+    });
+    cx.update(|window, cx| window.press("ctrl-v", cx));
+    until(&shell, cx, "every input reached the page", |_| {
+        live_verbs(&user)
+            .iter()
+            .any(|verb| verb["verb"] == "insert")
+    });
+    let verbs: Vec<Value> = live_verbs(&user)
+        .into_iter()
+        .filter(|verb| !["resize", "move"].contains(&verb["verb"].as_str().unwrap()))
+        .collect();
+    let said: Vec<&str> = verbs.iter().filter_map(|v| v["verb"].as_str()).collect();
+    assert_eq!(
+        said,
+        ["down", "up", "press", "press", "wheel", "insert"],
+        "{verbs:?}"
+    );
+    assert_eq!(
+        (verbs[0]["x"].as_f64(), verbs[0]["y"].as_f64()),
+        // The box's border is no page: one pixel in.
+        (Some(99.), Some(49.))
+    );
+    assert_eq!(verbs[2]["key"], "Enter");
+    assert_eq!(verbs[3]["key"], "Control+a");
+    assert_eq!(verbs[4]["dy"], 120.0);
+    assert_eq!(verbs[5]["text"], "pasted: Ünïcødé ✓");
+}
+
+#[gpui_kit::test]
+fn an_alert_in_the_page_is_shown_and_answered_from_the_view(cx: &mut TestAppContext) {
+    let (user, _wayland) = user();
+    let (shell, cx, shown) = live_view(
+        &user,
+        json!({"dialog": {"type": "confirm", "message": "Empty the basket?"}}),
+        cx,
+    );
+    assert!(!present(cx, "browser-view-dialog"));
+    cx.update(|window, cx| window.click(format!("browser-view-picture-{CARD}"), cx));
+    until(&shell, cx, "the page's dialog is shown", |cx| {
+        label(cx, "browser-view-dialog-message").as_deref() == Some("Empty the basket?")
+    });
+    // It unfolds over the page; a confirm may be refused; it is accepted.
+    settle(cx);
+    assert!(present(cx, "browser-view-dialog-cancel"));
+    // A key goes to the dialog, never to the page that waits.
+    cx.update(|window, cx| window.press("x", cx));
+    cx.update(|window, cx| window.click("browser-view-dialog-ok", cx));
+    until(&shell, cx, "the answer reached the page", |_| {
+        live_verbs(&user)
+            .iter()
+            .any(|verb| verb["verb"] == "dialog")
+    });
+    let answered: Vec<Value> = live_verbs(&user)
+        .into_iter()
+        .filter(|verb| verb["verb"] == "dialog")
+        .collect();
+    assert_eq!(answered[0]["accept"], true);
+    let keys: Vec<Value> = live_verbs(&user)
+        .into_iter()
+        .filter(|verb| ["type", "press"].contains(&verb["verb"].as_str().unwrap()))
+        .collect();
+    assert!(keys.is_empty(), "{keys:?}");
+    until(&shell, cx, "the page says no dialog", |cx| {
+        shown.read_with(cx, |page, cx| {
+            page.browsers(cx)
+                .read(cx)
+                .live_frame()
+                .is_some_and(|frame| frame.dialog.is_none())
+        })
+    });
+    // It folds away.
+    settle(cx);
+    assert!(!present(cx, "browser-view-dialog"));
 }
 
 #[gpui_kit::test]

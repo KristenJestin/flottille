@@ -432,7 +432,9 @@ push the gate let through, and its checks' dry run, are the exception (below):
   A browser connection's server is granted its vault folder,
   `$XDG_RUNTIME_DIR/flottille/vault/<connection>`, the same way: Playwright's configuration, its
   socket (its `XDG_RUNTIME_DIR` and `TMPDIR` are folders of it), its files and a login's secrets
-  pipe, which no run reaches. The folders are the ones the daemon made,
+  pipe, which no run reaches. The live view's helper (#1734, `docs/extensions.md`, "The live
+  view"), which connects to that socket, is confined as the server is, with the same folders, and
+  talks to the daemon over pipes alone. The folders are the ones the daemon made,
   never one a variable of the connection names;
 - Landlock's rules do not govern connecting to a socket by its path before its ninth ABI, so the
   process also starts in a **private mount namespace** of its own, where the kernel lets a user

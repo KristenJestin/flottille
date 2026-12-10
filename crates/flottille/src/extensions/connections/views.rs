@@ -47,6 +47,9 @@ pub struct Card {
     pub place: Option<Place>,
     /// What the last switch between shown and headless did not carry across, said in the view.
     pub lost: Option<String>,
+    /// Its larger view is live (#1734): a browser of Playwright MCP's. Agent-browser's shows its
+    /// pictures.
+    pub live: bool,
     /// Its opening was said (`connection.browser` with `listed`).
     announced: bool,
 }
@@ -65,6 +68,7 @@ impl Card {
             "changed_at": self.changed_at,
             "why": self.why,
             "lost": self.lost,
+            "live": self.live,
             "agents": self.agents,
             "roots": self.roots,
         })
