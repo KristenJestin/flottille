@@ -6363,7 +6363,8 @@ fn signed_up_twice(user: &User) -> (String, Mcp) {
     let (id, mcp) = signed_up(user);
     user.call(
         "vault.set",
-        json!({"name": "shop-test",
+        json!({"name": "shop-test", "username": "tester@example.com",
+            "description": "The test account of the shop.",
             "url": ["https://shop.example.com/login", "https://staging.example.com/login"]}),
     )
     .unwrap();
