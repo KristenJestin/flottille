@@ -755,6 +755,35 @@ fn a_viewer_reads_but_cannot_send_answer_or_start() {
     assert_eq!(server.log().matches(SERVED).count(), 1, "{}", server.log());
 }
 
+/// #1734: a viewer watches the live view of an agent's browser, as it reads everything else, and
+/// sends no input to its page: its role, not a rule of the view.
+#[test]
+fn a_viewer_device_sends_no_input() {
+    let (_hub, _pc, server, laptop) = pc_server_and(User::new(), User::new(), "laptop", "viewer");
+    let device = laptop.device();
+    let input = laptop.raw(&signed(
+        &device,
+        "1",
+        "server",
+        "connection.browser_input",
+        json!({"name": "browser", "input": {"kind": "down", "x": 10, "y": 10}}),
+    ));
+    assert_eq!(
+        error_of(&input),
+        "refused: laptop may only view: a controller or a runner may act in a browser"
+    );
+    // Its frames are a read: served (here, no browser is open), never refused for the role.
+    let frame = laptop.raw(&signed(
+        &device,
+        "2",
+        "server",
+        "connection.browser_frame",
+        json!({"name": "browser"}),
+    ));
+    assert!(!error_of(&frame).contains("may only view"), "{frame}");
+    assert_eq!(server.log().matches(SERVED).count(), 1, "{}", server.log());
+}
+
 /// #1185: a program's sign-in is the user's, from a device that may drive the machine: a viewer
 /// starts none, gives no code, cancels none and signs nothing out.
 #[test]

@@ -2258,10 +2258,9 @@ of the browser's (it has none), and nothing of the window reaches the page.
   of the session (its title, `headless` or `shown`, its own Show/Hide, the picture, the address,
   `after click · 14:03:41`); a card unfolds when its browser opens and folds away when it closes,
   a new picture cross-fades over the old, the words fade from one to the next. The picture opens
-  the larger view, the kit's large dialog, read only: the address with a lock, the state, Show or
-  Hide, the picture letterboxed, and a footer line that says it is read only and when it was last
-  refreshed (and what the last switch did not carry). While the view of a shown browser is open,
-  the window asks `connection.refresh_browser` every 2 seconds, the user may be using it. The
+  the larger view, the kit's large dialog, **live** (below): the address with a lock, the state,
+  Show or Hide, the page itself, and a footer line that says what acts in the page (and what the
+  last switch did not carry). The
   session's sidebar row has a globe on its second line while one is open, with the count when
   there are more, unfolding in width so the row's height never changes. **Machines are one**: a
   session of another machine shows the same section, read from that machine as the rest of its
@@ -2271,6 +2270,76 @@ of the browser's (it has none), and nothing of the window reaches the page.
   Hide asked there. Its root's sidebar globe counts it as a child of the same machine (#1716): the
   root's machine keeps a ghost of each child it launched elsewhere (`docs/remote.md`, `ghost`), and
   the root's line adds the `browsers` of their lines there.
+
+**The live view** (#1734). The larger view is the page itself, as it is now, and the user acts in
+it, as the agent does.
+
+- **A helper of Flottille's, on the socket Playwright MCP already binds.** While a window reads
+  the view (`connection.browser_frame`, `docs/protocol.md`), the daemon runs a small script of its
+  own (`live.js`, written to the browser's vault folder at each start) with the program that runs
+  the browser's Playwright MCP (its Node, found among the server's processes by the path of
+  `@playwright/mcp` it runs, which also gives the user's own `playwright-core`), in the server's
+  environment (never the connection's secrets) and confined as the server is: Landlock with its
+  vault folder (and its display folder when shown) and its profile, its own session of
+  processes. It connects with `chromium.connect` to the socket Playwright MCP binds in that vault
+  folder (`$XDG_RUNTIME_DIR/playwright/browser/browser-<id>.sock`): **no new port and no new
+  socket**, and nothing a run reaches (`docs/vault.md`, "The gaps"). Its input and output are
+  pipes of the daemon's alone. It disconnects when nobody read the view for ten seconds, when the
+  view closes, and with the browser; the browser stays the agent's.
+- **Frames only when the page changes.** It runs Playwright's `page.screencast` on the page the
+  agent acts in (the last one opened), which sends a JPEG when the page changes and nothing while
+  it does not (an idle page: none; a field's blinking caret: two a second). The daemon keeps the
+  newest in memory, never in the store nor in an event, and sends **ten a second at most**, the
+  newest of those that came: a property of the stream, the same for a window on this machine and
+  on another, which reads the same method through its link (Machines are one). Measured: typing
+  about 10 frames a second, 240 KiB/s; an animation 60 a second, capped to 10, about 2.3 Mbit/s.
+- **Sharp once still.** A headless browser draws its pages at twice their size
+  (`contextOptions.deviceScaleFactor` 2 in the configuration Flottille writes; the agent's
+  screenshots stay in CSS pixels, Playwright MCP's default). The screencast's frames are CSS
+  pixels; once the page settles (no frame for 300 ms) the helper takes one
+  `page.screenshot({scale: 'device'})`, which replaces the last frame: the still page is sharp. A
+  shown browser is drawn at the screen's own scale.
+- **At the view's size.** The page's viewport follows the view's box (`setViewportSize`: the page
+  is not loaded again, its `resize` handlers run). The agent then works at that size too, while
+  the view is open: when the last window watching it closes (or its stream ends unread), the page
+  gets back the size it had before the first view, under the browser's turn as any input of the
+  view's. The daemon keeps that size per browser, so a helper that was ended, or a view opened
+  while the last one's restore waits for the turn (it starts a stream of its own at once), never
+  makes the view's size the page's own.
+- **Its start.** The helper is run only by a process of the server's that runs
+  `@playwright/mcp`; none found, the view says so. A helper that fails to start is started again
+  after 1, 2, 4… seconds, 30 at most, the view saying why meanwhile and keeping the card's
+  picture. A Playwright with no `page.screencast` is said so; no version is required, the user's
+  install is what runs.
+- **The user acts in it.** A press, a release, a move of the mouse, the wheel, a key and a paste
+  on the picture go to the same page (`page.mouse`, `page.keyboard`, a paste as `insertText` of
+  the clipboard's text), the point mapped to the page's CSS pixels. Each waits behind the
+  browser's turn, as a call of the agent's does: during an agent's call or a vault login, the
+  user's input waits, and a login never meets it. The turn is held until the helper says the input
+  played; one that did not within 5 seconds (a page that does not take it) ends the helper there
+  and then, the turn still held, and every input carries that deadline, past which the helper
+  drops it: nothing ever plays later under the agent's call or a login, and the view starts again
+  at its next read. Measured: a click shows in the next frame within
+  40 ms, a key within 25 ms. A `viewer` device sends none (its role). The helper has **no verb that
+  runs code**: it carries coordinates, a button, a key's name and text; the daemon builds each
+  verb from what the window said, checked, and anything else is refused.
+- **What the frames do not show.** A dialog the page opens (`alert`, `confirm`, `prompt`) is not
+  drawn by Chrome in the frames, and while it is open Playwright MCP refuses every tool of the
+  agent's: the view shows it over the top of the page, its words masked, with OK (and Cancel, and
+  the prompt's field), and the answer goes back at once, never behind the turn; the input that
+  opened it counts as played. Answered by the agent (`browser_handle_dialog`) or left with its
+  page, it leaves the view, and the page takes input again; until then the page is given no other
+  input (the one that opened it stays stuck in the page until it is answered). A long text is
+  typed 20 characters at a time, each part under the turn and its own deadline, so that none
+  outlasts it; a part that opens a dialog stops the rest (the characters of it after its Enter
+  play once the dialog is answered). A
+  file chooser the user opens in the view is cancelled by the daemon's own `browser_file_upload`
+  with no file: the view offers no file of the user's disk (an agent's upload goes through the
+  daemon's checks and the gate, above). A `<select>`'s
+  list, a date picker and a native tooltip are not in the frames either: a `<select>` is left to
+  the keys (focused, its options are chosen with the arrow keys), never drawn by the view.
+- **A frame cannot be masked.** As the card's picture, a frame shows the page as it is: a secret
+  a page displays is in it. Frames go nowhere but to the window that reads them.
 
 **Examples.** The first two are invented; the others are public programs, the first cases of
 0.3.

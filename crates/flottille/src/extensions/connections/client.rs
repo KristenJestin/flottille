@@ -71,6 +71,8 @@ pub struct Live {
     pub(super) unsaved: Mutex<HashMap<String, super::oauth::Tokens>>,
     /// What the window shows of the browsers open (#1691).
     pub views: super::views::Views,
+    /// The live views of the browsers a window reads (#1734).
+    pub lives: super::live::Streams,
 }
 
 #[derive(Default)]
@@ -95,6 +97,19 @@ struct Server {
     vault: Mutex<Option<crate::display::Folder>>,
     /// What watches the sessions of its browser while the window has a card of it (#1691).
     watching: Mutex<Option<tokio::task::AbortHandle>>,
+    /// What its server was last started with, which the live view's helper is too (#1734).
+    live_with: Mutex<Option<LiveWith>>,
+}
+
+/// The folders and the display a browser's server was started with: its live view's helper is
+/// confined and placed as the server is (#1734).
+#[derive(Clone)]
+struct LiveWith {
+    vault: crate::display::Folder,
+    /// Its display folder and variables when shown, held without keeping the folder: it goes
+    /// with the server that shows the browser.
+    display: Option<(crate::display::WeakFolder, BTreeMap<OsString, OsString>)>,
+    profile: crate::browsers::Folder,
 }
 
 #[derive(Default)]
@@ -323,7 +338,7 @@ pub(super) fn browser_display(daemon: &Daemon, name: &str) -> Option<crate::disp
 
 /// Whether the connection `name` is pinned on agent-browser's adapter: one server, whose browser
 /// outlives it and whose sessions are agent-browser's own.
-fn drives_agent_browser(daemon: &Daemon, name: &str) -> bool {
+pub(super) fn drives_agent_browser(daemon: &Daemon, name: &str) -> bool {
     super::row(daemon, name)
         .pin
         .as_ref()
@@ -977,6 +992,13 @@ async fn start_with(
                         browser_started(daemon, &key, browser);
                     }
                     let options = super::adapters::start_options(own, &given, display.is_some())?;
+                    *server_of(daemon, &key).live_with.lock().unwrap() = Some(LiveWith {
+                        vault: own.clone(),
+                        display: display
+                            .as_ref()
+                            .map(|shown| (shown.folder.downgrade(), shown.env.clone())),
+                        profile: given.clone(),
+                    });
                     profile = Some(given);
                     options
                 }
@@ -2612,6 +2634,98 @@ pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
     }
 }
 
+/// The live view's helper (#1734), Flottille's own script, written to the browser's vault folder
+/// before each start.
+const LIVE: &str = include_str!("live.js");
+const LIVE_SCRIPT: &str = "live.js";
+
+/// The live view's helper of the browser `key`, started: Flottille's script, run by the program
+/// that runs its Playwright MCP, given the socket that server binds for its browser in the folders
+/// it was given, in its environment (never the connection's secrets) and confined as it is.
+/// Its input and output are the daemon's alone; it opens no socket of its own.
+pub(super) fn live_helper(daemon: &Daemon, key: &str) -> Result<tokio::process::Child, String> {
+    let gone = || "its browser does not run".to_owned();
+    let server = existing(daemon, key).ok_or_else(gone)?;
+    let leader = (*server.leader.lock().unwrap()).ok_or_else(gone)?;
+    let with = server.live_with.lock().unwrap().clone().ok_or_else(gone)?;
+    // A shown browser's display folder, while its server keeps it.
+    let shown = match &with.display {
+        Some((folder, env)) => Some((folder.upgrade().ok_or_else(gone)?, env)),
+        None => None,
+    };
+    let mut env = crate::runs::beside(daemon)?;
+    super::adapters::display(&mut env, shown.as_ref().map(|(_, env)| *env), &with.vault)?;
+    let runtime = env
+        .get(std::ffi::OsStr::new("XDG_RUNTIME_DIR"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(gone)?;
+    let socket = super::adapters::socket_in(&runtime).ok_or_else(gone)?;
+    let (program, entry) = match test_helper() {
+        Some(program) => (program, None),
+        None => super::adapters::runtime_of(leader)
+            .map(|(program, entry)| (program, Some(entry)))
+            .ok_or_else(|| "no Playwright MCP process runs for this browser".to_owned())?,
+    };
+    let script = with.vault.path().join(LIVE_SCRIPT);
+    super::adapters::written(&script, LIVE.as_bytes())
+        .map_err(|error| format!("{}: {error}", script.display()))?;
+    let mut command = tokio::process::Command::new(&program);
+    command
+        .arg(&script)
+        .arg(&socket)
+        .args(entry)
+        .env_clear()
+        .envs(&env)
+        .current_dir(with.vault.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let reached: Vec<&crate::display::Folder> = shown
+        .as_ref()
+        .map(|(folder, _)| folder)
+        .into_iter()
+        .chain([&with.vault])
+        .collect();
+    crate::children::in_own_session(&mut command);
+    crate::landlock::confined_browser(&mut command, &reached, &with.profile);
+    crate::children::spawn(&mut command).map_err(|error| format!("{}: {error}", program.display()))
+}
+
+/// The program that plays the live view's helper in the tests (the fake Playwright MCP), which no
+/// release build reads.
+fn test_helper() -> Option<std::path::PathBuf> {
+    std::env::var_os("FLOTTILLE_TEST_LIVE_HELPER")
+        .filter(|_| cfg!(debug_assertions))
+        .map(std::path::PathBuf::from)
+}
+
+/// `work` while the browser `key`'s turn is held, as a call of the agent's holds it: the user's
+/// input in the live view waits behind a call or a login, and none meets it (#1734). `None`
+/// when the browser has no server.
+pub(super) async fn in_turn<T>(
+    daemon: &Daemon,
+    key: &str,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let server = existing(daemon, key)?;
+    let _turn = server.turn.lock().await;
+    Some(work.await)
+}
+
+/// A file chooser the user opened in the live view, cancelled by the daemon's own call of
+/// `browser_file_upload` with no file, under the browser's turn: Playwright MCP refuses every
+/// other tool while one is open (#1734).
+pub(super) async fn chooser_cancelled(daemon: &Daemon, key: &str) {
+    let Some(server) = existing(daemon, key) else {
+        return;
+    };
+    let turn = server.turn.lock().await;
+    if let Some(running) = turn.as_ref() {
+        own_call(running, "browser_file_upload", json!({})).await;
+    }
+}
+
 /// What the daemon runs in the server before it takes a picture of the page (its own call, never
 /// the agent's): the page's load, then a quiet moment with nothing of the page changing, two
 /// seconds at most, so that a page that paints after its load is pictured painted (#1799). Timers
@@ -2750,7 +2864,10 @@ async fn refreshed(
     let before = output.as_deref().map(entries).unwrap_or_default();
     // After an agent's action, the picture once the page painted: its load done and a quiet
     // moment after (#1799). Never on the window's refresh, which comes every two seconds.
-    let after_action = by.is_some();
+    // While its live view streams, the page is seen painting there: the look takes its picture
+    // at once, never two captures of the page in the turn (#1734).
+    let streaming = daemon.extensions.connections.lives.streaming(&key);
+    let after_action = by.is_some() && !streaming;
     if live && after_action {
         own_call_within(
             running,
@@ -2820,6 +2937,7 @@ async fn refreshed(
                 card.place = Some(grant.place.clone());
             }
             card.shown = Some(shown);
+            card.live = true;
             let place = card.place.clone();
             let masked = |text: String| match &place {
                 Some(place) => crate::mcp::masked(&text, place),

@@ -309,8 +309,13 @@ impl User {
     /// folder it runs in.
     pub fn with_fake_playwright(self, fake_mcp: &Path) -> User {
         let dir = self.path("").display().to_string();
+        // The fake plays the live view's helper too (#1734), as no release build lets it.
         self.with_playwright(fake_mcp)
             .with_env("FLOTTILLE_FAKE_MCP_DIR", &dir)
+            .with_env(
+                "FLOTTILLE_TEST_LIVE_HELPER",
+                &fake_mcp.display().to_string(),
+            )
     }
 
     /// This user with the fake MCP server (`fake_mcp`) as `agent-browser` in its folder `bin`,

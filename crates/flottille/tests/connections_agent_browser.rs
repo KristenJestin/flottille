@@ -5637,6 +5637,25 @@ fn a_shown_browser_closed_after_its_server_idled_ends_for_the_agent() {
 }
 
 #[test]
+fn agent_browser_s_browser_keeps_its_pictures_and_has_no_live_view() {
+    // The live view is Playwright MCP's (#1734): agent-browser's card shows its pictures.
+    let user = user();
+    let (id, mcp) = browser_ready(&user, &agent_browser_viewed());
+    open_page(&mcp, None);
+    let card = server_card(&user, &id);
+    assert_eq!(card["live"], false, "{card}");
+    assert!(card["picture"].is_string(), "{card}");
+    let (code, why) = user
+        .call(
+            "connection.browser_frame",
+            json!({"name": "browser", "after": 0}),
+        )
+        .unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("agent-browser's"), "{why}");
+}
+
+#[test]
 fn closing_the_server_s_browser_keeps_the_cards_of_its_other_sessions() {
     let user = user();
     let (id, mcp) = browser_ready_to_close(&user, &agent_browser_viewed());
