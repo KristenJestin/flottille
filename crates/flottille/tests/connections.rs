@@ -7663,6 +7663,68 @@ fn input_queued_behind_a_blocked_one_never_plays_during_an_agent_s_call() {
 }
 
 #[test]
+fn input_queued_behind_a_blocked_one_never_plays_during_a_login() {
+    let user = user();
+    let (_, mcp) = live_browser(&user, json!({"hang": "Hang"}));
+    live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    // A key the page never takes, a text behind it, and a vault login behind them both.
+    let (blocked, behind, signed) = std::thread::scope(|scope| {
+        let blocked = scope.spawn(|| live_input(&user, json!({"kind": "press", "key": "Hang"})));
+        std::thread::sleep(Duration::from_millis(300));
+        let behind = scope.spawn(|| live_input(&user, json!({"kind": "type", "text": "late"})));
+        std::thread::sleep(Duration::from_millis(300));
+        let signed = scope.spawn(|| login(&mcp));
+        (
+            blocked.join().unwrap(),
+            behind.join().unwrap(),
+            signed.join().unwrap(),
+        )
+    });
+    assert!(blocked.is_err(), "{blocked:?}");
+    assert!(behind.is_err(), "{behind:?}");
+    // The login ran; nothing of the user's played meanwhile, nor after.
+    assert!(
+        logged(&user, "browser", "call")
+            .iter()
+            .any(|call| call["tool"] == "browser_type"),
+        "{}",
+        signed.text
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(played(&user, "type").is_empty(), "{:?}", live_verbs(&user));
+}
+
+#[test]
+fn a_vault_secret_a_page_shows_is_masked_in_the_live_view_and_the_card() {
+    let user = user();
+    const CODE: &str = "orchard-lantern-4417";
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/products"]["title"] = json!(format!("Order {CODE}"));
+    script["live"] = json!({"dialog": {"type": "alert", "message": format!("Your code: {CODE}")}});
+    let (id, mcp) = browser_ready(&user, &script);
+    // An entry of the vault bound to the browser, its secret no word of a password.
+    user.call(
+        "vault.set",
+        json!({"name": "shop-code", "secret": CODE, "username": "tester@example.com",
+            "url": "https://shop.example.com/code", "for": "connection:browser"}),
+    )
+    .unwrap();
+    open_page(&mcp, None);
+    let card = server_card(&user, &id);
+    let title = card["title"].as_str().unwrap();
+    assert!(!title.contains(CODE), "{title}");
+    let first = live_frame_until(&user, 0, |frame| frame["picture"].is_string());
+    live_input(&user, json!({"kind": "down", "x": 10, "y": 10})).unwrap();
+    live_input(&user, json!({"kind": "up", "x": 10, "y": 10})).unwrap();
+    let shown = live_frame_until(&user, first["seq"].as_u64().unwrap(), |frame| {
+        frame["dialog"].is_object()
+    });
+    let message = shown["dialog"]["message"].as_str().unwrap();
+    assert!(!message.contains(CODE), "{message}");
+    assert!(message.contains("[masked]"), "{message}");
+}
+
+#[test]
 fn a_dialog_the_agent_answers_leaves_the_view_and_input_works_again() {
     let user = user();
     let mut script = playwright(PLAYWRIGHT_VERSION);
