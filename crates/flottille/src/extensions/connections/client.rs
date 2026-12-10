@@ -379,6 +379,12 @@ async fn browser_state(
     }
 }
 
+/// Whether the browser `key` runs headless, as its Chrome says: `None` when none runs.
+async fn runs_headless(daemon: &Daemon, key: &str, leader: Option<u32>) -> Option<bool> {
+    let browser = crate::browsers::folder(&daemon.paths, key).ok()?;
+    super::adapters::headless_of(browser.profile(), leader).await
+}
+
 /// Whether a server of the connection runs, of any of its browsers.
 pub fn running(daemon: &Daemon, name: &str) -> bool {
     sessions_of(daemon, name)
@@ -2464,7 +2470,8 @@ pub async fn show(
     // runs headless, and Show then says why.
     let current = turn
         .as_ref()
-        .is_some_and(|running| running.display.is_some());
+        .is_some_and(|running| running.display.is_some())
+        && runs_headless(daemon, &key, leader).await != Some(true);
     if current == shown {
         return Ok(json!({"name": name, "session": session, "shown": shown}));
     }
@@ -2522,6 +2529,9 @@ pub async fn show(
         .filter(|url| super::adapters::web_address(url).is_some())
         .unwrap_or_else(|| "about:blank".to_owned());
     own_call(running, super::adapters::OPEN, json!({"url": url})).await;
+    // Given a display, Chrome may still have come up headless: then it is not shown, and said so.
+    let headless_anyway = headed && runs_headless(daemon, &key, running.leader).await == Some(true);
+    let headed = headed && !headless_anyway;
     views.change(name, session, |card| {
         card.lost = Some(super::views::lost(loaded));
     });
@@ -2530,7 +2540,13 @@ pub async fn show(
         false => "after you hid it",
     };
     refreshed(daemon, name, session, running, None, why).await;
-    let not_shown = running.headless.clone().filter(|_| shown);
+    let not_shown = match headless_anyway {
+        true => {
+            Some("its Chrome started headless though it was given the session's display".to_owned())
+        }
+        false => running.headless.clone(),
+    }
+    .filter(|_| shown);
     let said = match (headed, &not_shown) {
         (true, _) => format!(
             "The user showed the browser of the connection {name} on their screen: it was \
@@ -2737,7 +2753,11 @@ async fn refreshed(
         None => None,
     };
     let root = by.map(|grant| crate::tree::root_of(daemon, &grant.agent));
-    let shown = running.display.is_some();
+    // Shown is a window that runs: Chrome's own command line says it, not what was asked.
+    let shown = match runs_headless(daemon, &key, running.leader).await {
+        Some(headless) => !headless,
+        None => running.display.is_some(),
+    };
     let now = flottille_core::store::now_ms() as u64;
     // No browser runs: no card is made of it, and one that is there is the watch's to end.
     let changed = live

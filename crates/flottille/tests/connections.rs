@@ -7200,7 +7200,11 @@ fn the_shown_browser_is_launched_with_its_own_class() {
     let started = logged(&user, "browser", "start");
     assert_eq!(
         started.last().unwrap()["config"]["browser"]["launchOptions"]["args"],
-        json!(["--class=flottille-browser", "--disk-cache-size=33554432"])
+        json!([
+            "--class=flottille-browser",
+            "--ozone-platform-hint=auto",
+            "--disk-cache-size=33554432"
+        ])
     );
 }
 
@@ -7523,6 +7527,103 @@ fn a_login_signs_in_the_session_it_is_given() {
         json!({"action": "login", "arguments": {"entry": "shop-test", "session": "Not-One"}}),
     ));
     assert!(refused.contains("session"), "{refused}");
+}
+
+/// A user whose session is Wayland's alone, as a desktop with no X server gives it: its
+/// `WAYLAND_DISPLAY`, no `DISPLAY` (#1798).
+fn user_on_wayland() -> User {
+    let user = User::with_fake_agent()
+        .with_fake_playwright(&fake_mcp())
+        .with_env("WAYLAND_DISPLAY", "wayland-test");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    user
+}
+
+/// Whether the fake Chrome of the connection `browser` runs headless, as its command line says.
+fn chrome_headless(user: &User) -> bool {
+    let chrome = last_browser(user).unwrap()["chrome"].as_u64().unwrap();
+    let line = std::fs::read(format!("/proc/{chrome}/cmdline")).unwrap();
+    line.split(|byte| *byte == 0)
+        .any(|word| word == b"--headless")
+}
+
+/// The user shows the browser of the connection `browser`, or hides it.
+fn show(user: &User, shown: bool) -> Result<Value, (String, String)> {
+    user.call(
+        "connection.show_browser",
+        json!({"name": "browser", "shown": shown}),
+    )
+}
+
+#[test]
+fn show_starts_the_browser_headed_and_the_card_says_shown_only_then() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    assert_eq!(server_card(&user, &id)["shown"], false);
+    assert!(chrome_headless(&user));
+    assert_eq!(show(&user, true).unwrap()["shown"], true);
+    // A window: its Chrome is not headless, and the card says so.
+    assert!(!chrome_headless(&user), "{:?}", last_browser(&user));
+    assert_eq!(server_card(&user, &id)["shown"], true);
+}
+
+#[test]
+fn hide_starts_it_headless_again() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    show(&user, true).unwrap();
+    assert!(!chrome_headless(&user));
+    assert_eq!(show(&user, false).unwrap()["shown"], false);
+    assert!(chrome_headless(&user));
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
+fn a_show_that_cannot_start_a_headed_browser_says_why_and_the_card_stays_hidden() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // Its Chrome comes up headless whatever it is asked.
+    script["headless_anyway"] = json!(true);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    let (code, why) = show(&user, true).unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("could not be shown"), "{why}");
+    assert!(why.contains("headless"), "{why}");
+    assert_eq!(server_card(&user, &id)["shown"], false);
+}
+
+#[test]
+fn the_headed_server_is_given_the_display_variables_of_the_user_s_session() {
+    let user = user_on_wayland();
+    let _wayland = wayland_socket(&user);
+    let (_, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));
+    open_page(&mcp, None);
+    show(&user, true).unwrap();
+    let display = display_of(&user, "browser");
+    assert_eq!(display["WAYLAND_DISPLAY"], "wayland-test", "{display}");
+    assert!(display["DISPLAY"].is_null(), "{display}");
+    // Its runtime folder holds the session's Wayland socket, which Chrome connects to.
+    let runtime = PathBuf::from(display["XDG_RUNTIME_DIR"].as_str().unwrap());
+    assert!(
+        runtime.join("wayland-test").exists(),
+        "{}",
+        runtime.display()
+    );
+    // Headed is said to Playwright itself, which would otherwise choose headless where no
+    // `DISPLAY` is set, and Chrome picks the session's own platform.
+    let config = &logged(&user, "browser", "start").pop().unwrap()["config"];
+    assert_eq!(
+        config["browser"]["launchOptions"]["headless"], false,
+        "{config}"
+    );
+    let args = config["browser"]["launchOptions"]["args"].to_string();
+    assert!(args.contains("--ozone-platform-hint=auto"), "{args}");
 }
 
 #[test]
@@ -8067,6 +8168,11 @@ fn real_playwright() -> Result<PathBuf, String> {
 /// connection `browser` running it headless on the runner's own Chrome: none, said, when this
 /// machine lacks it.
 fn real_user() -> Option<User> {
+    real_user_with(|user| user)
+}
+
+/// [`real_user`], `more` given to the user before its daemon starts.
+fn real_user_with(more: impl FnOnce(User) -> User) -> Option<User> {
     let required = std::env::var("FLOTTILLE_REAL_BROWSER").ok();
     let program = match real_playwright() {
         Ok(program) => program,
@@ -8075,9 +8181,11 @@ fn real_user() -> Option<User> {
             return None;
         }
     };
-    let mut user = User::with_fake_agent()
-        .with_allowing_judge()
-        .with_playwright(&program);
+    let mut user = more(
+        User::with_fake_agent()
+            .with_allowing_judge()
+            .with_playwright(&program),
+    );
     // The browsers the machine installed, where its HOME's cache has them.
     if let Some(browsers) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").or_else(|| {
         std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache/ms-playwright").into())
@@ -8276,4 +8384,102 @@ fn the_real_browser_uploads_a_file_of_the_place_to_a_local_page() {
         .expect("the form was never sent");
     assert!(sent.contains("filename=\"proof.txt\""), "{sent}");
     assert!(sent.contains("Delivered on Monday."), "{sent}");
+}
+
+/// A headless Weston, the compositor of a Wayland session drawn nowhere: no window reaches a
+/// screen. Ended with the test.
+struct Weston(std::process::Child);
+
+impl Drop for Weston {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A headless Weston serving `socket` in `runtime`, once its socket is there; `Err` says why not.
+fn weston(runtime: &Path, socket: &str) -> Result<Weston, String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(runtime).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let child = std::process::Command::new("weston")
+        .args([
+            "--backend=headless",
+            &format!("--socket={socket}"),
+            "--idle-time=0",
+        ])
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("weston: {e}"))?;
+    let weston = Weston(child);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !runtime.join(socket).exists() {
+        if std::time::Instant::now() > deadline {
+            return Err("weston did not serve its socket".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(weston)
+}
+
+/// The command lines of the Chrome processes of this user's browsers.
+fn chrome_lines(user: &User) -> Vec<String> {
+    let state = user.path("state").display().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+        .filter(|line| line.contains(&format!("--user-data-dir={state}")))
+        .collect()
+}
+
+#[test]
+fn the_real_browser_is_shown_headed_on_a_wayland_session() {
+    // A session with Wayland alone, as the maintainer's (#1798): its compositor a headless Weston.
+    let socket = "wayland-flottille-test";
+    let Some(user) = real_user_with(|user| user.with_env("WAYLAND_DISPLAY", socket)) else {
+        return;
+    };
+    let _weston = match weston(&user.path("runtime"), socket) {
+        Ok(weston) => weston,
+        Err(why) => {
+            real_browser_skip(
+                &why,
+                std::env::var("FLOTTILLE_REAL_BROWSER").ok().as_deref(),
+            );
+            return;
+        }
+    };
+    let (url, _received) = login_page();
+    project(&user, "app");
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "full");
+    done(mcp.call(
+        "conn_browser",
+        json!({"action": "browser_navigate", "arguments": {"url": url}}),
+    ));
+    server_card(&user, &id);
+    let shown = user
+        .call_within(
+            "connection.show_browser",
+            json!({"name": "browser", "shown": true}),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert_eq!(shown["shown"], true, "{shown}");
+    let lines = chrome_lines(&user);
+    assert!(!lines.is_empty(), "no Chrome runs");
+    for line in &lines {
+        assert!(
+            !line.contains("--headless") && !line.contains("--ozone-platform=headless"),
+            "{line}"
+        );
+    }
+    assert_eq!(server_card(&user, &id)["shown"], true);
 }

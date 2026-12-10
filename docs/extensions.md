@@ -1538,7 +1538,12 @@ the browser itself.
   disk cache, which no option carries), `--user-data-dir` (the profile, in the folder of the
   connection's browser, `browsers.rs`, which no other command reaches), `--output-dir` (the
   vault folder's `output/`), `--no-webmcp` (a page would otherwise add tools of its choosing to the
-  connection) and `--headless` unless shown. The command may give the program only `--browser`
+  connection) and `--headless` unless shown. The configuration says `headless` too, either way:
+  left unsaid, Playwright MCP runs headless on Linux wherever no `DISPLAY` is set, a Wayland
+  session's included (#1798); a shown Chrome also gets `--ozone-platform-hint=auto`, so it draws
+  on the session's own display server. The card says `shown` only once Chrome runs with no
+  `--headless` (nor `--ozone-platform=headless`) on its command line; Show that started one
+  headless anyway says why. The command may give the program only `--browser`
   (a Chromium: `chromium`, `chrome…`, `msedge…`), `--device`, `--mobile`, `--viewport-size`,
   `--user-agent`, `--timeout-action`, `--timeout-navigation`, `--timeout-settle`,
   `--console-level`, `--test-id-attribute`, `--snapshot-mode`, `--codegen`,

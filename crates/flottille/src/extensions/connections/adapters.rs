@@ -376,6 +376,8 @@ const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows th
     headless.";
 /// The launch argument that names a shown browser's window.
 const BROWSER_CLASS_ARG: &str = "--class=flottille-browser";
+/// The launch argument that has a shown Chrome draw on the session's own display server.
+const OZONE_HINT_ARG: &str = "--ozone-platform-hint=auto";
 /// Chrome's disk cache at 32 MiB: its profile's cache would otherwise grow without end.
 const CACHE_ARG: &str = "--disk-cache-size=33554432";
 /// The name the login's secret has in the server's secrets: what the daemon types, and what the
@@ -1637,8 +1639,12 @@ pub fn start_options(
     // needs (`docs/extensions.md`, "Show the browser"). Only a shown browser has a window.
     if headed {
         args.insert(0, BROWSER_CLASS_ARG);
+        // The session's own platform: Wayland where its socket is given, else X11.
+        args.insert(1, OZONE_HINT_ARG);
     }
-    let config = json!({"browser": {"launchOptions": {"args": args}}});
+    // Said to Playwright whatever its option: left unsaid, Playwright MCP runs headless on Linux
+    // wherever no `DISPLAY` is set, a Wayland session's included (#1798).
+    let config = json!({"browser": {"launchOptions": {"args": args, "headless": !headed}}});
     let file = config_file(vault.path());
     written(&file, config.to_string().as_bytes())
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -1991,6 +1997,28 @@ pub enum Session {
     Gone,
     /// It cannot be told: the processes cannot be read.
     Unknown,
+}
+
+/// Whether the browser on `profile` of the server led by `leader` runs headless, as its Chrome's
+/// command lines say (`--headless`, `--ozone-platform=headless`): what the card says, whatever was
+/// asked (#1798). `None` when none of it runs or `/proc` cannot be read.
+pub(super) async fn headless_of(profile: PathBuf, leader: Option<u32>) -> Option<bool> {
+    tokio::task::spawn_blocking(move || {
+        let found = chromes(&profile, leader).ok()?;
+        let headless = found.iter().any(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| {
+                line.split(|byte| *byte == 0).any(|word| {
+                    word == b"--headless"
+                        || word.starts_with(b"--headless=")
+                        || word == b"--ozone-platform=headless"
+                })
+            })
+        });
+        (!found.is_empty()).then_some(headless)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The browser on `profile`, its server's processes led by `leader` (`None` when no server runs):

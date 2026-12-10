@@ -95,7 +95,13 @@ impl Playwright {
         Some(Self {
             profile,
             output: option(args, "--output-dir").map(PathBuf::from),
-            headless: args.iter().any(|arg| arg == "--headless"),
+            // As Playwright MCP 0.0.86 decides it: `--headless`, else the configuration's
+            // `launchOptions.headless`, else headless on Linux when no `DISPLAY` is set (a
+            // Wayland session's `WAYLAND_DISPLAY` alone counts for nothing).
+            headless: args.iter().any(|arg| arg == "--headless")
+                || crate::loaded_config(args)["browser"]["launchOptions"]["headless"]
+                    .as_bool()
+                    .unwrap_or_else(|| std::env::var_os("DISPLAY").is_none()),
             secrets: secrets(),
             running: None,
             log: log.clone(),
@@ -435,7 +441,9 @@ impl Playwright {
             }
         }
         let state = folder.join("browser.json");
+        // `headless_anyway`: a Chrome that comes up headless whatever it was asked.
         let shown = !self.headless
+            && script["headless_anyway"] != true
             && (std::env::var_os("WAYLAND_DISPLAY").is_some()
                 || std::env::var_os("DISPLAY").is_some());
         let held = json!({"headed": shown.then_some(true), "closed": false,
@@ -451,6 +459,8 @@ impl Playwright {
             .arg("--chrome")
             .arg(&state)
             .arg(format!("--user-data-dir={}", self.profile.display()))
+            // A headless Chrome says so on its command line, as the real one does.
+            .args((!shown).then_some("--headless"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
