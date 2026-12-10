@@ -3583,11 +3583,11 @@ impl Store {
             Ok(crate::vault::Entry {
                 name: row.get(0)?,
                 description: row.get(1)?,
-                url: row.get(2)?,
+                urls: uses_read(row.get(2)?),
                 username: row.get(3)?,
                 project: row.get(4)?,
                 updated_at: row.get(5)?,
-                bound: row.get(6)?,
+                bound: uses_read(row.get(6)?),
                 shared_from: row.get(7)?,
             })
         })?;
@@ -3607,18 +3607,19 @@ impl Store {
             params![
                 entry.name,
                 entry.description,
-                entry.url,
+                uses_kept(&entry.urls),
                 entry.username,
                 entry.project,
                 entry.updated_at,
-                entry.bound,
+                uses_kept(&entry.bound),
                 entry.shared_from
             ],
         )?;
         let event = append_event(
             &transaction,
             "vault.changed",
-            json!({"name": entry.name, "project": entry.project, "for": entry.bound}),
+            json!({"name": entry.name, "project": entry.project, "for": entry.bound.first(),
+                "uses": entry.bound}),
         )?;
         transaction.commit()?;
         Ok(((), event))
@@ -3639,11 +3640,11 @@ impl Store {
                     Ok(crate::vault::Entry {
                         name: name.to_owned(),
                         description: row.get(0)?,
-                        url: row.get(1)?,
+                        urls: uses_read(row.get(1)?),
                         username: row.get(2)?,
                         project: row.get(3)?,
                         updated_at: row.get(4)?,
-                        bound: row.get(5)?,
+                        bound: uses_read(row.get(5)?),
                         shared_from: row.get(6)?,
                     })
                 },
@@ -6546,6 +6547,17 @@ pub fn now_ms() -> u64 {
 /// them: the daemon calls it only when `FLOTTILLE_TEST_CLOCK` is set (`docs/agents.md`).
 pub fn advance_clock(ms: u64) {
     CLOCK_AHEAD_MS.fetch_add(ms, Ordering::SeqCst);
+}
+
+/// The uses or the URLs of a vault entry as its column keeps them: one a line, so that an entry of
+/// one reads as it always did, and none is `NULL`.
+fn uses_kept(uses: &[String]) -> Option<String> {
+    (!uses.is_empty()).then(|| uses.join("\n"))
+}
+
+fn uses_read(kept: Option<String>) -> Vec<String> {
+    kept.map(|kept| kept.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 fn path_text(path: &Path) -> Result<&str> {

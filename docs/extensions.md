@@ -1071,7 +1071,7 @@ instead of holding a value: the daemon reads it when it starts the server and pu
 authentication of every request to the URL).
 The entry must be one of every project (`vault.md`: no `project` on it), since the server is given
 to all; an entry tied to one project is refused, and so is one bound to another use than this
-connection (`vault.md`, "Bound to one use": `for = "connection:<name>"` makes it this one's alone). The agent sees neither the variable nor its
+connection (`vault.md`, "Bound to its uses": `for = "connection:<name>"` makes it this one's alone). The agent sees neither the variable nor its
 value; the value is masked in everything the daemon stores and shows, a server's output and its
 error text included.
 
@@ -1379,7 +1379,7 @@ is registered), else registers itself (RFC 7591) when the authorization server l
 five minutes; a redirect with another `state` is refused and its code never exchanged. The
 browser is opened by the client the user asked from, with the system's default handler.
 
-- **The tokens are a vault entry bound to the connection** (`vault.md`, "Bound to one use"),
+- **The tokens are a vault entry bound to the connection** (`vault.md`, "Bound to its uses"),
   `<name>.oauth`: never in a file nor the store, never shown, each of them masked from the
   moment it is received. The server is reached with `Authorization: Bearer` on every request.
 - **Refreshed before they expire**: an access token that expires within a minute is refreshed as
@@ -1674,7 +1674,9 @@ the browser itself.
 - **`login`** signs in with a vault entry bound to the connection, as before: only an entry of
   the calling agent's project (else no such entry), bound to this connection, with a URL that is
   a web address (`https`, or `http` on this machine), a username and a secret; the connection's
-  `env` setting a proxy refuses it (the session and the password would go through it). Under the
+  `env` setting a proxy refuses it (the session and the password would go through it). An entry
+  of several URLs opens the one `url` names (one of its own, else refused), or its first; a page
+  of the origin of any of them is the entry's own, and nothing is typed into another. Under the
   connection's turn, the daemon:
   1. reads the entry again, its secret masked everywhere from then on;
   2. keeps this visit's session cookies (below), stops the server, and starts it again with the
