@@ -2840,9 +2840,10 @@ messages, the oldest first, each cut at 600 characters.
 
 `{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
 `{"agents"}`. With `live: true`, the agents of the trees that are not over only (a live agent and
-every agent under it, ended ones included, with the sessions its agents lead), and the `ended`
-roots (0 when left out) that ended last, the latest first: what the window shows, read in a few
-queries however many agents ever ran (#1744).
+every agent under it, ended ones included, with the sessions its agents lead), and the roots that
+ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
+the others, the sessions an agent leads counted out. What the window shows, read in a few queries
+however many agents ever ran (#1744).
 
 #### `agent.trees`
 

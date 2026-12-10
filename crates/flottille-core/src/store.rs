@@ -1938,14 +1938,22 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
-    /// The `limit` roots of this machine (or of `project`) that ended or failed most recently,
-    /// the latest end first: one query, however many ended.
+    /// The roots of this machine (or of `project`) that ended or failed, the latest end first:
+    /// every one still kept to be resumed (`tree::keeps_session`, a few days' worth), and the
+    /// `limit` that ended most recently among the others, the sessions an agent leads counted
+    /// out. One query, however many ended.
     pub fn ended_roots(&self, project: Option<&str>, limit: usize) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
              AND (?1 IS NULL OR project = ?1) \
-             ORDER BY ended_at DESC, created_at DESC, id DESC LIMIT ?2"
+             AND ((reopens = 1 AND native_id IS NOT NULL) OR id IN ( \
+             SELECT id FROM agents WHERE state IN ('ended', 'failed') \
+             AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
+             AND (?1 IS NULL OR project = ?1) AND led = 0 \
+             AND NOT (reopens = 1 AND native_id IS NOT NULL) \
+             ORDER BY ended_at DESC, created_at DESC, id DESC LIMIT ?2)) \
+             ORDER BY ended_at DESC, created_at DESC, id DESC"
         ))?;
         let rows = statement.query_map(params![project, limit as u64], agent_row)?;
         rows.map(|row| row?).collect()
