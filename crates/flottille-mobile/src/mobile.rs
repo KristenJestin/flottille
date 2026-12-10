@@ -3,7 +3,8 @@
 //! it on a runtime of its own.
 //!
 //! Behind `connect`: the control session to the hub, which says the phone is present and sends
-//! the member list (checked back to the pinned root, a list that does not check refused); a link
+//! the member list (checked back to the pinned root, a list that does not check refused), dialled
+//! again while the app is connected when it ends or cannot be made, unless the hub refused; a link
 //! to each runner through the hub, through which every request goes signed with the
 //! device key; on each link, `events.watch` resumed after the last event seen of that runner, so
 //! that a new link misses nothing and repeats nothing. The events go to the view state in
@@ -37,7 +38,8 @@ const SEEN_FILE: &str = "seen.json";
 const BATCH_WAIT: Duration = Duration::from_millis(30);
 /// The most events in one batch.
 const BATCH_MOST: usize = 256;
-/// The waits between two dials of a runner that could not be linked, or whose link ended.
+/// The waits between two dials of a runner that could not be linked, or whose link ended, and of
+/// the hub.
 const FIRST_WAIT: Duration = Duration::from_millis(250);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a notice waits for the link to its runner: the phone it woke may be linking still.
@@ -116,6 +118,8 @@ pub(crate) struct Inner {
     connections: AtomicU64,
     /// How long a tunnel for the user's browser may go with no connection, in milliseconds.
     browser_idle: AtomicU64,
+    /// Android said the network changed: the hub, dialled again, is dialled at once.
+    network: tokio::sync::Notify,
 }
 
 pub(crate) struct State {
@@ -155,26 +159,35 @@ struct Connection {
     /// Its number: a pump of a connection ended hands nothing over.
     id: u64,
     notes: UnboundedSender<Note>,
-    asker: flottille_link::Asker,
-    endpoint: Endpoint,
+    /// The session to the hub's, while it is open.
+    asker: Option<flottille_link::Asker>,
+    endpoint: Option<Endpoint>,
     links: HashMap<String, Link>,
     /// The runners a task links to, by name: the machine key it links to, and the task.
     linking: HashMap<String, (PublicKey, tokio::task::AbortHandle)>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
-impl Drop for Connection {
-    fn drop(&mut self) {
-        for task in self
-            .tasks
-            .iter()
-            .chain(self.linking.values().map(|(_, task)| task))
-        {
+impl Connection {
+    /// Ends the links to the runners and their tasks: those of a session to the hub that ended.
+    fn unlink(&mut self, why: &str) {
+        for (_, task) in self.linking.values() {
             task.abort();
         }
+        self.linking.clear();
         for link in self.links.values() {
-            link.close("the app left");
+            link.close(why);
         }
+        self.links.clear();
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.unlink("the app left");
     }
 }
 
@@ -248,6 +261,7 @@ impl Core {
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
             browser_idle: AtomicU64::new(crate::tunnel::BROWSER_IDLE.as_millis() as u64),
+            network: tokio::sync::Notify::new(),
         });
         Ok(Arc::new(Core {
             inner,
@@ -282,10 +296,17 @@ impl Core {
     }
 
     /// Opens the control session to the hub and links to each runner; `listener` takes every
-    /// batch until `disconnect`. A hub that refuses the phone, or cannot be reached, is said.
+    /// batch until `disconnect`. A hub that refuses the phone is said, and the error returned; one
+    /// that cannot be reached, or whose session ends, is said and dialled again, after a wait that
+    /// grows while it fails, and the links to the runners follow the new session.
     pub async fn connect(&self, listener: Arc<dyn Listener>) -> Result<(), MobileError> {
         let inner = self.inner.clone();
         self.inner.on(connect(inner, listener)).await
+    }
+
+    /// Android says the network changed: a hub the phone dials again is dialled at once.
+    pub fn network_changed(&self) {
+        self.inner.network.notify_one();
     }
 
     /// Ends the control session and every link: the app went to the background.
@@ -301,7 +322,7 @@ impl Core {
             .state()
             .connection
             .as_ref()
-            .map(|connection| connection.asker.clone())
+            .and_then(|connection| connection.asker.clone())
             .ok_or_else(|| MobileError::new("the phone is not connected to its hub"))?;
         self.inner
             .on(async move {
@@ -325,7 +346,7 @@ impl Core {
             let asker = state
                 .connection
                 .as_ref()
-                .map(|connection| connection.asker.clone())
+                .and_then(|connection| connection.asker.clone())
                 .ok_or_else(|| MobileError::new("the phone is not connected to its hub"))?;
             let (Some(device), Some(key)) = (&state.device, &state.key) else {
                 return Err(MobileError::new("this phone has joined no hub"));
@@ -775,7 +796,12 @@ impl Inner {
     fn link_runners(self: &Arc<Self>) {
         let mut state = self.state();
         let runners = Inner::runners(&state);
-        let Some(connection) = &mut state.connection else {
+        // Between two sessions to the hub, nothing to link through: the next one links them.
+        let Some(connection) = state
+            .connection
+            .as_mut()
+            .filter(|connection| connection.endpoint.is_some())
+        else {
             return;
         };
         for (name, machine) in runners {
@@ -1035,15 +1061,58 @@ impl Inner {
 async fn connect(inner: Arc<Inner>, listener: Arc<dyn Listener>) -> Result<(), MobileError> {
     let ended = inner.state().connection.take();
     drop(ended);
+    let first = dial(&inner).await;
+    if let Err(Failed::Refused(why)) = &first {
+        return Err(MobileError::new(why.clone()));
+    }
+    let (notes, received) = tokio::sync::mpsc::unbounded_channel();
+    let id = inner.connections.fetch_add(1, Ordering::Relaxed);
+    {
+        // Spawned under the lock: neither runs before the connection is the current one.
+        let mut state = inner.state();
+        let pump = tokio::spawn(pump(inner.clone(), id, received, listener));
+        let hub = tokio::spawn(keep_hub(inner.clone(), id, first));
+        state.connection = Some(Connection {
+            id,
+            notes,
+            asker: None,
+            endpoint: None,
+            links: HashMap::new(),
+            linking: HashMap::new(),
+            tasks: vec![pump.abort_handle(), hub.abort_handle()],
+        });
+    }
+    inner.note(Note::Changed);
+    Ok(())
+}
+
+/// Why no session to the hub could be made.
+enum Failed {
+    /// The hub refused the phone, or the phone cannot dial it: not dialled again.
+    Refused(String),
+    /// It could not be reached, or the session was lost on the way: dialled again.
+    Lost(String),
+}
+
+/// A session to the hub, the phone said present on it, and the endpoint its links go through.
+async fn dial(inner: &Arc<Inner>) -> Result<(Session, flottille_link::Asker, Endpoint), Failed> {
     let (device, machine) = {
         let state = inner.state();
         let device = state
             .device
             .clone()
-            .ok_or_else(|| MobileError::new("this phone has joined no hub yet"))?;
+            .ok_or_else(|| Failed::Refused("this phone has joined no hub yet".to_owned()))?;
         (device, state.endpoint.clone())
     };
-    let said = |error: flottille_link::ControlError| MobileError::new(error.to_string());
+    let said = |error: flottille_link::ControlError| {
+        use flottille_link::ControlError;
+        match error {
+            ControlError::Unreachable { .. } | ControlError::Lost { .. } => {
+                Failed::Lost(error.to_string())
+            }
+            error => Failed::Refused(error.to_string()),
+        }
+    };
     let mut session = device
         .connect(&machine, &crate::hello(), &Tls::System)
         .await
@@ -1065,7 +1134,7 @@ async fn connect(inner: Arc<Inner>, listener: Arc<dyn Listener>) -> Result<(), M
         })
         .await
         .map_err(said)?;
-    let endpoint = Endpoint::new(&machine).map_err(|error| MobileError::new(error.to_string()))?;
+    let endpoint = Endpoint::new(&machine).map_err(|error| Failed::Refused(error.to_string()))?;
     // Its links to the runners go through this session to the hub, as a daemon's do.
     if let Some(port) = session.relay() {
         endpoint.through(port);
@@ -1073,26 +1142,100 @@ async fn connect(inner: Arc<Inner>, listener: Arc<dyn Listener>) -> Result<(), M
     if let Some(name) = Some(inner.state().view.state().name).filter(|name| !name.is_empty()) {
         endpoint.name_as(&name);
     }
-    let (notes, received) = tokio::sync::mpsc::unbounded_channel();
-    let id = inner.connections.fetch_add(1, Ordering::Relaxed);
-    let pump = tokio::spawn(pump(inner.clone(), id, received, listener));
-    let control = tokio::spawn(control(inner.clone(), session));
-    {
-        let mut state = inner.state();
-        state.view.hub("");
-        state.connection = Some(Connection {
-            id,
-            notes,
-            asker,
-            endpoint,
-            links: HashMap::new(),
-            linking: HashMap::new(),
-            tasks: vec![pump.abort_handle(), control.abort_handle()],
-        });
+    Ok((session, asker, endpoint))
+}
+
+/// Keeps the session to the hub of the connection `id`, from its first dial: what the hub pushes,
+/// until the session ends; then dialled again after a wait that grows while it fails, or at once
+/// when the network changed, until the hub refuses the phone or the connection ends.
+async fn keep_hub(
+    inner: Arc<Inner>,
+    id: u64,
+    mut dialled: Result<(Session, flottille_link::Asker, Endpoint), Failed>,
+) {
+    let mut wait = FIRST_WAIT;
+    loop {
+        let why = match dialled {
+            Ok((session, asker, endpoint)) => {
+                wait = FIRST_WAIT;
+                if !inner.hub_up(id, asker, endpoint) {
+                    return;
+                }
+                control(&inner, session).await
+            }
+            Err(Failed::Refused(why)) => {
+                inner.hub_down(id, &why, false);
+                return;
+            }
+            Err(Failed::Lost(why)) => why,
+        };
+        if !inner.hub_down(id, &why, true) {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = inner.network.notified() => {}
+        }
+        wait = (wait * 2).min(LONGEST_WAIT);
+        dialled = dial(&inner).await;
     }
-    inner.note(Note::Changed);
-    inner.link_runners();
-    Ok(())
+}
+
+impl Inner {
+    /// A session to the hub is open for the connection `id`: its asker and its endpoint taken, the
+    /// links to the runners made through it as at a first connect. Whether `id` is current.
+    fn hub_up(self: &Arc<Self>, id: u64, asker: flottille_link::Asker, endpoint: Endpoint) -> bool {
+        {
+            let mut state = self.state();
+            let Some(connection) = state
+                .connection
+                .as_mut()
+                .filter(|connection| connection.id == id)
+            else {
+                return false;
+            };
+            connection.unlink("the session to the hub was made again");
+            connection.asker = Some(asker);
+            connection.endpoint = Some(endpoint);
+            state.view.hub("");
+        }
+        self.note(Note::Changed);
+        self.link_runners();
+        true
+    }
+
+    /// No session to the hub for the connection `id`, for `why`: its links to the runners end with
+    /// it, and the view says whether the hub is dialled `again`. Whether `id` is current.
+    fn hub_down(&self, id: u64, why: &str, again: bool) -> bool {
+        {
+            let mut state = self.state();
+            let runners = Inner::runners(&state);
+            let Some(connection) = state
+                .connection
+                .as_mut()
+                .filter(|connection| connection.id == id)
+            else {
+                return false;
+            };
+            connection.unlink("the session to the hub ended");
+            connection.asker = None;
+            connection.endpoint = None;
+            for (name, _) in &runners {
+                state.view.online(
+                    name,
+                    PeerState::Offline,
+                    false,
+                    "the session to the hub ended",
+                );
+            }
+            match again {
+                true => state.view.reconnecting(why),
+                false => state.view.hub(why),
+            }
+        }
+        self.note(Note::Changed);
+        true
+    }
 }
 
 impl Inner {
@@ -1170,8 +1313,8 @@ impl Inner {
     }
 }
 
-/// What the hub pushes, until the session ends.
-async fn control(inner: Arc<Inner>, mut session: Session) {
+/// What the hub pushes, until the session ends: why it did.
+async fn control(inner: &Arc<Inner>, mut session: Session) -> String {
     while let Some(pushed) = session.next().await {
         match pushed {
             Pushed::List(list) => inner.took_list(list),
@@ -1181,9 +1324,7 @@ async fn control(inner: Arc<Inner>, mut session: Session) {
             Pushed::Presence(_) | Pushed::Facts(_) | Pushed::Shared(_) => {}
         }
     }
-    let why = session.ended();
-    inner.state().view.hub(&why);
-    inner.note(Note::Changed);
+    session.ended()
 }
 
 /// Keeps a link to the runner `name`: dialled, listed once, its events watched; dialled again
@@ -1197,7 +1338,7 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
             state
                 .connection
                 .as_ref()
-                .map(|connection| connection.endpoint.clone())
+                .and_then(|connection| connection.endpoint.clone())
         };
         let Some(endpoint) = found else {
             return;

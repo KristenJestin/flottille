@@ -3522,3 +3522,206 @@ async fn the_mobile_view_carries_a_session_s_wait() {
     until(&phone, "the waits followed", |view| said(view) == followed).await;
     place.served.stop().await;
 }
+
+/// The network between the phone and its hub, which a test cuts and mends: each dial of the phone
+/// is counted; cut, it ends every connection it carries and takes no new one (the dial fails).
+struct Road {
+    address: SocketAddr,
+    up: Arc<std::sync::atomic::AtomicBool>,
+    /// When each dial came, in order.
+    dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
+    cuts: tokio::sync::broadcast::Sender<()>,
+}
+
+impl Road {
+    async fn to(hub: SocketAddr) -> Road {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let road = Road {
+            address: listener.local_addr().unwrap(),
+            up: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            dials: Arc::default(),
+            cuts: tokio::sync::broadcast::channel(4).0,
+        };
+        let (up, dials, cuts) = (road.up.clone(), road.dials.clone(), road.cuts.clone());
+        tokio::spawn(async move {
+            while let Ok((mut phone, _)) = listener.accept().await {
+                dials.lock().unwrap().push(tokio::time::Instant::now());
+                if !up.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let mut cut = cuts.subscribe();
+                tokio::spawn(async move {
+                    let Ok(mut hub) = tokio::net::TcpStream::connect(hub).await else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut phone, &mut hub) => {}
+                        _ = cut.recv() => {}
+                    }
+                });
+            }
+        });
+        road
+    }
+
+    fn cut(&self) {
+        self.up.store(false, Ordering::SeqCst);
+        let _ = self.cuts.send(());
+    }
+
+    fn mend(&self) {
+        self.up.store(true, Ordering::SeqCst);
+    }
+
+    fn dials(&self) -> Vec<tokio::time::Instant> {
+        self.dials.lock().unwrap().clone()
+    }
+
+    /// Until `count` dials came, within 20 s.
+    async fn dialled(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.dials().len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{count} dials within 20 s: {}", self.dials().len()));
+    }
+}
+
+/// A hub with its runner `server`, and a phone that joined it over a road it then connects
+/// through, linked to `server`.
+async fn linked_by_road() -> (Place, Road, Arc<Core>, Arc<Taken>) {
+    let place = Place::new().await;
+    let road = Road::to(place.served.address()).await;
+    let phone = place.phone();
+    place
+        .joined_by(&phone, place.pair_code_at(road.address))
+        .await;
+    let taken = Arc::new(Taken::default());
+    connected(&phone, taken.clone(), &place.runner).await;
+    (place, road, phone, taken)
+}
+
+/// Whether the view says the phone dials its hub again, and why.
+fn reconnecting(view: &ViewState) -> bool {
+    view.reconnecting && !view.hub.is_empty()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_session_ended_by_the_network_is_dialled_again_and_the_app_reconnects_without_leaving_the_foreground()
+ {
+    let (place, road, phone, taken) = linked_by_road().await;
+    say(&place.runner, "before");
+    taken
+        .until("the first event", |texts| texts == ["before"])
+        .await;
+    let watches = place.runner.watching.load(Ordering::SeqCst);
+
+    // The network goes: the session ends, and the view says the phone dials its hub again, why
+    // under it.
+    road.cut();
+    let view = until(&phone, "reconnecting said", reconnecting).await;
+    assert!(view.hub.contains("ended"), "{}", view.hub);
+    say(&place.runner, "meanwhile");
+
+    // It comes back: the phone dials again by itself, its runner linked as at a first connect,
+    // its events resumed where they stopped.
+    road.mend();
+    until(&phone, "the hub reached again", |view| {
+        view.hub.is_empty()
+            && !view.reconnecting
+            && view
+                .machines
+                .iter()
+                .any(|machine| machine.name == "server" && machine.online)
+    })
+    .await;
+    place.runner.watched_after(watches).await;
+    say(&place.runner, "after");
+    taken
+        .until("the events of the gap, then the new one", |texts| {
+            texts == ["before", "meanwhile", "after"]
+        })
+        .await;
+    phone
+        .request(
+            "server".to_owned(),
+            "project.list".to_owned(),
+            "{}".to_owned(),
+        )
+        .await
+        .unwrap();
+    phone.presence(true).await.unwrap();
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wait_grows_while_the_hub_cannot_be_reached_and_a_network_change_dials_at_once() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    let before = road.dials().len();
+    road.cut();
+    // Five dials that fail: 250 ms, 500 ms, 1 s, 2 s between them; the next in 4 s.
+    road.dialled(before + 5).await;
+    let dials = road.dials()[before..].to_vec();
+    let gaps: Vec<Duration> = dials.windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(
+        gaps.windows(2).all(|two| two[1] > two[0]),
+        "the wait grows: {gaps:?}"
+    );
+    assert!(gaps[3] >= Duration::from_millis(1500), "{gaps:?}");
+    let view = phone.view();
+    assert!(reconnecting(&view), "{view:#?}");
+
+    // Android says the network changed: the phone dials at once, not at the end of its wait.
+    road.mend();
+    let changed = tokio::time::Instant::now();
+    phone.network_changed();
+    until(&phone, "the hub reached again", |view| {
+        view.hub.is_empty() && !view.reconnecting
+    })
+    .await;
+    assert!(
+        changed.elapsed() < Duration::from_secs(3),
+        "reached {:?} after the change",
+        changed.elapsed()
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_refuses_the_phone_is_not_dialled_again() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    place
+        .served
+        .with_hub(|hub| hub.remove("phone").map(drop))
+        .unwrap();
+    // The hub ends the session of a device it removed, and refuses it when it dials again: said,
+    // and not dialled again.
+    let view = until(&phone, "the hub's refusal said", |view| {
+        view.hub.contains("not one of this hub's members") && !view.reconnecting
+    })
+    .await;
+    assert!(!view.hub.is_empty());
+    let dials = road.dials().len();
+    phone.network_changed();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(road.dials().len(), dials, "dialled again after a refusal");
+    assert!(!phone.view().reconnecting);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_in_the_background_dials_nothing() {
+    let (place, road, phone, _taken) = linked_by_road().await;
+    road.cut();
+    until(&phone, "reconnecting said", reconnecting).await;
+    // The app goes to the background: no dial, whatever the network does.
+    phone.disconnect();
+    let dials = road.dials().len();
+    road.mend();
+    phone.network_changed();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(road.dials().len(), dials, "dialled in the background");
+    place.served.stop().await;
+}
