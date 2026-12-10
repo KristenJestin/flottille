@@ -422,8 +422,13 @@ fn address_problem(
     let (said, entry) = (secret.said(), &secret.entry);
     let known = entries.iter().find(|known| &known.name == entry)?;
     let bind = format!("the user binds it to {host} (Bind, on this request)");
-    match known.url.as_deref().and_then(host_of) {
-        Some(entry_host) if entry_host == host => None,
+    let hosts: Vec<String> = known.urls.iter().filter_map(|url| host_of(url)).collect();
+    match hosts
+        .iter()
+        .find(|entry_host| **entry_host == host)
+        .or(hosts.first())
+    {
+        Some(entry_host) if *entry_host == host => None,
         Some(entry_host) => Some(format!(
             "{said}: the vault entry {entry} is for {entry_host}, and this connection would send \
              it to {host}: {bind}"
@@ -545,9 +550,15 @@ fn secrets(
         }));
     for (key, name, entry, secret) in lines {
         let known = entries.iter().find(|known| &known.name == entry);
-        let entry_host = known
-            .and_then(|known| known.url.as_deref())
-            .and_then(host_of);
+        // The URL of the entry's on the connection's host, if any; else its first.
+        let entry_url = known.and_then(|known| {
+            let on_host = known
+                .urls
+                .iter()
+                .find(|url| host.is_some() && host_of(url) == host);
+            on_host.or(known.urls.first()).cloned()
+        });
+        let entry_host = entry_url.as_deref().and_then(host_of);
         let differs = host.is_none() || entry_host != host;
         let takes = known.is_some_and(|known| {
             known.usable_for(&this).is_ok()
@@ -562,7 +573,7 @@ fn secrets(
             });
         let share = takes && known.is_some_and(|known| known.project.is_some());
         secrets.push(json!({"key": key, "name": name, "entry": entry,
-            "entry_host": entry_host, "entry_url": known.and_then(|known| known.url.clone()),
+            "entry_host": entry_host, "entry_url": entry_url,
             "host": host, "differs": differs, "missing": known.is_none(),
             "project": known.and_then(|known| known.project.clone()), "share": share,
             "to_bind": to_bind, "origin": origin}));
@@ -1697,11 +1708,11 @@ mod tests {
         let entry = flottille_core::vault::Entry {
             name: "notes-token".into(),
             description: None,
-            url: Some("https://notes.example.com".into()),
+            urls: vec!["https://notes.example.com".into()],
             username: None,
             project: None,
             updated_at: 0,
-            bound: None,
+            bound: Vec::new(),
             shared_from: None,
         };
         daemon.write(|store| store.put_vault_entry(&entry)).unwrap();

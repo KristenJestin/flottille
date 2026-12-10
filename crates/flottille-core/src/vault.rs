@@ -10,8 +10,9 @@ pub struct Entry {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    /// Where it is used, one or more: the first is the one a list shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// The only project whose agents see it; every project's when `None`.
@@ -19,11 +20,10 @@ pub struct Entry {
     pub project: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub updated_at: u64,
-    /// The one use that reads it (`worklog:<project>`, `connection:<name>`,
-    /// `file:<project>/<path>`); any feature that
-    /// names it when `None`.
-    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
-    pub bound: Option<String>,
+    /// The uses that read it (`worklog:<project>`, `connection:<name>`,
+    /// `file:<project>/<path>`), one or more; any feature that names it when empty.
+    #[serde(default, rename = "uses", skip_serializing_if = "Vec::is_empty")]
+    pub bound: Vec<String>,
     /// The machine of the user's it was shared from: a copy of that machine's entry, not kept in
     /// sync (`docs/remote.md`, "Vault entries"); `None` for this machine's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,30 +120,53 @@ pub fn use_stops(bound: &str) -> Option<String> {
     }
 }
 
+/// Uses as a sentence names them, each as [`use_said`] does (its text when it is no use Flottille
+/// knows), the last after `and`.
+pub fn uses_said(uses: &[String]) -> String {
+    let said: Vec<String> = uses
+        .iter()
+        .map(|bound| use_said(bound).unwrap_or_else(|| bound.clone()))
+        .collect();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 impl Entry {
     /// Whether the agents of `project` see it.
     pub fn seen_by(&self, project: &str) -> bool {
         self.project.as_deref().is_none_or(|own| own == project)
     }
 
-    /// Whether `bound`, the use asking for it, may read it: the use it is bound to, or any when
-    /// it is bound to none. The refusal names its use, never its secret.
+    /// Whether `bound`, the use asking for it, may read it: one of the uses it is bound to, or any
+    /// when it is bound to none. The refusal names all its uses, never its secret.
     pub fn usable_for(&self, bound: &str) -> Result<(), String> {
-        match &self.bound {
-            Some(own) if own != bound => Err(format!(
-                "the vault entry {} is bound to {} and serves no other use",
-                self.name,
-                use_said(own).unwrap_or_else(|| own.clone())
-            )),
-            _ => Ok(()),
+        if self.bound.is_empty() || self.bound.iter().any(|own| own == bound) {
+            return Ok(());
         }
+        Err(format!(
+            "the vault entry {} is bound to {} and serves no other use",
+            self.name,
+            uses_said(&self.bound)
+        ))
+    }
+
+    /// The use of a file it is bound to, if any: its secret is masked line by line.
+    pub fn file_use(&self) -> Option<&str> {
+        self.bound
+            .iter()
+            .map(String::as_str)
+            .find(|bound| bound.starts_with("file:"))
     }
 
     /// As every client and tool shows it: its metadata, each field present.
     pub fn to_json(&self) -> Value {
-        json!({"name": self.name, "description": self.description, "url": self.url,
-            "username": self.username, "project": self.project, "for": self.bound,
-            "shared_from": self.shared_from})
+        json!({"name": self.name, "description": self.description, "url": self.urls.first(),
+            "urls": self.urls,
+            "username": self.username, "project": self.project, "for": self.bound.first(),
+            "uses": self.bound, "shared_from": self.shared_from})
     }
 }
 
