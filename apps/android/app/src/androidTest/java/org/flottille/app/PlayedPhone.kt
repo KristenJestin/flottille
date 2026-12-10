@@ -176,6 +176,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override fun isLocal(url: String): Boolean =
         Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 
+    override fun networkChanged() = Unit
+
     override fun keepConnected(): AutoCloseable {
         holds += 1
         return AutoCloseable { holds -= 1 }

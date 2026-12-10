@@ -218,6 +218,30 @@ class AppScreensTest {
     }
 
     @Test
+    fun the_hub_dialled_again_says_reconnecting_with_the_last_reason_under_it() {
+        val lost = "the session to the hub at hub.example.net:443 ended: software caused connection abort (os error 103)"
+        val phone = FakePhone(joined())
+        start(phone)
+        rule.onNodeWithTag("tab:machines").performClick()
+
+        // The session ended and the core dials again: said so, the reason still readable under it.
+        phone.state.value = phone.state.value.copy(hub = lost, reconnecting = true)
+        rule.onNodeWithTag("hub").assertTextContains("Reconnecting to your hub…")
+        rule.onNodeWithTag("hub").assertTextContains(lost)
+
+        // Back: reachable, the reason gone.
+        phone.state.value = phone.state.value.copy(hub = "", reconnecting = false)
+        rule.onNodeWithTag("hub").assertTextContains("Reachable")
+        rule.onNode(hasTestTag("hub") and hasText("Reconnecting", substring = true)).assertDoesNotExist()
+
+        // A hub that refused the phone is said as it is, not as a reconnection.
+        val refused = "the hub at hub.example.net refused: this device is not one of this hub's members"
+        phone.state.value = phone.state.value.copy(hub = refused, reconnecting = false)
+        rule.onNodeWithTag("hub").assertTextContains(refused)
+        rule.onNode(hasTestTag("hub") and hasText("Reconnecting", substring = true)).assertDoesNotExist()
+    }
+
+    @Test
     fun the_sessions_are_listed_by_project_with_their_machine_as_a_mark() {
         val phone = FakePhone(
             joined(

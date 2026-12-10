@@ -59,6 +59,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         awaitClose { core.disconnect() }
     }.buffer(Channel.UNLIMITED)
 
+    /** Android says the network changed: a hub the core dials again is dialled at once. */
+    fun networkChanged() = core.networkChanged()
+
     /** Removes this device from the user's list: the hub sends the list back without it. */
     suspend fun leave() = core.leave()
 

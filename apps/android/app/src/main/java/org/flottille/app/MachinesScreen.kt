@@ -1,6 +1,11 @@
 package org.flottille.app
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -30,7 +38,7 @@ import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 
 /**
- * The hub, reachable or not, and each machine with its state: online, offline since when (and the
+ * The hub, reachable, reconnecting (why under it) or not, and each machine with its state: online, offline since when (and the
  * address that was tried), or needs an update, which is never said offline.
  */
 @Composable
@@ -39,7 +47,7 @@ fun MachinesScreen(view: PhoneView, zone: ZoneId) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.Lg, vertical = Space.Sm),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
-        Entrance(0) { HubCard(view.hub) }
+        Entrance(0) { HubCard(view.hub, view.reconnecting) }
         view.machines.forEachIndexed { index, machine ->
             Entrance(index + 1) { MachineCard(machine, zone) }
         }
@@ -66,13 +74,40 @@ private fun Card(tag: String, content: @Composable () -> Unit) {
     ) { content() }
 }
 
+/** The hub's state; while the core dials it again, "Reconnecting to your hub…" with the last reason under it. */
 @Composable
-private fun HubCard(hub: String) {
+private fun HubCard(hub: String, reconnecting: Boolean) {
     val palette = LocalPalette.current
-    val ink by animateColorAsState(if (hub.isEmpty()) palette.ok else palette.fail, Motion.spec(Motion.PANEL), label = "hub state")
+    val ink by animateColorAsState(
+        when {
+            hub.isEmpty() -> palette.ok
+            reconnecting -> palette.wait
+            else -> palette.fail
+        },
+        Motion.spec(Motion.PANEL),
+        label = "hub state",
+    )
     Card("hub") {
         Label("Your hub", style = Type.Heading, color = palette.mute)
-        Label(if (hub.isEmpty()) "Reachable" else hub, color = ink)
+        Label(
+            when {
+                hub.isEmpty() -> "Reachable"
+                reconnecting -> "Reconnecting to your hub…"
+                else -> hub
+            },
+            color = ink,
+        )
+        val why = hub.takeIf { reconnecting && it.isNotEmpty() }
+        AnimatedVisibility(
+            visible = why != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            // The last reason stays while it folds away.
+            var shown by remember { mutableStateOf(why.orEmpty()) }
+            if (why != null) shown = why
+            Label(shown, style = Type.Small, color = palette.mute)
+        }
     }
 }
 
