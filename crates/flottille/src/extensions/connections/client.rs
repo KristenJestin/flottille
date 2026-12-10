@@ -2614,7 +2614,8 @@ pub async fn refresh(daemon: &Arc<Daemon>, name: &str, session: &str) {
 
 /// What the daemon runs in the server before it takes a picture of the page (its own call, never
 /// the agent's): the page's load, then a quiet moment with nothing of the page changing, two
-/// seconds at most, so that a page that paints after its load is pictured painted (#1799).
+/// seconds at most, so that a page that paints after its load is pictured painted (#1799). Timers
+/// alone, never a frame: a shown window minimized or covered yields none (#1805).
 const SETTLED: &str = "async (page) => { \
     await page.waitForLoadState('load', { timeout: 2000 }).catch(() => {}); \
     await page.evaluate(() => new Promise((settled) => { \
@@ -2622,12 +2623,15 @@ const SETTLED: &str = "async (page) => { \
         const seen = new MutationObserver(() => { changed = performance.now(); }); \
         seen.observe(document, { subtree: true, childList: true, attributes: true, \
             characterData: true }); \
+        const done = () => { seen.disconnect(); settled(); }; \
         const look = () => { const now = performance.now(); \
-            if (now - changed >= 300 || now - began >= 2000) { seen.disconnect(); settled(); } \
+            if (now - changed >= 300 || now - began >= 2000) { done(); } \
             else { setTimeout(look, 50); } }; \
-        requestAnimationFrame(() => setTimeout(look, 50)); \
+        setTimeout(look, 50); setTimeout(done, 2000); \
     })).catch(() => {}); \
     return 'settled'; }";
+/// The longest the wait for the page to settle may hold the browser's turn.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 /// How long the daemon waits before it looks again at a page that was still blank.
 const BLANK_AGAIN: Duration = Duration::from_secs(1);
 
@@ -2744,9 +2748,17 @@ async fn refreshed(
     // at one the user closed would reopen it.
     let live = browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
     let before = output.as_deref().map(entries).unwrap_or_default();
-    // The picture once the page painted: its load done and a quiet moment after (#1799).
-    if live {
-        own_call(running, "browser_run_code_unsafe", json!({"code": SETTLED})).await;
+    // After an agent's action, the picture once the page painted: its load done and a quiet
+    // moment after (#1799). Never on the window's refresh, which comes every two seconds.
+    let after_action = by.is_some();
+    if live && after_action {
+        own_call_within(
+            running,
+            "browser_run_code_unsafe",
+            json!({"code": SETTLED}),
+            SETTLE_LIMIT,
+        )
+        .await;
     }
     let (tabs, mut shot) = match live {
         true => tokio::join!(
@@ -2755,11 +2767,12 @@ async fn refreshed(
         ),
         false => (None, None),
     };
-    // A page still blank is looked at once more, a moment later.
-    if shot
-        .as_ref()
-        .and_then(picture_of)
-        .is_some_and(|bytes| super::views::blank(&bytes))
+    // A page still blank is looked at once more, a moment later: after an agent's action alone.
+    if after_action
+        && shot
+            .as_ref()
+            .and_then(picture_of)
+            .is_some_and(|bytes| super::views::blank(&bytes))
     {
         tokio::time::sleep(BLANK_AGAIN).await;
         shot = own_call(running, "browser_take_screenshot", json!({})).await;

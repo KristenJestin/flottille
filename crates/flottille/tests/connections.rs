@@ -7374,6 +7374,49 @@ fn the_agent_s_action_answers_before_its_picture_is_taken() {
 }
 
 #[test]
+fn a_page_that_yields_no_frame_holds_the_browser_two_seconds_at_most() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // A shown window minimized, on another workspace or covered: no frame comes.
+    script["pages"]["https://shop.example.com/products"]["no_frames"] = json!(true);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    // The agent's next call waits for the look behind it: a few seconds, never ten.
+    let began = std::time::Instant::now();
+    click_buy(&mcp);
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        began.elapsed()
+    );
+    server_card(&user, &id);
+}
+
+#[test]
+fn the_window_s_refresh_takes_no_settle_wait_and_no_retake() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    // White for good: every picture is blank.
+    script["pages"]["https://shop.example.com/products"]["paints_after_ms"] = json!(600_000);
+    let (id, mcp) = browser_ready(&user, &script);
+    open_page(&mcp, None);
+    server_card(&user, &id);
+    let shots = |user: &User| {
+        logged(user, "browser", "call")
+            .iter()
+            .filter(|line| line["tool"] == "browser_take_screenshot")
+            .count()
+    };
+    let (settles, before) = (logged(&user, "browser", "settle").len(), shots(&user));
+    user.call("connection.refresh_browser", json!({"name": "browser"}))
+        .unwrap();
+    eventually("the window's look", || shots(&user) > before);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(shots(&user), before + 1, "a retake on the window's refresh");
+    assert_eq!(logged(&user, "browser", "settle").len(), settles);
+}
+
+#[test]
 fn a_session_with_an_open_browser_has_its_card() {
     let user = user();
     let (id, mcp) = browser_ready(&user, &playwright(PLAYWRIGHT_VERSION));

@@ -173,6 +173,9 @@ impl Playwright {
                 let landed = page["lands_on"].as_str().unwrap_or(&url).to_owned();
                 let title = page["title"].as_str().unwrap_or("Page").to_owned();
                 held["page"] = json!({"url": landed, "title": title});
+                if page["no_frames"] == true {
+                    held["page"]["no_frames"] = json!(true);
+                }
                 if let Some(late) = page["paints_after_ms"].as_u64() {
                     held["page"]["painted_at"] = json!(now_ms() + late);
                 }
@@ -212,6 +215,14 @@ impl Playwright {
                     // seconds at most.
                     let painted = held["page"]["painted_at"].as_u64().unwrap_or(0);
                     let wait = painted.saturating_sub(now_ms()).min(2000);
+                    // A page that yields no frame (minimized, covered): a wait on the next
+                    // frame never ends, and the call lasts until it is given up (#1805).
+                    let wait = match held["page"]["no_frames"] == true
+                        && code.contains("requestAnimationFrame")
+                    {
+                        true => 30_000,
+                        false => wait,
+                    };
                     std::thread::sleep(Duration::from_millis(wait));
                     write_log(&self.log, json!({"event": "settle", "at": now_ms()}));
                     Some(text("### Result\n\"settled\""))
