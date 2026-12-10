@@ -4613,7 +4613,7 @@ const LOCKED: [&str; 7] = [
 ];
 
 /// The fake Playwright MCP 0.0.86, at `version`, with its default tools and the locked ones.
-fn playwright(version: &str) -> Value {
+pub(crate) fn playwright(version: &str) -> Value {
     let tool = |name: &str, properties: Value| {
         json!({"name": name, "description": format!("{name} of the browser."),
             "inputSchema": {"type": "object", "properties": properties,
@@ -5561,64 +5561,6 @@ fn no_playwright_server_is_ever_a_generic_connection() {
             );
         }
     }
-}
-
-#[test]
-fn an_agent_browser_connection_says_what_to_switch_to() {
-    // A connection of the user's that still runs agent-browser: it is never started, nor a generic
-    // connection (whose actions would lose their locks), and it says what to install.
-    let user = user();
-    turn_on(&user);
-    std::os::unix::fs::symlink(fake_mcp(), user.path("bin/agent-browser")).unwrap();
-    let mut old = playwright(PLAYWRIGHT_VERSION);
-    old["server"] = json!({"name": "agent-browser", "version": "0.43.0"});
-    write_script(&user, "old", &old);
-    user.call(
-        "connection.add",
-        json!({"name": "old", "about": "The browser, before.",
-            "command": ["agent-browser", "--script", script_file(&user, "old"), "--log",
-                log_file(&user, "old"), "mcp"]}),
-    )
-    .unwrap();
-    let refused = user
-        .call("connection.review", json!({"name": "old"}))
-        .unwrap_err();
-    for says in [
-        "npm install --global @playwright/mcp;",
-        "npx playwright install chromium",
-        "playwright-mcp",
-    ] {
-        assert!(refused.1.contains(says), "{says}: {}", refused.1);
-    }
-    // Flottille never forces a version.
-    assert!(!refused.1.contains("@0.0.86"), "{}", refused.1);
-    // Refused before anything ran.
-    assert!(logged(&user, "old", "start").is_empty());
-    let listed = connection(&user, "old");
-    assert!(
-        listed
-            .to_string()
-            .contains("npm install --global @playwright/mcp;"),
-        "{listed}"
-    );
-    // One whose command does not name it, whose server says it is agent-browser: stopped as it
-    // answers, and said the same.
-    write_script(&user, "old2", &old);
-    user.call(
-        "connection.add",
-        json!({"name": "old2", "about": "The browser, before.",
-            "command": [fake_mcp(), "--script", script_file(&user, "old2"), "--log",
-                log_file(&user, "old2")]}),
-    )
-    .unwrap();
-    let refused = user
-        .call("connection.review", json!({"name": "old2"}))
-        .unwrap_err();
-    assert!(
-        refused.1.contains("npm install --global @playwright/mcp;"),
-        "{}",
-        refused.1
-    );
 }
 
 #[test]
@@ -7318,7 +7260,6 @@ fn the_old_files_of_agent_browser_are_removed_at_start() {
     std::fs::create_dir_all(&vault).unwrap();
     let state = user.path("state/flottille/connections/browser");
     for file in [
-        vault.join("agent-browser.json"),
         vault.join("vault.token"),
         vault.join("secrets-0123456789abcdef"),
         state.join("agent-browser.json"),
@@ -7327,8 +7268,9 @@ fn the_old_files_of_agent_browser_are_removed_at_start() {
     }
     user.run(&["daemon", "stop"]);
     user.status();
+    // agent-browser's configuration in the vault folder is its adapter's own again (#1792): a
+    // start writes it afresh.
     for file in [
-        vault.join("agent-browser.json"),
         vault.join("vault.token"),
         vault.join("secrets-0123456789abcdef"),
         state.join("agent-browser.json"),

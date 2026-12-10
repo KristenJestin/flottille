@@ -19,6 +19,8 @@ mod connection_secrets;
 mod connection_share;
 #[path = "../connections.rs"]
 mod connections;
+#[path = "../connections_agent_browser.rs"]
+mod connections_agent_browser;
 #[path = "../mcp.rs"]
 mod mcp;
 #[path = "../remote_asks.rs"]

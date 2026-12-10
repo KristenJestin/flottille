@@ -841,8 +841,8 @@ The gaps, where the platform does not allow more:
   rather than the top of the home left open. Without Landlock either (below its second ABI), a
   run that does not name the path reaches the profiles: only the gate keeps them out;
 - **the browser's one way in is a socket, hidden by its folder.** Playwright runs Chrome on a pipe
-  and opens no TCP port (#1718: agent-browser's two untokened ports needed a network namespace of
-  their own, which is gone); the socket Playwright binds for the browser drives it with no gate,
+  and opens no TCP port (#1718; agent-browser's two untokened ports need a network namespace of
+  their own, "The browser's network", below); the socket Playwright binds for the browser drives it with no gate,
   and is kept from the runs by the vault folder alone, as above. The browser runs on the user's
   own network, as the user's own browser does;
 - **a shown browser reads neither the user's fontconfig and GTK settings nor
@@ -1026,14 +1026,113 @@ hold for what is made there (above). And the missing `XAUTHORITY` does not keep 
 
 ## The browser's network
 
-Replaced by Playwright MCP (#1718). agent-browser's daemon and its Chrome ran in a network
-namespace of their own, through passt's `pasta`, since Chrome's DevTools and agent-browser's stream
-listened on the loopback with no token; it broke the `*.localhost` names of the user's own servers
-(Chrome tries `::1` first, and pasta's forward reset it). Playwright MCP runs Chrome on
-`--remote-debugging-pipe`, with no TCP port: the browser runs on the user's own network, and its
+**agent-browser's adapter only** (#1792). Playwright MCP runs Chrome on
+`--remote-debugging-pipe`, with no TCP port: its browser runs on the user's own network, and its
 one way in, the Unix socket Playwright binds for it, is in the connection's vault folder ("The
-runtime folder", above). The holder (`flottille browser-network`), its record and `flottille
-doctor`'s `sandbox.browser_network` are gone; nothing needs passt.
+runtime folder", above); nothing of it needs passt. agent-browser's daemon and its Chrome listen on
+the loopback with no token (Chrome's DevTools, agent-browser's stream), so a connection that runs
+agent-browser runs them in a network namespace of their own, through passt's `pasta`, as v0.4.8
+did; that namespace breaks the `*.localhost` names of the user's own servers (Chrome tries `::1`
+first, and pasta's forward resets it). What follows is agent-browser's alone.
+
+agent-browser's daemon and its Chrome, for a connection the agent-browser adapter applies to
+(`docs/extensions.md`, "agent-browser"), run in a **network namespace of their own**, so that
+their loopback is not the runs': Chrome's DevTools, which has no token and drives the browser
+(the pages open, a password filled before it is sent, every cookie), and agent-browser's own
+port listen there, where no run connects. passt's `pasta` gives the namespace its way out:
+
+- the browser reaches the internet as the user does, through pasta, unprivileged;
+- the host's loopback ports are forwarded into the namespace (`-T auto -U auto`): a developer's
+  server on `localhost:<port>`, or one a run started, opens in the browser, and so does the
+  host's resolver on its loopback address;
+- nothing is forwarded in (`-t none -u none`): no port of the namespace is on the host's
+  loopback, DevTools' included.
+
+The namespace is held by a process of its own, `flottille browser-network`, started by the daemon
+in a user and a network namespace it makes (the user mapped to themself), and pasta set up on it
+by its pid. It outlives a server, as the browser does: the connection's vault folder records it
+(`network`, the holder's pid and its namespaces), and the next server, a login and `close` find it
+there and start each command of agent-browser's in it, before the rest of its sandbox (its private
+mount namespace is made inside). The vault folder's socket keeps working by its path: a socket by
+its path is no network's. It ends when the browser is closed (`close`, the daemon's stop, the
+connection's removal); pasta ends with it. A browser that answers on the socket folder from
+outside the namespace (started by a server that ran without one) is closed before a login or a
+server uses the namespace, and a login checks, once its page is loaded, that every browser that
+answers runs in it. Which process answers is asked of the kernel, by connecting to each socket of
+the socket folder and of the folders in it, never through a link (`SO_PEERCRED`; a namespace puts
+a session's socket in a subfolder, and `--namespace` is refused to the login all the same). The
+connection does not wait for a daemon to accept, and a socket it cannot connect to, whatever the
+error, counts as outside: one that stops accepting, one whose path is too long for a socket address,
+one whose mode refuses the connection, and one whose process is gone; so does what cannot be
+looked at (a folder or an entry that cannot be read, a link named as a socket, which agent-browser
+follows). One exception: a socket nobody listens on (the connection is refused) is a browser that
+crashed and left its file, in socket folders that are kept: it is removed before the count, and
+holds nothing. The pids are never read from
+agent-browser's `<session>.pid` files. The record is the holder's only while the process at its pid
+has the start time it records: a process that took the pid since is not the holder.
+
+**Chrome's profile is in the vault folder.** agent-browser makes the browser's profile (its
+cookies, Local Storage, History, and Chrome's `Default/Preferences`, which names a proxy) in the
+temporary folder, `/tmp/agent-browser-chrome-…`, and Chrome keeps its passwords there in the clear
+(`--password-store=basic`): in `/tmp`, which runs reach, a run would read them or plant a
+`Preferences` before Chrome reads it. Every command of agent-browser's (the server, `open`, `auth
+login`, `close`) is given `TMPDIR`, the folder `tmp` of the connection's vault folder (`0700`,
+denied to every run), so the profile and Chrome's own temporary files are there.
+
+Chrome also writes outside its profile, whatever profile it is given: its crash database
+(`Crash Reports`, whose dumps hold the page's memory, a password typed included) under its default
+configuration folder (`$XDG_CONFIG_HOME/google-chrome`, or the folder of the Chrome agent-browser
+runs, else `~/.config/…`), its certificate database (`$XDG_DATA_HOME/pki/nssdb`) and
+`mimeapps.list` under `$XDG_DATA_HOME`, and fontconfig's cache under `$XDG_CACHE_HOME`: a real
+login wrote all four there before this. The same commands
+are given `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME`, the folders `config`, `cache`
+and `data` of the vault folder, and never `CHROME_CONFIG_HOME` nor `BREAKPAD_DUMP_LOCATION`,
+which would move the configuration folder or the dumps elsewhere. These are set after the
+connection's own `env` on every start, and a login is refused while the `env` names one of them
+(the socket's, `TMPDIR` and the `XDG_*` folders included), so an edit of the connection's `env` an
+agent proposes cannot move them back within a run's reach. `HOME` stays the user's:
+agent-browser finds the Chrome it downloaded under `~/.agent-browser` ("The gaps" says what a run
+can do there).
+
+The vault folder is in the runtime folder, in memory on most systems: Chrome's HTTP disk cache is
+capped at 32 MiB (`--disk-cache-size`, in the `args` of the configuration Flottille writes). The
+cap is the HTTP cache's alone: what pages keep themselves (IndexedDB, Cache Storage, Local
+Storage) is not capped, so a site that stores much takes memory until the browser is closed. A
+folder on disk denied to runs would have needed a rule of its own in every run's sandbox; the
+vault folder already is one. A Chrome that crashed leaves its profile behind, which agent-browser
+never removes: closing the connection's browser (`close`, the daemon's stop, the connection's
+removal) empties the folder `tmp` when no browser answers on the socket folder any more (a close
+that did not end it, or the other sessions' browsers, keep their profiles), and so does the
+daemon's start where no browser was left running. A `tmp` that is a link is never emptied.
+
+**Nothing reads the browser's memory.** A run with the user's identity may attach to Chrome
+(`ptrace`) and read the page and the password filled, or open `/proc/<pid>/root` of a process of
+the user's outside its namespace, which leads to the vault folder, the browser's socket and its
+profile. Landlock from its second ABI (Linux 5.19) keeps a confined process from both: it attaches
+to none outside its domain and cannot open their `/proc/<pid>/root`. Yama's `ptrace_scope` keeps
+the attach alone, not `/proc/<pid>/root`, which needs only the right to read: it is no substitute.
+Where Landlock is missing or below its second ABI, the browser's isolation is unavailable and the
+login refuses, saying so and what lets it sign in.
+
+**Full mode.** The namespace keeps the browser from the runs Flottille confines, Ask's and
+Auto's. A run that reaches the vault folder or the user's other processes as the user does, as a
+run in Full mode may, can enter the namespace (`setns` into its holder) and reach DevTools: the
+browser's isolation is no defence against it.
+
+**After Flottille's program is updated in place**, the daemon that still runs cannot start the
+namespace's holder, which is its own program by its path, and the login refuses until the daemon
+is restarted.
+
+Without pasta on the `PATH`, where the kernel refuses user namespaces, or where Landlock is below
+its second ABI, **its server does not start** (#1792, as Playwright's where a run would reach its
+socket): its browser's DevTools and stream would be on the runs' loopback, and its daemon's socket
+named in `/proc/net/unix`. The connection says why and its remedy (install passt, allow the user
+namespaces, or update the kernel). Playwright MCP connections run on.
+`flottille doctor` says whether the browser's isolation is available (`sandbox.browser_network`),
+with the gap and its remedy, once, as a warning. passt is packaged by the main distributions, as
+`passt` (Arch, Debian, Fedora, Ubuntu); Ubuntu from 23.10 restricts unprivileged user namespaces
+through AppArmor, which refuses Flottille's own namespaces, the browser's included, until the user
+lifts the restriction or allows Flottille.
 
 **Chrome's files are in the vault folder.** Chrome writes outside its profile: its crash database
 (page memory, a password typed), its caches, its singleton socket. The server's `TMPDIR`,
