@@ -1,13 +1,13 @@
 //! The fenced blocks of a reply that the window draws instead of showing their text: a
-//! ` ```mermaid ` fence is a diagram (#1731). Each is drawn in the kit's `DrawnBlock`, its source
-//! one click away. A kind of block is one arm of [`Kind`]: a chart (#1732) is another beside it,
-//! with its own faces and its own drawing.
+//! ` ```mermaid ` fence is a diagram (#1731), a ` ```chart ` fence a chart (#1732). Each is drawn
+//! in the kit's `DrawnBlock`: a diagram with its source one click away, a chart with its table. A
+//! kind of block is one arm of [`Kind`], with its own faces and its own drawing.
 //!
 //! The block is text in the message: every machine that shows the session draws it from that
 //! text, and nothing else crosses between machines.
 //!
 //! The Markdown view parses a small piece on the main thread, so the parser only notes the block
-//! (its kind, its source, whether its fence ended). The drawing is made where the block is
+//! (its kind, its source, whether its fence ended). A diagram is drawn where the block is
 //! drawn, on a background task, and kept by source and colours in [`Diagrams`]: a piece parsed
 //! again, a reply that ends or a frame drawn again reads it, and only a new source or a theme
 //! that changes draws again. The parser reads nothing that changes, so a theme or the end of a
@@ -17,7 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui_design_system::theme::target_palette;
-use gpui_design_system::{DrawnBlock, Toast, toast};
+use gpui_design_system::{Chart, ChartTable, DrawnBlock, Toast, toast};
 use gpui_kit::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
 };
@@ -26,6 +26,7 @@ use gpui_kit::{
     ObjectFit, Styled, StyledImage as _, WeakEntity, Window, img, px,
 };
 
+use crate::chart::{self, Type};
 use crate::diagram::{self, Colours};
 use crate::session::{COPIED, SessionPage};
 
@@ -42,12 +43,15 @@ const KEPT: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Diagram,
+    Chart,
 }
 
 impl Kind {
     fn of(lang: &str) -> Option<Self> {
-        lang.eq_ignore_ascii_case("mermaid")
-            .then_some(Self::Diagram)
+        if lang.eq_ignore_ascii_case("mermaid") {
+            return Some(Self::Diagram);
+        }
+        lang.eq_ignore_ascii_case("chart").then_some(Self::Chart)
     }
 }
 
@@ -55,7 +59,9 @@ impl Kind {
 /// so that the others are never parsed again for it.
 pub fn may_draw(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("```mermaid") || lower.contains("~~~mermaid")
+    ["```mermaid", "~~~mermaid", "```chart", "~~~chart"]
+        .iter()
+        .any(|fence| lower.contains(fence))
 }
 
 /// A block, as the parser noted it.
@@ -144,11 +150,13 @@ impl MarkdownPlugin for DrawnBlocks {
         };
         // A fence still open in a reply still arriving waits; a fence a finished reply never
         // closed ends with the reply, and is drawn as it is.
-        let looked = match self.arriving && !noted.ended {
+        let waits = self.arriving && !noted.ended;
+        if noted.kind == Kind::Chart {
+            return chart_block(at, &noted.source, waits).into_any_element();
+        }
+        let looked = match waits {
             true => Looked::Pending,
-            false => match noted.kind {
-                Kind::Diagram => look_up(&noted.source, Some(window.current_view()), cx),
-            },
+            false => look_up(&noted.source, Some(window.current_view()), cx),
         };
         let source = noted.source.clone();
         let id = format!("diagram-{at}");
@@ -186,6 +194,45 @@ impl MarkdownPlugin for DrawnBlocks {
             }
         }
         .into_any_element()
+    }
+}
+
+/// The card of a chart fence: read where it is drawn, since reading it is cheap, and drawn by the
+/// kit.
+fn chart_block(at: usize, source: &str, waits: bool) -> DrawnBlock {
+    let id = format!("chart-{at}");
+    let read = (!waits).then(|| chart::read(source));
+    let (title, meta) = match &read {
+        Some(Ok(chart)) => (
+            chart.title.clone().unwrap_or_else(|| "Chart".to_owned()),
+            format!("chart · {}", chart.kind.name()),
+        ),
+        _ => ("Chart".to_owned(), "chart".to_owned()),
+    };
+    // Drawn, the table is what is copied; otherwise the source shown.
+    let copied = match &read {
+        Some(Ok(chart)) => chart.data.text(),
+        _ => source.to_owned(),
+    };
+    let block = DrawnBlock::new(id.clone(), title, source.to_owned())
+        .meta(meta)
+        .faces(("chart", "Chart"), ("table", "Table"))
+        .on_copy(move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            toast(Toast::success(COPIED), cx);
+        });
+    match read {
+        None => block.arriving(ARRIVING),
+        Some(Err(why)) => block.failed(format!("This chart could not be drawn: {why}.")),
+        Some(Ok(chart)) => {
+            let drawing = match chart.kind {
+                Type::Bar => Chart::bar(id.clone(), chart.data.clone()),
+                Type::Line => Chart::line(id.clone(), chart.data.clone()),
+            };
+            block
+                .copies("Copy the table")
+                .drawn(drawing, ChartTable::new(id, chart.data))
+        }
     }
 }
 
@@ -343,5 +390,14 @@ mod tests {
         assert_eq!(Kind::of("mermaidx"), None);
         assert!(may_draw("Here:\n\n```Mermaid\nA\n```"));
         assert!(!may_draw("```rust\nfn main() {}\n```"));
+    }
+
+    #[test]
+    fn chart_is_known_whatever_its_case() {
+        assert_eq!(Kind::of("chart"), Some(Kind::Chart));
+        assert_eq!(Kind::of("Chart"), Some(Kind::Chart));
+        assert_eq!(Kind::of("charts"), None);
+        assert!(may_draw("Here:\n\n```CHART\n{}\n```"));
+        assert!(may_draw("~~~chart\n{}\n~~~"));
     }
 }

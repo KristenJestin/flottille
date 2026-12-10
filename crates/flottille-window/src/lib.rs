@@ -10,6 +10,7 @@ pub mod arrange;
 pub mod ask_dock;
 pub mod attachments;
 pub mod browsers;
+pub mod chart;
 pub mod check;
 pub mod claude;
 pub mod commands;

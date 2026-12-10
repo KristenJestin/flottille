@@ -6,10 +6,12 @@
 //! review it again.
 
 mod adapters;
+mod agent_browser;
 mod bounded;
 mod client;
 pub mod command;
 mod live;
+pub mod network;
 mod oauth;
 pub mod requests;
 mod schema;
@@ -37,6 +39,7 @@ use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 
 pub use adapters::{in_clear, out_of_reach as browser_out_of_reach, site};
+pub use agent_browser::provide;
 pub use client::{Live, stop_all};
 
 /// The browsers a daemon that died left, closed before any server or login of theirs starts:
@@ -1962,6 +1965,7 @@ fn decide<'a>(
             .refuses_url(&action.name, &arguments)
             .or_else(|| adapter.refuses_files(&action.name, &arguments))
             .or_else(|| adapter.refuses_secret_name(&action.name, &arguments))
+            .or_else(|| adapter.refuses_idle(&action.name, &arguments))
     }) {
         return Err(why);
     }
@@ -2069,8 +2073,15 @@ fn tool_call(
             return help(&declaration, &row, called.of.as_deref(), &entries);
         }
         let arguments = called.arguments.unwrap_or_default();
-        if adapter.is_some_and(|adapter| adapter.own(&called.action).is_some()) {
-            return adapters::perform(&daemon, &grant, &declaration, arguments).await;
+        if let Some(adapter) = adapter.filter(|adapter| adapter.own(&called.action).is_some()) {
+            return match adapter.kind {
+                adapters::Kind::Playwright => {
+                    adapters::perform(&daemon, &grant, &declaration, arguments).await
+                }
+                adapters::Kind::AgentBrowser => {
+                    agent_browser::perform(&daemon, &grant, &declaration, arguments).await
+                }
+            };
         }
         client::call(&daemon, &grant, &name, &called.action, arguments, &pinned).await
     })
@@ -2503,9 +2514,20 @@ pub async fn receive(
         let entry = flottille_core::vault::Entry {
             name: name.clone(),
             project: copy.entry["project"].as_str().map(str::to_owned),
-            bound: copy.entry["for"].as_str().map(str::to_owned),
+            // All its uses, or the one an older machine says in `for`.
+            bound: match copy.entry["uses"].as_array() {
+                Some(uses) => uses
+                    .iter()
+                    .filter_map(|bound| bound.as_str().map(str::to_owned))
+                    .collect(),
+                None => copy.entry["for"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+            },
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             updated_at: 0,
             shared_from: None,
@@ -3129,7 +3151,9 @@ async fn review(daemon: &Arc<Daemon>, params: Value) -> std::result::Result<Valu
     )?;
     changed_event(daemon, &name, None);
     let row = row(daemon, &name);
-    let config = adapters::config_of(daemon, &name);
+    let config = adapters::applying(&listing)
+        .map(|adapter| adapters::config_of(daemon, &name, adapter))
+        .unwrap_or_default();
     let in_clear = adapters::in_clear_entries(daemon, &declaration);
     Ok(diff(&declaration, &row, &listing, &config, &in_clear))
 }
@@ -3198,17 +3222,20 @@ fn diff(
         "actions": actions,
         "refused": now.refused,
         "limits": limits,
-        "adapter": adapter_said(declaration, row.pin.as_ref(), now, config, in_clear),
+        "adapter": adapter_said(declaration, row.pin.as_ref(), now, &proposed, config, in_clear),
     })
 }
 
 /// What the review says of the adapter of the server it shows: that it applies and what it
 /// changes, with what Accept would pin, a version newer than it was tested on and the actions it
-/// does not know or that take new arguments since `pin`; that it was retired; or nothing, for a server no adapter knows. `in_clear` says why login is refused with an entry bound to plain http.
+/// does not know or that take new arguments since `pin`; or nothing, for a server no adapter
+/// knows. `in_clear` says why login is refused with an entry bound to plain http; `proposed`, the
+/// settings Accept would pin, which of agent-browser's page scripts would be on beside login.
 fn adapter_said(
     declaration: &Declaration,
     pin: Option<&Listing>,
     now: &Listing,
+    proposed: &BTreeMap<String, String>,
     config: &std::path::Path,
     in_clear: &[String],
 ) -> Value {
@@ -3218,7 +3245,31 @@ fn adapter_said(
                 "Flottille's adapter for {} {} applies.",
                 adapter.server, adapter.range
             );
-            if let Some(why) = adapter.sends_elsewhere(&declaration.env) {
+            // login comes beside an action the user turned on before it, with no new review.
+            let scripts_on = adapter.scripts_on(
+                proposed
+                    .iter()
+                    .filter(|(_, setting)| *setting != "off")
+                    .map(|(action, _)| action.as_str()),
+            );
+            if !scripts_on.is_empty() {
+                let verb = if scripts_on.len() == 1 { "is" } else { "are" };
+                said.push_str(&format!(
+                    " {} {verb} on: a page script can read what login types.",
+                    scripts_on.join(", ")
+                ));
+            }
+            let refused = match (adapter.kind, &declaration.reach) {
+                (adapters::Kind::AgentBrowser, Reach::Command(words)) => adapter
+                    .own_config(words)
+                    .or_else(|| adapter.command_sends_elsewhere(words, &declaration.env))
+                    .or_else(|| adapter.unsafe_start(words, &declaration.env))
+                    .or_else(|| adapter.moves_folders(words, &declaration.env))
+                    .or_else(|| adapter.launched(words, &declaration.env)),
+                (adapters::Kind::AgentBrowser, _) => None,
+                (adapters::Kind::Playwright, _) => adapter.sends_elsewhere(&declaration.env),
+            };
+            if let Some(why) = refused {
                 said.push_str(&format!(" {why}."));
             }
             for why in in_clear {
@@ -3246,11 +3297,6 @@ fn adapter_said(
                 "actions": adapter.actions.iter().map(|own| own.name).collect::<Vec<_>>(),
                 "changed": adapter.changed(config), "said": said})
         }
-        adapters::Found::Retired(retired) => json!({"name": retired.server, "applies": false,
-        "retired": true, "said": format!(
-            "Flottille no longer drives {}: {}. Until then this connection does not start.",
-            retired.server, retired.instead
-        )}),
         adapters::Found::None => Value::Null,
     }
 }

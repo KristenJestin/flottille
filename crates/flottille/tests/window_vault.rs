@@ -644,3 +644,221 @@ fn a_new_entry_still_needs_its_secret_after_a_save_attempt_only(cx: &mut TestApp
     );
     assert_eq!(listed(&user).as_array().unwrap().len(), 1);
 }
+
+/// The project `name`, a throwaway repository.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// The height of `id` some way into its motion, then at rest.
+fn partway_then_whole(id: &str, cx: &mut VisualTestContext) -> (f32, f32) {
+    let height = |cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        cx.update(|window, _| f32::from(window.find(id).bounds().size.height))
+    };
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = height(cx);
+    settle(cx);
+    (partway, height(cx))
+}
+
+#[gpui_kit::test]
+fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
+    let user = User::new();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET, "for": "connection:jira_api"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    assert_eq!(
+        label_of("vault-tracker-line", cx).as_deref(),
+        Some("For the connection jira_api alone"),
+    );
+
+    // Its form lists its use, and adds one: the row unfolds, and one line says what it widens.
+    click("vault-tracker", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-use-connection:jira_api", cx).as_deref(),
+        Some("For: the connection jira_api")
+    );
+    assert!(!shown("vault-widens", cx), "nothing added yet");
+    click("vault-use-add", cx);
+    settle(cx);
+    click("vault-use-add-worklog:app", cx);
+    let (partway, whole) = partway_then_whole("vault-use-item-worklog:app", cx);
+    assert!(partway < whole, "the use unfolds: {partway} then {whole}");
+    assert_eq!(
+        label_of("vault-widens", cx).as_deref(),
+        Some(flottille_window::vault::WIDENS)
+    );
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        toasts(&shell, cx).contains(&"Entry tracker saved".to_owned())
+    });
+    let entry = listed(&user)[0].clone();
+    assert_eq!(
+        entry["uses"],
+        json!(["connection:jira_api", "worklog:app"]),
+        "{entry}"
+    );
+    assert_eq!(
+        entry["project"], "app",
+        "the worklog's keeps it its project's"
+    );
+    until(&shell, cx, "the row says both uses", |cx| {
+        label_of("vault-tracker-line", cx).as_deref()
+            == Some("For the connection jira_api and the worklog of the project app alone")
+    });
+    settle(cx);
+
+    // One removed: its row folds away, and the entry keeps the other.
+    click("vault-tracker", cx);
+    settle(cx);
+    click("vault-use-remove-connection:jira_api", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown("vault-use-item-connection:jira_api", cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown("vault-use-item-connection:jira_api", cx));
+    assert!(section.read_with(cx, |s, _| s.is_open()));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the use is removed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["uses"], json!(["worklog:app"]));
+}
+
+#[gpui_kit::test]
+fn the_user_unbinds_an_entry_from_its_dialog_without_typing_its_secret_again(
+    cx: &mut TestAppContext,
+) {
+    let user = User::new();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "tracker", "secret": SECRET,
+            "for": ["worklog:app", "connection:jira_api"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-tracker", cx);
+    settle(cx);
+    assert_eq!(
+        label_of("vault-binding-remove", cx).as_deref(),
+        Some("Remove all uses")
+    );
+    click("vault-binding-remove", cx);
+    settle(cx);
+    assert!(!shown("vault-use-item-worklog:app", cx));
+    assert!(!shown("vault-binding-remove", cx), "nothing left to remove");
+    // The secret's field is left empty: the one the keyring holds is kept.
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is unbound", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    let entry = listed(&user)[0].clone();
+    assert_eq!(entry["uses"], json!([]), "{entry}");
+    assert_eq!(entry["project"], "app", "the project chosen stays");
+}
+
+#[gpui_kit::test]
+fn the_dialog_adds_and_removes_a_url_each_checked(cx: &mut TestAppContext) {
+    const DEV: &str = "https://sso.example.com/realms/acme-dev/";
+    const STAGING: &str = "https://sso.example.com/realms/acme-staging/";
+    let user = User::new();
+    // A login's entry: a URL of plain http to another machine is refused, as for one URL.
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": DEV, "for": "connection:browser"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let section = open_vault(&shell, cx);
+    click("vault-sso", cx);
+    settle(cx);
+    assert!(!shown("vault-url-widens", cx), "nothing added yet");
+
+    // Added: its row unfolds, and one line says where else the secret may go.
+    click("vault-url-add", cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let partway = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    settle(cx);
+    let whole = cx.update(|window, _| window.find("vault-url-item-0").bounds().size.height);
+    assert!(
+        partway < whole,
+        "the URL unfolds: {partway:?} then {whole:?}"
+    );
+    let field = section.read_with(cx, |s, _| s.more_url_fields()[0].clone());
+    let plain = "http://sso.example.com/realms/acme-staging/";
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(plain, window, cx)));
+    settle(cx);
+    assert_eq!(
+        label_of("vault-url-widens", cx).as_deref(),
+        Some(flottille_window::vault::URL_WIDENS)
+    );
+    // Each checked: the refusal names it, and the form keeps it as typed.
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the save is refused", |cx| {
+        section.read_with(cx, |s, _| s.form_error().is_some())
+    });
+    let said = section.read_with(cx, |s, _| s.form_error().unwrap().to_owned());
+    assert!(said.contains("in clear"), "{said}");
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]), "nothing saved");
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(STAGING, window, cx)));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the entry is saved", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV, STAGING]));
+    // Its row shows the first, and how many more.
+    until(&shell, cx, "the row says one more", |cx| {
+        label_of("vault-sso-line", cx).is_some_and(|line| line.ends_with(&format!("{DEV} +1")))
+    });
+    settle(cx);
+
+    // Removed: its row folds away, and the entry keeps the first.
+    click("vault-sso", cx);
+    settle(cx);
+    let key = section.read_with(cx, |s, _| s.more_url_fields().len());
+    assert_eq!(key, 1);
+    let item = cx.update(|window, _| {
+        window
+            .try_find("vault-url-remove-1")
+            .map(|_| "1")
+            .unwrap_or("0")
+    });
+    click(&format!("vault-url-remove-{item}"), cx);
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(
+        shown(&format!("vault-url-item-{item}"), cx),
+        "still folding away"
+    );
+    settle(cx);
+    assert!(!shown(&format!("vault-url-item-{item}"), cx));
+    click("save-vault-entry", cx);
+    until(&shell, cx, "the URL is removed", |cx| {
+        !section.read_with(cx, |s, _| s.is_open())
+    });
+    assert_eq!(listed(&user)[0]["urls"], json!([DEV]));
+}

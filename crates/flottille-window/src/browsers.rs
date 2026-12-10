@@ -37,7 +37,7 @@ use gpui_design_system::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, ScrollDelta, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    Render, ScrollDelta, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, Task,
     TestSupportExt as _, WeakEntity, Window, canvas, div, px,
 };
 use serde_json::Value;
@@ -47,6 +47,8 @@ use crate::live_view::{
 };
 use crate::session::{SessionPage, clock};
 
+/// How often a shown browser whose view is open, and no live one, is looked at again.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 /// The thumbnail's size in the rail: 16:9, as a page usually is.
 const THUMB_HEIGHT: f32 = 132.;
 /// The height of the live view's box: the page is given its size.
@@ -74,6 +76,9 @@ pub struct BrowserCard {
     pub why: Option<String>,
     /// What the last switch between shown and headless did not carry across.
     pub lost: Option<String>,
+    /// Its larger view is live (Playwright MCP's browser); else it shows its pictures, read only
+    /// (agent-browser's).
+    pub live: bool,
     /// The launch of another machine of the page's tree it is read from (its watch's key),
     /// `None` for the page's own machine: what is asked of it goes there.
     pub via: Option<String>,
@@ -97,6 +102,7 @@ impl BrowserCard {
             changed_at: value["changed_at"].as_u64(),
             why: value["why"].as_str().map(str::to_owned),
             lost: value["lost"].as_str().map(str::to_owned),
+            live: value["live"] == true,
             via: None,
         }
     }
@@ -138,9 +144,21 @@ impl BrowserCard {
 
     /// The view's footer: that it is live, and what acts in the page.
     pub fn footer(&self) -> String {
-        "Live. Your clicks, scrolls, keys and pastes act in the page, as the agent's actions do; \
-         a list's options are chosen with the arrow keys."
-            .to_owned()
+        if self.live {
+            return "Live. Your clicks, scrolls, keys and pastes act in the page, as the agent's \
+                    actions do; a list's options are chosen with the arrow keys."
+                .to_owned();
+        }
+        let how = match self.shown == Some(true) {
+            true => {
+                "Refreshed after each action of the agent, and every 2 s while this view is open"
+            }
+            false => "Refreshed after each action of the agent",
+        };
+        match self.changed_line() {
+            Some(last) => format!("Read only. {how} · last {last}"),
+            None => format!("Read only. {how}"),
+        }
     }
 
     /// What Show/Hide says; none for a session of its own, which the server cannot switch.
@@ -280,6 +298,8 @@ pub struct BrowserList {
     viewing: Option<String>,
     /// Its live view.
     watching: Option<Watching>,
+    /// Looks at a shown browser again while its view is open, when it is no live one.
+    refresher: Option<Task<()>>,
     error: Option<SharedString>,
 }
 
@@ -297,6 +317,7 @@ impl BrowserList {
             open: true,
             viewing: None,
             watching: None,
+            refresher: None,
             error: None,
         }
     }
@@ -315,6 +336,11 @@ impl BrowserList {
     }
 
     /// Whether the view's live picture streams now.
+    /// Whether the daemon is asked to look at the viewed browser again every [`REFRESH_EVERY`].
+    pub fn refreshing_now(&self) -> bool {
+        self.refresher.is_some()
+    }
+
     pub fn live_now(&self) -> bool {
         self.watching.is_some()
     }
@@ -381,6 +407,7 @@ impl BrowserList {
             self.close_view(cx);
         }
         self.cards = cards;
+        self.refreshing(cx);
         cx.notify();
     }
 
@@ -405,18 +432,51 @@ impl BrowserList {
     pub fn view(&mut self, key: &str, cx: &mut Context<Self>) {
         self.viewing = Some(key.to_owned());
         self.watch(cx);
+        self.refreshing(cx);
         cx.notify();
     }
 
     pub fn close_view(&mut self, cx: &mut Context<Self>) {
         self.viewing = None;
         self.watching = None;
+        self.refresher = None;
         cx.notify();
+    }
+
+    /// While the view of a shown browser that is no live one is open, the daemon looks at it
+    /// again every [`REFRESH_EVERY`]; otherwise nothing is asked.
+    fn refreshing(&mut self, cx: &mut Context<Self>) {
+        if self
+            .viewing()
+            .is_none_or(|card| card.live || card.shown != Some(true))
+        {
+            self.refresher = None;
+            return;
+        }
+        if self.refresher.is_some() {
+            return;
+        }
+        let page = self.page.clone();
+        self.refresher = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH_EVERY).await;
+                let Ok(Some(card)) = this.update(cx, |list, _| list.viewing().cloned()) else {
+                    break;
+                };
+                if page
+                    .update(cx, |page, cx| page.refresh_browser(&card, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The viewed browser's frames read from the daemon of its machine, while its view is open.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let Some(card) = self.viewing().cloned() else {
+        // Agent-browser's view shows its pictures: no live view for it.
+        let Some(card) = self.viewing().cloned().filter(|card| card.live) else {
             self.watching = None;
             return;
         };
@@ -1328,9 +1388,27 @@ mod tests {
 
     #[test]
     fn the_footer_says_the_view_is_live_and_what_acts_in_the_page() {
-        let footer = card(false).footer();
+        let mut live = card(false);
+        live.live = true;
+        let footer = live.footer();
         assert!(footer.starts_with("Live. Your clicks, scrolls, keys and pastes act in the page"));
         assert!(footer.contains("arrow keys"), "{footer}");
+    }
+
+    #[test]
+    fn agent_browser_s_view_says_it_is_read_only_and_how_it_is_refreshed() {
+        let footer = card(false).footer();
+        assert!(
+            footer.starts_with(
+                "Read only. Refreshed after each action of the agent · last after open · "
+            ),
+            "{footer}"
+        );
+        assert!(
+            card(true)
+                .footer()
+                .contains("every 2 s while this view is open")
+        );
     }
 
     #[test]

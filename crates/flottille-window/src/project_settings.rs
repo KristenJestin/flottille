@@ -1471,7 +1471,7 @@ impl ProjectSettingsPage {
             .vault
             .iter()
             .filter(|entry| entry.project.as_deref().is_none_or(|p| p == self.name))
-            .filter(|entry| entry.bound.as_deref().is_none_or(|b| b == worklog))
+            .filter(|entry| entry.bound.is_empty() || entry.bound.contains(&worklog))
             .collect();
         seen.sort_by(|a, b| a.name.cmp(&b.name));
         let mut options = vec![("none".to_owned(), "None".to_owned())];
@@ -2698,7 +2698,7 @@ impl ProjectSettingsPage {
                             shell
                                 .update(cx, |shell, cx| {
                                     let prefill = VaultEntry {
-                                        bound: Some(flottille_core::vault::worklog(&project)),
+                                        bound: vec![flottille_core::vault::worklog(&project)],
                                         ..VaultEntry::default()
                                     };
                                     shell.add_vault_entry(&prefill, None, window, cx)

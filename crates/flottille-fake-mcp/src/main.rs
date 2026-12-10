@@ -62,7 +62,8 @@
 //! An answer is, in this order of precedence, any of: `sleep_ms` (waits first), `ask`
 //! (`"sampling"`, `"elicitation"` or `"roots"`: sends that request to the client and answers with
 //! what it got back), `reload` (reads the script again and says its tools changed), `env` (the
-//! value of that variable), `echo` (the arguments, as JSON),
+//! value of that variable), `session` (opens that session of agent-browser's: listens on
+//! `<name>.sock` in `AGENT_BROWSER_SOCKET_DIR` until it ends), `echo` (the arguments, as JSON),
 //! `text`; `image` adds a picture after the text, `images` that many pictures of `image_bytes`
 //! bytes each (a real 1×1 PNG, or GIF with `image_mime`, then zeros), `image_data` one picture of those base64 bytes, of the type `image_mime` (png by
 //! default), `audio` a sound and `resource` a resource link after it, `error` answers that text as
@@ -72,6 +73,70 @@
 //! logs `wrote` (the bytes of the text written so far) after every piece and `stopped` when the
 //! reader is gone before the end; over HTTP, `"sse": true` makes it one event of an event stream
 //! and `"unsized": true` sends no length. With no answer, `ok`.
+//!
+//! The browser's page and visit (#1691), kept in `browser.json` (below) as the real browser keeps
+//! them: `page` (`{"url", "title"}`) makes it the page open; `visit` sets what the page holds for
+//! this visit alone (a session cookie, its `sessionStorage`), which a browser that closes loses;
+//! `read` (`"url"` or `"title"`) answers that of the page open (`about:blank` with none); the
+//! user closes its window with `closed` in `browser.json`; `state`
+//! (`"save"` or `"load"`) plays `state_save` and `state_load` with the file `path` of its
+//! arguments: the visit written to it, or read from it into the browser, logged as `state`
+//! (`action`, `path`, whether the file was there). `closes` closes that browser, as
+//! `agent_browser_close` does; `shot` answers a screenshot of the page open, a picture of its own
+//! for each address, written to `AGENT_BROWSER_SCREENSHOT_DIR` as the real one writes it. The
+//! server's own session answers on `default.sock` once its browser started, from a process of its
+//! own session that outlives the server, as agent-browser's daemon does; its child plays Chrome (`--agent-browser-chrome`),
+//! which ends when the window is closed while the daemon and its socket stay. As agent-browser
+//! 0.43.0 does, the next call to a browser whose window was closed starts a new one, on
+//! `about:blank` (logged `browser` with `started` and `relaunched`).
+//!
+//! With `auth login <name>` among its arguments, it plays agent-browser's command line instead
+//! (`agent-browser auth login <name> --credential-provider <plugin> --item <ref> [--url <url>]`,
+//! with `--config <file>`): it runs the plugin that file declares with `credential.read`, asks it
+//! for the credential over `agent-browser.plugin.v1`, and writes what it got to the file `form`
+//! of the script's `login`, as a page's login form would be filled. As agent-browser 0.43.0 does,
+//! the plugin is run by the browser's daemon and not by the command line: never with the command
+//! line's environment (its `FLOTTILLE_VAULT_TOKEN` included), and its failure said only as
+//! `Plugin '<name>' exited unsuccessfully` (or `returned success=false`), never its own words.
+//! `login` takes `token` (`"drop"`: the run's token file beside the plugin's socket, `vault.token`,
+//! is removed before the plugin is asked; `"wrong"`: another token is written there),
+//! `replay` (the plugin is asked once more, with the same token) and `echo` (the password is
+//! written on its output, as a careless command line would) and `fail` (the password is written
+//! on its error output, and it fails; the form is filled first, as a page that refused it keeps it).
+//! `hold` names a file: before the plugin is asked, the log says `held` (`token_seen`: whether
+//! the run's `vault.token` is there), `<file>.started` is written, and it waits for the file (30 s
+//! at most). `why_planted` makes `vault.why` a link to that path before the plugin is asked;
+//! after it answered, `why_link` replaces it with a link to that path, `why_big` with 1 MiB.
+//! With `open` among its arguments (and no `mcp`), it plays `agent-browser open <url>`: its log line
+//! `open` says its arguments and folder, and it empties the form, as a page loaded afresh does;
+//! `open_fail` in `login` makes it fail instead. It keeps the address of the page it lands on
+//! beside the form (`lands_on` in `login`: a page that redirects there), and `auth login
+//! --no-navigate` checks that page's origin against `--url`'s, as agent-browser does, failing
+//! before the plugin is asked. `asks_for` in `login` asks the plugin for that URL instead of
+//! `--url`'s. `--url` and `--item` are read as `--url <url>` or
+//! `--url=<url>`. Its log line, `login`, says its
+//! arguments, its folder and what the plugin answered, never a password. The lines `start`, `login`
+//! and `open` carry `config`, the JSON of the file `--config` names when the line was written.
+//! With `eval` among its arguments (and no `mcp`), it plays `agent-browser --json eval <script>`
+//! on the page that is open, as Flottille's look at a sign-in form runs it: it prints, as
+//! agent-browser's JSON, the fields of the page, `fields` of the script's `login` or, without it,
+//! those of a standard sign-in form (an email field, a password field and a submit button of one
+//! form). `eval_fail` in `login` makes it fail instead, and `plugin_silent` makes `auth login`
+//! fail as a plugin that ended without a word does, without running it. Its log line `eval` says
+//! nothing of the script, and `session` the value of its `--session`.
+//!
+//! With `AGENT_BROWSER_SOCKET_DIR` set, a login and each tool call reach the browser agent-browser's
+//! daemon runs there, which outlives the command that started it: the file `browser.json` in that
+//! folder, written by the first one with the mode (`headed`: true when it was given a display, `WAYLAND_DISPLAY`
+//! or `DISPLAY`, null without one, as a call of `open` with `headed` is told to show it) and the
+//! `XDG_RUNTIME_DIR` it started in, and found again by the next; the log line `browser` says which
+//! (`by`: `login` or `call`, `started` or not). With `close` among its arguments (and no `mcp`), it
+//! plays `agent-browser close`: the file is removed, and the log line `close` says its arguments.
+//! As the real one's Chrome, the browser it starts makes its profile in the temporary folder
+//! (`$TMPDIR`, else `/tmp`): `agent-browser-chrome-<socket folder's name>`, and the file
+//! `.org.chromium.Chromium.<socket folder's name>`; `close` removes them.
+//!
+//! The code of agent-browser's part is `agent_browser.rs`.
 //!
 //! Run with `--user-data-dir` among its arguments, as Flottille starts Playwright MCP, it plays
 //! Playwright MCP 0.0.86 and its browser (`playwright.rs`); run with Flottille's `live.js` as
@@ -86,8 +151,10 @@
 //! asked), `call` (the tool, the arguments, when it started and ended, in milliseconds since the
 //! epoch), written once the call is answered; `received` (the tool) is written as a call arrives,
 //! before it sleeps or answers, so a test can wait for a call in progress. Every line carries
-//! `folders`, the variables that say where Chrome and Playwright write outside the profile.
+//! `netns`, the inode of the network namespace the process ran in, and `folders`, the variables
+//! that say where Chrome and Playwright (or agent-browser) write outside the profile.
 
+mod agent_browser;
 mod playwright;
 
 use std::io::{BufRead, Write};
@@ -113,6 +180,15 @@ fn main() {
             .and_then(|at| args.get(at + 1))
             .cloned()
     };
+    if args.first().is_some_and(|arg| arg == "--hold-socket") {
+        return agent_browser::hold_socket(&args[1], &args[2]);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--agent-browser-chrome")
+    {
+        return agent_browser::chrome(&args[1]);
+    }
     if args.first().is_some_and(|arg| arg == "--chrome") {
         return playwright::chrome(&args[1]);
     }
@@ -135,6 +211,23 @@ fn main() {
         .expect("--script <file>");
     let log = option("--log").or_else(|| named("log.jsonl"));
     let mut script = read(&script_path);
+    // As agent-browser's command line, which a login and a close run beside its server.
+    let serves = args.iter().any(|arg| arg == "mcp");
+    if args
+        .windows(2)
+        .any(|pair| pair[0] == "auth" && pair[1] == "login")
+    {
+        return agent_browser::login(&args, &script, &log);
+    }
+    if !serves && args.iter().any(|arg| arg == "eval") {
+        return agent_browser::eval(&args, &script, &log);
+    }
+    if !serves && args.iter().any(|arg| arg == "open") {
+        return agent_browser::open(&args, &script, &log);
+    }
+    if !serves && args.iter().any(|arg| arg == "close") {
+        return agent_browser::close(&args, &log);
+    }
     // As Playwright, its secrets read as it starts.
     let mut browser = playwright::Playwright::of(&args, &log);
     let child = args.iter().any(|arg| arg == "--child").then(|| {
@@ -165,7 +258,9 @@ fn main() {
         "cwd": std::env::current_dir().ok(), "args": args, "child": child,
         "config": loaded_config(&args), "display": display_environment(),
         "secrets": browser.as_ref().map(|browser| browser.secret_names()),
-        "playwright_env": playwright_variables()}),
+        "playwright_env": playwright_variables(),
+        "profile_reached": agent_browser::profile_reached(&args),
+        "browser_env": agent_browser::browser_variables()}),
     );
     if let Some(line) = script["stderr"].as_str() {
         eprintln!("{line}");
@@ -274,6 +369,22 @@ fn main() {
                 let played = browser.as_mut().and_then(|browser| {
                     browser.call(&tool, &params["arguments"], &answer, &script)
                 });
+                // As agent-browser's daemon: the browser started by the call that needs it.
+                if browser.is_none() {
+                    let relaunched = agent_browser::browser(&log, &format!("call {tool}"));
+                    agent_browser::held_socket(relaunched);
+                }
+                let played =
+                    played.or_else(|| match agent_browser::shot(&answer) {
+                        Some(result) => Some(result),
+                        None => agent_browser::visited(&answer, &params["arguments"], &log).map(
+                            |said| match said {
+                                Ok(said) => json!({"content": [{"type": "text", "text": said}]}),
+                                Err(error) => json!({"content": [{"type": "text", "text": error}],
+                                "isError": true}),
+                            },
+                        ),
+                    });
                 if let Some(message) = answer["rpc_error"].as_str() {
                     send(&json!({"jsonrpc": "2.0", "id": id,
                         "error": {"code": -32000, "message": message}}));
@@ -342,6 +453,7 @@ fn display_environment() -> Value {
     json!({"WAYLAND_DISPLAY": std::env::var("WAYLAND_DISPLAY").ok(),
     "DISPLAY": std::env::var("DISPLAY").ok(),
     "XDG_RUNTIME_DIR": std::env::var("XDG_RUNTIME_DIR").ok(),
+    "AGENT_BROWSER_SOCKET_DIR": std::env::var("AGENT_BROWSER_SOCKET_DIR").ok(),
     "DBUS_SESSION_BUS_ADDRESS": std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
     "runtime_files": std::env::var("XDG_RUNTIME_DIR").ok().and_then(|dir| {
         let mut names: Vec<String> = std::fs::read_dir(dir).ok()?
@@ -356,8 +468,16 @@ fn write_log(log: &Option<String>, mut line: Value) {
         return;
     };
     // Where the browser writes outside its profile: the tests check each is the vault's.
+    // agent-browser's: every command of its runs in the browser's network, and its folders are
+    // its own.
+    let agent_browser = std::env::var_os("AGENT_BROWSER_SOCKET_DIR").is_some();
     if let Some(fields) = line.as_object_mut() {
-        fields.insert("folders".into(), chrome_folders());
+        fields.insert("netns".into(), json!(agent_browser::network_namespace()));
+        let folders = match agent_browser {
+            true => agent_browser::chrome_folders(),
+            false => chrome_folders(),
+        };
+        fields.insert("folders".into(), folders);
     }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -458,6 +578,8 @@ fn call(
             Ok(_) => "connected".to_owned(),
             Err(error) => format!("{:?}", error.kind()),
         }
+    } else if let Some(name) = answer["session"].as_str() {
+        agent_browser::session(name)
     } else if answer["echo"] == true {
         arguments.to_string()
     } else if let Some(text) = answer["text"].as_str() {

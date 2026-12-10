@@ -6,13 +6,15 @@
 //! the adapter relies on is checked as its browser starts, and a version that changed it does not
 //! start.
 //!
-//! The only one is Playwright MCP's (`@playwright/mcp`), the agent's browser: its locks keep the
-//! browser's cookies, storage and files out of the agent's reach, and `login` signs in with a
-//! vault entry bound to the connection. The secret goes from the keyring to the page's form
-//! through the server's own secrets (`PLAYWRIGHT_MCP_SECRETS_FILE`, a FIFO, never a file), loaded
-//! for the login alone: the daemon types the secret's name, the server the value, and only into a
-//! page of the entry's own origin. agent-browser, the adapter it replaced, is said as needing the
-//! switch (`Retired`).
+//! There are two, each an agent's browser, the user choosing per connection. Playwright MCP's
+//! (`@playwright/mcp`, here): its locks keep the browser's cookies, storage and files out of the
+//! agent's reach, and `login` signs in with a vault entry bound to the connection. The secret goes
+//! from the keyring to the page's form through the server's own secrets
+//! (`PLAYWRIGHT_MCP_SECRETS_FILE`, a FIFO, never a file), loaded for the login alone: the daemon
+//! types the secret's name, the server the value, and only into a page of the entry's own origin.
+//! agent-browser's (`agent_browser.rs`): its browser runs in a network of its own (passt's
+//! `pasta`, `network.rs`), and its `login` has agent-browser fill the form with Flottille as its
+//! credential provider (`flottille vault provide`).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -20,36 +22,62 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::vault::{self as uses, use_said};
+use flottille_core::vault as uses;
 use serde_json::{Map, Value, json};
 
 use super::{Declaration, Listing};
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
 
+/// Which of Flottille's adapters it is: each drives its browser its own way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Playwright,
+    AgentBrowser,
+}
+
 /// A known server, and what Flottille adds to it.
 pub struct Adapter {
+    pub kind: Kind,
     /// The name the server gives in its `serverInfo`.
     pub server: &'static str,
     /// The newest version it says in its `serverInfo` that the adapter was tested on. It applies
     /// at every version; a newer one is said in the review.
-    tested: &'static str,
+    pub(super) tested: &'static str,
     /// That version as the review says it.
     pub range: &'static str,
     /// The program its package installs, run by its name or its path.
-    program: &'static str,
+    pub(super) program: &'static str,
     /// Its package, which a package runner is given.
-    package: &'static str,
+    pub(super) package: &'static str,
     /// Actions off while it applies, which no setting turns on. Any action whose name holds one
     /// of [`LOCKED_WORDS`] is too.
-    locked: &'static [&'static str],
+    pub(super) locked: &'static [&'static str],
     /// The rest of the actions of the version it was checked on, judged at the first pin. An
     /// action in none of its lists is one it does not know: off at every pin it comes in with,
     /// and the user's to turn on.
-    others: &'static [&'static str],
+    pub(super) others: &'static [&'static str],
+    /// The server's actions off at the first pin, which the user may turn on: those that run a
+    /// script in the page, which no gate can judge (agent-browser's).
+    pub(super) scripts: &'static [&'static str],
+    /// The same, for those that write the page's traffic, or what was typed in it, to a file,
+    /// which no masking reaches.
+    pub(super) files: &'static [&'static str],
+    /// Its actions whose `url` is a pattern matched against an address, never opened: every
+    /// other `url` must be a web address (`web_address`).
+    pub(super) patterns: &'static [&'static str],
     /// Its actions that take a file's path beside their other arguments, and those arguments:
     /// a call that gives one is refused, and the action answers in its text.
-    file_arguments: &'static [(&'static str, &'static [&'static str])],
+    pub(super) file_arguments: &'static [(&'static str, &'static [&'static str])],
+    /// Arguments every one of its actions takes though no schema says them, refused on each.
+    pub(super) hidden_arguments: &'static [&'static str],
+    /// The argument that says how long the browser may sit idle before it closes, which an action
+    /// that starts it takes: it must be a number above 0, as 0 keeps the browser alive, and no
+    /// close ever empties its screenshots and downloads folders.
+    pub(super) idle_argument: Option<&'static str>,
+    /// The variables that say where the browser keeps its socket, its profile and its files,
+    /// which Flottille sets and a connection never does.
+    pub(super) folders: &'static [&'static str],
     /// Why they are.
     pub locked_why: &'static str,
     /// Its own actions, served by Flottille.
@@ -71,21 +99,13 @@ pub struct Own {
     pub schema: fn() -> Value,
 }
 
-/// A server an adapter of Flottille's no longer applies to: its connection is never started, and
-/// says what to switch to. It is never a generic connection, which would drop its locks.
-pub struct Retired {
-    /// The name it gives in its `serverInfo`, and its program's.
-    pub server: &'static str,
-    /// What the user installs and runs instead.
-    pub instead: &'static str,
-}
-
 /// Playwright MCP, which says it is `Playwright` at the version of the playwright-core it carries,
 /// tested on 0.0.86. The user installs the version of their choice: the adapter applies to every
 /// one, its locks by what an action is (`LOCKED_WORDS`), an action it does not know off until the
 /// user turns it on, and what it relies on (its options, where it binds its socket, how it writes
 /// its snapshots) checked as the browser starts (`changed_at_start`).
 pub static PLAYWRIGHT: Adapter = Adapter {
+    kind: Kind::Playwright,
     server: "Playwright",
     tested: "1.66.0-alpha-2026-11-18",
     range: "@playwright/mcp 0.0.86",
@@ -139,6 +159,12 @@ pub static PLAYWRIGHT: Adapter = Adapter {
         "browser_tabs",
         "browser_wait_for",
     ],
+    scripts: &[],
+    files: &[],
+    patterns: &[],
+    hidden_arguments: &[],
+    idle_argument: None,
+    folders: &FOLDERS_OF_THE_BROWSER,
     file_arguments: &[
         ("browser_snapshot", &["filename"]),
         ("browser_take_screenshot", &["filename"]),
@@ -184,20 +210,7 @@ pub static PLAYWRIGHT: Adapter = Adapter {
     upload: Some((UPLOAD, UPLOADS)),
 };
 
-const ALL: &[&Adapter] = &[&PLAYWRIGHT];
-
-/// agent-browser, which Flottille drove before Playwright MCP (#1718).
-pub static AGENT_BROWSER: Retired = Retired {
-    server: "agent-browser",
-    instead: "Flottille's browser now runs Playwright MCP, and agent-browser's adapter is gone: \
-              the user installs Node.js and Playwright MCP (npm install --global \
-              @playwright/mcp; it drives Google Chrome, or Playwright's Chromium after npx \
-              playwright install chromium with --browser chromium), sets the connection's \
-              command to [\"playwright-mcp\"] (or [\"npx\", \"@playwright/mcp\"]) and \
-              reviews it again",
-};
-
-const RETIRED: &[&Retired] = &[&AGENT_BROWSER];
+const ALL: &[&Adapter] = &[&PLAYWRIGHT, &super::agent_browser::AGENT_BROWSER];
 
 /// The words an action's name is kept off for, at any version (a later one's `browser_cookie_set`,
 /// `browser_run_code`, `browserEvaluate`…), each with why: the name compared in lower case, with
@@ -365,6 +378,8 @@ const SHOWS: &str = "headed (Flottille's own argument, a boolean): true shows th
 const BROWSER_CLASS_ARG: &str = "--class=flottille-browser";
 /// The device scale a headless browser's pages are drawn at (#1734).
 pub const DEVICE_SCALE: u32 = 2;
+/// The launch argument that has a shown Chrome draw on the session's own display server.
+const OZONE_HINT_ARG: &str = "--ozone-platform-hint=auto";
 /// Chrome's disk cache at 32 MiB: its profile's cache would otherwise grow without end.
 const CACHE_ARG: &str = "--disk-cache-size=33554432";
 /// The name the login's secret has in the server's secrets: what the daemon types, and what the
@@ -374,6 +389,7 @@ pub(super) const SECRET_NAME: &str = "FLOTTILLE_LOGIN_SECRET";
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
+        "url": {"type": "string", "description": "Which of the entry's URLs to open, when it has several (vault lists them); left out, its first."},
         "session": {"type": "string", "description": SESSION_SAID},
     }, "required": ["entry"], "additionalProperties": false})
 }
@@ -448,17 +464,12 @@ pub fn browser_keys(folder: &Path, name: &str) -> Vec<String> {
 pub enum Found {
     /// Known by its name, at any version.
     Applies(&'static Adapter),
-    /// A server an adapter of Flottille's no longer applies to.
-    Retired(&'static Retired),
     None,
 }
 
 /// The adapter of the server `{name, version}`.
 pub fn of(server: &Value) -> Found {
     let name = server["name"].as_str();
-    if let Some(retired) = RETIRED.iter().find(|retired| name == Some(retired.server)) {
-        return Found::Retired(retired);
-    }
     match ALL.iter().find(|adapter| name == Some(adapter.server)) {
         Some(adapter) => Found::Applies(adapter),
         None => Found::None,
@@ -478,36 +489,17 @@ pub fn named_by(words: &[String]) -> Option<&'static Adapter> {
     ALL.iter().copied().find(|adapter| adapter.named_by(words))
 }
 
-/// Why the connection whose server's command is `words`, or whose server said it is `server`, is
-/// never started: it runs a server whose adapter was retired. Flottille's own refusal, before
-/// anything runs when the command names it.
-pub fn retired_refusal(words: Option<&[String]>, server: Option<&Value>) -> Option<String> {
-    let by_server = server.and_then(|server| match of(server) {
-        Found::Retired(retired) => Some(retired),
-        _ => None,
-    });
-    let retired = by_server.or_else(|| {
-        let words = words?;
-        RETIRED.iter().copied().find(|retired| {
-            words.iter().any(|word| {
-                let program = crate::gate::base(word);
-                program == retired.server
-                    || program
-                        .strip_prefix(retired.server)
-                        .is_some_and(|rest| rest.starts_with('@'))
-            })
-        })
-    })?;
-    Some(format!(
-        "{} {REFUSED_START} {}",
-        retired.server, retired.instead
-    ))
-}
-
 impl Adapter {
     /// What the user installs when the server's program is not found: Flottille installs
     /// nothing of the browser's.
     pub fn missing(&self) -> String {
+        if self.kind == Kind::AgentBrowser {
+            return format!(
+                "the agent's browser runs {} ({}), which the user installs: npm install --global \
+                 {}, then agent-browser install, and passt (its pasta) for its network",
+                self.program, self.range, self.package
+            );
+        }
         format!(
             "the agent's browser runs {} ({}), which the user installs: Node.js, then npm \
              install --global {}; it drives Google Chrome where it is installed, else \
@@ -667,13 +659,37 @@ impl Adapter {
 
     /// Whether no setting turns `action` on while it applies.
     pub fn locks(&self, action: &str) -> bool {
-        self.locked.contains(&action) || locking_word(action).is_some()
+        self.locked.contains(&action) || self.locking_word(action).is_some()
+    }
+
+    /// [`locking_word`]: for agent-browser, only on an action none of its lists know (a later
+    /// version's `agent_browser_cookies_export`); those it was checked on keep their lists.
+    fn locking_word(&self, action: &str) -> Option<(&'static str, &'static str)> {
+        match self.kind {
+            Kind::Playwright => locking_word(action),
+            Kind::AgentBrowser if self.listed(action) => None,
+            Kind::AgentBrowser => locking_word(action),
+        }
+    }
+
+    /// Whether `action` is in one of its lists, by name alone.
+    fn listed(&self, action: &str) -> bool {
+        [
+            self.locked,
+            self.scripts,
+            self.files,
+            self.patterns,
+            self.others,
+        ]
+        .iter()
+        .any(|list| list.contains(&action))
+            || self.file_arguments.iter().any(|(name, _)| *name == action)
     }
 
     /// Why no setting turns `action` on, if none does: the word of its name that locks it, or
     /// its list's reason.
     pub fn locked_reason(&self, action: &str) -> Option<String> {
-        match locking_word(action) {
+        match self.locking_word(action) {
             Some((word, why)) => Some(format!(
                 "its name holds {word}, which Flottille's adapter keeps off at any version: {why}"
             )),
@@ -687,14 +703,31 @@ impl Adapter {
     /// Whether `action` is in one of its lists: one it was checked on.
     pub fn knows(&self, action: &str) -> bool {
         self.locks(action)
-            || self.others.contains(&action)
+            || [self.scripts, self.files, self.patterns, self.others]
+                .iter()
+                .any(|list| list.contains(&action))
             || self.file_arguments.iter().any(|(name, _)| *name == action)
     }
 
     /// The setting of an action new to a pin, or changed, if the adapter sets one, at the first
-    /// pin and at every one after it: off where it does not know the action, or keeps it off.
+    /// pin and at every one after it: off where it does not know the action, or keeps it off, or
+    /// where it is off by design (`scripts`, `files`).
     pub fn first(&self, action: &str) -> Option<&'static str> {
-        (!self.knows(action) || self.locks(action)).then_some("off")
+        (!self.knows(action)
+            || self.locks(action)
+            || self.scripts.contains(&action)
+            || self.files.contains(&action))
+        .then_some("off")
+    }
+
+    /// Those of the actions `on` that run a script in the page, in its order.
+    pub fn scripts_on<'a>(&self, on: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+        let on: Vec<&str> = on.collect();
+        self.scripts
+            .iter()
+            .copied()
+            .filter(|script| on.contains(script))
+            .collect()
     }
 
     /// Flottille's own words of `action`, said beside the server's description.
@@ -736,6 +769,10 @@ impl Adapter {
         arguments: &Map<String, Value>,
     ) -> Result<Map<String, Value>, String> {
         let mut arguments = arguments.clone();
+        // agent-browser takes `headed` and its `session` itself.
+        if self.kind == Kind::AgentBrowser {
+            return Ok(arguments);
+        }
         session_of(&arguments)?;
         arguments.remove(SESSION);
         let Some((opens, _)) = self.shows.filter(|(opens, _)| *opens == action) else {
@@ -754,6 +791,9 @@ impl Adapter {
     /// as a `javascript:` or a `data:` one, which runs in the page, or a `file:` one, which reads
     /// this machine.
     pub fn refuses_url(&self, action: &str, arguments: &Value) -> Option<String> {
+        if self.patterns.contains(&action) {
+            return None;
+        }
         arguments
             .as_object()?
             .iter()
@@ -770,6 +810,9 @@ impl Adapter {
     /// ([`SECRET_NAME`]), which the server would type as the secret itself if it ever held one
     /// when the call reached it.
     pub fn refuses_secret_name(&self, action: &str, arguments: &Value) -> Option<String> {
+        if self.kind == Kind::AgentBrowser {
+            return None;
+        }
         fn names(value: &Value) -> bool {
             match value {
                 Value::String(text) => text.contains(SECRET_NAME),
@@ -799,6 +842,17 @@ impl Adapter {
             .iter()
             .find(|(name, _)| *name == action)
             .map_or(&[][..], |(_, files)| *files);
+        if self.kind == Kind::AgentBrowser {
+            let given = files
+                .iter()
+                .chain(self.hidden_arguments)
+                .find(|name| arguments.get(**name).is_some())?;
+            return Some(format!(
+                "{action} takes no {given} while Flottille's adapter applies: the server would \
+                 read or write a file Flottille does not choose, or save the browser's state, and \
+                 the browser's profile keeps the user's sign-ins; call it without {given}"
+            ));
+        }
         if let Some(given) = files.iter().find(|name| arguments.get(**name).is_some()) {
             return Some(format!(
                 "{action} takes no {given} while Flottille's adapter applies: the server would \
@@ -823,8 +877,28 @@ impl Adapter {
         ))
     }
 
+    /// Why a call of `action` with `arguments` is refused: an idle timeout that is not a number
+    /// above 0 (`idle_argument`). 0 keeps the browser alive, so its screenshots and downloads,
+    /// emptied once it ended, stay where a run can reach them; the unit is the server's own, and
+    /// the adapter does not state a floor beyond 0.
+    pub fn refuses_idle(&self, action: &str, arguments: &Value) -> Option<String> {
+        let name = self.idle_argument?;
+        let idle = arguments.get(name)?;
+        if idle.as_f64().is_some_and(|idle| idle > 0.0) {
+            return None;
+        }
+        Some(format!(
+            "{action} takes {name} only as a number above 0 while Flottille's adapter applies: 0 \
+             keeps the browser alive, and the screenshots and downloads of its folders are \
+             emptied only once it ended"
+        ))
+    }
+
     /// What it changes, a sentence each, as the review says it.
     pub fn changed(&self, config: &Path) -> Vec<String> {
+        if self.kind == Kind::AgentBrowser {
+            return self.agent_browser_changed(config);
+        }
         let mut said = vec![format!(
             "{} are off and stay off, as is any action whose name holds one of {} (in any case, \
              with or without _ or -): {}",
@@ -974,6 +1048,10 @@ impl Adapter {
     ) -> Option<String> {
         self.command_refused_on(words, search_path(env).as_deref())
             .or_else(|| {
+                // agent-browser's environment is judged at its login (`moves_folders`).
+                if self.kind == Kind::AgentBrowser {
+                    return None;
+                }
                 let named = env.keys().find(|name| moves_the_browser(name))?;
                 Some(format!(
                     "{} {REFUSED_START} {}",
@@ -989,8 +1067,20 @@ impl Adapter {
 
     /// `command_refused` by the command alone, with the folders the server looks a program in
     /// (its `PATH`), `None` when they are not known.
-    fn command_refused_on(&self, words: &[String], path: Option<&OsStr>) -> Option<String> {
+    pub(super) fn command_refused_on(
+        &self,
+        words: &[String],
+        path: Option<&OsStr>,
+    ) -> Option<String> {
         let reached = self.reached(words, path);
+        // agent-browser's: one of its folders set before the program, or not the program itself.
+        if self.kind == Kind::AgentBrowser {
+            let why = self
+                .folder_set(words)
+                .map(command_sets)
+                .or_else(|| self.not_itself(&reached))?;
+            return Some(format!("{} {REFUSED_START} {why}", self.server));
+        }
         let why = reached
             .before
             .iter()
@@ -1048,6 +1138,17 @@ impl Adapter {
             }
         }
         None
+    }
+
+    /// The folder variable an assignment sets before the program, in any layer of the command.
+    /// The program's own arguments are its own: one that holds `HOME=` as text sets nothing.
+    pub(super) fn folder_set(&self, words: &[String]) -> Option<&'static str> {
+        let reached = self.reached(words, None);
+        self.folders.iter().copied().find(|name| {
+            reached.before.iter().any(|word| {
+                crate::gate::assignment(word) && word.split_once('=').map(|(n, _)| n) == Some(*name)
+            })
+        })
     }
 
     /// Whether the server's command names the adapter's program: run through a wrapper the gate
@@ -1111,7 +1212,7 @@ impl Adapter {
     /// program before it is refused, whatever it is: a list of the wrappers that set an
     /// environment (`env`, `envdir`, `chpst`, `setpriv`, `flatpak`, a shell, `node -e`…) is never
     /// whole.
-    fn not_itself(&self, reached: &Arrival) -> Option<String> {
+    pub(super) fn not_itself(&self, reached: &Arrival) -> Option<String> {
         let what = reached.refused.as_ref()?;
         Some(format!(
             "the server's command {what}: a connection to {program} runs {program} itself, by \
@@ -1127,7 +1228,7 @@ impl Adapter {
 
     /// How the server's command reaches the adapter's program, layer after layer as the gate
     /// unwraps them.
-    fn reached(&self, words: &[String], path: Option<&OsStr>) -> Arrival {
+    pub(super) fn reached(&self, words: &[String], path: Option<&OsStr>) -> Arrival {
         let layers = crate::gate::layers(words).unwrap_or_else(|_| vec![words.to_vec()]);
         let mut reached = Arrival::default();
         for (at, layer) in layers.iter().enumerate() {
@@ -1215,7 +1316,7 @@ impl Adapter {
 
 /// What `Adapter::reached` found of a server's command.
 #[derive(Default)]
-struct Arrival {
+pub(super) struct Arrival {
     /// The words before the program, of every layer: the wrappers, their options and the
     /// assignments they make.
     before: Vec<String>,
@@ -1237,7 +1338,7 @@ const RUNNER_WORDS: &[&str] = &["-y", "--yes", "dlx", "exec", "--"];
 
 /// That `sets` (the server's command, the connection's environment) sets the variable `named`,
 /// and from where the user takes it out.
-fn sets_a_folder(sets: &str, from: &str, named: &str) -> String {
+pub(super) fn sets_a_folder(sets: &str, from: &str, named: &str) -> String {
     format!(
         "{sets} sets {named}: Flottille sets where the browser keeps its socket, its profile and \
          its files, in folders of the connection's that no run reaches, and starts Playwright \
@@ -1249,7 +1350,7 @@ fn sets_a_folder(sets: &str, from: &str, named: &str) -> String {
 
 /// What follows the server's name in Flottille's own refusal to start it (`command_refused`),
 /// which says it apart from what a server says.
-const REFUSED_START: &str = "is not started while";
+pub(super) const REFUSED_START: &str = "is not started while";
 /// What a refusal says when a version changed what the adapter relies on.
 const CHANGED: &str = "changed what Flottille's adapter relies on";
 /// Where such a change is told.
@@ -1377,14 +1478,14 @@ pub fn is_start_refusal(why: &str) -> bool {
 
 /// Where the server looks for a program: the daemon's `PATH`, which it is given, unless the
 /// connection's environment sets one (its value is a vault entry, which is not read here).
-fn search_path(env: &BTreeMap<String, String>) -> Option<OsString> {
+pub(super) fn search_path(env: &BTreeMap<String, String>) -> Option<OsString> {
     match env.contains_key("PATH") {
         true => None,
         false => std::env::var_os("PATH"),
     }
 }
 
-fn command_sets(named: &str) -> String {
+pub(super) fn command_sets(named: &str) -> String {
     sets_a_folder("the server's command", "the connection's command", named)
 }
 
@@ -1464,10 +1565,14 @@ fn config_file(folder: &Path) -> PathBuf {
     folder.join(CONFIG_FILE)
 }
 
-/// Where the configuration it writes is, as the review names it: in the connection's vault folder
-/// (`display::vault`), out of every run's reach.
-pub fn config_of(daemon: &Daemon, name: &str) -> PathBuf {
-    config_file(&daemon.paths.runtime.join("vault").join(name))
+/// Where the configuration `adapter` writes is, as the review names it: in the connection's vault
+/// folder (`display::vault`), out of every run's reach.
+pub fn config_of(daemon: &Daemon, name: &str, adapter: &Adapter) -> PathBuf {
+    let vault = daemon.paths.runtime.join("vault").join(name);
+    match adapter.kind {
+        Kind::Playwright => config_file(&vault),
+        Kind::AgentBrowser => super::agent_browser::config_file(&vault),
+    }
 }
 
 /// The site an entry's URL gives, its host: none for a URL that is no web address a password may
@@ -1495,7 +1600,7 @@ pub fn in_clear(text: &str) -> Option<String> {
 }
 
 /// Why login is refused with the vault entry `entry`, bound to plain `http` on `host`.
-fn in_clear_refused(entry: &str, host: &str) -> String {
+pub(super) fn in_clear_refused(entry: &str, host: &str) -> String {
     format!(
         "login is refused with the vault entry {entry}: its URL is plain http to {host}, another \
          machine, so its password would travel in clear. The user binds the entry to its https \
@@ -1511,9 +1616,9 @@ pub fn in_clear_entries(daemon: &Daemon, declaration: &Declaration) -> Vec<Strin
         .read(|store| store.vault_entries())
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| entry.bound.as_deref() == Some(&this))
+        .filter(|entry| entry.bound.contains(&this))
         .filter_map(|entry| {
-            let host = in_clear(entry.url.as_deref()?)?;
+            let host = entry.urls.iter().find_map(|url| in_clear(url))?;
             Some(in_clear_refused(&entry.name, &host))
         })
         .collect()
@@ -1537,8 +1642,12 @@ pub fn start_options(
     // needs (`docs/extensions.md`, "Show the browser"). Only a shown browser has a window.
     if headed {
         args.insert(0, BROWSER_CLASS_ARG);
+        // The session's own platform: Wayland where its socket is given, else X11.
+        args.insert(1, OZONE_HINT_ARG);
     }
-    let mut config = json!({"browser": {"launchOptions": {"args": args}}});
+    // Said to Playwright whatever its option: left unsaid, Playwright MCP runs headless on Linux
+    // wherever no `DISPLAY` is set, a Wayland session's included (#1798).
+    let mut config = json!({"browser": {"launchOptions": {"args": args, "headless": !headed}}});
     // A headless page drawn at twice its size: the live view's still picture is sharp on any
     // screen (#1734). The agent's screenshots stay in CSS pixels, Playwright MCP's default.
     if !headed {
@@ -1687,7 +1796,7 @@ pub(super) fn output(vault: &Path) -> PathBuf {
 }
 
 /// The folder `name` of the vault folder, made the user's alone.
-fn private(vault: &crate::display::Folder, name: &str) -> Result<PathBuf, String> {
+pub(super) fn private(vault: &crate::display::Folder, name: &str) -> Result<PathBuf, String> {
     let folder = vault.path().join(name);
     flottille_core::paths::ensure_private_dir(&folder)
         .map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -1714,20 +1823,23 @@ pub fn swept_at_start(paths: &flottille_core::paths::Paths) {
         if let Ok(listed) = std::fs::read_dir(&vault) {
             for entry in listed.flatten() {
                 let named = entry.file_name().to_string_lossy().into_owned();
+                // agent-browser's login's token, its plugin's socket and reason.
                 let left = named.starts_with(SECRETS_PIPE)
-                    || [
-                        "agent-browser.json",
-                        "vault.token",
-                        "vault.why",
-                        "vault.sock",
-                    ]
-                    .contains(&named.as_str());
+                    || ["vault.token", "vault.why", "vault.sock"].contains(&named.as_str());
                 if left && entry.file_type().is_ok_and(|kind| !kind.is_dir()) {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
         }
-        emptied_files(&vault);
+        // A visit's state an agent-browser switch saved, left by a daemon that died before it
+        // loaded it.
+        super::client::states_swept(&vault);
+        // agent-browser's browser outlives the daemon: one left still uses its temporary folder,
+        // and is closed (`left`), which empties it.
+        if !super::agent_browser::answers_in(&vault) {
+            emptied_files(&vault);
+            super::agent_browser::emptied_files(&vault);
+        }
     }
     for state in folders(paths.state.join("connections")) {
         for name in ["agent-browser.json", "vault.sock"] {
@@ -1736,28 +1848,50 @@ pub fn swept_at_start(paths: &flottille_core::paths::Paths) {
     }
 }
 
-/// The browser a daemon that died left for `declaration`: a Chrome that still runs on its
-/// profile, its server gone with the daemon.
+/// The browsers a daemon that died left for `declaration`: a Chrome that still runs on its
+/// profile, its server gone with the daemon; and agent-browser's, whose daemon outlives Flottille's.
 pub fn left(daemon: &Daemon, declaration: &Declaration) -> Vec<Browser> {
     let base = daemon.paths.state.join(crate::browsers::FOLDER);
-    browser_keys(&base, &declaration.name)
+    let mut left: Vec<Browser> = browser_keys(&base, &declaration.name)
         .into_iter()
         .filter_map(|key| {
             let browser = crate::browsers::folder(&daemon.paths, &key).ok()?;
             let profile = browser.profile();
-            (!chromes(&profile, None).ok()?.is_empty()).then(|| Browser {
-                profile,
-                vault: daemon.paths.runtime.join("vault").join(&key),
-                _shown: None,
+            (!chromes(&profile, None).ok()?.is_empty()).then(|| {
+                Browser::Playwright(Chrome {
+                    profile,
+                    vault: daemon.paths.runtime.join("vault").join(&key),
+                    _shown: None,
+                })
             })
         })
-        .collect()
+        .collect();
+    left.extend(super::agent_browser::left(daemon, declaration).map(Browser::AgentBrowser));
+    left
 }
 
-/// The browser a connection's server runs: Chrome on its profile, a child of the server, which
-/// ends with it; and the display folder it was started with, held until it is closed.
+/// The browser a connection's server runs, as it is closed.
 #[derive(Clone, Debug)]
-pub struct Browser {
+pub enum Browser {
+    Playwright(Chrome),
+    AgentBrowser(super::agent_browser::Browser),
+}
+
+impl Browser {
+    /// The display folder it was started with, held until it is closed: agent-browser's alone,
+    /// which outlives its server.
+    pub(super) fn shown(&self) -> Option<&crate::display::Shown> {
+        match self {
+            Browser::Playwright(_) => None,
+            Browser::AgentBrowser(browser) => browser.shown.as_ref(),
+        }
+    }
+}
+
+/// Playwright's browser: Chrome on its profile, a child of the server, which ends with it; and the
+/// display folder it was started with, held until it is closed.
+#[derive(Clone, Debug)]
+pub struct Chrome {
     profile: PathBuf,
     vault: PathBuf,
     _shown: Option<crate::display::Shown>,
@@ -1770,11 +1904,11 @@ pub fn browser(
     shown: Option<&crate::display::Shown>,
 ) -> Option<Browser> {
     let browser = crate::browsers::folder(&daemon.paths, key).ok()?;
-    Some(Browser {
+    Some(Browser::Playwright(Chrome {
         profile: browser.profile(),
         vault: daemon.paths.runtime.join("vault").join(key),
         _shown: shown.cloned(),
-    })
+    }))
 }
 
 /// How long a Chrome that outlived its server has to end before it is killed.
@@ -1782,7 +1916,13 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The browser closed once its server stopped: Chrome ends with Playwright's pipe, and one that
 /// still runs on the profile after [`CLOSE_LIMIT`] is ended. Its files go with it.
-pub async fn close(_daemon: &Daemon, browser: &Browser) {
+pub async fn close(daemon: &Daemon, browser: &Browser) {
+    let browser = match browser {
+        Browser::Playwright(chrome) => chrome,
+        Browser::AgentBrowser(browser) => {
+            return super::agent_browser::close(daemon, browser).await;
+        }
+    };
     let profile = browser.profile.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let deadline = std::time::Instant::now() + CLOSE_LIMIT;
@@ -1811,7 +1951,7 @@ pub async fn close(_daemon: &Daemon, browser: &Browser) {
 
 /// Every entry of `folder` removed, the folder kept: never through a link, the entry's own type,
 /// and `folder` itself a real folder.
-fn emptied(folder: &Path) {
+pub(super) fn emptied(folder: &Path) {
     if !std::fs::symlink_metadata(folder).is_ok_and(|kind| kind.is_dir()) {
         return;
     }
@@ -1865,6 +2005,28 @@ pub enum Session {
     Gone,
     /// It cannot be told: the processes cannot be read.
     Unknown,
+}
+
+/// Whether the browser on `profile` of the server led by `leader` runs headless, as its Chrome's
+/// command lines say (`--headless`, `--ozone-platform=headless`): what the card says, whatever was
+/// asked (#1798). `None` when none of it runs or `/proc` cannot be read.
+pub(super) async fn headless_of(profile: PathBuf, leader: Option<u32>) -> Option<bool> {
+    tokio::task::spawn_blocking(move || {
+        let found = chromes(&profile, leader).ok()?;
+        let headless = found.iter().any(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| {
+                line.split(|byte| *byte == 0).any(|word| {
+                    word == b"--headless"
+                        || word.starts_with(b"--headless=")
+                        || word == b"--ozone-platform=headless"
+                })
+            })
+        });
+        (!found.is_empty()).then_some(headless)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The browser on `profile`, its server's processes led by `leader` (`None` when no server runs):
@@ -2168,7 +2330,7 @@ pub fn entries_for(daemon: &Daemon, name: &str, project: &str) -> Vec<String> {
         .read(|store| store.vault_entries())
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| entry.bound.as_deref() == Some(&this) && entry.seen_by(project))
+        .filter(|entry| entry.bound.contains(&this) && entry.seen_by(project))
         .map(|entry| entry.name)
         .collect()
 }
@@ -2180,7 +2342,10 @@ pub(super) struct Login {
     pub session: String,
     pub entry: String,
     pub project: String,
+    /// The page it opens: one of the entry's URLs.
     pub url: String,
+    /// Each of the entry's URLs, as web addresses: a page of the origin of any is its own.
+    pub urls: Vec<String>,
     pub username: String,
 }
 
@@ -2209,13 +2374,12 @@ pub async fn perform(
         });
     let this = uses::connection(name);
     let entry_of = match found {
-        Some(found) if found.bound.as_deref() == Some(&this) => found,
-        Some(found) if found.bound.is_some() => {
-            let own = found.bound.unwrap_or_default();
+        Some(found) if found.bound.contains(&this) => found,
+        Some(found) if !found.bound.is_empty() => {
             return Outcome::Refused(format!(
                 "refused: the vault entry {entry} is bound to {} and serves no other use: login \
                  takes an entry bound to the connection {name}",
-                use_said(&own).unwrap_or(own.clone())
+                uses::uses_said(&found.bound)
             ));
         }
         Some(_) => {
@@ -2235,9 +2399,25 @@ pub async fn perform(
             ));
         }
     };
-    // Always the entry's own URL: a page of the agent's, even on the entry's site, may redirect
-    // the fill elsewhere.
-    let Some(own) = entry_of.url.clone() else {
+    // Always one of the entry's own URLs: a page of the agent's, even on the entry's site, may
+    // redirect the fill elsewhere. The one asked for, or the first.
+    let asked = arguments.get("url").and_then(Value::as_str).map(str::trim);
+    let own = match asked {
+        None | Some("") => entry_of.urls.first().cloned(),
+        Some(asked) => {
+            let Some(own) = entry_of.urls.iter().find(|own| {
+                own.trim() == asked
+                    || web_address(own).is_some_and(|own| Some(own) == web_address(asked))
+            }) else {
+                return Outcome::Refused(format!(
+                    "refused: {asked} is none of the URLs of the vault entry {entry}: login opens \
+                     one of the entry's own, which vault lists"
+                ));
+            };
+            Some(own.clone())
+        }
+    };
+    let Some(own) = own else {
         return Outcome::Refused(format!(
             "refused: the vault entry {entry} has no URL: login signs in on the entry's own site \
              alone, which the user sets in Settings, Vault"
@@ -2270,6 +2450,11 @@ pub async fn perform(
         entry: entry_of.name.clone(),
         project: grant.place.project.clone(),
         url,
+        urls: entry_of
+            .urls
+            .iter()
+            .filter_map(|url| web_address(url))
+            .collect(),
         username,
     };
     match super::client::login(daemon, grant, declaration, &login).await {
@@ -2306,14 +2491,19 @@ pub(super) async fn secret_of(daemon: &Daemon, login: &Login) -> Result<String, 
     let this = uses::connection(&login.connection);
     let entry = entries
         .into_iter()
-        .find(|entry| entry.name == login.entry && entry.bound.as_deref() == Some(&this))
+        .find(|entry| entry.name == login.entry && entry.bound.contains(&this))
         .ok_or_else(|| {
             format!(
                 "the vault entry {} is no longer this connection's",
                 login.entry
             )
         })?;
-    if entry.url.as_deref().and_then(web_address).as_deref() != Some(login.url.as_str()) {
+    let urls: Vec<String> = entry
+        .urls
+        .iter()
+        .filter_map(|url| web_address(url))
+        .collect();
+    if !urls.contains(&login.url) || urls != login.urls {
         return Err(format!(
             "the URL of the vault entry {} changed since the login began",
             login.entry
@@ -2349,7 +2539,7 @@ pub(super) fn web_address(text: &str) -> Option<String> {
 }
 
 /// Why login refuses the entry `entry`, which has no `field`: never a value, only its name.
-fn lacks(entry: &str, field: &str) -> String {
+pub(super) fn lacks(entry: &str, field: &str) -> String {
     format!(
         "the vault entry {entry} has no {field}: login types the entry's username and secret into \
          the page's form, and the user fills its {field} in Settings, Vault"
@@ -3046,10 +3236,14 @@ mod tests {
             of(&json!({"name": "Playwright"})),
             Found::Applies(_)
         ));
-        assert!(matches!(
-            of(&server("agent-browser", "0.43.0")),
-            Found::Retired(_)
-        ));
+        // agent-browser's adapter, beside it, at any version too (#1792).
+        for version in ["0.43.0", "0.44.1", "1.0.0"] {
+            assert!(
+                matches!(of(&server("agent-browser", version)), Found::Applies(adapter)
+                    if adapter.kind == Kind::AgentBrowser),
+                "{version}"
+            );
+        }
         assert!(matches!(of(&server("browsy", "1.0.0")), Found::None));
     }
 
@@ -3167,21 +3361,18 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_browser_command_is_refused_with_what_to_switch_to() {
+    fn an_agent_browser_command_is_agent_browsers_adapter_s() {
         for line in [
             &["agent-browser", "mcp"][..],
             &["npx", "agent-browser@0.43.0", "mcp"],
-            &["/usr/local/bin/agent-browser", "mcp"],
         ] {
-            let said = retired_refusal(Some(&words(line)), None).expect("refused");
-            assert!(is_start_refusal(&said), "{said}");
-            assert!(
-                said.contains("npm install --global @playwright/mcp;"),
-                "{said}"
-            );
-            assert!(!said.contains("@0.0.86"), "{said}");
+            let adapter = named_by(&words(line)).expect("named");
+            assert_eq!(adapter.kind, Kind::AgentBrowser, "{line:?}");
         }
-        assert!(retired_refusal(Some(&words(&["playwright-mcp"])), None).is_none());
+        assert_eq!(
+            named_by(&words(&["playwright-mcp"])).map(|adapter| adapter.kind),
+            Some(Kind::Playwright)
+        );
     }
 
     #[test]

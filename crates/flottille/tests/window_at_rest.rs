@@ -1171,7 +1171,7 @@ fn the_window_draws_no_frame_at_rest_on_the_vault_form_opened_from_an_ask(cx: &m
     // the line under "Seen by agents of" says why.
     let entry = flottille_window::vault::VaultEntry {
         name: "notes-key".to_owned(),
-        bound: Some("connection:notes".to_owned()),
+        bound: vec!["connection:notes".to_owned()],
         ..Default::default()
     };
     shell.update_in(cx, |shell, window, cx| {

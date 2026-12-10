@@ -130,6 +130,11 @@ pub struct Streams {
 }
 
 impl Streams {
+    /// Whether the browser `key` streams to a live view now.
+    pub fn streaming(&self, key: &str) -> bool {
+        self.of(key).is_some()
+    }
+
     fn of(&self, key: &str) -> Option<Arc<Stream>> {
         self.streams
             .lock()
@@ -185,6 +190,13 @@ pub async fn frame(
     let views = &daemon.extensions.connections.views;
     if views.card(name, session).is_none() {
         return Err(format!("no browser of {name} is open"));
+    }
+    // Agent-browser's browser shows its pictures: the live view is Playwright MCP's.
+    if super::client::drives_agent_browser(daemon, name) {
+        return Err(format!(
+            "the browser of {name} is agent-browser's, whose view shows its pictures: the live \
+             view is Playwright MCP's"
+        ));
     }
     let key = super::adapters::browser_key(name, session);
     let stream = streamed(daemon, name, session, &key)?;

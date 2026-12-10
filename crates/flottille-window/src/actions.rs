@@ -791,6 +791,12 @@ pub enum Command {
         browser: String,
         shown: bool,
     },
+    /// Has the daemon look at the browser `browser` of the connection `name` again
+    /// (`connection.refresh_browser`): its view is open, and it is no live one (agent-browser's).
+    RefreshBrowser {
+        name: String,
+        browser: String,
+    },
     /// Ends a subscription of the session's agents, as the agent's own `unsubscribe` does.
     CancelSubscription {
         session: String,
@@ -895,12 +901,13 @@ pub enum VaultWrite {
         name: String,
         secret: Option<String>,
         description: String,
-        url: String,
+        /// Its addresses, the first first: none, an empty list.
+        urls: Vec<String>,
         username: String,
         /// Every project's when `None`.
         project: Option<String>,
-        /// The one use it is made for (`worklog:<project>`); left out, it keeps the one it has.
-        bound: Option<String>,
+        /// All the uses it is bound to, the user's own list: empty, it is bound to none.
+        bound: Vec<String>,
     },
     Remove {
         name: String,
@@ -1658,6 +1665,8 @@ pub enum Outcome {
         session: String,
         refused: Option<String>,
     },
+    /// The daemon was asked to look at a browser again: what it sees comes as its event.
+    BrowserRefreshed,
     /// A subscription was cancelled, or a following resumed, as asked, or the daemon refused with
     /// why.
     SubscriptionCancelled {
@@ -3736,14 +3745,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     name,
                     secret,
                     description,
-                    url,
+                    urls,
                     username,
                     project,
                     bound,
                 } => (
                     "vault.set",
                     json!({"name": name, "secret": secret, "description": description,
-                        "url": url, "username": username, "project": project, "for": bound}),
+                        "url": urls, "username": username, "project": project, "for": bound}),
                 ),
                 VaultWrite::Remove { name, confirmed } => (
                     "vault.remove",
@@ -4560,6 +4569,15 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::BrowserShown { session, refused }
+        }
+        Command::RefreshBrowser { name, browser } => {
+            let _ = ask_alone(
+                connect,
+                "connection.refresh_browser",
+                json!({"name": name, "session": browser}),
+                bounds.quick,
+            );
+            Outcome::BrowserRefreshed
         }
         Command::CancelSubscription {
             session,

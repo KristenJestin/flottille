@@ -91,8 +91,9 @@ fn vault_list_shows_metadata_only() {
     assert_eq!(
         listed["entries"],
         json!([{"name": "jira", "description": "Logs time on Jira",
-            "url": "https://tracker.example.com", "username": "dev@example.com",
-            "project": null, "for": null, "shared_from": null, "every_project_only": false}]),
+            "url": "https://tracker.example.com", "urls": ["https://tracker.example.com"],
+            "username": "dev@example.com", "project": null, "for": null, "uses": [],
+            "shared_from": null, "every_project_only": false}]),
         "{listed}"
     );
 
@@ -748,6 +749,29 @@ fn the_cli_edits_an_entry_without_its_secret() {
     );
     assert!(!missing.status.success(), "{missing:?}");
     assert_eq!(listed_names(&user), ["jira"]);
+}
+
+#[test]
+fn the_cli_edit_keeps_every_url_of_an_entry() {
+    let user = User::new();
+    let urls = json!([
+        "https://dev.example.com/login",
+        "https://staging.example.com/login"
+    ]);
+    user.call(
+        "vault.set",
+        json!({"name": "sso", "secret": SECRET, "url": urls}),
+    )
+    .unwrap();
+    // A flag on another field leaves every URL as it was.
+    let output = user.run_with_input(
+        &["vault", "edit", "sso", "--description", "The test account"],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(listed["entries"][0]["urls"], urls, "{listed}");
+    assert_eq!(listed["entries"][0]["description"], "The test account");
 }
 
 #[test]

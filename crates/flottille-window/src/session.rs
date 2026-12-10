@@ -1806,6 +1806,16 @@ impl SessionPage {
         self.perform_for(card, command, cx);
     }
 
+    /// The daemon of its machine looks at a browser again: its view is open while it is shown, and
+    /// it is no live one (agent-browser's).
+    pub fn refresh_browser(&mut self, card: &BrowserCard, cx: &mut Context<Self>) {
+        let command = Command::RefreshBrowser {
+            name: card.name.clone(),
+            browser: card.session.clone(),
+        };
+        self.perform_for(card, command, cx);
+    }
+
     /// The way to the daemon of the machine of the browser of `card`, which its live view reads
     /// through (the page's own, or that of the launch of the tree it is read from), and where it
     /// tells the page what it heard.
