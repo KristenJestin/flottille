@@ -6300,6 +6300,72 @@ fn a_login_refuses_a_page_of_another_address() {
     assert!(logged(&user, "browser", "type").is_empty());
 }
 
+/// The entry `shop-test` signs in on the shop and on its staging site.
+fn signed_up_twice(user: &User) -> (String, Mcp) {
+    let (id, mcp) = signed_up(user);
+    user.call(
+        "vault.set",
+        json!({"name": "shop-test", "username": "tester@example.com",
+            "description": "The test account of the shop.",
+            "url": ["https://shop.example.com/login", "https://staging.example.com/login"]}),
+    )
+    .unwrap();
+    (id, mcp)
+}
+
+#[test]
+fn an_entry_with_two_urls_fills_its_secret_on_a_page_of_either() {
+    // Its second page, asked by the login.
+    let user = user();
+    browser(&user, &playwright(PLAYWRIGHT_VERSION), json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    let said = done(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test",
+            "url": "https://staging.example.com/login"}}),
+    ));
+    assert!(said.contains("shop-test"), "{said}");
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+    let navigated: Vec<Value> = logged(&user, "browser", "call")
+        .into_iter()
+        .filter(|line| line["tool"] == "browser_navigate")
+        .collect();
+    assert_eq!(
+        navigated[0]["arguments"]["url"],
+        "https://staging.example.com/login"
+    );
+    // Its first page, which lands on the second: still one of its own.
+    let user = self::user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/login"] =
+        json!({"title": "Sign in", "lands_on": "https://staging.example.com/login"});
+    browser(&user, &script, json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    done(login(&mcp));
+    assert_eq!(form(&user).unwrap()["password"], PASSWORD);
+    // An address that is none of its own is not opened.
+    let answer = refused(mcp.call(
+        "conn_browser",
+        json!({"action": "login", "arguments": {"entry": "shop-test",
+            "url": "https://evil.example.test/login"}}),
+    ));
+    assert!(answer.contains("evil.example.test"), "{answer}");
+}
+
+#[test]
+fn a_page_of_a_third_origin_gets_nothing() {
+    let user = user();
+    let mut script = playwright(PLAYWRIGHT_VERSION);
+    script["pages"]["https://shop.example.com/login"] =
+        json!({"title": "Sign in", "lands_on": "https://evil.example.test/login"});
+    browser(&user, &script, json!({}));
+    let (_, mcp) = signed_up_twice(&user);
+    let answer = refused(login(&mcp));
+    assert!(answer.contains("evil.example.test"), "{answer}");
+    assert!(answer.contains("typed nothing"), "{answer}");
+    assert!(logged(&user, "browser", "type").is_empty());
+}
+
 #[test]
 fn the_secret_is_gone_once_the_login_is_done() {
     let user = user();

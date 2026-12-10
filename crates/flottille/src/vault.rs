@@ -14,7 +14,7 @@ use flottille_core::paths::Paths;
 use flottille_core::project::{Project, valid_name};
 use flottille_core::secrets::{self, VAULT_SHORTEST};
 use flottille_core::store::{Store, now_ms};
-use flottille_core::vault::{self as uses, Entry, use_said, use_stops};
+use flottille_core::vault::{self as uses, Entry, use_said, use_stops, uses_said};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -271,13 +271,40 @@ struct Set {
     /// so, only the metadata is rewritten.
     secret: Option<String>,
     description: Option<String>,
-    url: Option<String>,
+    /// Its address, or the list of them; left out or empty, none.
+    url: Option<Uses>,
     username: Option<String>,
     project: Option<String>,
-    /// The one use it is bound to, when it is made from a feature; left out, an entry keeps the
-    /// one it has.
+    /// A use, when it is made from a feature: an entry bound to others refuses it; or the list of
+    /// its uses, the user's own, which replaces them all (empty, it is unbound). Left out, an
+    /// entry keeps the ones it has.
     #[serde(rename = "for")]
-    bound: Option<String>,
+    bound: Option<Uses>,
+}
+
+/// What `for` says of an entry's uses, or `url` of its addresses: one text, or the list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Uses {
+    One(String),
+    All(Vec<String>),
+}
+
+impl Uses {
+    /// The texts it says, trimmed, each once, none empty.
+    fn listed(self) -> Vec<String> {
+        let all = match self {
+            Uses::One(one) => vec![one],
+            Uses::All(all) => all,
+        };
+        let mut listed: Vec<String> = Vec::new();
+        for text in all.iter().map(|text| text.trim()).filter(|t| !t.is_empty()) {
+            if !listed.iter().any(|kept| kept == text) {
+                listed.push(text.to_owned());
+            }
+        }
+        listed
+    }
 }
 
 #[derive(Deserialize)]
@@ -335,7 +362,7 @@ pub async fn call(
                 .map(|entry| {
                     // The window offers no project Save would refuse (`bound_checked`).
                     let mut json = entry.to_json();
-                    json["every_project_only"] = json!(entry.bound.as_deref().is_some_and(
+                    json["every_project_only"] = json!(entry.bound.iter().any(
                         |bound| crate::extensions::bound_given_to_server(&daemon, bound, &entry.name)
                             .unwrap_or(true)
                     ));
@@ -393,7 +420,7 @@ pub async fn call(
                 .find(|entry| entry.name == request.name)
             {
                 params = json!({"name": entry.name, "description": entry.description,
-                    "url": entry.url, "username": entry.username, "project": entry.project,
+                    "url": entry.urls, "username": entry.username, "project": entry.project,
                     "for": entry.bound});
             }
             for (field, change) in edit {
@@ -411,9 +438,7 @@ pub async fn call(
                     format!("the vault has no entry {name}"),
                 ));
             };
-            if let Some(bound) = &entry.bound
-                && !confirmed
-            {
+            for bound in entry.bound.iter().filter(|_| !confirmed) {
                 let said = use_said(bound).unwrap_or_else(|| bound.clone());
                 let stops = use_stops(bound).unwrap_or_else(|| "that it stops working".into());
                 match named_by(&daemon, bound, &name) {
@@ -521,26 +546,26 @@ async fn set(
         .as_ref()
         .filter(|_| asked.secret.is_none())
         .and_then(|entry| entry.shared_from.clone());
-    let had = existing.and_then(|entry| entry.bound);
-    let bound = match (given(asked.bound), had) {
-        (Some(new), Some(own)) if new != own => {
-            return Err(Failure::refused(format!(
-                "the vault entry {} is bound to {}: remove it first, or choose another name",
-                asked.name,
-                use_said(&own).unwrap_or(own.clone())
-            )));
-        }
-        (Some(new), _) => Some(new),
-        (None, had) => had,
+    let had = existing.map(|entry| entry.bound).unwrap_or_default();
+    let bound = match asked.bound {
+        None => had,
+        Some(Uses::One(new)) => match given(Some(new)) {
+            None => had,
+            Some(new) if had.is_empty() => vec![new],
+            Some(new) if had.contains(&new) => had,
+            Some(_) => {
+                return Err(Failure::refused(format!(
+                    "the vault entry {} is bound to {}: change its uses from its form, or choose \
+                     another name",
+                    asked.name,
+                    uses_said(&had)
+                )));
+            }
+        },
+        Some(all) => all.listed(),
     };
-    let url = given(asked.url);
-    let project = checked(
-        daemon,
-        &asked.name,
-        project,
-        bound.as_deref(),
-        url.as_deref(),
-    )?;
+    let urls = asked.url.map(Uses::listed).unwrap_or_default();
+    let project = checked(daemon, &asked.name, project, &bound, &urls)?;
     let username = given(asked.username);
     let open = daemon
         .read(asks)
@@ -561,7 +586,7 @@ async fn set(
     let entry = Entry {
         name: asked.name,
         description: given(asked.description),
-        url,
+        urls,
         username,
         project,
         updated_at: now_ms(),
@@ -570,7 +595,7 @@ async fn set(
     };
     if let Some(secret) = &asked.secret {
         // Masked before it is kept anywhere, so that nothing written after can hold it.
-        mask_lines(secret, entry.bound.as_deref());
+        mask_lines(secret, entry.file_use());
         secrets::add_vault_login(entry.username.as_deref(), secret);
         daemon
             .vault
@@ -677,7 +702,7 @@ async fn from_file(
         .find(|entry| entry.name == name);
     match existing.map(|entry| entry.bound) {
         None => {}
-        Some(Some(own)) if own == bound => {
+        Some(own) if own == [bound.clone()] => {
             if !replace {
                 return Err(Failure::refused(format!(
                     "the vault entry {name} holds {path} of {project} already: replace it to \
@@ -686,10 +711,10 @@ async fn from_file(
             }
         }
         Some(own) => {
-            let what = own.as_deref().and_then(use_said).map_or_else(
-                || "holds another secret".to_owned(),
-                |said| format!("is for {said}"),
-            );
+            let what = match own.is_empty() {
+                true => "holds another secret".to_owned(),
+                false => format!("is for {}", uses_said(&own)),
+            };
             return Err(Failure::refused(format!(
                 "the vault entry {name} {what}: {path} of {project} is not made that entry; \
                  remove it first, or give another name"
@@ -716,7 +741,7 @@ async fn from_file(
 /// entry of this machine's, whatever its name, is never written into a file.
 pub(crate) fn lays_file(entry: &Entry, name: &str, bound: &str, from: &str) -> bool {
     entry.name == name
-        && entry.bound.as_deref() == Some(bound)
+        && entry.bound.iter().any(|own| own == bound)
         && entry.shared_from.as_deref() == Some(from)
 }
 
@@ -855,10 +880,14 @@ pub async fn receive(
         name: String,
         description: Option<String>,
         url: Option<String>,
+        /// All its addresses; a machine of an older version says its one in `url` alone.
+        urls: Option<Vec<String>>,
         username: Option<String>,
         project: Option<String>,
         #[serde(rename = "for")]
         bound: Option<String>,
+        /// All its uses; a machine of an older version says its one use in `for` alone.
+        uses: Option<Vec<String>>,
     }
     let shared: Shared = serde_json::from_value(entry.clone())
         .map_err(|_| "refused: this is not a vault entry's metadata".to_owned())?;
@@ -892,16 +921,18 @@ pub async fn receive(
     }
     // What this machine lacks is said as such: the project the entry is for must be here.
     let here = |project: &str| crate::projects::load_project(daemon, project).is_ok();
-    if let Some(project) = shared
-        .bound
-        .as_deref()
-        .and_then(|bound| bound.strip_prefix("worklog:"))
-        && !here(project)
-    {
+    let bound = shared
+        .uses
+        .unwrap_or_else(|| shared.bound.into_iter().collect());
+    if let Some(missing) = bound.iter().find(|bound| {
+        bound
+            .strip_prefix("worklog:")
+            .is_some_and(|project| !here(project))
+    }) {
         return Err(format!(
             "the vault entry {name} is bound to {}, which is not on this machine: add the \
              project here first",
-            use_said(shared.bound.as_deref().unwrap_or_default()).unwrap_or_default()
+            use_said(missing).unwrap_or_default()
         ));
     }
     if let Some(project) = &shared.project
@@ -912,22 +943,19 @@ pub async fn receive(
              add the project here first"
         ));
     }
-    let project = checked(
-        daemon,
-        &name,
-        shared.project,
-        shared.bound.as_deref(),
-        shared.url.as_deref(),
-    )
-    .map_err(|failure| failure.message)?;
+    let urls = shared
+        .urls
+        .unwrap_or_else(|| shared.url.into_iter().collect());
+    let project =
+        checked(daemon, &name, shared.project, &bound, &urls).map_err(|failure| failure.message)?;
     let entry = Entry {
         name: name.clone(),
         description: shared.description,
-        url: shared.url,
+        urls,
         username: shared.username,
         project,
         updated_at: now_ms(),
-        bound: shared.bound,
+        bound,
         shared_from: Some(from.to_owned()),
     };
     // The copy it replaces, to put back if the store refuses the new one.
@@ -941,7 +969,7 @@ pub async fn receive(
         None => None,
     };
     // Masked before it is kept anywhere, so that nothing written after can hold it.
-    mask_lines(secret, entry.bound.as_deref());
+    mask_lines(secret, entry.file_use());
     secrets::add_vault_login(entry.username.as_deref(), secret);
     daemon
         .vault
@@ -1006,7 +1034,7 @@ pub(crate) async fn forget_copy(daemon: &Daemon, name: &str, from: &str) {
 /// now on, the rest of it as it was. A worklog's entry stays its project's alone.
 pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
-        if let Some(bound) = entry.bound.as_deref().filter(|b| b.starts_with("worklog:")) {
+        if let Some(bound) = entry.bound.iter().find(|b| b.starts_with("worklog:")) {
             return Err(Failure::refused(format!(
                 "the vault entry {name} is bound to {}, which is its project's alone: name \
                  another entry for the connection",
@@ -1019,12 +1047,14 @@ pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
     .await
 }
 
-/// The user's Bind of the entry `name` from an agent's connection request: its `url` becomes
-/// `origin`, the address the request's connection sends it to, read by the daemon; the rest of
-/// it as it was.
+/// The user's Bind of the entry `name` from an agent's connection request: `origin`, the address
+/// the request's connection sends it to, read by the daemon, becomes one of its URLs; the rest of
+/// it, its other URLs included, as it was.
 pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
-        entry.url = Some(origin.to_owned());
+        if !entry.urls.iter().any(|url| url == origin) {
+            entry.urls.push(origin.to_owned());
+        }
         Ok(())
     })
     .await
@@ -1052,23 +1082,31 @@ async fn rewritten(
 }
 
 /// The project of the entry `name` whose metadata is `project`, `bound` and `url`, as Save and a
-/// share from another machine check it: the project is one of this machine's, and the use is one
-/// it fits (`bound_checked`).
+/// share from another machine check it: the project is one of this machine's, and each use is
+/// one it fits (`bound_checked`).
 fn checked(
     daemon: &Daemon,
     name: &str,
     project: Option<String>,
-    bound: Option<&str>,
-    url: Option<&str>,
+    bound: &[String],
+    urls: &[String],
 ) -> Result<Option<String>, Failure> {
+    let mut project = project;
+    // Kept one a line: a line break would make two of one.
+    if let Some(url) = urls.iter().find(|url| url.contains(['\n', '\r'])) {
+        return Err(Failure::refused(no_web_address(url.trim())));
+    }
     if let Some(project) = &project {
         crate::projects::load_project(daemon, project)?;
     }
-    // A worklog's entry is its project's alone: no other project's agent learns it exists.
-    match bound {
-        Some(bound) => bound_checked(daemon, name, bound, project.as_deref(), url),
-        None => Ok(project),
+    // A worklog's entry is its project's alone: no other project's agent learns it exists. Twice:
+    // the project a worklog gives it is the one every other use is checked with.
+    for _ in 0..2 {
+        for bound in bound {
+            project = bound_checked(daemon, name, bound, project.as_deref(), urls)?;
+        }
     }
+    Ok(project)
 }
 
 /// The project an entry bound to `bound` has, if Flottille knows the use and it fits the entry's
@@ -1082,9 +1120,9 @@ fn bound_checked(
     name: &str,
     bound: &str,
     project: Option<&str>,
-    url: Option<&str>,
+    urls: &[String],
 ) -> Result<Option<String>, Failure> {
-    let Some(said) = use_said(bound) else {
+    let Some(said) = use_said(bound).filter(|_| !bound.contains('\n')) else {
         return Err(Failure::refused(format!(
             "an entry is bound to worklog:<project>, connection:<name> or file:<project>/<path>: \
              {bound} is none of them"
@@ -1107,9 +1145,7 @@ fn bound_checked(
             ),
         }));
     }
-    if bound.starts_with("connection:")
-        && let Some(url) = url
-    {
+    for url in urls.iter().filter(|_| bound.starts_with("connection:")) {
         if let Some(host) = in_clear(url) {
             return Err(Failure::refused(format!(
                 "an entry for {said} cannot be on plain http to {host}, another machine: its \
@@ -1272,8 +1308,8 @@ struct Ask {
     name: String,
     why: String,
     description: Option<String>,
-    url: Option<String>,
-    /// The host the secret goes to, as a connection's login reads `url`.
+    urls: Vec<String>,
+    /// The host the secret goes to, as a connection's login reads its first URL.
     host: Option<String>,
     username: Option<String>,
     /// The use it is for, if any.
@@ -1294,7 +1330,7 @@ impl Ask {
     fn to_json(&self) -> Value {
         json!({"ask": self.number, "at": self.at, "agent": self.agent, "project": self.project,
             "name": self.name, "why": self.why, "description": self.description,
-            "url": self.url, "host": self.host, "username": self.username, "for": self.bound,
+            "url": self.urls.first(), "urls": self.urls, "host": self.host, "username": self.username, "for": self.bound,
             "every": self.every, "connection": self.connection,
             "takes_username": self.takes_username, "edit": self.edit,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
@@ -1370,7 +1406,13 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 name: text(data, "name"),
                 why: text(data, "why"),
                 description: given(data, "description"),
-                url: given(data, "url"),
+                urls: match data["urls"].as_array() {
+                    Some(urls) => urls
+                        .iter()
+                        .filter_map(|url| url.as_str().map(str::to_owned))
+                        .collect(),
+                    None => given(data, "url").into_iter().collect(),
+                },
                 host: given(data, "host"),
                 username: given(data, "username"),
                 bound: given(data, "for"),
@@ -1511,7 +1553,7 @@ pub async fn load(daemon: &Daemon) {
                 for inner in crate::extensions::secrets_in(&secret) {
                     secrets::add_vault_value(&inner);
                 }
-                mask_lines(&secret, entry.bound.as_deref());
+                mask_lines(&secret, entry.file_use());
                 secrets::add_vault_login(entry.username.as_deref(), &secret);
             }
             Ok(None) => {}
@@ -1608,7 +1650,8 @@ struct Asked {
     action: String,
     name: Option<String>,
     why: Option<String>,
-    url: Option<String>,
+    /// An address, or several.
+    url: Option<Uses>,
     username: Option<String>,
     #[serde(rename = "for")]
     bound: Option<String>,
@@ -1650,10 +1693,9 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         if let Some(description) = &entry.description {
             text.push_str(&format!(": {description}"));
         }
-        for (label, value) in [("url", &entry.url), ("username", &entry.username)] {
-            if let Some(value) = value {
-                text.push_str(&format!("\n  {label}: {value}"));
-            }
+        let lines = entry.urls.iter().map(|url| ("url", url));
+        for (label, value) in lines.chain(entry.username.iter().map(|name| ("username", name))) {
+            text.push_str(&format!("\n  {label}: {value}"));
         }
         text.push('\n');
     }
@@ -1699,7 +1741,24 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         Err(error) => return Outcome::Failed(error.to_string()),
     };
     // An entry is never replaced from an ask; another project's is not described to this one.
+    // A use or a URL asked for one this project sees is an edit of it, held for the user as a
+    // proposal is: it widens what reads the secret, or where it may be sent. A URL is one more.
     if let Some(entry) = entries.iter().find(|entry| entry.name == name) {
+        if entry.seen_by(&project.name) && (asked.bound.is_some() || asked.url.is_some()) {
+            let url = asked.url.map(|url| {
+                let mut urls = entry.urls.clone();
+                urls.extend(url.listed());
+                Uses::All(urls)
+            });
+            let proposed = Asked {
+                action: "propose".to_owned(),
+                name: Some(name),
+                why: Some(why),
+                url,
+                ..asked
+            };
+            return propose(daemon, grant, proposed);
+        }
         return Outcome::Refused(if entry.seen_by(&project.name) {
             format!(
                 "refused: the vault already has the entry {name}: use it (vault list says what \
@@ -1788,18 +1847,25 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     let why = masked(why);
     let description = need.as_ref().map(|need| need.description.clone());
     let takes_username = need.as_ref().is_some_and(|need| need.takes_username);
-    let (url, username) = (
-        given(asked.url)
-            .map(masked)
-            .or_else(|| connection.as_ref().and_then(|(_, origin)| origin.clone())),
-        given(asked.username).map(masked),
-    );
+    let mut urls: Vec<String> = asked
+        .url
+        .map(Uses::listed)
+        .unwrap_or_default()
+        .into_iter()
+        .map(masked)
+        .collect();
+    if urls.is_empty()
+        && let Some(origin) = connection.as_ref().and_then(|(_, origin)| origin.clone())
+    {
+        urls.push(origin);
+    }
+    let username = given(asked.username).map(masked);
     let connection = connection.map(|(connection, _)| connection);
-    // Where the secret goes, as a connection's login reads the URL: the card says that host,
-    // never its own reading of the text.
-    let host = match url.as_deref() {
-        None => None,
-        Some(url) => match (in_clear(url), crate::extensions::site_of(url)) {
+    // Where the secret goes, as a connection's login reads each URL: the card says the first's
+    // host, never its own reading of the text.
+    let mut hosts = Vec::new();
+    for url in &urls {
+        match (in_clear(url), crate::extensions::site_of(url)) {
             (Some(host), _) => {
                 return Outcome::Refused(format!(
                     "refused: {url} is plain http to {host}, another machine: a secret would \
@@ -1809,9 +1875,10 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             (None, None) => {
                 return Outcome::Refused(format!("refused: {}", no_web_address(url)));
             }
-            (None, Some(host)) => Some(host),
-        },
-    };
+            (None, Some(host)) => hosts.push(host),
+        }
+    }
+    let host = hosts.into_iter().next();
     let for_connection = match &connection {
         Some(connection) => format!(", every project's, for the connection {connection}"),
         None => String::new(),
@@ -1843,7 +1910,8 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                     &grant.agent,
                     "vault.asked",
                     json!({"agent": grant.agent, "project": project.name, "name": name,
-                        "why": why, "description": description, "url": url, "host": host,
+                        "why": why, "description": description, "url": urls.first(),
+                        "urls": urls, "host": host,
                         "username": username, "for": bound, "every": every,
                         "connection": connection, "takes_username": takes_username}),
                     false,
@@ -1919,8 +1987,9 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     let text =
         |given: Option<String>| trimmed(given).map(|t| Some(masked(t)).filter(|t| !t.is_empty()));
     let mut after = entry.clone();
-    if let Some(url) = text(asked.url) {
-        after.url = url;
+    // One text is the URL now, a list all of them: an empty one clears them.
+    if let Some(url) = asked.url {
+        after.urls = url.listed().into_iter().map(masked).collect();
     }
     if let Some(username) = text(asked.username) {
         after.username = username;
@@ -1936,14 +2005,20 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Refused(format!("refused: project is this or every, not {other}"));
         }
     }
+    // A use proposed is one more: the entry keeps the ones it has.
+    let mut add = |bound: String| {
+        if !after.bound.contains(&bound) {
+            after.bound.push(bound);
+        }
+    };
     match trimmed(asked.bound).as_deref() {
         None => {}
-        Some("worklog") => after.bound = Some(uses::worklog(&project.name)),
+        Some("worklog") => add(uses::worklog(&project.name)),
         Some(bound)
             if bound.starts_with("connection:") && crate::extensions::bound_possible(bound) =>
         {
             match crate::extensions::bound_exists(daemon, bound) {
-                Ok(true) => after.bound = Some(bound.to_owned()),
+                Ok(true) => add(bound.to_owned()),
                 Ok(false) => {
                     return Outcome::Refused(format!(
                         "refused: there is no connection {}: for names one the user declared",
@@ -1959,17 +2034,10 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             ));
         }
     }
-    // An entry keeps its one use: the tool never says which it is, so the refusal does not.
-    if entry.bound.is_some() && after.bound != entry.bound {
-        return Outcome::Refused(format!(
-            "refused: the vault entry {name} is bound to one use already: a proposal cannot \
-             bind it to another"
-        ));
-    }
     if after
         .bound
-        .as_deref()
-        .is_some_and(|bound| bound.starts_with("worklog:"))
+        .iter()
+        .any(|bound| bound.starts_with("worklog:"))
         && after.project.is_none()
     {
         return Outcome::Refused(
@@ -1978,11 +2046,19 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     }
     let fields = |of: &Entry| {
         [
-            of.url.clone(),
-            of.username.clone(),
-            of.description.clone(),
-            of.project.clone(),
-            of.bound.clone(),
+            // One address on each side reads as before: a text.
+            match (entry.urls.len().max(after.urls.len()), of.urls.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.urls),
+            },
+            json!(of.username),
+            json!(of.description),
+            json!(of.project),
+            // One use at most on each side reads as before: a text.
+            match (entry.bound.len().max(after.bound.len()), of.bound.first()) {
+                (0 | 1, first) => json!(first),
+                _ => json!(of.bound),
+            },
         ]
     };
     let mut edit = serde_json::Map::new();
@@ -1999,9 +2075,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     }
     // A new address is read as an ask reads it: the card says the host the secret would go to,
     // and never one in clear. The user's Save checks it again at Accept.
-    let host = match after.url.as_deref().filter(|_| edit.contains_key("url")) {
-        None => None,
-        Some(url) => match (in_clear(url), crate::extensions::site_of(url)) {
+    // Each new one; the card says the host of the first.
+    let mut host = None;
+    let new = after.urls.iter().filter(|url| !entry.urls.contains(url));
+    for url in new.filter(|_| edit.contains_key("url")) {
+        match (in_clear(url), crate::extensions::site_of(url)) {
             (Some(host), _) => {
                 return Outcome::Refused(format!(
                     "refused: {url} is plain http to {host}, another machine: a secret would \
@@ -2011,9 +2089,11 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             (None, None) => {
                 return Outcome::Refused(format!("refused: {}", no_web_address(url)));
             }
-            (None, Some(host)) => Some(host),
-        },
-    };
+            (None, Some(found)) => {
+                host.get_or_insert(found);
+            }
+        }
+    }
     let why = masked(why);
     let written = daemon.write(|store| {
         // One request a name: a second proposal would hide what the first one said.
@@ -2024,8 +2104,10 @@ fn propose(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
             &grant.agent,
             "vault.asked",
             json!({"agent": grant.agent, "project": project.name, "name": name, "why": why,
-                "description": after.description, "url": after.url, "host": host,
-                "username": after.username, "for": after.bound, "every": after.project.is_none(),
+                "description": after.description, "url": after.urls.first(),
+                "urls": after.urls, "host": host,
+                "username": after.username, "for": after.bound.first(),
+                "every": after.project.is_none(),
                 "connection": null, "takes_username": false, "edit": edit}),
             false,
         )?;
@@ -2053,11 +2135,11 @@ mod tests {
         Entry {
             name: name.into(),
             description: None,
-            url: None,
+            urls: Vec::new(),
             username: None,
             project: project.map(str::to_owned),
             updated_at: 0,
-            bound: None,
+            bound: Vec::new(),
             shared_from: None,
         }
     }
@@ -2120,6 +2202,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_entry_bound_to_a_worklog_and_a_connection_is_read_by_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let keyring = memory(&dir.path().join("keyring.toml"));
+        let mut deploy = entry("deploy", Some("app"));
+        deploy.bound = vec![uses::worklog("app"), uses::connection("jira_api")];
+        let entries = [deploy];
+
+        for bound in ["worklog:app", "connection:jira_api"] {
+            assert_eq!(
+                given(&entries, &keyring, "app", bound, "deploy")
+                    .await
+                    .unwrap(),
+                "dep10y-key",
+                "{bound}"
+            );
+        }
+        // Any other use is refused, naming both, never the value.
+        let refused = given(&entries, &keyring, "app", "connection:wiki", "deploy")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            "the vault entry deploy is bound to the worklog of the project app and the \
+             connection jira_api and serves no other use"
+        );
+    }
+
+    #[tokio::test]
     async fn a_locked_keyring_is_answered_at_once_never_waited_for() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("keyring.toml");
@@ -2160,6 +2270,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bind_adds_the_origin_and_keeps_the_entry_s_other_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        ok(call(
+            daemon.clone(),
+            "vault.set",
+            json!({"name": "sso", "secret": "ss0-s3cret-value",
+                "url": ["https://dev.example.com/", "https://staging.example.com/"]}),
+        )
+        .await);
+        ok(bound_to(&daemon, "sso", "https://notes.example.com").await);
+        assert_eq!(
+            listed(&daemon).await[0].urls,
+            [
+                "https://dev.example.com/",
+                "https://staging.example.com/",
+                "https://notes.example.com"
+            ]
+        );
+        // One it has already is not added twice.
+        ok(bound_to(&daemon, "sso", "https://staging.example.com/").await);
+        assert_eq!(listed(&daemon).await[0].urls.len(), 3);
+    }
+
+    #[tokio::test]
     async fn editing_an_entry_without_a_secret_keeps_it() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = a_daemon(dir.path());
@@ -2191,7 +2326,7 @@ mod tests {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].description.as_deref(), Some("Logs time on Jira"));
             assert_eq!(
-                entries[0].url.as_deref(),
+                entries[0].urls.first().map(String::as_str),
                 Some("https://tracker.example.org")
             );
             assert_eq!(
@@ -2240,7 +2375,7 @@ mod tests {
         .unwrap();
         ok(call(daemon.clone(), "vault.ask_accept", json!({"ask": proposed})).await);
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://id.example.invalid/realms/dev/account")
         );
         // The same item, the same secret.
@@ -2298,7 +2433,7 @@ mod tests {
             "the accept was written over the user's save"
         );
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://id.example.invalid/realms/dev/login")
         );
     }
@@ -2321,7 +2456,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            listed(&daemon).await[0].url.as_deref(),
+            listed(&daemon).await[0].urls.first().map(String::as_str),
             Some("https://b.example.com")
         );
         assert_eq!(
@@ -2484,7 +2619,10 @@ mod tests {
             "{refused}"
         );
         let entries = listed(&daemon).await;
-        assert_eq!(entries[0].url.as_deref(), Some("https://own.example.com"));
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
         assert_eq!(entries[0].shared_from, None);
         assert_eq!(
             daemon.vault.read("tracker").await.unwrap().as_deref(),
@@ -2616,7 +2754,10 @@ mod tests {
             "the share is refused"
         );
         let entries = listed(&daemon).await;
-        assert_eq!(entries[0].url.as_deref(), Some("https://own.example.com"));
+        assert_eq!(
+            entries[0].urls.first().map(String::as_str),
+            Some("https://own.example.com")
+        );
         assert_eq!(entries[0].shared_from, None);
         assert_eq!(
             daemon.vault.read("tracker").await.unwrap().as_deref(),
@@ -2648,7 +2789,7 @@ mod tests {
 
         let entries = listed(&daemon).await;
         assert_eq!(
-            entries[0].url.as_deref(),
+            entries[0].urls.first().map(String::as_str),
             Some("https://notes.example.com"),
             "the Save did not undo the bind"
         );

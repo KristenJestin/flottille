@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::vault::{self as uses, use_said};
+use flottille_core::vault as uses;
 use serde_json::{Map, Value, json};
 
 use super::{Declaration, Listing};
@@ -387,6 +387,7 @@ pub(super) const SECRET_NAME: &str = "FLOTTILLE_LOGIN_SECRET";
 fn login_schema() -> Value {
     json!({"type": "object", "properties": {
         "entry": {"type": "string", "description": "The name of a vault entry bound to this connection."},
+        "url": {"type": "string", "description": "Which of the entry's URLs to open, when it has several (vault lists them); left out, its first."},
         "session": {"type": "string", "description": SESSION_SAID},
     }, "required": ["entry"], "additionalProperties": false})
 }
@@ -1613,9 +1614,9 @@ pub fn in_clear_entries(daemon: &Daemon, declaration: &Declaration) -> Vec<Strin
         .read(|store| store.vault_entries())
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| entry.bound.as_deref() == Some(&this))
+        .filter(|entry| entry.bound.contains(&this))
         .filter_map(|entry| {
-            let host = in_clear(entry.url.as_deref()?)?;
+            let host = entry.urls.iter().find_map(|url| in_clear(url))?;
             Some(in_clear_refused(&entry.name, &host))
         })
         .collect()
@@ -2277,7 +2278,7 @@ pub fn entries_for(daemon: &Daemon, name: &str, project: &str) -> Vec<String> {
         .read(|store| store.vault_entries())
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| entry.bound.as_deref() == Some(&this) && entry.seen_by(project))
+        .filter(|entry| entry.bound.contains(&this) && entry.seen_by(project))
         .map(|entry| entry.name)
         .collect()
 }
@@ -2289,7 +2290,10 @@ pub(super) struct Login {
     pub session: String,
     pub entry: String,
     pub project: String,
+    /// The page it opens: one of the entry's URLs.
     pub url: String,
+    /// Each of the entry's URLs, as web addresses: a page of the origin of any is its own.
+    pub urls: Vec<String>,
     pub username: String,
 }
 
@@ -2318,13 +2322,12 @@ pub async fn perform(
         });
     let this = uses::connection(name);
     let entry_of = match found {
-        Some(found) if found.bound.as_deref() == Some(&this) => found,
-        Some(found) if found.bound.is_some() => {
-            let own = found.bound.unwrap_or_default();
+        Some(found) if found.bound.contains(&this) => found,
+        Some(found) if !found.bound.is_empty() => {
             return Outcome::Refused(format!(
                 "refused: the vault entry {entry} is bound to {} and serves no other use: login \
                  takes an entry bound to the connection {name}",
-                use_said(&own).unwrap_or(own.clone())
+                uses::uses_said(&found.bound)
             ));
         }
         Some(_) => {
@@ -2344,9 +2347,25 @@ pub async fn perform(
             ));
         }
     };
-    // Always the entry's own URL: a page of the agent's, even on the entry's site, may redirect
-    // the fill elsewhere.
-    let Some(own) = entry_of.url.clone() else {
+    // Always one of the entry's own URLs: a page of the agent's, even on the entry's site, may
+    // redirect the fill elsewhere. The one asked for, or the first.
+    let asked = arguments.get("url").and_then(Value::as_str).map(str::trim);
+    let own = match asked {
+        None | Some("") => entry_of.urls.first().cloned(),
+        Some(asked) => {
+            let Some(own) = entry_of.urls.iter().find(|own| {
+                own.trim() == asked
+                    || web_address(own).is_some_and(|own| Some(own) == web_address(asked))
+            }) else {
+                return Outcome::Refused(format!(
+                    "refused: {asked} is none of the URLs of the vault entry {entry}: login opens \
+                     one of the entry's own, which vault lists"
+                ));
+            };
+            Some(own.clone())
+        }
+    };
+    let Some(own) = own else {
         return Outcome::Refused(format!(
             "refused: the vault entry {entry} has no URL: login signs in on the entry's own site \
              alone, which the user sets in Settings, Vault"
@@ -2379,6 +2398,11 @@ pub async fn perform(
         entry: entry_of.name.clone(),
         project: grant.place.project.clone(),
         url,
+        urls: entry_of
+            .urls
+            .iter()
+            .filter_map(|url| web_address(url))
+            .collect(),
         username,
     };
     match super::client::login(daemon, grant, declaration, &login).await {
@@ -2415,14 +2439,19 @@ pub(super) async fn secret_of(daemon: &Daemon, login: &Login) -> Result<String, 
     let this = uses::connection(&login.connection);
     let entry = entries
         .into_iter()
-        .find(|entry| entry.name == login.entry && entry.bound.as_deref() == Some(&this))
+        .find(|entry| entry.name == login.entry && entry.bound.contains(&this))
         .ok_or_else(|| {
             format!(
                 "the vault entry {} is no longer this connection's",
                 login.entry
             )
         })?;
-    if entry.url.as_deref().and_then(web_address).as_deref() != Some(login.url.as_str()) {
+    let urls: Vec<String> = entry
+        .urls
+        .iter()
+        .filter_map(|url| web_address(url))
+        .collect();
+    if !urls.contains(&login.url) || urls != login.urls {
         return Err(format!(
             "the URL of the vault entry {} changed since the login began",
             login.entry
